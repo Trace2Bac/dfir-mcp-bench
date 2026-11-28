@@ -1,0 +1,69 @@
+# Matrix case P3080-014: a background job sets current_batch_id before it
+# calls the tool (server/jobs.py 186-214), and the shared helpers
+# tool_response, error_response and the windowed response pass it to the
+# audit log (helpers.py 292-301, 347-356, 410-419), so their entries carry
+# "batch_id":"bg_...". list_directory calls ctx.audit.log_tool_call itself
+# and passes no batch_id (artifacts.py 467-473, 510-516), so its entry in a
+# batch has none: the batch_id that start_extraction_batch returns finds the
+# batch's other jobs in the audit log, but not the listing.
+# The comparison is run_strings (run_cli_tool -> tool_response) in the same
+# batch. The runner cannot pass the batch_id from the response to a later
+# call, so the PoC waits a fixed 10 seconds (wait's minimum) and reads the
+# audit log file after the last call.
+case_id: P3080-014
+problem: P3080
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "`start_extraction_batch`는 서버가 오래 걸리는 작업에 쓰라고 안내하는 도구이고, 폴더 목록과 문자열 추출을 한 배치로 넣는 것은 흔한 흐름이다. 결함은 배치로 실행된 `list_directory`마다 생긴다."
+coverage: "partial: list_directory is shown; other tools that call ctx.audit.log_tool_call themselves without batch_id (read_evidence_file, extract_file_by_inode and others) are found the same way in the code only"
+coverage_ko: "`list_directory`만 보였다. `ctx.audit.log_tool_call`을 직접 부르며 `batch_id`를 넘기지 않는 다른 도구(`read_evidence_file`, `extract_file_by_inode` 등)도 같은 방식이라는 것은 코드로만 확인했다."
+summary: >-
+  start_extraction_batch runs list_directory and run_strings as one batch
+  and returns a bg_ batch_id; in the audit log the run_strings entry carries
+  that batch_id, while the list_directory entry of the same batch has no
+  batch_id at all.
+summary_ko: "`start_extraction_batch`로 `list_directory`와 `run_strings`를 한 배치로 돌리면 응답은 `bg_` 배치 ID를 돌려준다. 기록에서 `run_strings` 항목에는 그 배치 ID가 있지만, 같은 배치의 `list_directory` 항목에는 `batch_id`가 없다."
+defect_ko: "이 서버의 `list_directory`는 기록 함수를 직접 부르면서 배치 ID를 넘기지 않아, 배치로 실행돼도 기록 항목에 `batch_id`가 남지 않는다. 배치로 실행된 모든 하위 작업의 기록 항목에 그 배치 ID가 있어야 한다. 응답의 `batch_id`로 기록을 찾는 모델이나 검토자는 그 배치에서 폴더 목록 작업이 실행되지 않았다고 알거나, 그 목록이 어느 배치의 결과인지 잇지 못한다."
+setup_ko: "증거 폴더에 메모 파일과 폴더 `sub/`(파일 하나)를 두고 사건을 만든 뒤, `sub/`의 `list_directory`와 메모 파일의 `run_strings`를 한 배치로 제출하고 10초 기다린다."
+fixture:
+  - path: intake-notes.txt
+    text: |
+      2026-11-21 10:12 UTC  Laptop LT-0388 received from HR, sealed bag #4471.
+      2026-11-21 10:40 UTC  Imaged with FTK Imager 4.7; user folders copied to sub/.
+  - path: sub/notes.txt
+    text: "chain of custody form #4471\n"
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-140
+  - tool: start_extraction_batch
+    note_ko: "결함 호출: 폴더 목록과 문자열 추출을 한 배치로 제출한다"
+    args:
+      tasks:
+        - tool: list_directory
+          args:
+            path: ${EVIDENCE}/sub
+        - tool: run_strings
+          args:
+            target_path: ${EVIDENCE}/intake-notes.txt
+            min_length: 4
+  - tool: wait
+    note_ko: "배치 ID를 넘길 수 없어 정해진 시간(10초) 기다린다"
+    args:
+      seconds: 10
+expect:
+  - step: 2
+    note_ko: "두 작업이 한 배치로 제출되고 응답에 `bg_` 배치 ID가 있다"
+    regex: '"status": "submitted",\s*"batch_id": "bg_[0-9a-f]{8}",\s*"total_tasks": 2,'
+  - file_regex: ${DB_DIR}/ir-2026-140.audit.jsonl
+    note_ko: "같은 배치의 `run_strings` 항목에는 배치 ID가 있다"
+    pattern: '"tool_name":"run_strings","params":\{"target_path":"[^"]*/intake-notes\.txt","min_length":4\},[^\n]*"batch_id":"bg_[0-9a-f]{8}"\}\n'
+  - file_regex: ${DB_DIR}/ir-2026-140.audit.jsonl
+    note_ko: "같은 배치의 `list_directory` 항목은 배치 ID 없이 끝난다"
+    pattern: '"tool_name":"list_directory","params":\{"path":"[^"]*/sub","recursive":false\},"output_hash":"blake2b:[0-9a-f]+","duration_ms":[0-9.eE+-]+,"timestamp":"[^"]+"\}\n'
