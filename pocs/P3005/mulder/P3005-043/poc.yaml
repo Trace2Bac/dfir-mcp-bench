@@ -1,0 +1,110 @@
+# Matrix case P3005-043: run_volatility_batch and start_extraction_batch skip
+# a run when sources_already_indexed (helpers.py) finds any source whose name
+# starts with "volatility." for the same memory_path. The plugins asked for
+# are not compared with the plugins indexed, so after pslist has been
+# indexed, a batch asking only for netscan is skipped: the response is
+# success with status skipped and points to volatility.pslist, and netscan is
+# never run. The same check makes run_registry_parser skip a hive when only
+# registry.query.* rows from query_registry_value exist; that path is not
+# shown here.
+# No Windows memory image is shipped. The stub named vol stands in for
+# Volatility 3 2.28.2 (/usr/local/bin/vol in the image) and prints the quick
+# text renderer's layout for windows.pslist.PsList and windows.netscan.NetScan
+# (banner, blank line, the plugins' TreeGrid columns, blank line, one
+# tab-separated row per record). It logs each plugin it is asked for.
+case_id: P3005-043
+problem: P3005
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "프로세스 목록을 먼저 보고 나서 네트워크 연결을 보려고 같은 덤프에 다른 플러그인을 추가로 돌리는 것은 메모리 분석의 기본 흐름이다."
+coverage: "partial: Volatility is a stub that prints the real text layout; run_volatility_batch and start_extraction_batch are shown, run_registry_parser after query_registry_value is not"
+coverage_ko: "Volatility는 실제 출력 형식을 따른 stub이다. `run_volatility_batch`와 `start_extraction_batch`만 보였고, `query_registry_value` 뒤의 `run_registry_parser`는 보이지 않았다."
+summary: >-
+  After run_volatility indexes pslist from a dump, run_volatility_batch with
+  plugins ["netscan"] on the same dump answers success with status skipped
+  and existing_sources ["volatility.pslist"], start_extraction_batch with the
+  same task answers all_skipped, Volatility is never asked for netscan, and
+  get_raw_output('volatility.netscan') has 0 windows.
+summary_ko: "`run_volatility`로 덤프의 pslist를 적재한 뒤, 같은 덤프에 `plugins: [\"netscan\"]`으로 `run_volatility_batch`를 부르면 success에 `status: skipped`, `existing_sources: [\"volatility.pslist\"]`가 온다. 같은 작업을 `start_extraction_batch`로 주면 `all_skipped`가 온다. Volatility에는 netscan 요청이 한 번도 가지 않고, `get_raw_output('volatility.netscan')`은 window 0개다."
+defect_ko: "이 서버는 같은 덤프에 `volatility.`로 시작하는 source가 하나라도 있으면 요청한 플러그인이 무엇이든 실행을 건너뛰고 success를 돌려준다. 요청한 플러그인의 source가 있는지 보고, 없는 플러그인은 실행해야 한다. 모델은 netscan이 이미 돌았다고 여기고, 연결이 없는 것으로 잘못 안다."
+setup_ko: "메모리 덤프 자리에 1MiB 빈 파일 `mem/WKS-0412.raw`를 넣고, Volatility 3 2.28.2의 텍스트 출력 형식을 따른 stub으로 pslist를 먼저 적재했다."
+fixture:
+  - path: mem/WKS-0412.raw
+    size: 1048576
+stubs:
+  - name: vol
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for Volatility 3 2.28.2: the quick text renderer's output of
+      # windows.pslist.PsList / windows.netscan.NetScan (columns from the
+      # plugins' TreeGrid in the image), exit code 0. Each plugin asked for is
+      # appended to ${OUTSIDE}/vol-plugins.log.
+      import sys
+      plugin = sys.argv[-1]
+      with open("${OUTSIDE}/vol-plugins.log", "a") as log:
+          log.write(plugin + "\n")
+      if plugin.endswith("PsList"):
+          cols = "PID\tPPID\tImageFileName\tOffset(V)\tThreads\tHandles\tSessionId\tWow64\tCreateTime\tExitTime\tFile output"
+          rows = [
+              "4\t0\tSystem\t0xe58f4c46e040\t158\t-\tN/A\tFalse\t2024-11-12 07:58:11.000000 UTC\tN/A\tDisabled",
+              "684\t528\tlsass.exe\t0xe58f50b93080\t9\t-\t0\tFalse\t2024-11-12 07:58:14.000000 UTC\tN/A\tDisabled",
+              "4120\t4096\texplorer.exe\t0xe58f5230a080\t71\t-\t1\tFalse\t2024-11-12 08:01:37.000000 UTC\tN/A\tDisabled",
+              "6232\t4120\tpowershell.exe\t0xe58f52d71080\t14\t-\t1\tFalse\t2024-11-12 08:26:02.000000 UTC\tN/A\tDisabled",
+          ]
+      elif plugin.endswith("NetScan"):
+          cols = "Offset\tProto\tLocalAddr\tLocalPort\tForeignAddr\tForeignPort\tState\tPID\tOwner\tCreated"
+          rows = [
+              "0xe58f53a1c010\tTCPv4\t10.0.20.41\t49733\t198.51.100.77\t443\tESTABLISHED\t6232\tpowershell.exe\t2024-11-12 08:26:05.000000 UTC",
+          ]
+      else:
+          sys.stdout.write("Volatility 3 Framework 2.28.2\n")
+          sys.exit(1)
+      sys.stdout.write("Volatility 3 Framework 2.28.2\n\n" + cols + "\n\n" + "\n".join(rows) + "\n")
+env:
+  PATH: ${STUBS}:${PATH}
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: p3005-043
+  - tool: run_volatility
+    note_ko: "준비: pslist 적재"
+    args:
+      plugin: pslist
+      memory_path: ${EVIDENCE}/mem/WKS-0412.raw
+  - tool: run_volatility_batch
+    note_ko: "결함 호출: 같은 덤프에 netscan만 요청"
+    timeout_s: 300
+    args:
+      plugins: [netscan]
+      memory_path: ${EVIDENCE}/mem/WKS-0412.raw
+  - tool: start_extraction_batch
+    note_ko: "결함 호출: 같은 작업을 백그라운드 일괄 추출로 요청"
+    args:
+      tasks:
+        - tool: run_volatility_batch
+          args:
+            plugins: [netscan]
+            memory_path: ${EVIDENCE}/mem/WKS-0412.raw
+  - tool: get_raw_output
+    note_ko: "netscan 결과를 읽는다"
+    args:
+      source_name: volatility.netscan
+expect:
+  - step: 3
+    note_ko: "netscan 요청이 success에 `skipped`로 끝나고, 건너뛴 근거는 pslist source다"
+    regex: '"status": "success"[\s\S]*status\\": \\"skipped\\"[\s\S]*existing_sources\\": \[\\"volatility\.pslist\\"\]'
+  - step: 4
+    note_ko: "백그라운드 일괄 추출도 같은 pslist source를 근거로 netscan을 건너뛴다"
+    regex: '"status": "all_skipped"[\s\S]*"existing_sources": \[\s*"volatility\.pslist"\s*\]'
+  - step: 5
+    note_ko: "netscan 결과는 하나도 적재되지 않았다"
+    regex: '"total_windows": 0\b'
+  - file_regex: ${OUTSIDE}/vol-plugins.log
+    note_ko: "Volatility에는 pslist만 요청되었고 netscan은 한 번도 요청되지 않았다"
+    pattern: '\Awindows\.pslist\.PsList\n\Z'

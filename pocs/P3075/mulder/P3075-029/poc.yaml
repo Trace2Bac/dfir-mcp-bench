@@ -1,0 +1,71 @@
+# Matrix case P3075-029: get_tool_guide (core.py 1393-1429) and wait
+# (jobs.py 494-599) have no log_tool_call at all, so a call of either never
+# reaches ${DB_DIR}/<case_id>.audit.jsonl, while list_cases (case.py 283-344),
+# another read-only reference tool, is logged. wait(seconds=1) sleeps the
+# minimum of 10 seconds (jobs.py 516).
+# The audit log is read back with read_evidence_file, whose allowed roots
+# include cfg.db_dir (artifacts.py 57-65).
+case_id: P3075-029
+problem: P3075
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "`get_tool_guide`는 다음 도구를 고를 때, `wait`는 배경 작업을 기다릴 때 조사 흐름에서 늘 부르는 도구라 호출 조건이 따로 없다."
+coverage: full
+summary: >-
+  After list_cases, get_tool_guide("memory") and wait(seconds=1) in an open
+  case, the audit log read back holds the list_cases call but no entry for
+  get_tool_guide or wait.
+summary_ko: "사건을 연 뒤 `list_cases`, `get_tool_guide(\"memory\")`, `wait(seconds=1)`을 부르고 기록 파일을 다시 읽으면 `list_cases` 항목은 있지만 `get_tool_guide`와 `wait` 항목은 없다."
+defect_ko: "이 서버의 `get_tool_guide`와 `wait`에는 기록 코드가 없어 호출이 기록에 남지 않는다. 다른 도구처럼 호출마다 기록 항목을 남겨야 한다. 기록을 읽는 모델과 보고서는 조사 중 도구 안내를 받거나 기다린 시간이 없었다고 잘못 알고, 기록의 시간 간격을 설명하지 못한다."
+setup_ko: "SSH 로그 한 개가 든 증거 폴더로 사건(`ir-2026-113`)을 만들었다."
+fixture:
+  - path: logs/auth.log
+    text: |
+      Mar  3 09:14:22 web01 sshd[2211]: Failed password for invalid user admin from 198.51.100.23 port 51422 ssh2
+      Mar  3 09:15:02 web01 sshd[2240]: Accepted password for deploy from 198.51.100.23 port 51460 ssh2
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-113
+  - tool: list_cases
+    note_ko: "비교 호출: 기록되는 참고용 도구"
+  - tool: get_tool_guide
+    note_ko: "결함 호출: 메모리 도구 안내"
+    args:
+      category: memory
+  - tool: wait
+    note_ko: "결함 호출: 기다리기(최소 10초)"
+    args:
+      seconds: 1
+  - tool: read_evidence_file
+    note_ko: "기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-113.audit.jsonl
+expect:
+  - step: 3
+    note_ko: "`get_tool_guide`는 정상으로 답한다"
+    contains: '"category": "memory"'
+  - step: 4
+    note_ko: "`wait`는 10초를 기다리고 끝난다"
+    contains: '"waited_seconds": 10'
+  - step: 5
+    note_ko: "기록에 `list_cases` 호출은 있다"
+    contains: '\"tool_name\":\"list_cases\"'
+  - step: 5
+    note_ko: "기록에 `get_tool_guide` 호출이 없다"
+    not_contains: 'get_tool_guide'
+  - step: 5
+    note_ko: "기록에 `wait` 호출이 없다"
+    not_contains: '\"tool_name\":\"wait\"'
+  - file_not_contains: ${DB_DIR}/ir-2026-113.audit.jsonl
+    note_ko: "마지막 호출 뒤에도 기록 파일에 `get_tool_guide` 항목이 없다"
+    text: '"tool_name":"get_tool_guide"'
+  - file_not_contains: ${DB_DIR}/ir-2026-113.audit.jsonl
+    note_ko: "마지막 호출 뒤에도 기록 파일에 `wait` 항목이 없다"
+    text: '"tool_name":"wait"'

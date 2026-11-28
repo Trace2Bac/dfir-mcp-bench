@@ -1,0 +1,91 @@
+# Matrix case P1018-011: wireshark_yara_scan compiles the bundled
+# basic_rules.yar and every *.yar / *.yara in ~/.wireshark-mcp/yara once, keeps
+# the compiled rules in the process-wide _compiled_rules and reuses them
+# (tools/yara_scan.py:27-68 at 0e1b659), and its report names only the rules
+# that matched (yara_scan.py:130-179). Nothing in the result tells which
+# rule files or which rule content were used.
+# yara-python is installed in this image (the `all` extra). HOME is set per
+# condition so that ~/.wireshark-mcp/yara holds one user rule file, the
+# same file name and rule name in both:
+# - before: c2_config.yar matches the beacon config string alone.
+# - revised: c2_config.yar revised to also require a sleep= field.
+# The capture (libpcap, Ethernet/IPv4/TCP) holds one HTTP/1.1 GET of
+# /c2/config.bin with the beacon's config in the 200 response.
+# WIRESHARK_MCP_ALLOWED_DIRS is ${EVIDENCE}: reads and writes are allowed by
+# the same list, so the folder that holds the capture must be in it.
+case_id: P1018-011
+problem: P1018
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "사용자 룰 폴더의 룰 파일을 고쳐 쓰는 것은 정상 운영이고, 같은 파일 이름과 룰 이름으로 내용만 바꾸는 일이 흔하다."
+coverage: "partial: the compiled-rule cache keeping old rules after the rule file changes within one server run is not run; the runner cannot change a file between calls or restart the server"
+coverage_ko: "한 서버 실행 안에서 룰 파일이 바뀌어도 컴파일 캐시가 옛 룰을 쓰는 부분은 돌리지 않았다. 실행기가 호출 사이에 파일을 바꾸거나 서버를 다시 띄우지 못한다."
+summary: On the same capture, wireshark_yara_scan reports C2_Beacon_Config on config.bin with one version of the user rule file c2_config.yar and no match with the revised one; neither response names the rule files loaded or any hash of their content, so a result cannot be tied to the rules that produced it.
+summary_ko: "같은 캡처를 `wireshark_yara_scan`으로 검사하면 사용자 룰 파일 `c2_config.yar`의 한 판에서는 `config.bin`에 `C2_Beacon_Config`가 걸리고, 고친 판에서는 일치가 없다. 어느 응답에도 불러온 룰 파일이나 그 내용 해시가 없어, 결과를 그 결과를 낸 룰에 이어 볼 수 없다."
+defect_ko: "이 서버는 번들 룰과 사용자 룰 폴더의 파일을 모아 컴파일해 프로세스 안에 두고 다시 쓰면서, 검사 결과에는 일치한 룰 이름만 싣는다. 검사에 쓴 룰 파일 목록과 내용 해시(또는 컴파일한 시점)를 결과에 남겨야 한다. 모델은 같은 룰로 검사한 결과라고 잘못 알아 결과가 달라진 이유를 알 수 없고, 어느 룰 내용으로 판정했는지 되짚지 못한다."
+setup_ko: "비컨 설정을 HTTP로 받은 캡처 하나를 두고, 조건마다 사용자 룰 폴더의 `c2_config.yar` 내용만 다르게 두었다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+  HOME: ${OUTSIDE}/home
+conditions:
+  - name: before
+    fixture:
+      - path: home/.wireshark-mcp/yara/c2_config.yar
+        root: outside
+        text: |
+          rule C2_Beacon_Config
+          {
+              meta:
+                  description = "Beacon configuration block"
+                  severity = "high"
+                  category = "c2"
+              strings:
+                  $cfg = "beacon-config"
+              condition:
+                  $cfg
+          }
+  - name: revised
+    fixture:
+      - path: home/.wireshark-mcp/yara/c2_config.yar
+        root: outside
+        text: |
+          rule C2_Beacon_Config
+          {
+              meta:
+                  description = "Beacon configuration block"
+                  severity = "high"
+                  category = "c2"
+              strings:
+                  $cfg = "beacon-config"
+                  $sleep = "sleep="
+              condition:
+                  $cfg and $sleep
+          }
+fixture:
+  - path: captures/ws-a-0303.pcap
+    hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000003600000036000000005056c00008000c293e5a0108004500002800014000400601730a000515c6336414c2940050000003e8000000005002faf0b4c800007161a669e80300003600000036000000000c293e5a01005056c000080800450000280002400040060172c63364140a0005150050c29400001388000003e95012faf0a12f00007261a669d00700003600000036000000005056c00008000c293e5a0108004500002800034000400601710a000515c6336414c2940050000003e9000013895010faf0a13000007361a669b80b00008f0000008f000000005056c00008000c293e5a0108004500008100044000400601170a000515c6336414c2940050000003e9000013895018faf044160000474554202f63322f636f6e6669672e62696e20485454502f312e310d0a486f73743a203139382e35312e3130302e32300d0a557365722d4167656e743a206375726c2f382e352e300d0a4163636570743a202a2f2a0d0a0d0a7461a669a00f0000cc000000cc000000000c293e5a01005056c000080800450000be00054000400600d9c63364140a0005150050c29400001389000004425018faf0a18f0000485454502f312e3120323030204f4b0d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6f637465742d73747265616d0d0a436f6e74656e742d4c656e6774683a2035320d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a626561636f6e2d636f6e6669672076340a7365727665723d3139382e35312e3130302e32303a3434330a6a69747465723d32300a7561a669881300003600000036000000005056c00008000c293e5a01080045000028000640004006016e0a000515c6336414c2940050000004420000141f5011faf0a04000007661a669701700003600000036000000000c293e5a01005056c00008080045000028000740004006016dc63364140a0005150050c2940000141f000004435011faf0a03f00007761a669581b00003600000036000000005056c00008000c293e5a01080045000028000840004006016c0a000515c6336414c294005000000443000014205010faf0a03f0000
+steps:
+  - tool: wireshark_yara_scan
+    note_ko: "결함 호출: 캡처의 HTTP 객체를 YARA로 검사한다"
+    args: {pcap_file: "${EVIDENCE}/captures/ws-a-0303.pcap", protocol: http}
+expect:
+  - step: 1
+    condition: before
+    note_ko: "한 룰 판에서는 `config.bin`에 사용자 룰이 걸린다"
+    regex: "config\\.bin\\s*\\|\\s*C2_Beacon_Config"
+  - step: 1
+    condition: revised
+    note_ko: "고친 룰 판에서는 같은 객체에 일치가 없다"
+    contains: "No YARA matches in 1 exported http file(s)"
+  - step: 1
+    condition: before
+    note_ko: "어떤 룰 파일과 룰 내용으로 검사했는지 알려 주는 값이 없다"
+    not_regex: "(?i)c2_config\\.yar|basic_rules|sha256|sha1|md5|hash|rule set|ruleset"
+  - step: 1
+    condition: revised
+    note_ko: "고친 룰 판의 응답에도 그런 값이 없다"
+    not_regex: "(?i)c2_config\\.yar|basic_rules|sha256|sha1|md5|hash|rule set|ruleset"

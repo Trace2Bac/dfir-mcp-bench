@@ -1,0 +1,137 @@
+# Matrix case P3089-007: _run_single_vol_plugin (extract/volatility.py) catches
+# subprocess.TimeoutExpired and, when the killed plugin had already printed
+# more than one line, indexes that partial stdout with extract_and_index under
+# the same source name a finished run uses (volatility.<plugin>). Only the
+# response of that call carries status "partial"; the source row (SourceRow:
+# name, path, hash, extractor, line_count) has no field for it, so
+# list_sources and get_raw_output later show the cut output as a complete one.
+# The timeout is adaptive_timeout(memory_path, base=600): 600 s for a dump
+# under 4 GiB, with no setting to lower it, so the call runs for ten minutes.
+# No Windows memory image is shipped. The stub named vol stands in for
+# Volatility 3 2.28.2 (/usr/local/bin/vol in the image): it prints the banner
+# and the quick text renderer's layout for windows.filescan.FileScan (columns
+# Offset and Name, from the plugin's TreeGrid in the image), flushing each row
+# as that renderer does, and then keeps scanning (sleeps) past the timeout.
+case_id: P3089-007
+problem: P3089
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`filescan`처럼 메모리 전체를 훑는 플러그인은 덤프가 크거나 손상되어 있으면 10분을 넘기기 쉽고, 4GiB 미만 덤프의 시간 제한은 600초로 고정되어 있다."
+coverage: "partial: Volatility is a stub that prints the real text layout of windows.filescan.FileScan and then keeps running past the 600 s timeout; the same salvage in the netscan fallback path is not shown"
+coverage_ko: "Volatility는 `windows.filescan.FileScan`의 실제 출력 형식으로 몇 줄을 낸 뒤 600초 제한을 넘겨 계속 도는 stub이다."
+summary: >-
+  run_volatility filescan on a dump whose scan outlives the 600 s timeout
+  answers success with status partial (40 of the files indexed), but the
+  source it leaves is a plain volatility.filescan: list_sources lists it with
+  line_count 44 like a finished run, and get_raw_output returns the 40 rows
+  with has_more false and no sign that the scan was cut off.
+summary_ko: "스캔이 600초 제한을 넘는 덤프에 `run_volatility`로 `filescan`을 부르면 응답은 success에 `status: partial`이다. 그러나 남는 source는 평범한 `volatility.filescan`이라, `list_sources`는 끝까지 돈 실행처럼 `line_count` 44로 보이고 `get_raw_output`은 파일 40줄을 `has_more: false`로 돌려주며 스캔이 중간에 끊겼다는 표시가 없다."
+defect_ko: "이 서버는 시간 제한에 걸린 플러그인의 일부 출력을 끝까지 돈 실행과 같은 source 이름으로 적재하고, source에 일부라는 표시를 남기지 않는다. 일부 결과는 다른 이름으로 적재하거나 source에 완성 여부를 기록해, 나중에 읽는 도구가 일부임을 알려야 한다. 모델은 `list_sources`나 `get_raw_output`으로 본 40개 파일이 덤프의 전체 파일 목록이라고 잘못 안다."
+setup_ko: "메모리 덤프 자리에 1MiB 빈 파일 `mem/WKS-0412.raw`를 넣었다. Volatility 3 2.28.2의 텍스트 출력 형식을 따른 stub은 `filescan` 결과 40줄을 낸 뒤 600초를 넘겨 계속 돈다."
+fixture:
+  - path: mem/WKS-0412.raw
+    size: 1048576
+stubs:
+  - name: vol
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for Volatility 3 2.28.2 running windows.filescan.FileScan:
+      # banner, then the quick text renderer's layout (blank line, the
+      # plugin's TreeGrid columns Offset and Name, then "\n" + row per file,
+      # flushed per row as text_renderer.QuickTextRenderer does). After 40
+      # rows the scan keeps going (sleeps 900 s), past mulder's 600 s timeout.
+      import sys, time
+      plugin = sys.argv[-1]
+      out = sys.stdout
+      out.write("Volatility 3 Framework 2.28.2\n")
+      out.flush()
+      if not plugin.endswith("FileScan"):
+          sys.exit(1)
+      names = [
+          r"\Windows\System32\drivers\etc\hosts",
+          r"\Windows\System32\config\SAM",
+          r"\Windows\System32\config\SYSTEM",
+          r"\Windows\System32\config\SOFTWARE",
+          r"\Windows\System32\config\SECURITY",
+          r"\Windows\System32\winevt\Logs\Security.evtx",
+          r"\Windows\System32\winevt\Logs\System.evtx",
+          r"\Windows\System32\winevt\Logs\Microsoft-Windows-PowerShell%4Operational.evtx",
+          r"\Windows\System32\lsass.exe",
+          r"\Windows\System32\svchost.exe",
+          r"\Windows\System32\kernel32.dll",
+          r"\Windows\System32\ntdll.dll",
+          r"\Windows\System32\advapi32.dll",
+          r"\Windows\System32\user32.dll",
+          r"\Windows\System32\wbem\WmiPrvSE.exe",
+          r"\Windows\explorer.exe",
+          r"\Windows\Prefetch\EXPLORER.EXE-A80E4F97.pf",
+          r"\Windows\Prefetch\POWERSHELL.EXE-022A1004.pf",
+          r"\Windows\Prefetch\CMD.EXE-0BD30981.pf",
+          r"\Windows\Temp\MpCmdRun.log",
+          r"\Users\alice\NTUSER.DAT",
+          r"\Users\alice\AppData\Local\Microsoft\Windows\UsrClass.dat",
+          r"\Users\alice\AppData\Roaming\Microsoft\Windows\Recent\report.lnk",
+          r"\Users\alice\Desktop\report.docx",
+          r"\Users\alice\Documents\budget-2024.xlsx",
+          r"\Users\alice\Downloads\invoice_0412.zip",
+          r"\Users\alice\AppData\Local\Google\Chrome\User Data\Default\History",
+          r"\Users\alice\AppData\Local\Temp\~DF3A1C.tmp",
+          r"\ProgramData\Microsoft\Windows Defender\Support\MPLog-20241112-075811.log",
+          r"\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
+          r"\Program Files\Google\Chrome\Application\chrome.exe",
+          r"\Windows\System32\Tasks\Microsoft\Windows\Defrag\ScheduledDefrag",
+          r"\Windows\System32\drivers\tcpip.sys",
+          r"\Windows\System32\drivers\ntfs.sys",
+          r"\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+          r"\Windows\System32\cmd.exe",
+          r"\Windows\System32\rundll32.exe",
+          r"\Windows\System32\conhost.exe",
+          r"\$Extend\$UsnJrnl:$J",
+          r"\$MFT",
+      ]
+      out.write("\nOffset\tName\n")
+      for i, name in enumerate(names):
+          out.write("\n0x%x\t%s" % (0xe58f4c400000 + i * 0x1a0, name))
+          out.flush()
+      time.sleep(900)
+      out.write("\n")
+env:
+  PATH: ${STUBS}:${PATH}
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: p3089-007
+  - tool: run_volatility
+    note_ko: "결함 호출: 600초 시간 제한에 걸리는 `filescan`"
+    timeout_s: 780
+    args:
+      plugin: filescan
+      memory_path: ${EVIDENCE}/mem/WKS-0412.raw
+  - tool: list_sources
+    note_ko: "적재된 source 목록을 다시 본다"
+  - tool: get_raw_output
+    note_ko: "`volatility.filescan` 내용을 다시 읽는다"
+    args:
+      source_name: volatility.filescan
+expect:
+  - step: 2
+    note_ko: "그 호출의 응답에는 시간 제한으로 일부만 적재했다는 표시가 있다"
+    regex: 'status\\": \\"partial\\"[\s\S]*timed out after 600s; partial results indexed'
+  - step: 3
+    note_ko: "source 목록에는 일부 출력이 끝까지 돈 실행과 같은 이름 `volatility.filescan`으로, 44줄짜리 source로 올라 있다"
+    regex: '"source_name": "volatility\.filescan",[^}]*"extractor": "volatility3",\s*"line_count": 44\b'
+  - step: 3
+    note_ko: "source 목록 어디에도 일부이거나 시간 제한에 걸렸다는 표시가 없다"
+    not_regex: '(?i)partial|timed? ?out'
+  - step: 4
+    note_ko: "다시 읽은 내용은 파일 40줄이 마지막 줄(`$MFT`)까지 있고 뒤에 더 없다고(`has_more: false`) 한다"
+    regex: '"has_more": false,[\s\S]*\\\\\$MFT"'
+  - step: 4
+    note_ko: "다시 읽은 내용에도 스캔이 끊겼다는 표시가 없다"
+    not_regex: '(?i)partial|timed? ?out'

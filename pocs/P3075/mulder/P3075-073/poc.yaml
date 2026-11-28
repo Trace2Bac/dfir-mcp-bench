@@ -1,0 +1,122 @@
+# Matrix case P3075-073: extract_file_by_inode picks the disk image from
+# image_path (the tsk.partitions source with that source_path, tsk.py
+# 167-211) and the filesystem from filesystem_type, but every one of its four
+# audit entries is params={"inode": inode} (tsk.py 421-427, 452-458, 473-479,
+# 512-519). In a case with two disk images the record does not say which
+# image the file came from, and calling the tool again with the recorded
+# params extracts the inode from the first image instead.
+#
+# The Sleuth Kit is replaced by stubs: no NTFS image fits in a PoC. They print
+# what TSK 4.12 prints (the version the image's patterns.py was checked
+# against): mmls's DOS partition table listing, the head of fsstat's NTFS
+# report ("File System Type: NTFS" is the line the server reads), and icat's
+# raw file content. Each image's stub output is chosen by its file name.
+# The two images are sparse placeholders; only their names reach the stubs.
+# The audit log is read back with read_evidence_file, whose allowed roots
+# include cfg.db_dir (artifacts.py 57-65).
+case_id: P3075-073
+problem: P3075
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "사고 대응에서는 여러 단말의 디스크 이미지를 한 사건에 넣는 일이 흔하고, 도구 설명도 그때 `image_path`를 꼭 주라고 안내한다."
+coverage: "partial: the success entry is shown; the three error entries (icat missing, timeout, non-zero exit) record the same params"
+coverage_ko: "성공 항목만 보인다. 오류 항목 셋(icat 없음, 시간 초과, 0이 아닌 종료)도 같은 `params`를 남긴다. TSK 출력은 stub으로 흉내 냈다."
+summary: >-
+  In a case with the disk images of WKS-0412 and WKS-0388,
+  extract_file_by_inode(64, image_path=WKS-0388.dd) returns the SHA-256 of
+  WKS-0388's file, but the audit entry is only {"inode": 64}; calling the
+  tool with the recorded params returns the SHA-256 of inode 64 on WKS-0412.
+summary_ko: "WKS-0412와 WKS-0388의 디스크 이미지가 든 사건에서 `extract_file_by_inode(64, image_path=WKS-0388.dd)`는 WKS-0388 파일의 SHA-256을 돌려주는데 기록 항목은 `{\"inode\": 64}`뿐이다. 기록된 인자로 다시 부르면 WKS-0412의 64번 파일 SHA-256이 나온다."
+defect_ko: "이 서버의 `extract_file_by_inode`는 대상 이미지를 정하는 `image_path`와 `filesystem_type`을 기록에서 뺀다. 결과를 정하는 인자는 모두 기록해야 한다. 기록을 읽는 모델과 보고서는 꺼낸 파일이 어느 단말에서 나왔는지 알 수 없고, 기록대로 다시 꺼내면 다른 단말의 파일을 같은 증거로 잘못 안다."
+setup_ko: "두 워크스테이션(WKS-0412, WKS-0388)의 NTFS 디스크 이미지를 넣고 `run_mmls`로 둘 다 적재했다. 64번 MFT 항목은 WKS-0388에서는 내려받은 실행 파일, WKS-0412에서는 다른 프로그램이다(TSK는 stub)."
+env:
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: mmls
+    text: |
+      #!/bin/sh
+      # Stub of TSK 4.12 mmls: DOS partition table of a 64 GiB Windows disk.
+      cat <<'OUT'
+      DOS Partition Table
+      Offset Sector: 0
+      Units are in 512-byte sectors
+
+            Slot      Start        End          Length       Description
+      000:  Meta      0000000000   0000000000   0000000001   Primary Table (#0)
+      001:  -------   0000000000   0000002047   0000002048   Unallocated
+      002:  000:000   0000002048   0134215679   0134213632   NTFS / exFAT (0x07)
+      003:  -------   0134215680   0134217727   0000002048   Unallocated
+      OUT
+  - name: fsstat
+    text: |
+      #!/bin/sh
+      # Stub of TSK 4.12 fsstat: the head of the NTFS report.
+      cat <<'OUT'
+      FILE SYSTEM INFORMATION
+      --------------------------------------------
+      File System Type: NTFS
+      Volume Serial Number: 4A1C3E0D1C3DF5A9
+      OEM Name: NTFS
+      Volume Name: OS
+      Version: Windows XP
+      OUT
+  - name: icat
+    text: |
+      #!/bin/sh
+      # Stub of TSK 4.12 icat: the raw content of MFT entry 64 on each image.
+      # WKS-0388: the start of a PE file (MZ header, DOS stub), as downloaded.
+      # WKS-0412: the start of a different PE file.
+      case "$*" in
+        *WKS-0388*) printf 'MZ\220\000\003\000\000\000\004\000\000\000\377\377\000\000\270\000\000\000\000\000\000\000@\000\000\000\000\000\000\000This program cannot be run in DOS mode.\r\r\n$\000\000\000\000\000\000\000PE\000\000d\206\006\000updsvc' ;;
+        *WKS-0412*) printf 'MZ\220\000\003\000\000\000\004\000\000\000\377\377\000\000\270\000\000\000\000\000\000\000@\000\000\000\000\000\000\000This program cannot be run in DOS mode.\r\r\n$\000\000\000\000\000\000\000PE\000\000L\001\005\000notepad++' ;;
+        *) echo "icat: Error opening image" >&2; exit 1 ;;
+      esac
+fixture:
+  - path: WKS-0412.dd
+    size: 4194304
+  - path: WKS-0388.dd
+    size: 4194304
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-118
+  - tool: run_mmls
+    note_ko: "준비: WKS-0412 이미지의 파티션 적재"
+    args:
+      image_path: ${EVIDENCE}/WKS-0412.dd
+  - tool: run_mmls
+    note_ko: "준비: WKS-0388 이미지의 파티션 적재"
+    args:
+      image_path: ${EVIDENCE}/WKS-0388.dd
+  - tool: extract_file_by_inode
+    note_ko: "결함 호출: WKS-0388 이미지에서 64번 파일 꺼내기"
+    args:
+      inode: 64
+      image_path: ${EVIDENCE}/WKS-0388.dd
+  - tool: read_evidence_file
+    note_ko: "기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-118.audit.jsonl
+  - tool: extract_file_by_inode
+    note_ko: "비교 호출: 기록에 남은 인자 그대로 다시 부르기"
+    args:
+      inode: 64
+expect:
+  - step: 4
+    note_ko: "WKS-0388의 64번 파일(실행 파일)을 꺼낸다"
+    regex: '"type": "binary",\s*"inode": 64,\s*"size_bytes": 96,\s*"sha256": "726bfd55495bdd966e216b3c87c949925d764da43984714f0b16a5b371c3e757"'
+  - step: 5
+    note_ko: "기록에는 두 이미지의 `run_mmls` 호출이 있다"
+    regex: 'WKS-0412\.dd(?s:.*)WKS-0388\.dd'
+  - step: 5
+    note_ko: "`extract_file_by_inode` 기록 항목의 인자는 `inode`뿐이다"
+    contains: '\"tool_name\":\"extract_file_by_inode\",\"params\":{\"inode\":64},'
+  - step: 6
+    note_ko: "기록된 인자로 다시 부르면 다른 이미지(WKS-0412)의 파일이 나온다"
+    regex: '"type": "binary",\s*"inode": 64,\s*"size_bytes": 99,\s*"sha256": "38f798ea275f4acadeef1855a6197907443017a431940ebdc88b17da2c7dd0cf"'

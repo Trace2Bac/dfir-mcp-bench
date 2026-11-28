@@ -1,0 +1,70 @@
+# Matrix case P3080-003: start_extraction_batch logs its own call under a
+# tc_ ID with params {"tasks": [names]} and the batch ID only inside
+# output_hash, as hash_output({"batch_id": ...}) (jobs.py 166-177); it passes
+# no batch_id to log_tool_call. Each job's entry gets the bg_ batch ID
+# (server/jobs.py 149-154, helpers.py 298-302 via current_batch_id). The
+# response carries both IDs, but in the audit log nothing ties the
+# submission entry to its jobs' entries. run_parallel, by contrast, logs
+# itself under its batch ID (app.py 743-753), so its sub-entries point back
+# to it.
+# The runner cannot pass the batch_id from the response to a later call, so
+# the PoC waits a fixed 10 seconds (wait's minimum) for the one strings job.
+# The audit log is read back with read_evidence_file, whose allowed roots
+# include cfg.db_dir (artifacts.py 57-65).
+case_id: P3080-003
+problem: P3080
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "느린 추출 도구를 `start_extraction_batch`로 배경에 돌리는 것은 도구 설명이 권하는 기본 흐름이라, 배치 제출은 조사마다 생긴다."
+coverage: full
+summary: >-
+  start_extraction_batch with one run_strings task answers with its
+  tool_call_id and a bg_ batch_id; after the job runs, the audit log has the
+  submission entry under the tc_ ID with no batch_id field, and the
+  run_strings entry carrying the bg_ batch_id, so the record alone cannot
+  link the job to the call that submitted it.
+summary_ko: "`run_strings` 작업 하나로 `start_extraction_batch`를 부르면 응답에 `tool_call_id`와 `bg_` 배치 ID가 함께 온다. 작업이 끝난 뒤 기록에는 제출 항목이 `batch_id` 칸 없이 `tc_` ID로, `run_strings` 항목이 `bg_` 배치 ID를 달고 남아, 기록만으로는 그 작업을 제출한 호출을 찾을 수 없다."
+defect_ko: "이 서버의 `start_extraction_batch`는 제출 호출의 기록 항목에 배치 ID를 넣지 않고(해시로만 넣는다) 하위 작업 항목에만 배치 ID를 붙인다. 제출 항목과 하위 작업 항목이 같은 ID로 이어져야 한다. 기록을 읽는 보고서와 감사 도구는 배경 작업의 결과가 어느 제출(어떤 작업 목록)에서 나왔는지 잇지 못한다."
+setup_ko: "의심 실행 파일 하나가 든 증거 폴더로 사건(`ir-2026-129`)을 만들었다."
+fixture:
+  - path: Users/alice/AppData/Local/Temp/updsvc.exe
+    hex: "4d5a90000300000004000000ffff0000b800000000000000400000000000000000000000000000000000000000000000000000000000000000000000800000000e1fba0e00b409cd21b8014ccd21546869732070726f6772616d2063616e6e6f742062652072756e20696e20444f53206d6f64652e0d0d0a2400000000000000"
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-129
+  - tool: start_extraction_batch
+    note_ko: "결함 호출: `run_strings` 작업 하나를 배경으로 제출"
+    args:
+      tasks:
+        - tool: run_strings
+          args:
+            target_path: ${EVIDENCE}/Users/alice/AppData/Local/Temp/updsvc.exe
+            min_length: 6
+  - tool: wait
+    note_ko: "배치 ID를 넘길 수 없어 정해진 시간(10초) 기다린다"
+    args:
+      seconds: 10
+  - tool: read_evidence_file
+    note_ko: "기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-129.audit.jsonl
+expect:
+  - step: 2
+    note_ko: "응답에 제출 호출의 `tool_call_id`와 `bg_` 배치 ID가 함께 있다"
+    regex: '"tool_call_id": "tc_[0-9a-f]{8}",\s*"status": "submitted",\s*"batch_id": "bg_[0-9a-f]{8}"'
+  - step: 4
+    note_ko: "`run_strings` 항목은 `bg_` 배치 ID를 달고 있다"
+    regex: 'run_strings\\",\\"params\\":\{[^}]*\},\\"output_hash\\":\\"blake2b:[0-9a-f]+\\",\\"duration_ms\\":[0-9.e-]+,\\"timestamp\\":\\"[^\\]+\\",\\"batch_id\\":\\"bg_[0-9a-f]{8}\\"\}'
+  - file_regex: ${DB_DIR}/ir-2026-129.audit.jsonl
+    note_ko: "제출 항목은 `tc_` ID에 `batch_id` 칸 없이 끝난다"
+    pattern: '\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]{8}","tool_name":"start_extraction_batch","params":\{"tasks":\["run_strings"\]\},"output_hash":"blake2b:[0-9a-f]{64}","duration_ms":[0-9.e-]+,"timestamp":"[^"]+"\}\n'
+  - file_regex: ${DB_DIR}/ir-2026-129.audit.jsonl
+    note_ko: "`run_strings` 항목의 `batch_id`는 `bg_`로 시작한다"
+    pattern: '"tool_name":"run_strings",.*"batch_id":"bg_[0-9a-f]{8}"\}\n'

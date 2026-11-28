@@ -1,0 +1,69 @@
+# Matrix case P3005-017: parse_shimcache takes the first of four fixed names
+# next to the SYSTEM hive (SYSTEM.shimcache.csv ...) as its
+# AppCompatCacheParser result (dfir_mcp/__init__.py:309-332 at a17e90b) and
+# returns its rows with the sha256 of the hive it was given. Nothing ties the
+# CSV to that hive (the tool even drops the CSV's own SourceFile column), so
+# a CSV made from another copy of SYSTEM is returned as the parse of this one.
+# Two conditions, same sidecar SYSTEM.shimcache.csv:
+# - original: the SYSTEM hive the CSV was made from.
+# - replaced: another copy of SYSTEM (other sequence numbers and last write
+#   time in the regf base block), the CSV left as it was.
+# The hive is a regf base block padded to 8 KiB. The CSV columns are
+# AppCompatCacheParser's (ControlSet, CacheEntryPosition, Path,
+# LastModifiedTimeUTC, Executed, Duplicate, SourceFile; names found in
+# /opt/zimmermantools/AppCompatCacheParser.dll of the image).
+case_id: P3005-017
+problem: P3005
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "sidecar는 분석가가 AppCompatCacheParser로 만들어 하이브 옆에 두는 파일이라, 하이브를 다른 시점이나 다른 호스트의 사본으로 바꾸고 CSV를 그대로 두는 일이 있을 수 있다."
+coverage: full
+summary: With the same SYSTEM.shimcache.csv next to two different SYSTEM hives, parse_shimcache returns the same ShimCache entries each time with the sha256 of whichever hive it was given, so entries made from one hive are reported as the parse of the other.
+summary_ko: "내용이 다른 두 `SYSTEM` 하이브 옆에 같은 `SYSTEM.shimcache.csv`를 두면 `parse_shimcache`는 매번 같은 ShimCache 항목을 돌려주고 `source.sha256`만 받은 하이브의 값으로 바꾼다. 한 하이브에서 만든 항목이 다른 하이브의 분석 결과로 나간다."
+defect_ko: "이 서버는 하이브 옆의 정해진 이름 CSV를 그 하이브의 AppCompatCacheParser 결과로 여기고, CSV가 그 하이브에서 만들어졌는지 대조하지 않은 채 하이브의 `sha256`과 함께 돌려준다. CSV의 `SourceFile` 열마저 버린다. CSV와 하이브의 연결을 확인하거나, 적어도 항목의 출처가 대조되지 않은 sidecar라고 알려야 한다. 모델은 다른 하이브 사본의 실행 흔적을 이 하이브의 것으로 잘못 안다."
+setup_ko: "호스트 A의 `SYSTEM`으로 만든 `SYSTEM.shimcache.csv`를 두고, 한 조건에서는 그 하이브를, 다른 조건에서는 순번과 마지막 기록 시각이 다른 하이브 사본을 같은 이름으로 두었다."
+conditions:
+  - name: original
+    fixture:
+      - path: Windows/System32/config/SYSTEM
+        # regf base block: seq 0x2c41/0x2c41, last write 0x01dcaa6b1f2e3d00, v1.5
+        hex: 72656766412c0000412c0000003d2e1f6baadc01010000000500000000000000010000002000000000100000
+        size: 8192
+  - name: replaced
+    fixture:
+      - path: Windows/System32/config/SYSTEM
+        # another copy: seq 0x2f07/0x2f07, last write 0x01dcb1c2d3e4f500
+        hex: 72656766072f0000072f000000f5e4d3c2b1dc01010000000500000000000000010000002000000000100000
+        size: 8192
+fixture:
+  - path: Windows/System32/config/SYSTEM.shimcache.csv
+    text: |
+      ControlSet,CacheEntryPosition,Path,LastModifiedTimeUTC,Executed,Duplicate,SourceFile
+      1,0,C:\Users\alice\AppData\Local\Temp\svch0st.exe,2026-03-02 22:41:05,Yes,False,E:\hostA\Windows\System32\config\SYSTEM
+      1,1,C:\Windows\System32\wbem\WmiPrvSE.exe,2025-11-04 08:12:45,NA,False,E:\hostA\Windows\System32\config\SYSTEM
+steps:
+  - tool: parse_shimcache
+    note_ko: "결함 호출: SYSTEM 하이브의 ShimCache를 분석한다"
+    args:
+      system_hive: Windows/System32/config/SYSTEM
+expect:
+  - step: 1
+    condition: original
+    note_ko: "원래 하이브에서는 CSV의 항목과 그 하이브의 해시가 나온다"
+    contains: "\"sha256\": \"5bf459bdb6f0dc04264f40289759552320aad3f1c53cf934c35e75c53f81234d\""
+  - step: 1
+    condition: replaced
+    note_ko: "바꾼 하이브의 해시가 결과의 출처로 실린다"
+    contains: "\"sha256\": \"63c7d7771088d6bd9daccc84a1b9ecd28dc60f2804ee890e6f25c900ad4c14ed\""
+  - step: 1
+    condition: replaced
+    note_ko: "바꾼 하이브에도 원래 하이브에서 만든 항목이 나온다"
+    contains: "C:\\\\Users\\\\alice\\\\AppData\\\\Local\\\\Temp\\\\svch0st.exe"
+  - step: 1
+    condition: replaced
+    note_ko: "CSV가 만들어진 하이브를 적은 `SourceFile` 값은 응답에 없다"
+    not_contains: "hostA"

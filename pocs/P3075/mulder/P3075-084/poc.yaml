@@ -1,0 +1,62 @@
+# Matrix case P3075-084: track_progress stores notes in the progress table
+# (review.py 329, db.record_progress) but records only {"system_name",
+# "tools_completed", "questions_addressed"} (review.py 340-347). No tool reads
+# the notes back (get_progress_summary has no notes), so the database file is
+# the only place they are; the PoC checks it as a file.
+# The audit log is read back with read_evidence_file, whose allowed roots
+# include cfg.db_dir (artifacts.py 57-65).
+case_id: P3075-084
+problem: P3075
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "단말 하나의 분석을 마칠 때마다 `track_progress`에 진행 상황과 메모를 남기라는 것이 도구 설명의 안내라, 메모는 늘 들어온다."
+coverage: full
+summary: >-
+  track_progress for WS0142 with notes saying the Security log was cleared
+  at 10:12 is accepted, and the notes are stored in the case database, but
+  the audit entry has system_name, tools_completed and questions_addressed
+  only.
+summary_ko: "WS0142에 대해 '보안 로그가 10:12에 지워졌다'는 메모를 넣어 `track_progress`를 부르면 받아들여지고 메모는 사건 데이터베이스에 저장되는데, 기록 항목에는 `system_name`, `tools_completed`, `questions_addressed`만 있다."
+defect_ko: "이 서버의 `track_progress`는 `notes`를 데이터베이스에만 넣고 기록에서는 뺀다. 어느 도구도 그 메모를 다시 보여 주지 않는다. 호출 인자는 모두 기록해야 한다. 기록을 읽는 모델과 보고서는 분석 중 남긴 판단(로그 삭제 확인 등)을 볼 수 없다."
+setup_ko: "보안 로그 한 개가 든 증거 폴더로 사건(`ir-2026-127`)을 만들었다."
+fixture:
+  - path: logs/Security.log
+    text: |
+      2026-11-20T10:12:07Z WS0142 Microsoft-Windows-Eventlog 1102 The audit log was cleared. Account alice
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-127
+  - tool: track_progress
+    note_ko: "결함 호출: 메모를 넣어 진행 상황 기록"
+    args:
+      system_name: WS0142
+      tools_completed: [run_evtx_parser, run_fls]
+      questions_addressed: [Q2, Q5]
+      notes: Security log cleared by alice at 10:12:07Z (1102); no 4688 before that time survives.
+  - tool: read_evidence_file
+    note_ko: "기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-127.audit.jsonl
+expect:
+  - step: 2
+    note_ko: "진행 상황이 받아들여진다"
+    contains: '"status": "accepted"'
+  - step: 3
+    note_ko: "기록 항목에는 세 인자만 있다"
+    contains: '\"tool_name\":\"track_progress\",\"params\":{\"system_name\":\"WS0142\",\"tools_completed\":[\"run_evtx_parser\",\"run_fls\"],\"questions_addressed\":[\"Q2\",\"Q5\"]},'
+  - step: 3
+    note_ko: "기록에 메모가 없다"
+    not_contains: 'Security log cleared by alice'
+  - file_contains: ${DB_DIR}/ir-2026-127.db
+    note_ko: "메모는 사건 데이터베이스 파일에는 들어 있다"
+    text: 'Security log cleared by alice at 10:12:07Z'
+  - file_not_contains: ${DB_DIR}/ir-2026-127.audit.jsonl
+    note_ko: "마지막 호출 뒤에도 기록 파일에 메모가 없다"
+    text: 'Security log cleared'

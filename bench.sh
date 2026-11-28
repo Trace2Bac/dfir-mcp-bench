@@ -102,6 +102,8 @@ server_cmd() {
     mulder) echo 'mulder serve --db-dir ${DB_DIR}' ;;
     findevil) echo 'env FINDEVIL_EVIDENCE_DIR=${EVIDENCE} FINDEVIL_LOGS_DIR=${DB_DIR} /opt/findevil/.venv/bin/python -m findevil' ;;
     trudi) echo 'env TRUDI_HASH_CACHE=${DB_DIR}/hash_cache.json /opt/trudi/.venv/bin/python /opt/trudi/server.py' ;;
+    wireshark-mcp) echo '/opt/wireshark-mcp/.venv/bin/wireshark-mcp --transport stdio' ;;
+    agentic-dfir) echo 'env DFIR_EVIDENCE_ROOT=${EVIDENCE} /opt/agentic-dfir/.venv/bin/python -m dfir_mcp.server_stdio' ;;
     *) echo "no server command for $1" >&2; exit 1 ;;
     esac
 }
@@ -118,6 +120,12 @@ server_tools() {
     trudi)
         docker run --rm --entrypoint /opt/trudi/.venv/bin/python -w /opt/trudi "$(variant_image "$1")" -c \
             'import asyncio, server; print(" ".join(t.name for t in asyncio.run(server.mcp.list_tools())))' 2>/dev/null ;;
+    wireshark-mcp)
+        docker run --rm --entrypoint /opt/wireshark-mcp/.venv/bin/python "$(variant_image "$1")" -c \
+            'import asyncio; from wireshark_mcp.server import _build_server; m = _build_server(host="127.0.0.1", port=0, log_level="WARNING"); print(" ".join(t.name for t in asyncio.run(m.list_tools())))' ;;
+    agentic-dfir)
+        docker run --rm --entrypoint /opt/agentic-dfir/.venv/bin/python "$(variant_image "$1")" -c \
+            'from dfir_mcp.server import list_tools; print(" ".join(t["name"] for t in list_tools()))' ;;
     *) echo "no tool listing for the server of $1" >&2; exit 1 ;;
     esac
 }

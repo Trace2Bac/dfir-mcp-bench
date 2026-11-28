@@ -1,0 +1,111 @@
+# Matrix case P1022-002: start_extraction_batch answers with the hint
+# "Extractions are running in the background. Continue with fast analysis
+# (search, correlate, submit_finding, composite tools)" (jobs.py:181-194),
+# and the composite tools have no check for running batches; only
+# check_extraction_status warns not to go on to cross-system composite
+# analysis while jobs run (jobs.py:271-276). Following the hint, a composite
+# tool called while run_fls is still running answers success with nothing
+# found and recommends run_fls, the very job that is running; once the job
+# has finished, the file listing it indexed holds the staged archive.
+# No disk image is shipped: the image is a 4 MiB sparse placeholder, and
+# stand-ins for The Sleuth Kit 4.11 play it: fls sleeps 4 seconds (a large
+# volume) and prints ${OUTSIDE}/fls.txt in `fls -r -p` layout. The analyst's
+# next synchronous call while the batch runs is run_strings on the triage
+# notes; its `strings` is the image's /usr/bin/strings started after an
+# 8-second wait, so the batch has finished afterwards.
+# The comparison after the job is made with get_raw_output, not with the
+# composite tool again: the composite tools cache the source list and
+# refresh it only after a composite call that indexed results
+# (composite/core.py:151-162, 399-403, 471), so a second find_file_staging
+# would still answer from the list taken while the job ran.
+# The comparison with check_extraction_status(batch_id)'s warning is left
+# out: it needs the batch_id of the earlier response.
+case_id: P1022-002
+problem: P1022
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "큰 디스크 이미지의 `fls`는 오래 걸리고, `start_extraction_batch` 응답이 기다리지 말고 합성 도구로 분석을 이어 가라고 안내하므로 묶음이 도는 동안 합성 도구를 부르는 것은 서버가 권하는 흐름이다."
+coverage: "partial: The Sleuth Kit is a stand-in (a slow fls with the real listing layout); check_extraction_status's contrary warning needs the batch_id and is shown by the code only"
+coverage_ko: "Sleuth Kit은 대역(실제 목록 형식을 내는 느린 `fls`)이다. `check_extraction_status`의 반대 경고는 `batch_id`가 필요해 코드로만 확인했다."
+summary: >-
+  start_extraction_batch([run_fls]) says to continue with composite tools;
+  find_file_staging called right away answers success with 0 results and
+  lists tsk.filelist as missing with the suggestion run_fls, with no word
+  that run_fls is running; once the job has finished, the tsk.filelist it
+  indexed lists q4_payroll.7z in the user's Temp folder.
+summary_ko: "`start_extraction_batch([run_fls])`는 합성 도구로 분석을 이어 가라고 안내한다. 바로 부른 `find_file_staging`은 success에 0건을 돌려주고 `tsk.filelist`를 빠진 자료로 들며 `run_fls`를 권하는데, 그 `run_fls`가 지금 돌고 있다는 말은 없다. 작업이 끝난 뒤 그 작업이 적재한 `tsk.filelist`에는 사용자 Temp 폴더의 `q4_payroll.7z`가 있다."
+defect_ko: "이 서버는 백그라운드 작업이 끝나기 전에 합성 분석을 하라고 안내하고, 합성 도구는 실행 중인 작업을 확인하지 않은 채 결과를 돌려준다. 작업이 끝나지 않았으면 끝날 때까지 기다리라고 하거나, 합성 결과에 실행 중인 작업과 그 때문에 빠진 자료를 알려야 한다. 모델은 0건을 보고 반출 준비 흔적이 없다고 알거나, 이미 돌고 있는 `run_fls`를 다시 돌린다."
+setup_ko: "디스크 이미지 자리에 빈 파일을 두고, 4초 걸리는 `fls` 대역이 사용자 Temp 폴더에 7z 압축 파일이 있는 목록을 내게 한다. 묶음을 시작하고 바로 합성 도구를 부른 뒤, 8초 걸리는 `run_strings`를 부르고, 작업이 적재한 파일 목록을 읽는다."
+fixture:
+  - path: disk/WKS-0142.dd
+    size: 4194304
+  - path: triage-notes.txt
+    text: |
+      2026-11-20 08:40 UTC  WKS-0142 isolated after EDR alert (PowerShell download cradle).
+      2026-11-20 09:05 UTC  Disk imaged with FTK Imager 4.7, raw (dd) format.
+  - path: fls.txt
+    root: outside
+    text: "d/d 1312-144-6:\tUsers\nd/d 1415-144-6:\tUsers/jlee\nd/d 1520-144-6:\tUsers/jlee/AppData/Local/Temp\nr/r 98765-128-4:\tUsers/jlee/AppData/Local/Temp/update.ps1\nr/r 98771-128-4:\tUsers/jlee/AppData/Local/Temp/q4_payroll.7z\nr/r 98772-128-4:\tUsers/jlee/Documents/notes.txt\n"
+stubs:
+  - name: fls
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for The Sleuth Kit 4.11 `fls -r -p [-o N] <image>` on a large
+      # volume: after 4 seconds, prints the listing of this PoC
+      # (${OUTSIDE}/fls.txt) in fls's layout "<name>/<meta> <inode>:\t<path>".
+      import sys, time
+      time.sleep(4)
+      sys.stdout.write(open("${OUTSIDE}/fls.txt").read())
+  - name: strings
+    text: |
+      #!/bin/sh
+      # The image's GNU strings (/usr/bin/strings), started after 8 seconds:
+      # stands for the analyst's next synchronous call taking a while.
+      sleep 8
+      exec /usr/bin/strings "$@"
+env:
+  PATH: ${STUBS}:${PATH}
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+  - tool: start_extraction_batch
+    note_ko: "준비: `run_fls`를 백그라운드로 시작"
+    args:
+      tasks:
+        - tool: run_fls
+          args:
+            image_path: ${EVIDENCE}/disk/WKS-0142.dd
+  - tool: find_file_staging
+    note_ko: "결함 호출: 안내대로 바로 합성 도구를 부른다"
+  - tool: run_strings
+    note_ko: "다음 분석 호출(8초 걸린다): 그동안 묶음이 끝난다"
+    args:
+      target_path: ${EVIDENCE}/triage-notes.txt
+      min_length: 4
+  - tool: get_raw_output
+    note_ko: "비교 호출: 작업이 끝난 뒤 그 작업이 적재한 파일 목록"
+    args:
+      source_name: tsk.filelist
+expect:
+  - step: 2
+    note_ko: "묶음 응답이 기다리지 말고 합성 도구로 이어 가라고 안내한다"
+    regex: '"status": "submitted"[\s\S]*Continue with fast analysis \(search, correlate, submit_finding, composite tools\)'
+  - step: 3
+    note_ko: "묶음이 도는 동안의 합성 도구는 success에 0건이다"
+    regex: '"status": "success",\s*"results": \[\],[\s\S]*"result_count": 0\b'
+  - step: 3
+    note_ko: "지금 돌고 있는 `run_fls`를 빠진 자료의 안내로 든다"
+    regex: "\"source\": \"tsk\\.filelist\",\\s*\"suggestion\": \"run_fls\\("
+  - step: 3
+    note_ko: "실행 중인 작업이 있다는 말이 없다"
+    not_regex: '(?i)running|pending|batch|in progress'
+  - step: 5
+    note_ko: "작업이 끝난 뒤 적재된 파일 목록에는 사용자 Temp 폴더의 7z 압축 파일이 있다"
+    regex: '"status": "success"[\s\S]*Users/jlee/AppData/Local/Temp/q4_payroll\.7z'

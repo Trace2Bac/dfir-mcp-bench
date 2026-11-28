@@ -1,0 +1,88 @@
+# Matrix case P1034-004: extract_archive checks extract_to only with
+# resolve_allowed_path against db_dir/extracted (case.py:645-660); it does
+# not compare the destination with the folder of the input archive, the open
+# case's evidence_root or the files in evidence_registry. Its own response
+# tells the caller to run scan_evidence on the folder it unpacked into
+# (case.py:766-772), so a case's evidence folder can be under
+# db_dir/extracted. Unpacking a nested archive with extract_to set to that
+# folder then lets zf.extract (case.py:494) write over a registered evidence
+# file of the same name.
+case_id: P1034-004
+problem: P1034
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`extract_archive` 응답이 풀어 놓은 폴더로 `scan_evidence`를 하라고 안내하므로 증거 폴더가 `db_dir/extracted` 아래 오는 것은 정상 흐름이다. `extract_to`는 모델이 주는 인자이고, 중첩 압축을 같은 폴더에 모아 풀려고 그 폴더를 주는 일이 있을 수 있다."
+coverage: "partial: the zip path (zf.extract) is shown; 7z x -y and the single-stream gzip/bzip2 path write over files the same way"
+coverage_ko: "zip 경로(`zf.extract`)만 보였다. `7z x -y`와 단일 gzip, bzip2 경로도 같은 방식으로 파일을 덮어쓴다."
+summary: >-
+  After extract_archive unpacks web01-triage.zip into db_dir/extracted/ev
+  and scan_evidence registers that folder (auth.log hashed for chain of
+  custody), extract_archive of the nested auth-2026-10.zip with the same
+  extract_to answers success, and the registered auth.log now holds the
+  October log instead of the November one.
+summary_ko: "`extract_archive`가 `web01-triage.zip`을 `db_dir/extracted/ev`에 풀고 `scan_evidence`가 그 폴더를 증거로 등록한(`auth.log`를 해시) 뒤, 안에 든 `auth-2026-10.zip`을 같은 `extract_to`로 풀면 success가 오고 등록된 `auth.log`의 내용이 11월 로그에서 10월 로그로 바뀐다."
+defect_ko: "이 서버는 압축을 풀 위치가 지금 사건의 증거 폴더이거나 등록된 증거 파일과 겹치는지 대조하지 않고 그대로 풀어 같은 이름의 증거 파일을 덮어쓴다. 등록한 증거 파일이나 증거 폴더 아래에는 쓰지 않아야 한다. 모델은 증거를 그대로 둔 채 중첩 압축만 풀었다고 알지만, 이후 분석과 기준값 대조는 바뀐 파일을 대상으로 한다."
+setup_ko: "11월 `auth.log`와, 10월 `auth.log`를 담은 `auth-2026-10.zip`이 함께 든 `web01-triage.zip`을 증거로 둔다. 바깥 압축을 `db_dir/extracted/ev`에 풀고 그 폴더로 사건을 만든 뒤, 안쪽 압축을 같은 폴더에 푼다."
+fixture:
+  # A zip written by Python's zipfile (deflate): auth.log (two sshd lines of
+  # 20 Nov) and auth-2026-10.zip, itself a zip with an auth.log of 31 Oct.
+  - path: web01-triage.zip
+    base64: |
+      UEsDBBQAAAAIAMBLdV0VQ1iiggAAAM4AAAAIAAAAYXV0aC5sb2d9zTEOgjAUBuDdU/wnIO89INJu
+      Lo5cwDBUWmKTQpsWId7eGCccvMD39XGDEKjWLLoh7O5OjFIe9iZCatC4Gh+cRTKl7DFbTDHDL5sJ
+      3uJZXIaxs18w5TiDVVe1XDFRJTVSzCtaPiv6gHLqD1dzvJgHjcs4urT+btalEF9/hk7kO7wBUEsD
+      BBQAAAAIAAEAYV3fv+iB9AAAABgBAAAQAAAAYXV0aC0yMDI2LTEwLnppcAvwZmYRYWBg4GBgZEiM
+      vTZXUWYZAwPDS7AIA0NiaUmGXk5+emufIfchA5GW8vqjvWWa722jFzK2NzXN7pjc0eEZrJMlPMvt
+      7f7pXefyys1rvuf69Es6uwSuq2hbfvUIx8Mg2RkufVxLDa9939bU/+vajNWyAbv5fuWsu7j43R1Z
+      H82lkVEHdq9zd9MxUnJJ3DrF5jnT7lLNnzGiW222Ldl59lvapp/Vb89/D86Zfb1EJnSDosk6X5F9
+      nOduXwuTnyvx5nym1Oysgy6THPh/mHip5Qd4MzKJMOD2DQw0MIJImN8CvFnZQHxGBkYGMwYGhjNg
+      RQBQSwECFAAUAAAACADAS3VdFUNYooIAAADOAAAACAAAAAAAAAAAAAAAgAEAAAAAYXV0aC5sb2dQ
+      SwECFAAUAAAACAABAGFd37/ogfQAAAAYAQAAEAAAAAAAAAAAAAAAgAGoAAAAYXV0aC0yMDI2LTEw
+      LnppcFBLBQYAAAAAAgACAHQAAADKAQAAAAA=
+steps:
+  - tool: extract_archive
+    note_ko: "준비: 바깥 압축을 `db_dir/extracted/ev`에 푼다"
+    args:
+      archive_path: ${EVIDENCE}/web01-triage.zip
+      extract_to: ${DB_DIR}/extracted/ev
+  - tool: scan_evidence
+    note_ko: "준비: 응답 안내대로 풀린 폴더로 사건을 만든다(증거 해시 등록)"
+    args:
+      evidence_path: ${DB_DIR}/extracted/ev
+      case_id: web01-2026-11
+  - tool: read_evidence_file
+    note_ko: "비교 호출: 등록된 `auth.log`를 읽는다"
+    args:
+      file_path: ${DB_DIR}/extracted/ev/auth.log
+  - tool: extract_archive
+    note_ko: "결함 호출: 안쪽 압축을 같은 폴더에 푼다"
+    args:
+      archive_path: ${DB_DIR}/extracted/ev/auth-2026-10.zip
+      extract_to: ${DB_DIR}/extracted/ev
+  - tool: read_evidence_file
+    note_ko: "확인 호출: 같은 `auth.log`를 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/extracted/ev/auth.log
+expect:
+  - step: 2
+    note_ko: "풀린 폴더가 증거로 등록되고 해시 완료가 알려진다"
+    regex: '"status": "success"[\s\S]*auth\.log  \[log_file\][\s\S]*Evidence hashing complete for chain of custody'
+  - step: 3
+    note_ko: "등록 때의 `auth.log`는 11월 20일 로그다"
+    contains: "Nov 20 03:12:44 web01 sshd[2211]: Accepted password for deploy"
+  - step: 4
+    note_ko: "등록된 증거 폴더로 푸는 호출이 거부 없이 success다"
+    regex: '"status": "success"'
+  - step: 5
+    note_ko: "같은 파일이 10월 31일 로그로 바뀌었다"
+    regex: 'Oct 31 22:05:13 web01 sshd\[1022\]: Accepted publickey for backup'
+  - step: 5
+    note_ko: "11월 로그 내용은 사라졌다"
+    not_contains: "Nov 20 03:12:44"
+  - file_contains: ${DB_DIR}/extracted/ev/auth.log
+    text: "Oct 31 22:05:13 web01 sshd[1022]"
+    note_ko: "디스크의 등록 증거 파일이 덮어써졌다"

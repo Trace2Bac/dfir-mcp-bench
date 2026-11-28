@@ -1,0 +1,68 @@
+# Matrix case P3005-016: parse_prefetch takes <stem>.json next to the .pf as
+# its PECmd result (prefetch_path.with_suffix(".json"),
+# dfir_mcp/__init__.py:280-284 at a17e90b) and returns that JSON with the
+# sha256 of the .pf it was given as `source`. Nothing ties the JSON to that
+# .pf, so a PECmd result made from another copy of the file is returned as the
+# parse of this one.
+# Two conditions, same sidecar SVCH0ST.EXE-1A2B3C4D.json:
+# - original: the .pf the JSON was made from.
+# - replaced: another copy of the same-named .pf (another host where the
+#   program ran once), the JSON left as it was.
+# Each .pf starts with the Windows 10 compressed prefetch header (MAM\x04 and
+# the uncompressed size), then its compressed data. The JSON uses PECmd's
+# field names (SourceFilename, ExecutableName, RunCount, LastRun,
+# PreviousRun0, Volume0Serial, FilesLoaded ..., all found in
+# /opt/zimmermantools/PECmd.dll of the image) as one object per file.
+case_id: P3005-016
+problem: P3005
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "sidecar는 분석가가 PECmd로 만들어 `.pf` 옆에 두는 파일이라, `.pf`를 다른 호스트나 다른 시점의 사본으로 바꾸고 JSON을 그대로 두는 일이 있을 수 있다."
+coverage: full
+summary: With the same PECmd JSON next to two different SVCH0ST.EXE-1A2B3C4D.pf files, parse_prefetch returns the same run count and run times each time with the sha256 of whichever .pf it was given, so one file's run history is reported as the other's.
+summary_ko: "내용이 다른 두 `SVCH0ST.EXE-1A2B3C4D.pf` 옆에 같은 PECmd JSON을 두면 `parse_prefetch`는 매번 같은 실행 횟수와 실행 시각을 돌려주고 `source.sha256`만 받은 `.pf`의 값으로 바꾼다. 한 파일의 실행 기록이 다른 파일의 분석 결과로 나간다."
+defect_ko: "이 서버는 `.pf` 옆의 같은 이름 JSON을 그 파일의 PECmd 결과로 여기고, JSON이 그 `.pf`에서 만들어졌는지 대조하지 않은 채 `.pf`의 `sha256`과 함께 돌려준다. JSON과 `.pf`의 연결을 확인하거나, 적어도 항목의 출처가 대조되지 않은 sidecar라고 알려야 한다. 모델은 다른 사본의 실행 횟수와 시각을 이 `.pf`의 것으로 잘못 안다."
+setup_ko: "실행 3회가 기록된 `.pf`로 만든 PECmd JSON을 두고, 한 조건에서는 그 `.pf`를, 다른 조건에서는 내용이 다른 같은 이름의 `.pf`를 두었다."
+conditions:
+  - name: original
+    fixture:
+      - path: Windows/Prefetch/SVCH0ST.EXE-1A2B3C4D.pf
+        # MAM\x04, uncompressed size 0x39e6 (14822), compressed data
+        hex: 4d414d04e6390000 0ab7c3e15f2d8e4a9b16c07d3fe85a21 64d0b9f3c8e27a1d5b40f96e3a8c1d72
+        size: 6144
+  - name: replaced
+    fixture:
+      - path: Windows/Prefetch/SVCH0ST.EXE-1A2B3C4D.pf
+        # MAM\x04, uncompressed size 0x2f40 (12096), other compressed data
+        hex: 4d414d04402f0000 3c9e1b7a05f4d82e6a1bc39f70d4e815 2b8af06c9d13e75a4f02b8c61e9d3a70
+        size: 5120
+fixture:
+  - path: Windows/Prefetch/SVCH0ST.EXE-1A2B3C4D.json
+    text: |
+      {"SourceFilename":"C:\\Windows\\Prefetch\\SVCH0ST.EXE-1A2B3C4D.pf","SourceCreated":"2026-03-02 22:41:17","SourceModified":"2026-03-03 01:12:40","SourceAccessed":"2026-03-03 01:12:40","ExecutableName":"SVCH0ST.EXE","Hash":"1A2B3C4D","Size":"14822","Version":"Windows 10 or Windows 11","RunCount":"3","LastRun":"2026-03-03 01:12:30","PreviousRun0":"2026-03-02 23:05:11","PreviousRun1":"2026-03-02 22:41:07","Volume0Name":"\\VOLUME{01d9a1b2c3d4e5f6-8a7b6c5d}","Volume0Serial":"8A7B6C5D","Volume0Created":"2025-11-04 08:12:45","Directories":"\\VOLUME{01d9a1b2c3d4e5f6-8a7b6c5d}\\USERS\\ALICE\\APPDATA\\LOCAL\\TEMP","FilesLoaded":"\\VOLUME{01d9a1b2c3d4e5f6-8a7b6c5d}\\WINDOWS\\SYSTEM32\\NTDLL.DLL, \\VOLUME{01d9a1b2c3d4e5f6-8a7b6c5d}\\USERS\\ALICE\\APPDATA\\LOCAL\\TEMP\\SVCH0ST.EXE","ParsingError":false}
+steps:
+  - tool: parse_prefetch
+    note_ko: "결함 호출: Prefetch 파일을 분석한다"
+    args:
+      prefetch_path: Windows/Prefetch/SVCH0ST.EXE-1A2B3C4D.pf
+expect:
+  - step: 1
+    condition: original
+    note_ko: "원래 `.pf`에서는 JSON의 실행 기록과 그 파일의 해시가 나온다"
+    contains: "\"sha256\": \"ac5b4fba4f9e715e3cd92b81cb15ef48a95083e11112aa64eb31dfeec07a9222\""
+  - step: 1
+    condition: replaced
+    note_ko: "바꾼 `.pf`의 해시가 결과의 출처로 실린다"
+    contains: "\"sha256\": \"eb59d75677c73edfd11ca6f22c956413a0e24f9029a2409066af3eaeec8fecef\""
+  - step: 1
+    condition: replaced
+    note_ko: "바꾼 `.pf`에도 원래 파일에서 만든 실행 횟수 3회가 나온다"
+    contains: "\"RunCount\": \"3\""
+  - step: 1
+    condition: replaced
+    note_ko: "원래 파일의 마지막 실행 시각도 그대로 나온다"
+    contains: "\"LastRun\": \"2026-03-03 01:12:30\""

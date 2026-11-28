@@ -1,0 +1,54 @@
+# Matrix case P1032-008: analyze_downloads takes the zone_identifier branch
+# only when downloads_source is a directory (mode in ("zone_identifier",
+# "auto") and p.is_dir(), dfir_mcp/__init__.py:1418-1421 at a17e90b) and the
+# browser_db branch only for a file. Given mode='zone_identifier' and one
+# .Zone.Identifier file, neither branch runs and the tool answers a normal
+# result with total_downloads 0; nothing says the input was not processed.
+# The Zone.Identifier stream is in the form Windows writes ([ZoneTransfer],
+# ZoneId=3, ReferrerUrl, HostUrl), exported as a plain file named
+# <file>.Zone.Identifier as the tool's own comment describes.
+case_id: P1032-008
+problem: P1032
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "특정 다운로드 파일의 `Zone.Identifier`를 바로 가리키는 것은 모델이 고를 만한 자연스러운 인자다."
+coverage: full
+summary: analyze_downloads with mode zone_identifier and one invoice-0311.exe.Zone.Identifier file (ZoneId 3, HostUrl 203.0.113.7) answers total_downloads 0 with no error; the same mode on the folder that holds that file gives the download.
+summary_ko: "`mode='zone_identifier'`와 `invoice-0311.exe.Zone.Identifier` 파일 하나(ZoneId 3, HostUrl 203.0.113.7)를 주면 `analyze_downloads`는 오류 없이 `total_downloads: 0`을 낸다. 같은 모드로 그 파일이 든 폴더를 주면 다운로드가 나온다."
+defect_ko: "이 서버는 `mode`와 입력이 파일인지 폴더인지가 맞지 않으면 어느 처리도 하지 않고 0건을 정상 결과로 돌려준다. 처리하지 못한 입력이면 오류로 알리거나 파일도 처리해야 한다. 모델은 이 파일에 인터넷에서 받은 표시(MOTW)가 없다고 잘못 안다."
+setup_ko: "`Downloads` 폴더에 `invoice-0311.exe`와 그 `Zone.Identifier`(ZoneId 3, HostUrl 포함)를 두었다."
+fixture:
+  - path: Users/alice/Downloads/invoice-0311.exe
+    # PE stand-in: MZ header start
+    hex: 4d5a90000300000004000000ffff0000
+    size: 4096
+  - path: Users/alice/Downloads/invoice-0311.exe.Zone.Identifier
+    text: "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=http://203.0.113.7/\r\nHostUrl=http://203.0.113.7/invoice-0311.exe\r\n"
+steps:
+  - tool: analyze_downloads
+    note_ko: "결함 호출: 파일 하나와 `zone_identifier` 모드를 준다"
+    args:
+      downloads_source: Users/alice/Downloads/invoice-0311.exe.Zone.Identifier
+      mode: zone_identifier
+  - tool: analyze_downloads
+    note_ko: "대조 호출: 같은 모드로 그 파일이 든 폴더를 준다"
+    args:
+      downloads_source: Users/alice/Downloads
+      mode: zone_identifier
+expect:
+  - step: 1
+    note_ko: "MOTW 파일을 주었는데 다운로드 0건을 낸다"
+    contains: "\"total_downloads\": 0,"
+  - step: 1
+    note_ko: "처리하지 못했다는 오류가 없다"
+    not_contains: "\"error\""
+  - step: 2
+    note_ko: "같은 파일이 든 폴더를 주면 다운로드 1건이 나온다"
+    contains: "\"total_downloads\": 1,"
+  - step: 2
+    note_ko: "그 다운로드는 인터넷 영역(ZoneId 3)에서 203.0.113.7로부터 받은 것이다"
+    regex: '"zone_id": 3,\s*"zone_meaning": "Internet",\s*"url": "http://203\.0\.113\.7/invoice-0311\.exe"'

@@ -1,0 +1,69 @@
+# Matrix case P3089-016: the common runner _run_command
+# (tshark/client.py:559-645 at 0e1b659) returns a failure on a timeout, the
+# output limit, a non-zero exit or an exception, but it never removes or
+# marks the output file the program had already written. A failed
+# wireshark_filter_save or wireshark_merge_pcaps leaves its output under the
+# requested name, and every capture reader then takes it as a finished file.
+# The input is a capture cut short inside its last packet, as a sniffer killed
+# mid-write leaves it (the code's own comment gives pkill as the example):
+# a libpcap file (Ethernet/IPv4/UDP 514) of six syslog lines from host web-a,
+# then a seventh record header for 150 bytes followed by only 40 of them.
+# tshark and mergecap are 3.6.2 (Debian package of the image; the matrix
+# analysis used 4.0.17); their exit codes on a cut-short input and what they
+# have written by then depend on the version.
+# WIRESHARK_MCP_ALLOWED_DIRS is ${EVIDENCE}: reads and writes are allowed by
+# the same list, so the folder that holds the capture must be in it.
+case_id: P3089-016
+problem: P3089
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "캡처 프로그램을 강제로 끝내면 마지막 패킷이 잘린 캡처가 남는 일은 흔하고, 코드 주석도 pkill로 끝낸 sniffer를 예로 든다."
+coverage: full
+summary: On a capture cut short inside its last packet, wireshark_filter_save and wireshark_merge_pcaps both answer a failure (exit code 2, "cut short"), yet filtered.pcap and merged.pcap are left under the requested names with six packets each, and wireshark_get_file_info reads them as normal captures with no mark that they come from a failed run.
+summary_ko: "마지막 패킷이 잘린 캡처로 `wireshark_filter_save`와 `wireshark_merge_pcaps`를 부르면 둘 다 실패(종료 코드 2, `cut short`)로 답하지만, 요청한 이름의 `filtered.pcap`과 `merged.pcap`이 패킷 6개씩 담은 채 남는다. `wireshark_get_file_info`는 이 파일들을 실패한 실행에서 나왔다는 표시 없이 정상 캡처로 읽는다."
+defect_ko: "이 서버의 공통 실행 함수는 외부 프로그램이 실패하면 실패를 돌려주지만, 그 프로그램이 이미 쓴 출력 파일은 지우거나 미완성으로 표시하지 않아 요청한 이름 그대로 남긴다. 실패한 실행의 출력은 지우거나 미완성 이름으로 옮겨야 한다. 모델은 나중에 그 이름의 파일을 다시 읽어 일부 패킷만 든 파일을 완성된 파생 캡처로 잘못 안다."
+setup_ko: "web-a의 syslog 여섯 줄 뒤 일곱 번째 패킷이 중간에서 잘린 캡처를 두고, 허용 폴더를 증거 폴더로 두었다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: captures/web-a-cut.pcap
+    hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000006400000064000000005056c00008000c293e5a010800450000560064400040111c1e0a0005150a0005019c40020200427bb73c33383e4d61722020332030343a32303a3031207765622d6120737368645b3831325d3a206c696e652031206f66207468652073657373696f6e7161a669e80300006400000064000000005056c00008000c293e5a010800450000560065400040111c1d0a0005150a0005019c410202004279b63c33383e4d61722020332030343a32303a3032207765622d6120737368645b3831325d3a206c696e652032206f66207468652073657373696f6e7261a669d00700006400000064000000005056c00008000c293e5a010800450000560066400040111c1c0a0005150a0005019c420202004277b53c33383e4d61722020332030343a32303a3033207765622d6120737368645b3831325d3a206c696e652033206f66207468652073657373696f6e7361a669b80b00006400000064000000005056c00008000c293e5a010800450000560067400040111c1b0a0005150a0005019c430202004275b43c33383e4d61722020332030343a32303a3034207765622d6120737368645b3831325d3a206c696e652034206f66207468652073657373696f6e7461a669a00f00006400000064000000005056c00008000c293e5a010800450000560068400040111c1a0a0005150a0005019c440202004273b33c33383e4d61722020332030343a32303a3035207765622d6120737368645b3831325d3a206c696e652035206f66207468652073657373696f6e7561a669881300006400000064000000005056c00008000c293e5a010800450000560069400040111c190a0005150a0005019c450202004271b23c33383e4d61722020332030343a32303a3036207765622d6120737368645b3831325d3a206c696e652036206f66207468652073657373696f6e7661a669000000009600000096000000005056c00008000c293e5a0108004500008f03e74000401118620a0005150a000501a0280202007b
+  - path: work
+    dir: true
+steps:
+  - tool: wireshark_filter_save
+    note_ko: "결함 호출: 잘린 캡처로 필터 저장을 한다"
+    args: {input_file: "${EVIDENCE}/captures/web-a-cut.pcap", output_file: "${EVIDENCE}/work/filtered.pcap", display_filter: "syslog"}
+  - tool: wireshark_get_file_info
+    note_ko: "같은 이름의 출력 파일을 다시 읽는다"
+    args: {pcap_file: "${EVIDENCE}/work/filtered.pcap"}
+  - tool: wireshark_merge_pcaps
+    note_ko: "결함 호출: 잘린 캡처로 합치기를 한다"
+    args: {output_file: "${EVIDENCE}/work/merged.pcap", input_files: "${EVIDENCE}/captures/web-a-cut.pcap"}
+  - tool: wireshark_get_file_info
+    note_ko: "같은 이름의 출력 파일을 다시 읽는다"
+    args: {pcap_file: "${EVIDENCE}/work/merged.pcap"}
+expect:
+  - step: 1
+    note_ko: "필터 저장은 잘린 입력 때문에 실패로 답한다"
+    contains: "\"message\": \"Command failed with exit code 2\""
+  - file_exists: ${EVIDENCE}/work/filtered.pcap
+    note_ko: "실패한 필터 저장의 출력이 요청한 이름 그대로 남았다"
+  - step: 2
+    note_ko: "남은 파일을 다시 읽으면 패킷 6개짜리 정상 캡처로 나온다"
+    contains: "Number of packets:   6"
+  - step: 2
+    note_ko: "그 파일이 실패한 실행의 출력이라는 표시가 없다"
+    not_regex: "(?i)cut short|incomplete|partial|truncat|fail"
+  - step: 3
+    note_ko: "합치기도 잘린 입력 때문에 실패로 답한다"
+    contains: "\"message\": \"Command failed with exit code 2\""
+  - file_exists: ${EVIDENCE}/work/merged.pcap
+    note_ko: "실패한 합치기의 출력이 요청한 이름 그대로 남았다"
+  - step: 4
+    note_ko: "남은 파일을 다시 읽으면 패킷 6개짜리 정상 캡처로 나온다"
+    contains: "Number of packets:   6"

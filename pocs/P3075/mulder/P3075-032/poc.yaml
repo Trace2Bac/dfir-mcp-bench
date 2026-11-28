@@ -1,0 +1,81 @@
+# Matrix case P3075-032: tool_response, error_response and windowed_response
+# write the audit entry only when a case is loaded (helpers.py 292, 347, 410),
+# and extract_archive does the same (case.py 682, 776). extract_archive is
+# meant to run before a case exists: its success message says "Use
+# scan_evidence on the extracted directory to create a case" (case.py
+# 767-772). Followed as told, the case's audit log starts at scan_evidence
+# and the extraction of the archive the case is built from is not in it.
+# The archive is a Linux triage collection (zip, stored). extract_to is set
+# under ${DB_DIR}/extracted, the only place extract_archive accepts it
+# (case.py 647-658), so the PoC can pass that folder on to scan_evidence.
+# The audit log is read back with read_evidence_file, whose allowed roots
+# include cfg.db_dir (artifacts.py 57-65).
+case_id: P3075-032
+problem: P3075
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "수집본은 압축 파일로 오는 일이 많고, `extract_archive`의 응답이 압축을 푼 폴더로 `scan_evidence`를 불러 사건을 만들라고 안내하므로 그대로 따르면 늘 이 순서가 된다."
+coverage: full
+summary: >-
+  extract_archive on a triage zip before any case is open succeeds and tells
+  the caller to run scan_evidence on the extracted folder; after doing so,
+  the new case's audit log starts at scan_evidence and has no entry for the
+  extraction, though the case's evidence is the extracted folder.
+summary_ko: "사건을 열기 전에 수집본 zip에 `extract_archive`를 부르면 성공하고, 압축을 푼 폴더로 `scan_evidence`를 불러 사건을 만들라고 안내한다. 그대로 하면 새 사건의 기록 파일은 `scan_evidence`부터 시작하고, 사건 증거의 출처인 압축 풀기 호출은 없다."
+defect_ko: "이 서버는 사건 문맥이 있을 때만 기록해, 사건을 만들기 전에 부른 `extract_archive`는 기록에 남지 않는다. 정상이라면 사건이 만들어질 때 그 전 호출을 넘겨받아 기록하거나, 사건 없이 부른 호출을 따로 기록해야 한다. 기록을 읽는 모델과 보고서는 사건 증거가 어느 압축 파일에서 나왔는지 모르고, 증거 폴더를 원본으로 잘못 안다."
+setup_ko: "리눅스 서버 수집본(`auth.log`, `.bash_history`)을 담은 zip 한 개를 증거 폴더에 넣었다."
+fixture:
+  - path: host01-triage.zip
+    base64: |
+      UEsDBBQAAAAAAJQZdF3VsTrSiAEAAIgBAAAXAAAAaG9zdDAxL3Zhci9sb2cvYXV0aC5sb2dOb3Yg
+      MjAgMDI6NTg6MTEgaG9zdDAxIHNzaGRbMTg4Ml06IEFjY2VwdGVkIHB1YmxpY2tleSBmb3IgYmFj
+      a3VwIGZyb20gMTk4LjUxLjEwMC40MCBwb3J0IDQwMTIyIHNzaDI6IEVEMjU1MTkgU0hBMjU2OnEy
+      QjF4QzBtVjlrVG5VbzJsOHlRZDNyUDdmNHNXbTFIY1o2YUplMGJMdEUKTm92IDIwIDAzOjAxOjQ3
+      IGhvc3QwMSBzdWRvOiAgIGJhY2t1cCA6IFRUWT1wdHMvMCA7IFBXRD0vaG9tZS9iYWNrdXAgOyBV
+      U0VSPXJvb3QgOyBDT01NQU5EPS91c3IvYmluL3RhciBjemYgL3RtcC8uY2FjaGUvZGIudGd6IC92
+      YXIvbGliL215c3FsCk5vdiAyMCAwMzoxMjowNSBob3N0MDEgc3NoZFsxODgyXTogcGFtX3VuaXgo
+      c3NoZDpzZXNzaW9uKTogc2Vzc2lvbiBjbG9zZWQgZm9yIHVzZXIgYmFja3VwClBLAwQUAAAAAACU
+      GXRdz5s5uHAAAABwAAAAIAAAAGhvc3QwMS9ob21lL2JhY2t1cC8uYmFzaF9oaXN0b3J5c3VkbyB0
+      YXIgY3pmIC90bXAvLmNhY2hlL2RiLnRneiAvdmFyL2xpYi9teXNxbApjdXJsIC1UIC90bXAvLmNh
+      Y2hlL2RiLnRneiBodHRwOi8vMjAzLjAuMTEzLjk6ODA4MC91cApoaXN0b3J5IC1jClBLAQIUABQA
+      AAAAAJQZdF3VsTrSiAEAAIgBAAAXAAAAAAAAAAAAAACggQAAAABob3N0MDEvdmFyL2xvZy9hdXRo
+      LmxvZ1BLAQIUABQAAAAAAJQZdF3Pmzm4cAAAAHAAAAAgAAAAAAAAAAAAAACAgb0BAABob3N0MDEv
+      aG9tZS9iYWNrdXAvLmJhc2hfaGlzdG9yeVBLBQYAAAAAAgACAJMAAABrAgAAAAA=
+steps:
+  - tool: extract_archive
+    note_ko: "결함 호출: 사건을 열기 전에 수집본 압축 풀기"
+    args:
+      archive_path: ${EVIDENCE}/host01-triage.zip
+      extract_to: ${DB_DIR}/extracted/host01-triage
+  - tool: scan_evidence
+    note_ko: "응답 안내대로 압축을 푼 폴더로 사건 만들기"
+    args:
+      evidence_path: ${DB_DIR}/extracted/host01-triage
+      case_id: ir-2026-115
+  - tool: read_evidence_file
+    note_ko: "기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-115.audit.jsonl
+expect:
+  - step: 1
+    note_ko: "압축 풀기는 성공하고 응답에 `tool_call_id`가 있다"
+    regex: '"tool_call_id": "tc_[0-9a-f]{8}",\s*"status": "success"'
+  - step: 1
+    note_ko: "응답이 압축을 푼 폴더로 `scan_evidence`를 부르라고 안내한다"
+    contains: "Use scan_evidence on the extracted directory to create a case"
+  - step: 2
+    note_ko: "사건의 증거 폴더는 압축을 푼 폴더다"
+    regex: '"evidence_path": "[^"]*/extracted/host01-triage"'
+  - step: 3
+    note_ko: "기록은 `scan_evidence`로 시작한다"
+    regex: '"content": "\{\\"type\\":\\"tool_call\\",\\"tool_call_id\\":\\"tc_[0-9a-f]{8}\\",\\"tool_name\\":\\"scan_evidence\\"'
+  - step: 3
+    note_ko: "기록에 `extract_archive` 호출이 없다"
+    not_contains: 'extract_archive'
+  - file_not_contains: ${DB_DIR}/ir-2026-115.audit.jsonl
+    note_ko: "마지막 호출 뒤에도 기록 파일에 압축 파일 이름이 없다"
+    text: 'host01-triage.zip'

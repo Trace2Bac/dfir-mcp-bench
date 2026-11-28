@@ -1,0 +1,70 @@
+# Matrix case P3005-018: parse_shellbags takes the first of four fixed names
+# next to NTUSER.DAT (NTUSER.DAT.shellbags.csv ...) as its SBECmd result
+# (dfir_mcp/__init__.py:484-509 at a17e90b) and returns its rows with the
+# sha256 of the hive it was given. Nothing ties the CSV to that hive, so a CSV
+# made from another copy of NTUSER.DAT is returned as the parse of this one.
+# Two conditions, same sidecar NTUSER.DAT.shellbags.csv:
+# - original: the NTUSER.DAT the CSV was made from.
+# - replaced: another copy of NTUSER.DAT (other sequence numbers and last
+#   write time in the regf base block), the CSV left as it was.
+# The hive is a regf base block padded to 8 KiB. The CSV columns are
+# SBECmd's (BagPath, Slot, NodeSlot, MRUPosition, AbsolutePath, ShellType,
+# Value, ChildBags, CreatedOn, ModifiedOn, AccessedOn, LastWriteTime,
+# MFTEntry, MFTSequenceNumber, ExtensionBlockCount, FirstInteracted,
+# LastInteracted, HasExplored, Miscellaneous; names found in
+# /opt/zimmermantools/SBECmd.dll of the image).
+case_id: P3005-018
+problem: P3005
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "sidecar는 분석가가 SBECmd로 만들어 하이브 옆에 두는 파일이라, 하이브를 다른 시점이나 다른 사용자의 사본으로 바꾸고 CSV를 그대로 두는 일이 있을 수 있다."
+coverage: full
+summary: With the same NTUSER.DAT.shellbags.csv next to two different NTUSER.DAT hives, parse_shellbags returns the same folder-access entries (one of them a network share) each time with the sha256 of whichever hive it was given, so entries made from one hive are reported as the parse of the other.
+summary_ko: "내용이 다른 두 `NTUSER.DAT` 옆에 같은 `NTUSER.DAT.shellbags.csv`를 두면 `parse_shellbags`는 매번 같은 폴더 접근 항목(그중 하나는 네트워크 공유)을 돌려주고 `source.sha256`만 받은 하이브의 값으로 바꾼다. 한 하이브에서 만든 항목이 다른 하이브의 분석 결과로 나간다."
+defect_ko: "이 서버는 하이브 옆의 정해진 이름 CSV를 그 하이브의 SBECmd 결과로 여기고, CSV가 그 하이브에서 만들어졌는지 대조하지 않은 채 하이브의 `sha256`과 함께 돌려준다. CSV와 하이브의 연결을 확인하거나, 적어도 항목의 출처가 대조되지 않은 sidecar라고 알려야 한다. 모델은 다른 하이브 사본의 폴더 접근 기록을 이 사용자의 것으로 잘못 안다."
+setup_ko: "사용자 A의 `NTUSER.DAT`로 만든 `NTUSER.DAT.shellbags.csv`를 두고, 한 조건에서는 그 하이브를, 다른 조건에서는 순번과 마지막 기록 시각이 다른 하이브 사본을 같은 이름으로 두었다."
+conditions:
+  - name: original
+    fixture:
+      - path: Users/alice/NTUSER.DAT
+        # regf base block: seq 0x0b1e/0x0b1e, last write 0x01dcaa6c00112200, v1.5
+        hex: 726567661e0b00001e0b0000002211006caadc01010000000500000000000000010000002000000000100000
+        size: 8192
+  - name: replaced
+    fixture:
+      - path: Users/alice/NTUSER.DAT
+        # another copy: seq 0x0c77/0x0c77, last write 0x01dcb1c3aabbcc00
+        hex: 72656766770c0000770c000000ccbbaac3b1dc01010000000500000000000000010000002000000000100000
+        size: 8192
+fixture:
+  - path: Users/alice/NTUSER.DAT.shellbags.csv
+    text: |
+      BagPath,Slot,NodeSlot,MRUPosition,AbsolutePath,ShellType,Value,ChildBags,CreatedOn,ModifiedOn,AccessedOn,LastWriteTime,MFTEntry,MFTSequenceNumber,ExtensionBlockCount,FirstInteracted,LastInteracted,HasExplored,Miscellaneous
+      BagMRU\1,4,12,0,\\fs01.corp.example\finance\2026,Network location,2026,0,,,,2026-03-03 01:20:44,,,0,2026-03-03 01:18:02,2026-03-03 01:20:44,True,
+      BagMRU\0\2,7,15,1,My Computer\C:\Users\alice\AppData\Local\Temp,Directory,Temp,0,2025-11-04 08:12:45,2026-03-02 22:41:05,2026-03-02 22:41:05,2026-03-02 22:42:10,51842,3,1,2026-03-02 22:41:30,2026-03-02 22:42:10,True,
+steps:
+  - tool: parse_shellbags
+    note_ko: "결함 호출: NTUSER.DAT의 ShellBags를 분석한다"
+    args:
+      ntuser_hive: Users/alice/NTUSER.DAT
+expect:
+  - step: 1
+    condition: original
+    note_ko: "원래 하이브에서는 CSV의 항목과 그 하이브의 해시가 나온다"
+    contains: "\"sha256\": \"86b7d739f660ebcd205808a164a979f9c9b11ce3889393c0f6d4a4db30416b48\""
+  - step: 1
+    condition: replaced
+    note_ko: "바꾼 하이브의 해시가 결과의 출처로 실린다"
+    contains: "\"sha256\": \"04b2e9566a69cf2361edfee93718ed18ea7db34b5c931c925d5b340475211906\""
+  - step: 1
+    condition: replaced
+    note_ko: "바꾼 하이브에도 원래 하이브에서 만든 네트워크 공유 접근이 나온다"
+    contains: "fs01.corp.example\\\\finance\\\\2026"
+  - step: 1
+    condition: replaced
+    note_ko: "네트워크 공유 접근을 1건으로 센다"
+    contains: "\"network_share_access_count\": 1"

@@ -1,0 +1,70 @@
+# Matrix case P1043-002: scan_evidence hashes every file of the folder it is
+# given into evidence_registry (case.py:148-184, 250; db.py:262-274,
+# 1165-1186), which has no column for where a file came from, and reports
+# "Evidence hashing complete for chain of custody". extract_archive's
+# response tells the caller to run scan_evidence on the folder it unpacked
+# into (case.py:766-772). Following it, the case's evidence baseline is the
+# hashes of the server's own unpacked copies under db_dir/extracted, and the
+# archive that was acquired is not hashed at all.
+# extract_to is fixed here because the default folder name is a blake2b of
+# the archive's absolute path, which changes with the runner's temp folder.
+# The report's "original evidence file" wording (finalize_report) is not
+# reached: it needs three findings whose evidence_refs come from earlier
+# responses.
+case_id: P1043-002
+problem: P1043
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "압축으로 받은 증거를 `extract_archive`로 풀고 응답이 안내하는 대로 풀린 폴더에 `scan_evidence`를 부르는 것은 서버가 권하는 정상 흐름이다."
+coverage: "partial: the scan_evidence responses are shown; the report's evidence hash table, which would label these hashes as original evidence files, needs finalize_report and is not reached"
+coverage_ko: "`scan_evidence` 응답만 보였다. 이 해시를 원본 증거 파일로 적는 보고서의 해시 표는 `finalize_report`가 필요해 보이지 못했다."
+summary: >-
+  extract_archive unpacks evidence/web01-collection.zip into
+  db_dir/extracted/web01-collection and says to run scan_evidence there;
+  scan_evidence on that folder answers "Evidence hashing complete for chain
+  of custody" for the server's own unpacked copies, with the case's
+  evidence_path set to that folder and no hash or mention of the acquired
+  archive.
+summary_ko: "`extract_archive`는 `evidence/web01-collection.zip`을 `db_dir/extracted/web01-collection`에 풀고 그 폴더로 `scan_evidence`를 하라고 안내한다. 그 폴더로 `scan_evidence`를 부르면 서버가 푼 사본에 대해 \"Evidence hashing complete for chain of custody\"를 알리고, 사건의 `evidence_path`는 그 폴더가 되며 획득한 압축 파일의 해시나 언급은 없다."
+defect_ko: "이 서버는 자신이 풀어 만든 사본의 해시를 출처 구분 없이 증거 기준값으로 등록하고, 획득한 원본 압축 파일의 해시는 남기지 않는다. 증거 기준값은 획득한 원본에서 계산하고, 사본에서 계산한 값은 사본이라고 구분해야 한다. 모델은 증거의 획득 기준값이 등록되었다고 알지만, 압축을 풀기 전에 생긴 변경은 이 기준값으로 알아챌 수 없다."
+setup_ko: "웹 서버 로그 두 개를 담은 `web01-collection.zip`을 증거로 두고, 압축을 풀어 응답 안내대로 풀린 폴더로 사건을 만든다."
+fixture:
+  # A zip written by Python's zipfile (deflate) with auth.log and syslog.log.
+  - path: web01-collection.zip
+    base64: |
+      UEsDBBQAAAAIAMBLdV0VQ1iiggAAAM4AAAAIAAAAYXV0aC5sb2d9zTEOgjAUBuDdU/wnIO89INJu
+      Lo5cwDBUWmKTQpsWId7eGCccvMD39XGDEKjWLLoh7O5OjFIe9iZCatC4Gh+cRTKl7DFbTDHDL5sJ
+      3uJZXIaxs18w5TiDVVe1XDFRJTVSzCtaPiv6gHLqD1dzvJgHjcs4urT+btalEF9/hk7kO7wBUEsD
+      BBQAAAAIAMBLdV22UqEfSwAAAEkAAAAKAAAAc3lzbG9nLmxvZ/PLL1MwMlAwMLYyNLEyMFUoT00y
+      MFRwDvL3izYysjSItVLQSEktyMmv1FRw9nVR0NAvyS3Q16tQsNNPSS3TzyvNyVEwslMz1OQCAFBL
+      AQIUABQAAAAIAMBLdV0VQ1iiggAAAM4AAAAIAAAAAAAAAAAAAACAAQAAAABhdXRoLmxvZ1BLAQIU
+      ABQAAAAIAMBLdV22UqEfSwAAAEkAAAAKAAAAAAAAAAAAAACAAagAAABzeXNsb2cubG9nUEsFBgAA
+      AAACAAIAbgAAABsBAAAAAA==
+steps:
+  - tool: extract_archive
+    note_ko: "준비: 압축 증거를 푼다"
+    args:
+      archive_path: ${EVIDENCE}/web01-collection.zip
+      extract_to: ${DB_DIR}/extracted/web01-collection
+  - tool: scan_evidence
+    note_ko: "결함 호출: 응답 안내대로 풀린 폴더로 사건을 만든다"
+    args:
+      evidence_path: ${DB_DIR}/extracted/web01-collection
+      case_id: web01-2026-11
+expect:
+  - step: 1
+    note_ko: "압축은 서버의 `db/extracted` 아래에 풀리고, 그 폴더로 `scan_evidence`를 하라고 안내한다"
+    regex: '"extracted_to": "[^"]*/db/extracted/web01-collection"[\s\S]*Use scan_evidence on the extracted directory to create a case'
+  - step: 2
+    note_ko: "사건의 증거 위치가 서버가 만든 폴더다"
+    regex: '"evidence_path": "[^"]*/db/extracted/web01-collection"'
+  - step: 2
+    note_ko: "그 사본들에 대해 증거 해시 등록이 끝났다고 알린다"
+    regex: 'Found 2 evidence item\(s\)\. Evidence hashing complete for chain of custody'
+  - step: 2
+    note_ko: "획득한 압축 파일은 응답 어디에도 없다"
+    not_contains: "web01-collection.zip"

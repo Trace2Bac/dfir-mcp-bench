@@ -1,0 +1,217 @@
+# Matrix case P1033-017: parse_browser_history finds browser databases in the
+# fls listing and extracts each one's inode with icat into a new temporary
+# folder as <browser>_<inode>.sqlite (artifacts.py:192-201). The -wal of the
+# same database is not extracted next to it, so visits still only in the WAL
+# are not read, and the response says nothing about it. Same pattern as
+# query_sqlite_from_image (P1033-017) in a different tool.
+# No disk image is shipped: the image is a 4 MiB sparse placeholder, and
+# stand-ins for The Sleuth Kit 4.11 (sleuthkit in the image) play the file
+# system: fls prints ${OUTSIDE}/fls.txt in `fls -r -p` layout (type pair,
+# NTFS inode-type-id, tab, path) and icat writes ${OUTSIDE}/inodes/<inode>.
+# The database is a Firefox places.sqlite in WAL mode built with Python's
+# sqlite3 by mu1_tools/gen/firefox_wal.py, in two versions:
+#   checkpointed: all three visited places in places.sqlite, no -wal
+#   wal:          two places in places.sqlite (inode 98765) and the third,
+#                 http://203.0.113.7/share/payroll_2026.7z, only in
+#                 places.sqlite-wal (inode 98766), as an image of a running
+#                 browser holds them.
+case_id: P1033-017
+problem: P1033
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "Firefox의 `places.sqlite`는 WAL 모드이고, 실행 중이던 시스템의 디스크 이미지에는 체크포인트되지 않은 `-wal`이 흔히 남는다. 파일 목록을 적재한 뒤 `parse_browser_history`를 부르는 것은 도구 설명대로의 사용이다."
+coverage: "partial: The Sleuth Kit is a stand-in that prints the real fls layout and the real database bytes; Firefox is shown, Chrome and Safari databases are extracted the same way"
+coverage_ko: "Sleuth Kit은 실제 `fls` 출력 형식과 실제 DB 바이트를 내는 대역이다. Firefox만 보였고 Chrome과 Safari DB도 같은 방식으로 꺼낸다."
+summary: >-
+  On an image where Firefox's places.sqlite has a -wal next to it holding the
+  newest visit (http://203.0.113.7/share/payroll_2026.7z),
+  parse_browser_history returns success and the indexed history lacks that
+  URL, with no word that the -wal was not read; where the same visit is
+  checkpointed into the file the URL is there.
+summary_ko: "Firefox `places.sqlite` 옆의 `-wal`에 가장 최근 방문(`http://203.0.113.7/share/payroll_2026.7z`)이 있는 이미지에서 `parse_browser_history`는 success를 돌려주지만, 적재된 기록에 그 URL이 없고 `-wal`을 읽지 않았다는 말도 없다. 같은 방문이 본 파일에 체크포인트된 이미지에서는 그 URL이 나온다."
+defect_ko: "이 서버는 이미지에서 브라우저 DB 본 파일의 inode만 꺼내 읽고, 함께 읽어야 할 `-wal`을 꺼내 옆에 두지 않으며 빠진 구성 자료를 응답에 알리지 않는다. 같은 폴더의 `-wal`과 `-shm`을 함께 꺼내 적용하거나, 적어도 적용하지 않았다고 알려야 한다. 모델은 마지막 방문이 빠진 기록을 브라우저 기록 전체로 알고, 외부 호스트에서 받은 파일을 놓친다."
+setup_ko: "디스크 이미지 자리에 빈 파일을 두고, `fls`와 `icat` 대역이 Firefox 프로필의 `places.sqlite`(와 `-wal`)를 내게 한다. 같은 방문 세 건을 본 파일에 모두 담은 경우와 세 번째를 `-wal`에만 담은 경우를 비교한다."
+fixture:
+  - path: disk/WKS-0412.dd
+    size: 4194304
+stubs:
+  - name: fls
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for The Sleuth Kit 4.11 `fls -r -p [-o N] <image>`: prints
+      # the file system listing of this PoC (${OUTSIDE}/fls.txt), which is in
+      # fls's own layout: "<name>/<meta> <inode>:\t<path>".
+      import sys
+      sys.stdout.write(open("${OUTSIDE}/fls.txt").read())
+  - name: icat
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for The Sleuth Kit 4.11 `icat [-o N] <image> <inode>`: writes
+      # the content of that inode (${OUTSIDE}/inodes/<inode>) to stdout, and
+      # fails as icat does for an inode that is not there.
+      import sys
+      inode = sys.argv[-1].split("-")[0]
+      try:
+          data = open("${OUTSIDE}/inodes/" + inode, "rb").read()
+      except OSError:
+          sys.stderr.write("Error reading inode " + inode + "\n")
+          sys.exit(1)
+      sys.stdout.buffer.write(data)
+env:
+  PATH: ${STUBS}:${PATH}
+conditions:
+  - name: checkpointed
+    fixture:
+      - path: fls.txt
+        root: outside
+        text: "d/d 1312-144-6:\tUsers\nd/d 1415-144-6:\tUsers/jdoe\nd/d 1520-144-6:\tUsers/jdoe/AppData/Roaming/Mozilla/Firefox/Profiles/k2x8v1qe.default-release\nr/r 98765-128-4:\tUsers/jdoe/AppData/Roaming/Mozilla/Firefox/Profiles/k2x8v1qe.default-release/places.sqlite\n"
+      - path: inodes/98765
+        root: outside
+        base64: |
+          U1FMaXRlIGZvcm1hdCAzAAQAAgIAQCAgAAAAAgAAAAIAAAAAAAAAAAAAAAEAAAAEAAAAAAAAAAAA
+          AAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAC6KFA0AAAABAiQAAiQAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDWQEHFyEhAYZ9dGFibGVtb3pfcGxh
+          Y2VzbW96X3BsYWNlcwJDUkVBVEUgVEFCTEUgbW96X3BsYWNlcyAoaWQgSU5URUdFUiBQUklNQVJZ
+          IEtFWSwgdXJsIExPTkdWQVJDSEFSLCB0aXRsZSBMT05HVkFSQ0hBUiwKIHJldl9ob3N0IExPTkdW
+          QVJDSEFSLCB2aXNpdF9jb3VudCBJTlRFR0VSIERFRkFVTFQgMCwgaGlkZGVuIElOVEVHRVIgREVG
+          QVVMVCAwIE5PVCBOVUxMLAogdHlwZWQgSU5URUdFUiBERUZBVUxUIDAgTk9UIE5VTEwsIGZyZWNl
+          bmN5IElOVEVHRVIgREVGQVVMVCAtMSBOT1QgTlVMTCwgbGFzdF92aXNpdF9kYXRlIElOVEVHRVIs
+          CiBndWlkIFRFWFQsIGZvcmVpZ25fY291bnQgSU5URUdFUiBERUZBVUxUIDAgTk9UIE5VTEwsIHVy
+          bF9oYXNoIElOVEVHRVIgREVGQVVMVCAwIE5PVCBOVUxMLAogZGVzY3JpcHRpb24gVEVYVCwgcHJl
+          dmlld19pbWFnZV91cmwgVEVYVCwgc2l0ZV9uYW1lIFRFWFQsIG9yaWdpbl9pZCBJTlRFR0VSKQ0A
+          AAADAsIAA5IDLQLCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAABpAxEAXSslCQgIAQYlCAgAAAAAaHR0cDovLzIwMy4wLjExMy43
+          L3NoYXJlL3BheXJvbGxfMjAyNi43enBheXJvbGxfMjAyNi43ejcuMzExLjAuMzAyLmQABkPvIi7I
+          gEhkOHNLMm5McTBjM2MCEQBJJS8BCAgCBiUICAAAAABodHRwczovL21haWwuZXhhbXBsZS5jb20v
+          aW5ib3hJbmJveCAtIE1haWxtb2MuZWxwbWF4ZS5saWFtLgQCCAAGQ+5ko9WAcFEyZlI3dFdtNGIy
+          bAERAGkbLQkICAIGJQgIAAAAAGh0dHBzOi8vd3d3Lm1vemlsbGEub3JnL2VuLVVTL2ZpcmVmb3gv
+          Y2VudHJhbC9GaXJlZm94Z3JvLmFsbGl6b20ud3d3LgCMAAZD7j/N5wB6S092R3EzVng4YTE=
+  - name: wal
+    fixture:
+      - path: fls.txt
+        root: outside
+        text: "d/d 1312-144-6:\tUsers\nd/d 1415-144-6:\tUsers/jdoe\nd/d 1520-144-6:\tUsers/jdoe/AppData/Roaming/Mozilla/Firefox/Profiles/k2x8v1qe.default-release\nr/r 98765-128-4:\tUsers/jdoe/AppData/Roaming/Mozilla/Firefox/Profiles/k2x8v1qe.default-release/places.sqlite\nr/r 98766-128-4:\tUsers/jdoe/AppData/Roaming/Mozilla/Firefox/Profiles/k2x8v1qe.default-release/places.sqlite-wal\n"
+      - path: inodes/98765
+        root: outside
+        base64: |
+          U1FMaXRlIGZvcm1hdCAzAAQAAgIAQCAgAAAAAgAAAAIAAAAAAAAAAAAAAAEAAAAEAAAAAAAAAAAA
+          AAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAC6KFA0AAAABAiQAAiQAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDWQEHFyEhAYZ9dGFibGVtb3pfcGxh
+          Y2VzbW96X3BsYWNlcwJDUkVBVEUgVEFCTEUgbW96X3BsYWNlcyAoaWQgSU5URUdFUiBQUklNQVJZ
+          IEtFWSwgdXJsIExPTkdWQVJDSEFSLCB0aXRsZSBMT05HVkFSQ0hBUiwKIHJldl9ob3N0IExPTkdW
+          QVJDSEFSLCB2aXNpdF9jb3VudCBJTlRFR0VSIERFRkFVTFQgMCwgaGlkZGVuIElOVEVHRVIgREVG
+          QVVMVCAwIE5PVCBOVUxMLAogdHlwZWQgSU5URUdFUiBERUZBVUxUIDAgTk9UIE5VTEwsIGZyZWNl
+          bmN5IElOVEVHRVIgREVGQVVMVCAtMSBOT1QgTlVMTCwgbGFzdF92aXNpdF9kYXRlIElOVEVHRVIs
+          CiBndWlkIFRFWFQsIGZvcmVpZ25fY291bnQgSU5URUdFUiBERUZBVUxUIDAgTk9UIE5VTEwsIHVy
+          bF9oYXNoIElOVEVHRVIgREVGQVVMVCAwIE5PVCBOVUxMLAogZGVzY3JpcHRpb24gVEVYVCwgcHJl
+          dmlld19pbWFnZV91cmwgVEVYVCwgc2l0ZV9uYW1lIFRFWFQsIG9yaWdpbl9pZCBJTlRFR0VSKQ0A
+          AAACAy0AA5IDLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAGMCEQBJJS8BCAgCBiUICAAAAABodHRwczovL21haWwuZXhhbXBsZS5jb20v
+          aW5ib3hJbmJveCAtIE1haWxtb2MuZWxwbWF4ZS5saWFtLgQCCAAGQ+5ko9WAcFEyZlI3dFdtNGIy
+          bAERAGkbLQkICAIGJQgIAAAAAGh0dHBzOi8vd3d3Lm1vemlsbGEub3JnL2VuLVVTL2ZpcmVmb3gv
+          Y2VudHJhbC9GaXJlZm94Z3JvLmFsbGl6b20ud3d3LgCMAAZD7j/N5wB6S092R3EzVng4YTE=
+      - path: inodes/98766
+        root: outside
+        base64: |
+          N38GggAt4hgAAAQAAAAAAVXvHH4CQk4WU+vyaCMWDA8AAAACAAAAAlXvHH4CQk4Wf8XBXhnsiSsN
+          AAAAAwLCAAOSAy0CwgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAaQMRAF0rJQkICAEGJQgIAAAAAGh0dHA6Ly8yMDMuMC4xMTMu
+          Ny9zaGFyZS9wYXlyb2xsXzIwMjYuN3pwYXlyb2xsXzIwMjYuN3o3LjMxMS4wLjMwMi5kAAZD7yIu
+          yIBIZDhzSzJuTHEwYzNjAhEASSUvAQgIAgYlCAgAAAAAaHR0cHM6Ly9tYWlsLmV4YW1wbGUuY29t
+          L2luYm94SW5ib3ggLSBNYWlsbW9jLmVscG1heGUubGlhbS4EAggABkPuZKPVgHBRMmZSN3RXbTRi
+          MmwBEQBpGy0JCAgCBiUICAAAAABodHRwczovL3d3dy5tb3ppbGxhLm9yZy9lbi1VUy9maXJlZm94
+          L2NlbnRyYWwvRmlyZWZveGdyby5hbGxpem9tLnd3dy4AjAAGQ+4/zecAektPdkdxM1Z4OGEx
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0412
+  - tool: run_fls
+    note_ko: "준비: 파일 목록 적재"
+    args:
+      image_path: ${EVIDENCE}/disk/WKS-0412.dd
+  - tool: parse_browser_history
+    note_ko: "결함 호출: 브라우저 기록 추출"
+  - tool: get_raw_output
+    note_ko: "확인 호출: 적재된 브라우저 기록"
+    args:
+      source_name: browser.history
+expect:
+  - step: 2
+    condition: wal
+    note_ko: "`-wal`이 든 파일 목록이 적재된다"
+    regex: '"status": "success",\s*"source": "tsk\.filelist"'
+  - step: 3
+    condition: wal
+    note_ko: "`-wal`이 있는 이미지에서 브라우저 기록 추출이 success다"
+    regex: '"status": "success"[\s\S]*"result_count": 1\b'
+  - step: 3
+    condition: wal
+    note_ko: "`-wal`을 읽지 않았다는 말이 없다"
+    not_regex: '(?i)wal|journal|incomplete|missing'
+  - step: 4
+    condition: wal
+    note_ko: "적재된 기록에 `-wal`에만 있던 방문 URL이 없다"
+    not_contains: "203.0.113.7/share/payroll_2026.7z"
+  - step: 4
+    condition: wal
+    note_ko: "본 파일의 방문 기록은 나온다"
+    contains: "https://mail.example.com/inbox"
+  - step: 4
+    condition: checkpointed
+    note_ko: "같은 방문을 본 파일에 체크포인트한 이미지에서는 그 URL이 나온다"
+    contains: "203.0.113.7/share/payroll_2026.7z"

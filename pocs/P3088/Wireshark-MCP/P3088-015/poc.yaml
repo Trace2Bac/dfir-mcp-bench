@@ -1,0 +1,62 @@
+# Matrix case P3088-015: _validate_output_path (tshark/_validation.py:113-158
+# at 0e1b659) checks only that an output path is inside
+# WIRESHARK_MCP_ALLOWED_DIRS, not whether a file is already there. A second
+# wireshark_filter_save with the same output_file runs `tshark -r <in> -Y <f>
+# -w <out>` again, tshark replaces the earlier derivative, and the response
+# is the same "Filtered packets saved to" with no word about the file it
+# replaced.
+# Two syslog-over-UDP captures (libpcap, Ethernet/IPv4/UDP 514): web-a.pcap
+# holds host web-a's lines, db-b.pcap host db-b's.
+case_id: P3088-015
+problem: P3088
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`filtered.pcap`처럼 흔한 출력 이름을 다른 캡처나 다른 필터에 다시 쓰는 것은 모델이 고르는 인자라 있을 수 있다."
+coverage: "partial: the ring-buffer capture path (wireshark_capture with ring_buffer) needs a live interface and is not run"
+coverage_ko: "링 버퍼 캡처 경로(`wireshark_capture`의 `ring_buffer`)는 실시간 인터페이스가 필요해 돌리지 않았다."
+summary: Two wireshark_filter_save calls with the same output_file, one on host web-a's capture and one on host db-b's, both answer "Filtered packets saved to"; afterwards the file holds only db-b's packets, and neither response says an existing file was replaced.
+summary_ko: "같은 `output_file`로 호스트 web-a의 캡처와 db-b의 캡처에 차례로 `wireshark_filter_save`를 부르면 두 응답 모두 `Filtered packets saved to`이다. 호출 뒤 그 파일에는 db-b의 패킷만 남고, 어느 응답도 있던 파일을 덮어썼다고 말하지 않는다."
+defect_ko: "이 서버의 출력 경로 검사는 허용 폴더 안인지만 보고 그 경로에 파일이 이미 있는지는 보지 않아, 앞서 만든 파생 캡처를 외부 프로그램이 덮어쓰게 둔다. 있는 파일이면 거부하거나 덮어썼다고 알려야 한다. 모델은 첫 호출로 만든 web-a 파생 캡처가 그대로 있다고 잘못 알고 그 파일을 다시 읽어 db-b의 패킷을 web-a의 것으로 본다."
+setup_ko: "호스트 web-a와 db-b의 syslog(UDP 514) 줄이 각각 든 캡처 두 개를 두고, 출력 폴더를 허용 폴더로 두었다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: captures/web-a.pcap
+    hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000008800000088000000005056c00008000c293e5a0108004500007a0064400040111bfa0a0005150a0005019c4002020066b94c3c33383e4d61722020332030343a32303a3031207765622d6120737368645b3831325d3a2041636365707465642070617373776f726420666f7220616c6963652066726f6d2031302e302e392e3420706f727420353131323220737368327161a669e80300008400000084000000005056c00008000c293e5a010800450000760065400040111bfd0a0005150a0005019c4102020062371c3c33383e4d61722020332030343a32303a3037207765622d6120737368645b3831325d3a2070616d5f756e697828737368643a73657373696f6e293a2073657373696f6e206f70656e656420666f72207573657220616c696365
+  - path: captures/db-b.pcap
+    hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000008900000089000000005056c00008000c293e5a0108004500007b00644000401119ed0a0007210a0005019c4002020067b5ce3c33383e4d61722020332030353a30323a34342064622d6220737368645b313239305d3a204661696c65642070617373776f726420666f7220726f6f742066726f6d203230332e302e3131332e353020706f727420343030323220737368327161a669e80300008900000089000000005056c00008000c293e5a0108004500007b00654000401119ec0a0007210a0005019c4102020067b0cd3c33383e4d61722020332030353a30323a34392064622d6220737368645b313239305d3a204661696c65642070617373776f726420666f7220726f6f742066726f6d203230332e302e3131332e353020706f72742034303032322073736832
+  - path: work
+    dir: true
+steps:
+  - tool: wireshark_filter_save
+    note_ko: "web-a 캡처의 syslog 패킷을 파생 캡처로 저장한다"
+    args:
+      input_file: ${EVIDENCE}/captures/web-a.pcap
+      output_file: ${EVIDENCE}/work/filtered.pcap
+      display_filter: syslog
+  - tool: wireshark_filter_save
+    note_ko: "결함 호출: 같은 출력 이름으로 db-b 캡처를 저장한다"
+    args:
+      input_file: ${EVIDENCE}/captures/db-b.pcap
+      output_file: ${EVIDENCE}/work/filtered.pcap
+      display_filter: syslog
+expect:
+  - step: 1
+    note_ko: "첫 저장이 성공한다"
+    contains: "Filtered packets saved to"
+  - step: 2
+    note_ko: "두 번째 저장도 같은 성공 응답이다"
+    contains: "Filtered packets saved to"
+  - step: 2
+    note_ko: "있던 파일을 덮어썼다는 말이 없다"
+    not_regex: "(?i)overwr|already exist|replac|exists"
+  - file_not_contains: ${EVIDENCE}/work/filtered.pcap
+    note_ko: "첫 호출로 저장한 web-a 패킷이 파일에서 사라졌다"
+    text: "web-a sshd"
+  - file_contains: ${EVIDENCE}/work/filtered.pcap
+    note_ko: "파일에는 db-b 패킷만 남았다"
+    text: "db-b sshd"

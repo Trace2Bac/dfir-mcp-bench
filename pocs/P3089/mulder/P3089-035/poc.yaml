@@ -1,0 +1,112 @@
+# Matrix case P3089-035: run_bulk_extractor (extract/carving.py) catches
+# subprocess.TimeoutExpired, sets timed_out and still indexes every feature
+# file in the output folder (_stream_and_index_features) under the names a
+# finished run uses (bulk.<feature>). The timeout shows only as "partial" and
+# "warning" at the end of the response data, after the per_feature list; the
+# response carries the data only as a 500-character preview, so with several
+# feature files those keys are cut off, and the sources themselves have no
+# field for it. The timeout is adaptive_timeout(image, base=1800): 1800 s for
+# an image under 4 GiB, with no setting to lower it, so the call runs for 30
+# minutes.
+# Stub: the bulk_extractor named here stands in for bulk_extractor 2.2.1-dev
+# (/usr/local/bin/bulk_extractor in the image). It writes what a run in
+# progress has on disk: bulk_extractor.log with its first diagnostic line,
+# and feature files in the 2.2.1-dev layout seen in the image (five "#"
+# header lines, then offset TAB feature TAB 16 bytes of context on each side
+# with \ooo escapes), for the e-mail addresses, URLs, domains, IPv4
+# addresses, RFC 822 header lines and phone numbers it finds in the image
+# bytes. A real run writes a feature file only once it has a feature, and
+# writes the histograms and report.xml at the end; the stub then keeps
+# scanning (sleeps) past the timeout, so none of those end files exist.
+case_id: P3089-035
+problem: P3089
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: time-size
+level: mcp
+realism: possible
+realism_ko: "모든 스캐너를 켠 bulk_extractor는 수백 GB 디스크에서 몇 시간씩 걸리고, 4GiB를 조금 넘는 이미지도 시간 제한이 30분 안팎이라 손상되거나 압축 데이터가 많은 이미지에서는 제한을 넘기기 쉽다."
+coverage: "partial: bulk_extractor is a stub that writes real-format feature files and keeps running past the 1800 s timeout"
+coverage_ko: "bulk_extractor는 실제 형식의 feature 파일을 쓰고 1800초 제한을 넘겨 계속 도는 stub이다."
+summary: >-
+  run_bulk_extractor on an image whose scan outlives the 1800 s timeout runs
+  for 30 minutes and answers success; its preview lists the indexed feature
+  sources and is cut at 500 characters before the partial and warning keys,
+  and list_sources shows bulk.email, bulk.url and the others like the
+  sources of a finished scan.
+summary_ko: "스캔이 1800초 제한을 넘는 이미지에 `run_bulk_extractor`를 부르면 30분 동안 돌고 success로 끝난다. preview는 적재한 feature source를 나열하다 500자에서 잘려 `partial`과 `warning`이 보이지 않고, `list_sources`는 `bulk.email`, `bulk.url` 등을 끝까지 돈 스캔의 source처럼 보여 준다."
+defect_ko: "이 서버는 시간 제한에 걸린 bulk_extractor의 일부 출력을 끝까지 돈 실행과 같은 `bulk.<feature>` 이름으로 적재하고, 일부라는 표시는 응답 데이터 끝에만 두어 500자 preview에서 잘려 나간다. 일부 결과는 응답 앞부분과 source에 일부임을 남겨야 한다. 모델은 이미지 일부만 훑은 결과를 이미지 전체에서 뽑은 IOC 목록으로 잘못 안다."
+setup_ko: "디스크 이미지 `disk/LAPTOP-07.dd`(1MiB) 앞부분에 메일 머리글과 브라우저 기록 조각을 넣었다. bulk_extractor 2.2.1-dev 형식을 따른 stub은 찾은 feature를 쓴 뒤 1800초를 넘겨 계속 돈다."
+fixture:
+  - path: disk/LAPTOP-07.dd
+    size: 1048576
+    text: "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0Received: from mail.contoso-mail.com (203.0.113.45)\r\nFrom: Alice Kim <alice.kim@contoso-mail.com>\r\nTo: bob.lee@example.org\r\nSubject: Q3 invoice\r\nDate: Tue, 12 Nov 2024 08:14:02 +0000\r\n\r\nPlease review the invoice before Friday: https://files.contoso-mail.com/q3/invoice_0412.zip\r\nCall me at +1 206 555 0147 if the link fails.\r\n\0\0\0\0\0\0\0\0https://login.microsoftonline-secure.net/common/oauth2/authorize?client_id=4765445b\0\0\0\0visit=198.51.100.23 user=alice.kim@contoso-mail.com\0\0\0\0"
+stubs:
+  - name: bulk_extractor
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for bulk_extractor 2.2.1-dev part-way through a scan (see the
+      # comment at the top of poc.yaml): writes bulk_extractor.log and the
+      # feature files found so far, then keeps going past mulder's timeout.
+      import os, re, sys, time
+      a = sys.argv[1:]
+      out = a[a.index("-o") + 1]
+      image = a[-1]
+      os.makedirs(out, exist_ok=True)
+      with open(os.path.join(out, "bulk_extractor.log"), "w") as fh:
+          fh.write("2024-11-12T09:02:11.418+00:00 [info] [thread 8] [main] diagnostic logging initialized\n")
+      data = open(image, "rb").read(1 << 20)
+      def esc(b):
+          return "".join(chr(c) if 32 <= c < 127 and c != 92 else "\\%03o" % c for c in b)
+      def ctx(s, e):
+          return esc(data[max(0, s - 16):e + 16])
+      pats = {
+          "email": rb"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+          "url": rb"https?://[^\s\x00\"<>]+",
+          "domain": rb"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)+(?:com|org|net)(?![A-Za-z0-9])|\b\d{1,3}(?:\.\d{1,3}){3}\b",
+          "ip": rb"\b\d{1,3}(?:\.\d{1,3}){3}\b",
+          "rfc822": rb"(?m)^(?:Received|From|To|Subject|Date): [^\r\n]+",
+          "telephone": rb"\+1 \d{3} \d{3} \d{4}",
+      }
+      for name, pat in pats.items():
+          hits = list(re.finditer(pat, data))
+          if not hits:
+              continue
+          with open(os.path.join(out, name + ".txt"), "w") as fh:
+              fh.write("# BANNER FILE NOT PROVIDED (-b option)\n# BULK_EXTRACTOR-Version: 2.2.1-dev\n")
+              fh.write("# Feature-Recorder: %s\n# Filename: %s\n# Feature-File-Version: 1.1\n" % (name, image))
+              for m in hits:
+                  fh.write("%d\t%s\t%s\n" % (m.start(), esc(m.group(0)), ctx(m.start(), m.end())))
+      time.sleep(2000)
+env:
+  PATH: ${STUBS}:${PATH}
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: p3089-035
+  - tool: run_bulk_extractor
+    note_ko: "결함 호출: 1800초 시간 제한에 걸리는 bulk_extractor"
+    timeout_s: 2000
+    args:
+      image_path: ${EVIDENCE}/disk/LAPTOP-07.dd
+  - tool: list_sources
+    note_ko: "적재된 source 목록을 다시 본다"
+expect:
+  - step: 2
+    note_ko: "호출은 1800초 시간 제한까지 돌았다"
+    min_seconds: 1800
+  - step: 2
+    note_ko: "응답은 success이고, preview는 적재한 feature source(`bulk.email` 등)를 나열하다 잘렸다"
+    regex: '"status": "success",[\s\S]*features_indexed\\": 7, [\s\S]*bulk\.email[\s\S]*\.\.\.",'
+  - step: 2
+    note_ko: "응답 어디에도 시간 제한이나 일부라는 표시(`partial`, `warning`)가 보이지 않는다"
+    not_regex: '(?i)partial|warning|timed? ?out'
+  - step: 3
+    note_ko: "source 목록에는 끝까지 돈 스캔과 같은 이름의 `bulk.email`, `bulk.url`이 bulk_extractor 결과로 올라 있다"
+    regex: '"source_name": "bulk\.email",[^}]*"extractor": "bulk_extractor"[\s\S]*"source_name": "bulk\.url",'
+  - step: 3
+    note_ko: "source 목록에도 일부라는 표시가 없다"
+    not_regex: '(?i)partial|timed? ?out'

@@ -1,0 +1,73 @@
+# Matrix case P1028-001: when scan_evidence reopens an existing case,
+# _try_open_existing answers, as soon as source_count > 0, "Archives were
+# extracted by the catalog phase ... Do NOT re-extract archives"
+# (app.py:522-543). It does not check whether any archive was extracted. In
+# a case where one text file was processed and the zip was never opened, the
+# reopen response says not to extract it, next to the type summary that
+# counts the archive; extract_archive afterwards extracts it fresh.
+case_id: P1028-001
+problem: P1028
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "앞 호출이나 앞 세션에서 자료 일부를 적재한 사건을 `scan_evidence`로 다시 여는 것은 정상 흐름이다(도구 설명이 기존 사건이면 이어서 쓴다고 한다)."
+coverage: full
+summary: >-
+  In a case where only note.txt was processed (one source) and logs.zip was
+  never extracted, scan_evidence on the same folder answers case_exists with
+  "Archives were extracted by the catalog phase ... Do NOT re-extract
+  archives" next to type_summary compressed_archive 1, and extract_archive
+  then extracts the zip for the first time.
+summary_ko: "`note.txt` 하나만 처리하고(source 1개) `logs.zip`은 풀지 않은 사건을 같은 폴더의 `scan_evidence`로 다시 열면, `case_exists`와 함께 \"Archives were extracted by the catalog phase ... Do NOT re-extract archives\"를 `type_summary`의 `compressed_archive: 1` 옆에 싣는다. 그 뒤 `extract_archive`는 그 압축 파일을 처음으로 푼다."
+defect_ko: "이 서버는 다시 연 사건에 적재된 자료가 하나라도 있으면, 압축 파일을 풀었는지 확인하지 않고 압축은 이미 풀었으니 다시 풀지 말라고 안내한다. 안내는 압축 해제 기록이 있을 때만 해야 한다. 모델은 압축 안의 로그를 이미 다뤘다고 알고 풀지 않은 채 조사를 이어 가, 압축 안의 증거가 분석에서 빠진다."
+setup_ko: "증거 폴더에 로그가 든 `logs.zip`과 `note.txt`를 둔다. 사건을 만들고 `note.txt`만 `run_strings`로 적재한 뒤 같은 폴더로 `scan_evidence`를 다시 부른다."
+fixture:
+  # A zip written by Python's zipfile (deflate) with one member,
+  # web01/auth.log (two sshd lines).
+  - path: logs.zip
+    base64: |
+      UEsDBBQAAAAIAMBLdV0VQ1iiggAAAM4AAAAOAAAAd2ViMDEvYXV0aC5sb2d9zTEOgjAUBuDdU/wn
+      IO89INJuLo5cwDBUWmKTQpsWId7eGCccvMD39XGDEKjWLLoh7O5OjFIe9iZCatC4Gh+cRTKl7DFb
+      TDHDL5sJ3uJZXIaxs18w5TiDVVe1XDFRJTVSzCtaPiv6gHLqD1dzvJgHjcs4urT+btalEF9/hk7k
+      O7wBUEsBAhQAFAAAAAgAwEt1XRVDWKKCAAAAzgAAAA4AAAAAAAAAAAAAAIABAAAAAHdlYjAxL2F1
+      dGgubG9nUEsFBgAAAAABAAEAPAAAAK4AAAAAAA==
+  - path: note.txt
+    text: |
+      Collected from web01 on 2026-11-21 by J. Lee. logs.zip holds /var/log/auth.log.
+      Server was taken offline at 09:12 UTC.
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: web01-2026-11
+  - tool: run_strings
+    note_ko: "준비: `note.txt`만 적재한다(압축은 풀지 않는다)"
+    args:
+      target_path: ${EVIDENCE}/note.txt
+      min_length: 4
+  - tool: scan_evidence
+    note_ko: "결함 호출: 같은 폴더로 사건을 다시 연다"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: web01-2026-11
+  - tool: extract_archive
+    note_ko: "비교 호출: 압축 파일을 푼다"
+    args:
+      archive_path: ${EVIDENCE}/logs.zip
+expect:
+  - step: 2
+    note_ko: "`note.txt`가 source 하나로 적재된다"
+    regex: '"status": "success"'
+  - step: 3
+    note_ko: "다시 연 사건 응답이 압축은 이미 풀었으니 다시 풀지 말라고 한다"
+    regex: '"status": "case_exists"[\s\S]*Archives were extracted by the catalog phase[\s\S]*Do NOT re-extract archives'
+  - step: 3
+    note_ko: "같은 응답의 유형 요약에 압축 파일 1개가 있다"
+    regex: '"compressed_archive": 1\b'
+  - step: 4
+    note_ko: "압축 파일은 이때 처음 풀린다(이미 풀었다는 `already_extracted`가 아니다)"
+    regex: '"status": "success"[\s\S]*"total_files_extracted": 1\b'
