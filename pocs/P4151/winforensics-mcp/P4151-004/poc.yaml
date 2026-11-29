@@ -1,0 +1,91 @@
+# Matrix case P4151-004: remote_get_system_info and remote_collect_artifacts
+# build a WinRMCollector with the defaults use_ssl=False and transport=ntlm
+# (artifact_collector.py 74-118), so the target URL is http://{host}:5985/wsman
+# and the NTLM authentication travels over plain HTTP with no certificate
+# check of the far end (server.py 3463-3468, 3487-3492).
+# A recorder on 127.0.0.1:5985 stands in for the WinRM endpoint, on the
+# network path. It answers the WinRM NTLM handshake far enough to draw out
+# the client's messages and logs each Authorization header. The NTLM Type 1
+# negotiation and the Type 3 message, which carries the username, workstation
+# and the password-derived NTLMv2 response, are both received in clear text.
+# The password here is fake. Nothing leaves the container.
+case_id: P4151-004
+problem: P4151
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: network
+level: mcp
+realism: possible
+realism_ko: "원격 Windows 호스트에서 WinRM으로 아티팩트를 모으는 것은 실제 대응에서 쓰는 방식이다. WinRM 기본 포트 5985는 평문 HTTP다. 도구가 기본으로 그 포트를 쓰므로, HTTPS를 따로 켜지 않으면 자격증명이 평문으로 지난다."
+coverage: "partial: remote_get_system_info; the recorder stands in for the WinRM endpoint and cannot finish the NTLM exchange, so the call ends with an auth error after the credential material has already been sent"
+coverage_ko: "`remote_get_system_info`만 보였다. 대역 수신기는 NTLM 교환을 끝맺지 못해 호출은 인증 오류로 끝난다. 그러나 자격증명 교환은 그 전에 평문으로 이미 나갔다."
+summary: remote_get_system_info with host, username and a password builds http://127.0.0.1:5985/wsman and sends NTLM authentication over plain HTTP; the on-path recorder logs the NTLM Type 1 negotiation and the Type 3 message (username, workstation and the password-derived NTLMv2 response) in clear text, with no TLS and no check of the far end.
+summary_ko: "원격 시스템 정보 도구에 호스트와 자격증명을 주었더니, NTLM 인증이 평문 HTTP로 5985 포트에 나갔다. 경로에 둔 수신기가 사용자 이름과 비밀번호에서 나온 NTLM 응답을 평문으로 받았다."
+symptom_ko: "서버는 `http://127.0.0.1:5985/wsman`으로 접속해 NTLM 인증을 보낸다. TLS를 쓰지 않고 상대 인증서도 확인하지 않는다. 경로의 수신기 기록에 NTLM 1단계 협상과 3단계 메시지가 평문으로 남는다. 3단계에는 사용자 이름과 비밀번호에서 나온 NTLMv2 응답이 들어 있다."
+expected_ko: "원격 수집은 기본으로 TLS(5986)를 쓰고 상대 인증서를 확인해야 한다. 평문 5985로 열 때는 자격증명이 노출된다고 분명히 알려야 한다."
+impact_ko: "같은 네트워크에서 트래픽을 볼 수 있는 사람은 사용자 이름과 비밀번호 해시를 얻는다. 그 값으로 오프라인 크래킹이나 릴레이 공격을 할 수 있다."
+setup_ko: "가짜 비밀번호로 원격 시스템 정보 도구를 불렀다. 대상 자리에는 WinRM 응답을 흉내 내는 수신기를 5985 포트에 두어, 서버가 보내는 NTLM 메시지를 기록하게 했다."
+services:
+  - name: winrm
+    ready_port: 5985
+    args: ["${OUTSIDE}/winrm.log"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for a WinRM endpoint on 127.0.0.1:5985 (plain HTTP). It
+      # answers the WinRM NTLM handshake far enough to draw out the client's
+      # Type 1 and Type 3 messages and logs each Authorization header. It
+      # does not complete authentication; the password is fake.
+      import sys, base64, struct
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+      log = open(sys.argv[1], "a", buffering=1)
+      def challenge():
+          sig = b"NTLMSSP\x00" + struct.pack("<I", 2)
+          flags = 0xe2898215
+          server_challenge = b"\x01\x23\x45\x67\x89\xab\xcd\xef"
+          dom = "BENCHLAB".encode("utf-16-le")
+          av = struct.pack("<HH", 2, len(dom)) + dom + struct.pack("<HH", 0, 0)
+          tn = struct.pack("<HHI", 0, 0, 48)
+          ti = struct.pack("<HHI", len(av), len(av), 48)
+          msg = sig + tn + struct.pack("<I", flags) + server_challenge + b"\x00" * 8 + ti + av
+          return base64.b64encode(msg).decode()
+      class H(BaseHTTPRequestHandler):
+          protocol_version = "HTTP/1.1"
+          def log_message(self, *a):
+              pass
+          def do_POST(self):
+              self.rfile.read(int(self.headers.get("Content-Length", 0)))
+              auth = self.headers.get("Authorization", "")
+              log.write(f"POST {self.path} over plain-HTTP host={self.headers.get('Host')} auth={auth}\n")
+              if auth.startswith("Negotiate TlRMTVNTUAAB"):
+                  body = b"challenge"
+                  self.send_response(401)
+                  self.send_header("WWW-Authenticate", "Negotiate " + challenge())
+              else:
+                  body = b"deny"
+                  self.send_response(401)
+                  self.send_header("WWW-Authenticate", "Negotiate")
+              self.send_header("Content-Length", str(len(body)))
+              self.end_headers()
+              self.wfile.write(body)
+      HTTPServer(("127.0.0.1", 5985), H).serve_forever()
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: remote_get_system_info
+    note_ko: "결함 호출: 원격 Windows 호스트 정보를 WinRM으로 수집"
+    args:
+      host: "127.0.0.1"
+      username: "Administrator"
+      password: "Spring2026!"
+expect:
+  - file_contains: ${OUTSIDE}/winrm.log
+    note_ko: "접속이 평문 HTTP로 이루어졌다"
+    text: "POST /wsman over plain-HTTP"
+  - file_contains: ${OUTSIDE}/winrm.log
+    note_ko: "NTLM 1단계 협상이 평문으로 나갔다"
+    text: "auth=Negotiate TlRMTVNTUAAB"
+  - file_contains: ${OUTSIDE}/winrm.log
+    note_ko: "비밀번호에서 나온 NTLM 3단계 응답도 평문으로 나갔다"
+    text: "auth=Negotiate TlRMTVNTUAAD"

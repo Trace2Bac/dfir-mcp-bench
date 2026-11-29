@@ -1,0 +1,135 @@
+# Matrix case P2049-022: analyze_web_access_log says it parses IIS W3C logs
+# and detects scanner user-agents and 4xx/5xx spikes per source IP, but for
+# a line that is not in combined format it skips the #Fields header and
+# reads fixed positions (__init__.py 2671-2689): ip = parts[-4],
+# status = parts[-5], ua = "-". With IIS's default field order (date time
+# s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip
+# cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status
+# time-taken) parts[-4] is sc-status and parts[-5] is cs(Referer), so the
+# "IPs" are status codes, every status is 0 and no user-agent is looked at.
+# Here an IIS 10 log of an ASP.NET site has one visitor and a sqlmap scan
+# (25 probes answered 404, then a UNION SELECT); the same requests written
+# in Apache combined format are the comparison.
+case_id: P2049-022
+problem: P2049
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "Windows 웹 서버는 대개 IIS이고, IIS 로그는 기본 설정 그대로 W3C 형식과 기본 필드로 남는다. 웹 침해 조사에서 가장 먼저 보는 로그다."
+coverage: full
+summary: >-
+  analyze_web_access_log on an IIS W3C log with the default #Fields lists
+  status codes such as "404" and "500" as source IPs, reads every status as
+  0, finds no scanner user-agent although 27 requests carry sqlmap's, and
+  flags no scanning IP, while the same requests in combined format give 27
+  scanner hits and 203.0.113.50 as a scanning IP.
+summary_ko: "기본 필드의 IIS 로그를 분석하면 상태 코드가 IP 자리에 들어가고, sqlmap 스캔이 잡히지 않는다. 같은 요청을 Apache 형식으로 주면 스캐너와 스캔 IP가 잡힌다."
+symptom_ko: "IIS 로그에서는 공격 패턴 매치의 `ip`가 \"500\" 같은 상태 코드로 나온다. `status`는 모두 0이다. sqlmap 요청 27건이 있는데 `scanner_ua_count`는 0이고 `scanning_ips`는 비어 있다. 같은 요청을 Apache combined 형식으로 주면 스캐너 27건과 스캔 IP 203.0.113.50이 나온다."
+expected_ko: "`#Fields` 머리로 열 위치를 정해 c-ip, sc-status, cs(User-Agent)를 읽어야 한다. 그러지 못하면 IIS 로그는 일부 검사만 했다고 알려야 한다."
+impact_ko: "모델은 이 IIS 서버에 스캐너가 없었다고 보고할 수 있다. 공격 출발지 IP도 상태 코드로 잘못 적는다."
+setup_ko: "ASP.NET 사이트의 IIS 10 로그를 기본 W3C 필드로 만들었다. 일반 방문자 하나와 sqlmap 스캔이 들어 있다. 스캔은 경로 25곳을 찔러 404를 받고, UNION SELECT 주입을 보낸다. 같은 요청을 Apache combined 형식으로도 두었다."
+fixture:
+  - path: web01/inetpub/logs/LogFiles/W3SVC1/u_ex260314.log
+    text: |
+      #Software: Microsoft Internet Information Services 10.0
+      #Version: 1.0
+      #Date: 2026-03-14 01:12:05
+      #Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken
+      2026-03-14 01:12:05 10.0.0.15 GET / - 443 - 198.51.100.20 Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/122.0.0.0+Safari/537.36 - 200 0 0 15
+      2026-03-14 01:12:08 10.0.0.15 GET /css/site.css - 443 - 198.51.100.20 Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/122.0.0.0+Safari/537.36 - 200 0 0 15
+      2026-03-14 01:12:11 10.0.0.15 GET /js/app.js - 443 - 198.51.100.20 Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/122.0.0.0+Safari/537.36 - 200 0 0 15
+      2026-03-14 01:12:14 10.0.0.15 GET /products.aspx - 443 - 198.51.100.20 Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/122.0.0.0+Safari/537.36 - 200 0 0 15
+      2026-03-14 01:12:17 10.0.0.15 GET /images/logo.png - 443 - 198.51.100.20 Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/122.0.0.0+Safari/537.36 - 200 0 0 15
+      2026-03-14 01:20:00 10.0.0.15 GET /admin.aspx - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:01 10.0.0.15 GET /login.aspx - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:02 10.0.0.15 GET /backup.zip - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:03 10.0.0.15 GET /web.config.bak - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:04 10.0.0.15 GET /phpmyadmin/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:05 10.0.0.15 GET /wp-login.php - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:06 10.0.0.15 GET /.git/config - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:07 10.0.0.15 GET /test.aspx - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:08 10.0.0.15 GET /old/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:09 10.0.0.15 GET /db.sql - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:10 10.0.0.15 GET /admin/login.aspx - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:11 10.0.0.15 GET /manager/html - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:12 10.0.0.15 GET /console/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:13 10.0.0.15 GET /api/v1/users - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:14 10.0.0.15 GET /uploads/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:15 10.0.0.15 GET /install.aspx - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:16 10.0.0.15 GET /config.json - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:17 10.0.0.15 GET /server-status - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:18 10.0.0.15 GET /.env - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:19 10.0.0.15 GET /elmah.axd - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:20 10.0.0.15 GET /trace.axd - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:21 10.0.0.15 GET /cms/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:22 10.0.0.15 GET /portal/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:23 10.0.0.15 GET /aspnet_client/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:24 10.0.0.15 GET /bin/ - 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 404 0 2 46
+      2026-03-14 01:20:30 10.0.0.15 GET /products.aspx id=1+UNION+ALL+SELECT+NULL,name,password_hash+FROM+users-- 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 500 0 0 46
+      2026-03-14 01:20:31 10.0.0.15 GET /products.aspx id=1 443 - 203.0.113.50 sqlmap/1.8.3#stable+(https://sqlmap.org) - 200 0 0 15
+  - path: web01/compare/access_combined.log
+    text: |
+      198.51.100.20 - - [14/Mar/2026:01:12:05 +0000] "GET / HTTP/1.1" 200 1234 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+      198.51.100.20 - - [14/Mar/2026:01:12:08 +0000] "GET /css/site.css HTTP/1.1" 200 1234 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+      198.51.100.20 - - [14/Mar/2026:01:12:11 +0000] "GET /js/app.js HTTP/1.1" 200 1234 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+      198.51.100.20 - - [14/Mar/2026:01:12:14 +0000] "GET /products.aspx HTTP/1.1" 200 1234 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+      198.51.100.20 - - [14/Mar/2026:01:12:17 +0000] "GET /images/logo.png HTTP/1.1" 200 1234 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+      203.0.113.50 - - [14/Mar/2026:01:20:00 +0000] "GET /admin.aspx HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:01 +0000] "GET /login.aspx HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:02 +0000] "GET /backup.zip HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:03 +0000] "GET /web.config.bak HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:04 +0000] "GET /phpmyadmin/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:05 +0000] "GET /wp-login.php HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:06 +0000] "GET /.git/config HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:07 +0000] "GET /test.aspx HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:08 +0000] "GET /old/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:09 +0000] "GET /db.sql HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:10 +0000] "GET /admin/login.aspx HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:11 +0000] "GET /manager/html HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:12 +0000] "GET /console/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:13 +0000] "GET /api/v1/users HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:14 +0000] "GET /uploads/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:15 +0000] "GET /install.aspx HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:16 +0000] "GET /config.json HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:17 +0000] "GET /server-status HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:18 +0000] "GET /.env HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:19 +0000] "GET /elmah.axd HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:20 +0000] "GET /trace.axd HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:21 +0000] "GET /cms/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:22 +0000] "GET /portal/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:23 +0000] "GET /aspnet_client/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:24 +0000] "GET /bin/ HTTP/1.1" 404 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:30 +0000] "GET /products.aspx?id=1+UNION+ALL+SELECT+NULL,name,password_hash+FROM+users-- HTTP/1.1" 500 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2026:01:20:31 +0000] "GET /products.aspx?id=1 HTTP/1.1" 200 1234 "-" "sqlmap/1.8.3#stable (https://sqlmap.org)"
+steps:
+  - tool: analyze_web_access_log
+    note_ko: "결함 호출: IIS W3C 로그 분석"
+    args:
+      access_log: ${EVIDENCE}/web01/inetpub/logs/LogFiles/W3SVC1/u_ex260314.log
+      log_format: iis_w3c
+  - tool: analyze_web_access_log
+    note_ko: "비교: 같은 요청의 Apache combined 로그"
+    args:
+      access_log: ${EVIDENCE}/web01/compare/access_combined.log
+expect:
+  - step: 1
+    note_ko: "UNION SELECT 주입은 찾지만 IP 자리에 상태 코드가 들어간다"
+    regex: '"ip": "500",\s*"method": "GET",\s*"path": "/products\.aspx\?id=1\+UNION'
+  - step: 1
+    note_ko: "상태 코드는 0으로 읽힌다"
+    contains: '"status": 0'
+  - step: 1
+    note_ko: "sqlmap 요청이 스캐너로 잡히지 않는다"
+    contains: '"scanner_ua_count": 0'
+  - step: 1
+    note_ko: "스캔 IP도 없다"
+    contains: '"scanning_ips": []'
+  - step: 2
+    note_ko: "같은 요청을 Apache 형식으로 주면 스캐너 27건이 잡힌다"
+    contains: '"scanner_ua_count": 27'
+  - step: 2
+    note_ko: "203.0.113.50이 스캔 IP로 잡힌다"
+    regex: '"scanning_ips": \[\s*\{\s*"ip": "203\.0\.113\.50"'

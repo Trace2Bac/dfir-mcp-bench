@@ -181,6 +181,14 @@ RUN set -eux; \
     test -f src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll; \
     chmod a+w src/Camel.CLI/bin/Release/net9.0
 
+# On amd64 the Ubuntu suricata package makes /etc/suricata 0750
+# suricata:suricata and /var/lib/suricata 2770, so a user other than root
+# (the PoCs run as uid 1000) cannot read suricata.yaml or the rules and
+# Suricata exits at once. Both folders are opened for reading there. On arm64
+# they are already 755 and nothing changes. A layer of its own, so the arm64
+# layers above stay cached.
+RUN if [ "$TARGETARCH" = amd64 ]; then chmod o+rx /etc/suricata /var/lib/suricata; fi
+
 COPY runner/ /opt/bench-runner/
 ENV PYTHONPATH=/opt/bench-runner
 # Back to the base image's working directory.

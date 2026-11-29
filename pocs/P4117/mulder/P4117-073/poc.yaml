@@ -18,7 +18,9 @@
 # points at a suricata.yaml beside the evidence; that config loads the
 # image's own ET Open rules (all emerging-*.rules in /etc/suricata/rules,
 # merged into one suricata.rules as suricata-update does). Detection and
-# eve.json are Suricata's own.
+# eve.json are Suricata's own. On amd64 the image has the Ubuntu package
+# (Suricata 8.0.7, /usr/bin/suricata, no /opt/suricata), which the stub runs
+# instead, with its /etc/suricata/reference.config.
 case_id: P4117-073
 problem: P4117
 server: mulder
@@ -28,8 +30,8 @@ display: response
 level: mcp
 realism: possible
 realism_ko: "인터넷에 열린 웹 서버에는 Log4Shell 같은 대량 스캔이 수십에서 수백 개 주소에서 들어온다. 출발지가 50개를 넘는 경보는 흔하다. 다만 Suricata 설정과 룰이 제대로 갖춰진 환경이어야 경보가 난다."
-coverage: "partial: Suricata is the real 7.0.7 binary and ET Open rules of the image, run through a wrapper that supplies the suricata.yaml the arm64 image lacks"
-coverage_ko: "arm64 이미지에는 `suricata.yaml`이 없다. 그래서 실제 Suricata 7.0.7과 이미지의 ET Open 룰을 쓰되, 설정 파일만 증거 옆의 것으로 바꿔 주는 wrapper로 돌렸다."
+coverage: "partial: Suricata is the real binary (7.0.7 on arm64, 8.0.7 on amd64) and ET Open rules of the image, run through a wrapper that supplies the suricata.yaml the arm64 image lacks"
+coverage_ko: "arm64 이미지에는 `suricata.yaml`이 없다. 그래서 이미지의 실제 Suricata(arm64는 7.0.7, amd64는 8.0.7)와 ET Open 룰을 쓰되, 설정 파일만 증거 옆의 것으로 바꿔 주는 wrapper로 돌렸다."
 summary: >-
   On a capture where 90 internet hosts send Log4Shell probes to one web
   server, run_suricata indexes "Affected source IPs: 50" next to four ET
@@ -1416,10 +1418,12 @@ stubs:
   - name: suricata
     text: |
       #!/usr/bin/env python3
-      # Wrapper for the real Suricata 7.0.7 (/opt/suricata/bin/suricata): the
-      # same arguments, with the -c config replaced by SURICATA_CONF (the image
-      # has no /etc/suricata/suricata.yaml). The image's ET Open rule files are
+      # Wrapper for the image's real Suricata: the same arguments, with the -c
+      # config replaced by SURICATA_CONF (the arm64 image has no
+      # /etc/suricata/suricata.yaml). The image's ET Open rule files are
       # merged into one suricata.rules first, as suricata-update does.
+      # arm64: Suricata 7.0.7 built in /opt/suricata. amd64: the Ubuntu
+      # package's /usr/bin/suricata, whose reference.config is in /etc/suricata.
       import glob, os, sys
       os.makedirs("/tmp/bench-suricata", exist_ok=True)
       with open("/tmp/bench-suricata/suricata.rules", "w") as out:
@@ -1428,7 +1432,14 @@ stubs:
       args = sys.argv[1:]
       if "-c" in args:
           args[args.index("-c") + 1] = os.environ["SURICATA_CONF"]
-      os.execv("/opt/suricata/bin/suricata", ["suricata", *args])
+      binary = "/opt/suricata/bin/suricata"
+      if not os.path.exists(binary):
+          binary = "/usr/bin/suricata"
+      for ref in ("/opt/suricata/share/suricata/reference.config", "/etc/suricata/reference.config"):
+          if os.path.exists(ref):
+              args = ["--set", f"reference-config-file={ref}", *args]
+              break
+      os.execv(binary, ["suricata", *args])
 env:
   PATH: ${STUBS}:${PATH}
   SURICATA_CONF: ${OUTSIDE}/suricata.yaml

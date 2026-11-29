@@ -1,0 +1,98 @@
+# Matrix case P4153-002: the threat-intel backend (opencti_mcp) keeps
+# internal values out of OpenCTI in one place only: lookup_ioc refuses an
+# IOC that parses as one private, loopback or link-local IP address
+# (_internal_address, server.py 132-140). search_threat_intel,
+# search_entity and search_reports pass their query to OpenCTI's GraphQL
+# API as it is given (server.py 741-760, 867-889, 948-960), so an internal
+# host name, a private address or a CIDR goes to the OpenCTI server.
+# The OpenCTI server is a stand-in on 127.0.0.1:8080, the address launch.py
+# gives the backend when no OPENCTI_URL is set: it answers the GraphQL
+# requests with empty results and logs each query's variables. The token is
+# fake. Nothing leaves the container.
+case_id: P4153-002
+problem: P4153
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: network
+level: mcp
+realism: possible
+realism_ko: "로그에서 본 호스트 이름과 주소를 위협 정보에서 찾아보는 것은 흔한 절차다. OpenCTI가 조직 밖에 있을 때, 예를 들어 공유 커뮤니티 인스턴스나 외부에서 운영하는 서비스일 때 문제가 된다."
+coverage: "partial: search_threat_intel, search_entity (observable) and search_reports; the OpenCTI server is a local stand-in that answers with no results"
+coverage_ko: "`search_threat_intel`, `search_entity`(observable), `search_reports`만 보였다. OpenCTI는 결과 없이 답하는 로컬 대역이다."
+summary: lookup_ioc refuses the private address 10.20.30.40 as internal, but search_threat_intel with the internal host name fs01.corp.example.local, search_entity with 10.20.30.40 and search_reports with 10.20.30.0/24 send each value to the OpenCTI server as the GraphQL search term, as the stand-in's log shows.
+summary_ko: "`lookup_ioc`는 사설 IP를 내부 주소라며 보내지 않는다. 그런데 검색 도구 세 개는 내부 호스트 이름, 같은 사설 IP, 사설 대역을 그대로 OpenCTI로 보냈다."
+symptom_ko: "`lookup_ioc`에 10.20.30.40을 주면 내부 주소라 조회 범위가 아니라고 답한다. `search_threat_intel`에 fs01.corp.example.local을, `search_entity`에 10.20.30.40을, `search_reports`에 10.20.30.0/24를 주었다. 세 도구는 경고 없이 답한다. OpenCTI 대역의 기록에는 세 값이 모두 GraphQL 검색어로 남았다."
+expected_ko: "`lookup_ioc`처럼 검색 도구도 사설 주소, 사설 대역, 내부 도메인을 걸러야 한다. 보내야 한다면 보내기 전에 알려야 한다."
+impact_ko: "OpenCTI를 운영하는 쪽에 조사 대상 조직의 내부 서버 이름과 주소 대역이 남는다. `lookup_ioc`가 거르는 것을 본 분석가는 다른 도구도 거른다고 믿을 수 있다."
+setup_ko: "가짜 OpenCTI 토큰을 넣고, OpenCTI 자리에 대역 서버를 띄웠다. 대역은 모든 질의에 빈 결과로 답하고 받은 검색어를 기록한다. 사건을 연 뒤 내부 이름과 주소로 위협 정보를 찾았다."
+env:
+  OPENCTI_TOKEN: 3d1f6b2a-8c4e-4f7a-9b05-e6a2c9d4f180
+fixture:
+  - path: .keep
+    text: ""
+services:
+  - name: opencti
+    ready_port: 8080
+    args: ["${OUTSIDE}/opencti.log"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for an OpenCTI server on 127.0.0.1:8080: POST /graphql gets
+      # {"data": {<root>: {"edges": []}}} for each root field the query names
+      # (and a version for `about`), as OpenCTI answers a search that finds
+      # nothing. Each request's variables are logged.
+      import json, re, sys
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+      log = open(sys.argv[1], "a", buffering=1)
+      class H(BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+          def do_POST(self):
+              body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+              q = body.get("query", "")
+              roots = re.findall(r"[{]\s*(\w+)\s*\(", q) or re.findall(r"[{]\s*(\w+)\s*[{]", q)[:1]
+              log.write(f"POST {self.path} roots={roots} variables={json.dumps(body.get('variables'))}\n")
+              data = {}
+              for r in roots:
+                  data[r] = {"edges": []}
+              if "about" in q:
+                  data["about"] = {"version": "6.9.0", "dependencies": []}
+              out = json.dumps({"data": data}).encode()
+              self.send_response(200)
+              self.send_header("Content-Type", "application/json")
+              self.send_header("Content-Length", str(len(out)))
+              self.end_headers()
+              self.wfile.write(out)
+      HTTPServer(("127.0.0.1", 8080), H).serve_forever()
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "fs01 intrusion", case_id: "INC-2026-0418"}
+  - tool: lookup_ioc
+    note_ko: "비교 호출: 사설 IP 조회는 거른다"
+    args: {ioc: "10.20.30.40"}
+  - tool: search_threat_intel
+    note_ko: "결함 호출: 내부 호스트 이름으로 위협 정보 검색"
+    args: {query: "fs01.corp.example.local"}
+  - tool: search_entity
+    note_ko: "결함 호출: 같은 사설 IP로 observable 검색"
+    args: {type: "observable", query: "10.20.30.40"}
+  - tool: search_reports
+    note_ko: "결함 호출: 사설 대역으로 보고서 검색"
+    args: {query: "10.20.30.0/24"}
+expect:
+  - step: 2
+    note_ko: "lookup_ioc는 사설 IP를 내부 주소라며 보내지 않는다"
+    contains: "Internal address (10.20.30.40)"
+  - step: 3
+    note_ko: "내부 이름 검색은 오류 없이 답한다"
+    regex: '"query":\s*"fs01\.corp\.example\.local"'
+  - file_contains: ${OUTSIDE}/opencti.log
+    note_ko: "내부 호스트 이름이 OpenCTI로 갔다"
+    text: '"search": "fs01.corp.example.local"'
+  - file_contains: ${OUTSIDE}/opencti.log
+    note_ko: "lookup_ioc가 거른 사설 IP가 search_entity로는 갔다"
+    text: '"search": "10.20.30.40"'
+  - file_contains: ${OUTSIDE}/opencti.log
+    note_ko: "사설 대역도 OpenCTI로 갔다"
+    text: '"search": "10.20.30.0/24"'

@@ -1,0 +1,124 @@
+# Matrix case P4151-003: the gateway's _notify_backend_case POSTs the active
+# case to an HTTP backend's /cases/activate with the backend's bearer token,
+# over a client it builds as httpx.AsyncClient(verify=False) (server.py
+# 431-459). verify=False turns off certificate verification for that POST,
+# separate from the pinned-TLS factory the backend's MCP channel uses, so the
+# token is sent to the endpoint with no check that it is the one that was
+# pinned.
+# The gateway is pre-seeded (fixtures) with one HTTP backend, wintools-mcp,
+# pointing at a stand-in on 127.0.0.1:18990, and an active case. The stand-in
+# speaks just enough MCP over plain HTTP for the backend to start, then logs
+# the POST /cases/activate it receives, with its Authorization header. The
+# token is fake. Nothing leaves the container.
+case_id: P4151-003
+problem: P4151
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: network
+level: mcp
+realism: possible
+realism_ko: "게이트웨이에 원격 백엔드(wintools-mcp)를 붙이는 것은 지원되는 구성이다. 사건을 활성화하면 게이트웨이가 각 HTTP 백엔드에 사건을 알린다. 그 알림이 인증서 확인 없이 토큰을 보낸다."
+coverage: "partial: the backend channel is reached over plain HTTP here, so verify=False is shown as a dropped verification in the token POST path rather than against a divergent certificate; the Authorization token is captured in clear text as it is sent"
+coverage_ko: "백엔드 채널은 여기서 평문 HTTP로 열어, verify=False를 서로 다른 인증서에 대고 보이는 대신 토큰 전송 경로에서 확인이 빠진 것으로 보였다. 토큰은 보내질 때 평문으로 잡힌다."
+summary: On startup the gateway starts the HTTP backend wintools-mcp and, with a case active, calls _notify_backend_case, which POSTs to the backend's /cases/activate with Authorization Bearer <token> over httpx.AsyncClient(verify=False); the stand-in records the request and the token in clear text.
+summary_ko: "사건이 활성화된 채로 시작하면, 게이트웨이가 HTTP 백엔드의 /cases/activate로 Bearer 토큰을 보낸다. 그 요청은 인증서를 확인하지 않는 클라이언트로 나간다. 대역 백엔드가 토큰을 평문으로 받아 기록했다."
+symptom_ko: "게이트웨이는 시작할 때 wintools-mcp 백엔드를 띄우고 활성 사건을 알린다. 그 알림은 `/cases/activate`로 가는 POST다. 요청 헤더에 `Authorization: Bearer`로 백엔드 토큰이 실린다. 이 POST는 인증서를 확인하지 않는 클라이언트로 보내진다. 대역 기록에 토큰이 그대로 남았다."
+expected_ko: "토큰을 보낼 때도 백엔드에 고정해 둔 인증서를 확인해야 한다. 상대가 바뀌면 거부해야 한다."
+impact_ko: "사건 알림 경로의 트래픽을 가로챌 수 있는 사람은 백엔드 토큰을 얻는다. 그 토큰으로 백엔드 도구를 직접 부를 수 있다."
+setup_ko: "게이트웨이 설정에 원격 백엔드 wintools-mcp를 미리 넣고 활성 사건 하나를 적어 두었다. 백엔드 자리에는 MCP를 흉내 내는 대역을 127.0.0.1에 두어, 게이트웨이가 보내는 사건 알림과 토큰을 기록하게 했다."
+fixture:
+  - path: home/.vhir/active_case
+    root: db
+    text: "INC-2026-0501\n"
+  - path: home/.vhir/gateway.yaml
+    root: db
+    text: |
+      gateway:
+        host: 127.0.0.1
+        port: 4508
+        log_level: INFO
+      api_keys:
+        vhir_gw_362baef76811ee692ea91c29:
+          examiner: examiner
+          role: lead
+      backends:
+        wintools-mcp:
+          type: http
+          url: http://127.0.0.1:18990/mcp
+          bearer_token: wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14
+          enabled: true
+services:
+  - name: wintools
+    ready_port: 18990
+    args: ["${OUTSIDE}/notify.log"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for an HTTP MCP backend (wintools-mcp) on 127.0.0.1:18990.
+      # It answers initialize, the initialized notification and tools/list so
+      # the gateway's backend reaches "started", then logs the POST the
+      # gateway sends to /cases/activate, with its Authorization header. The
+      # bearer token is fake; nothing is forwarded.
+      import json, sys
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+      log = open(sys.argv[1], "a", buffering=1)
+      SID = "bench-session-0001"
+      class H(BaseHTTPRequestHandler):
+          protocol_version = "HTTP/1.1"
+          def log_message(self, *a):
+              pass
+          def _json(self, obj, extra=None):
+              body = json.dumps(obj).encode()
+              self.send_response(200)
+              self.send_header("Content-Type", "application/json")
+              for k, v in (extra or {}).items():
+                  self.send_header(k, v)
+              self.send_header("Content-Length", str(len(body)))
+              self.end_headers()
+              self.wfile.write(body)
+          def do_GET(self):
+              self.send_response(405); self.send_header("Content-Length", "0"); self.end_headers()
+          def do_DELETE(self):
+              self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+          def do_POST(self):
+              n = int(self.headers.get("Content-Length", 0))
+              raw = self.rfile.read(n).decode(errors="replace")
+              if self.path.startswith("/cases/activate"):
+                  log.write(f"POST {self.path} authorization={self.headers.get('Authorization')} body={raw}\n")
+                  self._json({"status": "activated"})
+                  return
+              try:
+                  msg = json.loads(raw)
+              except ValueError:
+                  self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers(); return
+              method = msg.get("method")
+              mid = msg.get("id")
+              if method == "initialize":
+                  pv = (msg.get("params") or {}).get("protocolVersion", "2025-03-26")
+                  self._json({"jsonrpc": "2.0", "id": mid, "result": {
+                      "protocolVersion": pv,
+                      "capabilities": {"tools": {"listChanged": False}},
+                      "serverInfo": {"name": "wintools-mcp", "version": "1.0"}}},
+                      extra={"Mcp-Session-Id": SID})
+              elif mid is None:
+                  self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+              elif method == "tools/list":
+                  self._json({"jsonrpc": "2.0", "id": mid, "result": {"tools": []}})
+              elif method == "ping":
+                  self._json({"jsonrpc": "2.0", "id": mid, "result": {}})
+              else:
+                  self._json({"jsonrpc": "2.0", "id": mid, "result": {}})
+      HTTPServer(("127.0.0.1", 18990), H).serve_forever()
+steps:
+  - list_tools: true
+    note_ko: "게이트웨이가 뜨면서 백엔드를 시작하고 사건 알림을 보낸다"
+expect:
+  - file_contains: ${OUTSIDE}/notify.log
+    note_ko: "게이트웨이가 백엔드로 사건 활성화 요청을 보냈다"
+    text: "POST /cases/activate"
+  - file_contains: ${OUTSIDE}/notify.log
+    note_ko: "그 요청에 백엔드 토큰이 평문으로 실렸다"
+    text: "authorization=Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14"
+  - file_contains: ${OUTSIDE}/notify.log
+    note_ko: "활성 사건 이름이 함께 갔다"
+    text: "INC-2026-0501"

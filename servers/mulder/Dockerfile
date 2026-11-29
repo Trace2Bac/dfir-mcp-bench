@@ -29,5 +29,13 @@ RUN set -eux; \
     mv /tmp/src /app; \
     uv pip install --system --no-cache -e /app
 
+# On amd64 the release image has Suricata from its Ubuntu package, which makes
+# /etc/suricata (with the ET Open rules in /etc/suricata/rules) 0750
+# suricata:suricata, so a user other than root (the PoCs run as uid 1000)
+# cannot read it. It is opened for reading there; on arm64 nothing changes.
+# Declared and run after the source layer, so the layers above stay cached.
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" = amd64 ]; then chmod o+rx /etc/suricata; fi
+
 COPY runner/ /opt/bench-runner/
 ENV PYTHONPATH=/opt/bench-runner

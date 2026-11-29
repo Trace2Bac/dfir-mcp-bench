@@ -1,0 +1,57 @@
+# Matrix case P4193-012: check_threats and check_ip_threats fetch the URLhaus
+# list with axios.get and no timeout (index.js 213, 266); axios's default
+# timeout is 0, no limit, and the server sets none of its own. When the
+# connection is accepted but never answered, check_ip_threats never answers.
+# No request leaves the container: HTTPS_PROXY points axios at the stall
+# stand-in of P4193-007 on 127.0.0.1:18443, which accepts the connection and
+# never sends a byte, as a stalled server or middlebox does.
+case_id: P4193-012
+problem: P4193
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: time-size
+level: mcp
+realism: possible
+realism_ko: "연결은 됐지만 응답이 오지 않는 일은 사내 프록시나 방화벽 뒤, 불안정한 망에서 생긴다. 평판 목록 조회는 IP를 볼 때마다 거친다."
+coverage: "partial: check_ip_threats only; check_threats makes the same request but needs live capture, which this image cannot do"
+coverage_ko: "`check_ip_threats`만 보였다. `check_threats`도 같은 요청을 보내지만 실시간 캡처가 필요해 이 이미지에선 못 돌린다."
+summary: >-
+  check_ip_threats through a connection that is accepted but never answered
+  gives no response within 60 seconds, because the URLhaus list is fetched
+  with axios.get and no timeout.
+summary_ko: "응답이 오지 않는 연결로 URLhaus 목록을 받으면 `check_ip_threats`가 끝나지 않는다. 시한이 없어 계속 기다린다."
+symptom_ko: "`check_ip_threats`가 60초 동안 응답하지 않는다. 대역은 연결을 받은 뒤 아무것도 보내지 않는다. 서버는 목록 받기에 시한을 두지 않아 계속 기다린다."
+expected_ko: "목록 받기에 시한을 두고, 넘으면 조회하지 못했다고 알려야 한다."
+impact_ko: "모델과 분석가는 응답 없이 기다리게 된다. 클라이언트가 끊을 때까지 IP 평판 조회 결과를 얻지 못한다."
+setup_ko: "서버의 HTTPS 요청이 컨테이너 안의 대역으로 가게 했다. 대역은 연결을 받기만 하고 아무 답도 하지 않는다. 연결은 됐는데 응답이 멈춘 원격 서버와 같은 상태다."
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+services:
+  - name: stall
+    ready_port: 18443
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for a stalled remote: accepts each connection on
+      # 127.0.0.1:18443, keeps it open and never sends a byte. Nothing is
+      # forwarded and no name is resolved.
+      import socket
+      s = socket.socket()
+      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18443))
+      s.listen(16)
+      held = []
+      while True:
+          conn, _ = s.accept()
+          held.append(conn)
+          print("accepted, not answering", flush=True)
+steps:
+  - tool: check_ip_threats
+    note_ko: "결함 호출: IP 하나의 평판 조회"
+    timeout_s: 60
+    args:
+      ip: 203.0.113.7
+expect:
+  - step: 1
+    note_ko: "60초 안에 응답이 없다"
+    timed_out: true
