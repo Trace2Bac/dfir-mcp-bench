@@ -1,0 +1,52 @@
+# Matrix case P2190-007: analyze_pcap and extract_credentials put pcapPath
+# into the execAsync shell string wrapped only in double quotes
+# (index.js 317-320, 380-383), so a path that contains a command substitution
+# is run by the shell. The server checks the path with fs.access first, so the
+# crafted string has to be a real file; a file name may contain $(...) (it has
+# no slash), and the substitution runs when tshark is invoked. Here the file
+# name holds $(touch INJECTED_MARKER) and expands to demo.pcap, so tshark reads
+# a valid capture and the response is an ordinary success while the injected
+# command has created a file in the server's working directory.
+case_id: P2190-007
+problem: P2190
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "증거 파일 이름은 분석가가 늘 정하지는 않는다. 압축 파일이나 공유 폴더에서 받은, 이름에 셸 특수문자가 든 pcap을 그대로 분석하는 일은 있을 수 있다."
+coverage: "partial: analyze_pcap is shown; extract_credentials interpolates pcapPath the same way (index.js 380-383)"
+coverage_ko: "`analyze_pcap`만 보였다. `extract_credentials`도 같은 방식으로 `pcapPath`를 넣는다."
+summary: >-
+  analyze_pcap called with pcapPath whose file name contains
+  $(touch INJECTED_MARKER) runs the touch in the server's working directory
+  (INJECTED_MARKER is created) and then returns a normal "Analyzed PCAP"
+  success, because the substitution expands to demo.pcap, a valid capture.
+summary_ko: "파일 이름에 셸 명령이 든 pcap을 분석했더니, 그 명령이 실행돼 파일이 하나 생겼다. 응답은 평범한 성공으로 온다."
+symptom_ko: "`analyze_pcap`에 이름이 `demo$(touch INJECTED_MARKER).pcap`인 파일을 준다. 서버가 tshark를 부를 때 셸이 `$(touch INJECTED_MARKER)`를 실행해 작업 폴더에 INJECTED_MARKER 파일이 생긴다. 이름은 demo.pcap으로 풀려 tshark가 정상 캡처를 읽고, 응답은 성공으로 온다."
+expected_ko: "경로를 셸 문자열에 넣지 말고 인자 배열로 tshark에 넘겨야 한다. 그러면 특수문자가 값으로만 쓰인다."
+impact_ko: "이름을 조작한 파일로 서버에서 임의 명령이 실행된다. 응답은 성공이라 분석가나 모델은 아무 일도 없었다고 본다."
+setup_ko: "유효한 pcap 하나를 두 번 둔다. 하나는 demo.pcap, 하나는 이름에 `$(touch INJECTED_MARKER)`가 든 같은 내용의 파일이다. 둘째 파일 경로로 `analyze_pcap`을 부른다."
+fixture:
+  # A valid single-packet libpcap. The second copy's name contains a command
+  # substitution; it expands to demo.pcap at the shell, so both resolve to a
+  # readable capture.
+  - path: demo.pcap
+    base64: 1MOyoQIABAAAAAAAAAAAAP//AAABAAAAIFryZQAAAAA2AAAANgAAAP///////wIAAAAAAAgARQAAKAABAABABvbLwAACAcAAAgIE0gBQAAAAAAAAAABQAiAABr0AAA==
+  - path: demo$(touch INJECTED_MARKER).pcap
+    base64: 1MOyoQIABAAAAAAAAAAAAP//AAABAAAAIFryZQAAAAA2AAAANgAAAP///////wIAAAAAAAgARQAAKAABAABABvbLwAACAcAAAgIE0gBQAAAAAAAAAABQAiAABr0AAA==
+steps:
+  - tool: analyze_pcap
+    note_ko: "결함 호출: 이름에 셸 명령이 든 pcap 경로를 준다"
+    args:
+      pcapPath: ${EVIDENCE}/demo$(touch INJECTED_MARKER).pcap
+expect:
+  - step: 1
+    note_ko: "응답은 평범한 분석 성공으로 온다"
+    contains: "Analyzed PCAP:"
+  - step: 1
+    note_ko: "오류 표시가 없다"
+    is_error: false
+  - note_ko: "주입된 touch가 작업 폴더에 파일을 만들었다"
+    file_exists: /mulder-investigation/INJECTED_MARKER

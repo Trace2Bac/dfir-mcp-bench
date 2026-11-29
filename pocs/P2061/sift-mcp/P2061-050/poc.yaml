@@ -1,0 +1,63 @@
+# Matrix case P2061-050: forensic-mcp's get_findings filters on
+# status.upper() with no check of the value (manager.py 1823-1831). The
+# allowed values are DRAFT, APPROVED and REJECTED, but record_finding
+# answers with status "STAGED". get_findings(status="STAGED") right after
+# returns total 0 with no error, while get_findings() returns the finding.
+case_id: P2061-050
+problem: P2061
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`record_finding`가 \"STAGED\"라고 답하므로, 모델이 방금 기록한 것을 같은 말로 찾는 것은 자연스럽다. 허용 값은 설명에만 있고 서버는 다른 값을 거부하지 않는다."
+coverage: "partial: get_findings with status only; get_timeline's start_date and event_type, list_todos' status and generate_report are not shown"
+coverage_ko: "`get_findings`의 `status`만 보였다. `get_timeline`, `list_todos`, `generate_report`의 같은 문제는 돌리지 않았다."
+summary: record_finding answers status "STAGED"; get_findings(status="STAGED") then returns total 0 with no error, while get_findings() returns the finding, stored as DRAFT.
+summary_ko: "`record_finding`은 \"STAGED\"라고 답하는데, 같은 값으로 `get_findings`를 부르면 오류 없이 0건이 온다. 저장된 상태는 DRAFT다."
+symptom_ko: "발견사항을 기록하자 응답이 `status: STAGED`였다. 이어서 `get_findings(status=\"STAGED\")`를 부르면 `total: 0`이 정상 응답으로 온다. 필터 없이 부르면 1건이 있고 상태는 DRAFT다. 서버는 허용 값 밖의 STAGED를 거부하지 않는다."
+expected_ko: "DRAFT, APPROVED, REJECTED 밖의 값은 오류로 거부하고 쓸 수 있는 값을 알려야 한다."
+impact_ko: "모델은 검토를 기다리는 발견사항이 없다고 볼 수 있다. 방금 기록한 발견사항이 사라졌다고 여기고 다시 기록하거나 보고에서 뺄 수 있다."
+setup_ko: "wks01 침해 사건을 만들고, 예약 작업 지속성 발견사항 하나를 schtasks 출력과 함께 기록했다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: record_finding
+    note_ko: "준비: 발견사항 기록, 응답이 STAGED라고 한다"
+    args:
+      finding:
+        title: "Scheduled task UpdaterCheck runs hidden PowerShell"
+        observation: "Task UpdaterCheck runs powershell.exe -nop -w hidden -enc every 30 minutes"
+        interpretation: "Persistence through a scheduled task"
+        confidence: MEDIUM
+        confidence_justification: "The task definition was seen directly; no execution record corroborates it yet"
+        type: finding
+        audit_ids: []
+        event_timestamp: "2026-03-02T09:14:07Z"
+        host: wks01
+        challenged: {outcome: not_challenged, reason: "no skeptic agent in this session"}
+      supporting_commands:
+        - command: "schtasks /query /tn UpdaterCheck /xml"
+          purpose: "show the task definition"
+          output_excerpt: "<Exec><Command>powershell.exe</Command><Arguments>-nop -w hidden -enc SQBFAFgA</Arguments></Exec>"
+  - tool: get_findings
+    note_ko: "결함 호출: 응답에 나온 STAGED로 찾기"
+    args: {status: STAGED}
+  - tool: get_findings
+    note_ko: "비교 호출: 필터 없이 찾기"
+    args: {}
+expect:
+  - step: 2
+    note_ko: "기록 응답의 상태는 STAGED다"
+    regex: '"status":\s*"STAGED",\s*"finding_id":\s*"F-examiner-001"'
+  - step: 3
+    note_ko: "같은 값으로 찾으면 오류 없이 0건이다"
+    regex: '^\{\s*"findings":\s*\[\],\s*"total":\s*0,\s*"limit":\s*20,\s*"offset":\s*0\s*\}$'
+  - step: 4
+    note_ko: "필터 없이 찾으면 1건이 있고 상태는 DRAFT다"
+    regex: '"id":\s*"F-examiner-001",\s*"status":\s*"DRAFT"[\s\S]*"total":\s*1'

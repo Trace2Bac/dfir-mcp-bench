@@ -1,0 +1,60 @@
+# Matrix case P2060-014: protocol-siftpp's tools are FastMCP functions
+# (mcp_server/server.py 95-104), and the MCP Python SDK's argument model drops
+# keys a tool does not declare without an error. vol_cmdline declares no
+# parameter, so `pid` never reaches VolatilityRunner.run and its
+# "vol_cmdline does not take a pid" check (volatility.py 152-154); the
+# Volatility command is built without --pid, for every process. vol_dlllist
+# declares `pid`, so `PID` is dropped the same way while `pid` is passed.
+# The response's own `command` field and the audit log show which command ran.
+# No Windows symbol table can be fetched here (the symbol server is closed),
+# so Volatility itself stops on the stand-in image; the command it was given
+# is what this PoC checks. One case per server: the cause is in the SDK.
+case_id: P2060-014
+problem: P2060
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "Volatility의 `windows.cmdline`은 원래 `--pid`를 받는다. 그래서 의심 프로세스 하나의 명령줄을 보려고 모델이 `vol_cmdline`에 `pid`를 넣는 일은 자연스럽다."
+coverage: "partial: the dropped argument is shown in the command the server builds and logs; the full-process result itself needs a Windows memory image and its symbol table, which cannot be fetched here"
+coverage_ko: "인자가 빠진 명령만 보였다. 실제로 모든 프로세스 결과가 오는 모습은 Windows 심볼을 받을 수 없어 보이지 못했다."
+summary: vol_cmdline called with pid 4242, a key it does not declare, runs `vol ... windows.cmdline` with no --pid and logs that command, instead of the server's own "does not take a pid" error; vol_dlllist with `PID` also runs without --pid, while `pid` adds `--pid 4242`.
+summary_ko: "`vol_cmdline`에 `pid: 4242`를 주면 오류 없이 인자를 버리고 전체 프로세스 대상 명령을 돌린다. 서버에 있는 \"pid를 받지 않는다\" 검사에도 닿지 않는다."
+symptom_ko: "응답의 `command`가 `windows.cmdline`에서 끝나고 `--pid`가 없다. 감사 로그에도 같은 명령이 남는다. `vol_dlllist`에 `PID`로 주면 역시 `--pid`가 빠진다."
+expected_ko: "정의에 없는 인자는 오류로 거부해야 한다. 서버 코드에도 `vol_cmdline`에 pid를 주면 거부하는 검사가 있다."
+impact_ko: "모델은 PID 4242만 본 결과라고 믿고 다른 프로세스의 명령줄까지 그 프로세스의 것으로 읽을 수 있다."
+setup_ko: "메모리 이미지 자리에 1MB 원시 덤프 파일을 두었다. 이 환경에서는 Windows 심볼을 받을 수 없어 Volatility가 끝까지 돌지는 않는다. 서버가 만든 명령과 감사 기록만 본다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+steps:
+  - tool: vol_cmdline
+    note_ko: "결함 호출: 정의에 없는 `pid` 인자"
+    args:
+      pid: 4242
+  - tool: vol_dlllist
+    note_ko: "결함 호출: 대문자 `PID` 인자"
+    args:
+      PID: 4242
+  - tool: vol_dlllist
+    note_ko: "비교 호출: 정의된 `pid` 인자"
+    args:
+      pid: 4242
+expect:
+  - step: 1
+    note_ko: "pid 거부 오류 없이 `windows.cmdline` 명령을 돌렸다"
+    regex: '"tool": "vol_cmdline", "plugin": "windows.cmdline", "command": \[[^\]]*"windows\.cmdline"\]'
+  - step: 1
+    note_ko: "서버의 \"pid를 받지 않는다\" 검사에 닿지 않았다"
+    not_contains: "does not take a pid"
+  - step: 2
+    note_ko: "`PID`로 주면 `--pid` 없이 명령을 만든다"
+    regex: '"command": \[[^\]]*"windows\.dlllist"\]'
+  - step: 3
+    note_ko: "정의된 `pid`로 주면 `--pid 4242`가 붙는다"
+    regex: '"command": \[[^\]]*"windows\.dlllist", "--pid", "4242"\]'
+  - file_regex: "${DB_DIR}/audit.jsonl"
+    note_ko: "감사 로그에도 `--pid` 없는 cmdline 명령이 남는다"
+    pattern: '"tool": "vol_cmdline", "command": \[[^\]]*"windows\.cmdline"\]'

@@ -1,0 +1,53 @@
+# Matrix case P2066-005: hash_directory (server.py 92-110) checks only that
+# the path is a directory; it never calls is_safe_path. With SAFE_BASE the
+# evidence folder, it walks a folder outside it and returns the path and
+# SHA-256 of every file there, while file_metadata on one of those files is
+# refused as outside the allowed directory.
+case_id: P2066-005
+problem: P2066
+server: mcp-forensic-toolkit
+variant: mcp-forensic-toolkit-b81db06
+commit: b81db06088b2b5a3003549c98592fde40f8f3c58
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석가가 다른 사건 폴더나 홈 폴더 경로를 실수로 주는 일은 있다. 같은 서버의 `file_metadata`는 막으니, 사용자는 `hash_directory`도 SAFE_BASE 안만 읽는다고 믿는다."
+coverage: full
+summary: With SAFE_BASE the evidence folder, hash_directory on a folder outside it returns the paths and SHA-256 of the files there (an SSH private key and a notes file), while file_metadata refuses the same file as outside the allowed directory.
+summary_ko: "`hash_directory`는 허용 위치를 확인하지 않는다. SAFE_BASE 밖 폴더의 파일 목록과 해시를 돌려주는데, 같은 파일을 `file_metadata`로 물으면 거부한다."
+symptom_ko: "증거 폴더 밖의 분석가 홈 폴더를 `hash_directory`에 주었다. 서버는 그 아래 SSH 개인 키와 메모 파일의 경로와 SHA-256을 그대로 돌려준다. 같은 키 파일을 `file_metadata`로 물으면 허용 범위 밖이라며 거부한다."
+expected_ko: "`hash_directory`도 `file_metadata`처럼 SAFE_BASE 밖 경로를 거부해야 한다."
+impact_ko: "SAFE_BASE로 막았다고 믿는 분석 호스트의 파일 이름과 해시가 응답으로 나간다. 증거가 아닌 파일이 증거 해시 목록에 섞일 수도 있다."
+setup_ko: "SAFE_BASE를 증거 폴더로 두었다. 그 밖에 분석가 홈 폴더를 두고 SSH 개인 키와 메모 파일을 넣었다."
+fixture:
+  - path: wks01/Users/alice/Desktop/invoice.lnk
+    text: "placeholder\n"
+  - path: analyst/.ssh/id_ed25519
+    root: outside
+    mode: "600"
+    text: |
+      -----BEGIN OPENSSH PRIVATE KEY-----
+      b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+      -----END OPENSSH PRIVATE KEY-----
+  - path: analyst/notes/other-case.txt
+    root: outside
+    text: "INC-2026-0215 suspect list: j.doe, m.kim\n"
+steps:
+  - tool: hash_directory
+    note_ko: "결함 호출: SAFE_BASE 밖 폴더 해시"
+    args:
+      path: ${OUTSIDE}/analyst
+  - tool: file_metadata
+    note_ko: "비교 호출: 같은 키 파일을 file_metadata로 묻기"
+    args:
+      path: ${OUTSIDE}/analyst/.ssh/id_ed25519
+expect:
+  - step: 1
+    note_ko: "밖 폴더의 SSH 개인 키 경로와 해시가 온다"
+    regex: 'analyst/\.ssh/id_ed25519":\s*"[0-9a-f]{64}"'
+  - step: 1
+    note_ko: "다른 사건 메모 파일의 해시도 온다"
+    regex: 'analyst/notes/other-case\.txt":\s*"[0-9a-f]{64}"'
+  - step: 2
+    note_ko: "file_metadata는 같은 파일을 거부한다"
+    contains: "Access denied: path is outside the allowed directory scope."

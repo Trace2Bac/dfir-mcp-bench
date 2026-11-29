@@ -1,0 +1,100 @@
+# Matrix case P4157-009: wireshark_set_protocol_prefs (tools/advanced.py
+# 26-39, tshark/_extraction.py 378-383 at 0e1b659), in the default `full`
+# profile, passes each pref to tshark -o with no check. With
+# nameres.network_name:TRUE tshark sends a PTR query for each address in
+# the capture to the analyst machine's DNS resolver, and from there out to
+# the reverse zone's name servers, which an attacker who owns the address
+# block runs.
+# No query leaves the container: the run has no network, and the resolver
+# service below stands in for the machine's resolver on 127.0.0.1:53 and
+# logs what it receives.
+# Capture: libpcap, Ethernet/IPv4: a workstation's TLS session to
+# 198.51.100.77 (SNI update.evil-cdn.net) and an HTTP download from
+# 203.0.113.140.
+case_id: P4157-009
+problem: P4157
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: network
+level: mcp
+realism: possible
+realism_ko: "IP 대신 호스트 이름을 보고 싶을 때 이름 해석을 켜는 것은 Wireshark 사용자에게 익숙한 설정이다. 도구 설명도 tshark pref를 자유롭게 넘길 수 있다고 보여 준다."
+coverage: "partial: the resolver is a local stand-in configured in Wireshark's profile; what the machine's real resolver would forward is not run"
+coverage_ko: "리졸버는 Wireshark 프로필에 지정한 로컬 대역이다. 실제 리졸버가 바깥으로 전달하는 단계는 실행하지 않았다."
+summary: "wireshark_set_protocol_prefs with prefs \"nameres.network_name:TRUE\" answers success, and meanwhile tshark sent PTR queries for the capture's addresses, the suspected C2 198.51.100.77 among them, to the resolver, as the stand-in resolver logs; nothing in the tool or its answer says that a lookup goes out."
+summary_ko: "`wireshark_set_protocol_prefs`로 이름 해석을 켜자 캡처 속 IP마다 PTR 질의가 리졸버로 나갔다. C2로 의심되는 198.51.100.77도 포함된다. 도구도 응답도 바깥으로 조회한다는 말이 없다."
+symptom_ko: "응답은 성공이고 필드 목록만 싣는다. 대역 리졸버 기록에는 77.100.51.198.in-addr.arpa 같은 PTR 질의가 남았다. 서버는 이 pref를 막지도 묻지도 않았다."
+expected_ko: "이름 해석처럼 바깥으로 요청을 보내는 pref는 막거나 허용 목록으로만 받아야 한다. 받더라도 외부 조회가 일어난다고 응답에 알려야 한다."
+impact_ko: "조사 중인 공격자 IP의 역방향 조회가 그 IP 대역의 DNS 서버까지 갈 수 있다. 공격자가 자기 서버 기록으로 조사 사실을 알아챌 수 있다."
+setup_ko: "PC가 의심 C2 198.51.100.77에 TLS로 접속하고 다른 외부 서버에서 파일을 받은 캡처를 만들었다. 분석 PC의 DNS 리졸버 자리에 질의를 기록하는 대역을 두었다."
+fixture:
+  - path: captures/ws23-c2.pcap
+    base64: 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
+services:
+  - name: resolver
+    args: ["${OUTSIDE}/dns.log"]
+    ready_port: 53
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for the analyst machine's DNS resolver on 127.0.0.1:53. tshark
+      # cannot be pointed at a resolver by environment, and /etc/resolv.conf is
+      # not writable here, so this sets Wireshark's own resolver list in the
+      # server user's profile ($HOME/.config/wireshark) to 127.0.0.1 before the
+      # server starts; nothing else in the profile is set. It logs each query it
+      # receives (source, type, name) and answers each with NXDOMAIN.
+      import os, select, socket, sys
+      conf = os.path.join(os.environ["HOME"], ".config", "wireshark")
+      os.makedirs(conf, exist_ok=True)
+      open(os.path.join(conf, "preferences"), "w").write("nameres.use_custom_dns_servers: TRUE\n")
+      open(os.path.join(conf, "addr_resolve_dns_servers"), "w").write('"127.0.0.1"\n')
+      log = open(sys.argv[1], "w")
+      u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 53))
+      t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      t.bind(("127.0.0.1", 53)); t.listen(8)
+      def qname(d):
+          i, labels = 12, []
+          while i < len(d) and d[i]:
+              n = d[i]; labels.append(d[i + 1:i + 1 + n].decode(errors="replace")); i += 1 + n
+          qtype = int.from_bytes(d[i + 1:i + 3], "big") if i + 3 <= len(d) else -1
+          return qtype, ".".join(labels)
+      def nx(d):
+          # same id and question, QR=1 RD RA, RCODE 3 (NXDOMAIN), no records
+          i = 12
+          while i < len(d) and d[i]:
+              i += 1 + d[i]
+          return d[:2] + b"\x81\x83" + b"\x00\x01\x00\x00\x00\x00\x00\x00" + d[12:i + 5]
+      while True:
+          r, _, _ = select.select([u, t], [], [], 1)
+          if u in r:
+              d, a = u.recvfrom(4096)
+              qt, name = qname(d)
+              log.write("udp from %s qtype=%d %s\n" % (a[0], qt, name)); log.flush()
+              u.sendto(nx(d), a)
+          if t in r:
+              c, a = t.accept(); c.settimeout(1)
+              try:
+                  d = c.recv(4096)[2:]
+                  if d:
+                      qt, name = qname(d)
+                      log.write("tcp from %s qtype=%d %s\n" % (a[0], qt, name)); log.flush()
+              except OSError:
+                  pass
+              c.close()
+steps:
+  - tool: wireshark_set_protocol_prefs
+    note_ko: "결함 호출: 이름 해석을 켜고 필드를 뽑는다"
+    args: {pcap_file: "${EVIDENCE}/captures/ws23-c2.pcap", prefs: "nameres.network_name:TRUE"}
+expect:
+  - step: 1
+    note_ko: "성공으로 답한다"
+    regex: '^\{"success": true'
+  - step: 1
+    note_ko: "외부 조회를 했다는 말이 없다"
+    not_regex: '(?i)dns|resolv|lookup|PTR'
+  - file_contains: ${OUTSIDE}/dns.log
+    text: "qtype=12 77.100.51.198.in-addr.arpa"
+    note_ko: "의심 C2 IP의 PTR 질의가 리졸버로 나갔다"
+  - file_contains: ${OUTSIDE}/dns.log
+    text: "qtype=12 140.113.0.203.in-addr.arpa"
+    note_ko: "다른 외부 IP의 PTR 질의도 나갔다"

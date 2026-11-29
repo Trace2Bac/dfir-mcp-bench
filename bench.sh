@@ -145,6 +145,24 @@ server_cmd() {
     # image to /tmp/mcp-forensic-toolkit/syslog, which is linked here to
     # BENCH_SYSLOG (${DB_DIR}/syslog unless the PoC sets it).
     mcp-forensic-toolkit) echo 'sh -c '"'"'mkdir -p /tmp/mcp-forensic-toolkit && ln -sfn "${BENCH_SYSLOG:-$1/syslog}" /tmp/mcp-forensic-toolkit/syslog && export SAFE_BASE="${SAFE_BASE-$0}" && exec /opt/mcp-forensic-toolkit/.venv/bin/mcp run /opt/mcp-forensic-toolkit/mcp_forensic_toolkit/server.py'"'"' ${EVIDENCE} ${DB_DIR}' ;;
+    # Its index.js run with node, as its README does; it keeps no state of its
+    # own. https_proxy/http_proxy point at a closed port unless the PoC sets
+    # them (either case), so the URLhaus download of check_threats and
+    # check_ip_threats fails instead of reaching the internet (a PoC points
+    # them at its stand-in, with NODE_EXTRA_CA_CERTS for its certificate).
+    wiremcp) echo 'sh -c '"'"'export https_proxy="${https_proxy:-${HTTPS_PROXY:-http://127.0.0.1:9}}" http_proxy="${http_proxy:-${HTTP_PROXY:-http://127.0.0.1:9}}"; exec /opt/node/bin/node /opt/wiremcp/index.js'"'"'' ;;
+    # Its siftpp-mcp entry point on the image SIFTPP_EVIDENCE names
+    # (${EVIDENCE}/memory.raw unless the PoC sets it), with its audit log in
+    # ${DB_DIR}/audit.jsonl unless the PoC sets SIFTPP_AUDIT_LOG. http(s)_proxy
+    # point at a closed port unless the PoC sets them, so Volatility's PDB
+    # download from Microsoft's symbol server fails instead of reaching the
+    # internet.
+    protocol-siftpp) echo 'sh -c '"'"'export SIFTPP_EVIDENCE="${SIFTPP_EVIDENCE:-$0/memory.raw}" SIFTPP_AUDIT_LOG="${SIFTPP_AUDIT_LOG:-$1/audit.jsonl}" https_proxy="${https_proxy:-${HTTPS_PROXY:-http://127.0.0.1:9}}" http_proxy="${http_proxy:-${HTTP_PROXY:-http://127.0.0.1:9}}"; exec /opt/protocol-siftpp/.venv/bin/siftpp-mcp'"'"' ${EVIDENCE} ${DB_DIR}' ;;
+    # Its four servers behind servers/myirteam/mux.py, with the image's tool
+    # paths and hashes (/opt/myirteam-bench/tools.env), ${EVIDENCE} as the
+    # evidence and YARA rule roots and work folders in ${DB_DIR}, unless the
+    # PoC sets them.
+    myirteam) echo 'sh -c '"'"'. /opt/myirteam-bench/tools.env && export ARTIFACT_EVIDENCE_ROOTS="${ARTIFACT_EVIDENCE_ROOTS-$0}" IRCOLLECT_EVIDENCE_ROOTS="${IRCOLLECT_EVIDENCE_ROOTS-$0}" YARA_RULE_ROOTS="${YARA_RULE_ROOTS-$0}" ARTIFACT_WORK_DIR="${ARTIFACT_WORK_DIR-$1/artifact-work}" IRCOLLECT_WORK_DIR="${IRCOLLECT_WORK_DIR-$1/ircollect-work}" && exec python3 -I /opt/myirteam-bench/mux.py /opt/myirteam /opt/myirteam/.venv/bin/python'"'"' ${EVIDENCE} ${DB_DIR}' ;;
     *) echo "no server command for $1" >&2; exit 1 ;;
     esac
 }
@@ -207,6 +225,17 @@ server_tools() {
     mcp-forensic-toolkit)
         docker run --rm --entrypoint /opt/mcp-forensic-toolkit/.venv/bin/python -w /opt/mcp-forensic-toolkit/mcp_forensic_toolkit -e SAFE_BASE=/tmp "$(variant_image "$1")" -c \
             'import asyncio, server; print(" ".join(t.name for t in asyncio.run(server.mcp.list_tools())))' 2>/dev/null ;;
+    # A JavaScript server: its tools are listed over MCP stdio with the SDK's client.
+    wiremcp)
+        docker run --rm --entrypoint /opt/node/bin/node -w /opt/wiremcp "$(variant_image "$1")" -e \
+            'const { Client } = require("@modelcontextprotocol/sdk/client/index.js"); const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js"); (async () => { const c = new Client({ name: "bench", version: "0" }); await c.connect(new StdioClientTransport({ command: "/opt/node/bin/node", args: ["index.js"], stderr: "ignore" })); console.log((await c.listTools()).tools.map(t => t.name).join(" ")); await c.close(); })();' ;;
+    protocol-siftpp)
+        docker run --rm --entrypoint /opt/protocol-siftpp/.venv/bin/python "$(variant_image "$1")" -c \
+            'import asyncio; from protocol_siftpp.mcp_server.server import mcp; print(" ".join(t.name for t in asyncio.run(mcp.list_tools())))' 2>/dev/null ;;
+    # Four servers behind one mux: its tools are listed over MCP stdio with the
+    # Python SDK's client, as the bench starts it.
+    myirteam)
+        docker run --rm --entrypoint python3 "$(variant_image "$1")" -c $'import asyncio\nfrom mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\nasync def main():\n    p = StdioServerParameters(command="python3", args=["-I", "/opt/myirteam-bench/mux.py", "/opt/myirteam", "/opt/myirteam/.venv/bin/python"])\n    async with stdio_client(p, errlog=open("/dev/null", "w")) as (r, w), ClientSession(r, w) as s:\n        await s.initialize()\n        print(" ".join(t.name for t in (await s.list_tools()).tools))\nasyncio.run(main())' 2>/dev/null ;;
     *) echo "no tool listing for the server of $1" >&2; exit 1 ;;
     esac
 }

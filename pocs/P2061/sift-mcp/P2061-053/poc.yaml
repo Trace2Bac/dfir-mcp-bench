@@ -1,0 +1,76 @@
+# Matrix case P2061-053: forensic-mcp's finding validation
+# (discipline/validation.py 38-69) checks type, confidence and the
+# timestamp, but not mitre_ids or event_type. A finding recorded with
+# mitre_ids ["T1569.002", "Lateral Movement"] (a tactic name, not an ID) and
+# event_type "lateral_movement" (get_timeline's list has "lateral") is
+# answered STAGED with no warning and stored as given, also in the timeline
+# event made from it; get_timeline(event_type="lateral") then misses it.
+case_id: P2061-053
+problem: P2061
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "`record_finding` 설명은 `mitre_ids`와 `event_type`을 선택 칸으로만 적고 쓸 값을 알려 주지 않는다. 기법 ID와 전술 이름을 섞어 쓰거나 \"lateral_movement\"처럼 쓰는 일은 흔하다."
+coverage: "partial: record_finding's mitre_ids and event_type; record_timeline_event's other values are not shown"
+coverage_ko: "`record_finding`의 `mitre_ids`와 `event_type`만 보였다. `record_timeline_event`의 다른 값은 돌리지 않았다."
+summary: record_finding with mitre_ids ["T1569.002", "Lateral Movement"] and event_type "lateral_movement" answers STAGED with no warning and stores both as given; the timeline event made from it has event_type "lateral_movement", so get_timeline(event_type="lateral") returns 0 events.
+summary_ko: "MITRE 칸에 전술 이름을, `event_type`에 목록 밖 값을 넣어도 그대로 저장한다. 그래서 타임라인을 \"lateral\"로 거르면 이 사건이 나오지 않는다."
+symptom_ko: "PsExec 측면 이동 발견사항을 `mitre_ids: [\"T1569.002\", \"Lateral Movement\"]`, `event_type: \"lateral_movement\"`로 기록했다. 응답은 경고 없이 STAGED다. 발견사항과 거기서 만든 타임라인 사건에 두 값이 그대로 들어간다. `get_timeline(event_type=\"lateral\")`은 0건이다."
+expected_ko: "`mitre_ids`는 ATT&CK ID 형식과, `event_type`은 정해진 목록과 대조해 맞지 않으면 거부해야 한다."
+impact_ko: "모델은 측면 이동으로 분류해 기록했다고 믿는다. 정해진 분류로 타임라인을 거르면 이 사건이 빠지고, MITRE 대응표에도 ID가 아닌 값이 섞인다."
+setup_ko: "wks01 침해 사건을 만들고, PSEXESVC 서비스 설치 기록(7045)을 근거로 PsExec 측면 이동 발견사항을 기록했다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: record_finding
+    note_ko: "결함 호출: 목록 밖 값으로 발견사항 기록"
+    args:
+      finding:
+        title: "PsExec service installed on wks01"
+        observation: "System log event 7045: service PSEXESVC installed from C:\\Windows\\PSEXESVC.exe at 09:20:11"
+        interpretation: "Remote execution on wks01 from another host with PsExec"
+        confidence: LOW
+        confidence_justification: "Only the service install event is seen; the source host is not yet identified"
+        type: finding
+        audit_ids: []
+        event_timestamp: "2026-03-02T09:20:11Z"
+        host: wks01
+        mitre_ids: ["T1569.002", "Lateral Movement"]
+        event_type: lateral_movement
+        challenged: {outcome: not_challenged, reason: "no skeptic agent in this session"}
+      supporting_commands:
+        - command: "evtx_dump.py System.evtx | grep -A20 '<EventID>7045'"
+          purpose: "find service installs"
+          output_excerpt: "<EventID>7045</EventID> ... <Data Name=\"ServiceName\">PSEXESVC</Data><Data Name=\"ImagePath\">%SystemRoot%\\PSEXESVC.exe</Data>"
+  - tool: get_findings
+    note_ko: "확인: 저장된 발견사항"
+    args: {}
+  - tool: get_timeline
+    note_ko: "확인: 발견사항에서 만든 타임라인 사건"
+    args: {}
+  - tool: get_timeline
+    note_ko: "비교 호출: 정해진 분류 lateral로 거르기"
+    args: {event_type: lateral}
+expect:
+  - step: 2
+    note_ko: "경고 없이 기록됐다고 답한다"
+    regex: '^\{\s*"status":\s*"STAGED",\s*"finding_id":\s*"F-examiner-001"'
+  - step: 2
+    note_ko: "응답에 경고 칸이 없다"
+    not_regex: '"warnings?"'
+  - step: 3
+    note_ko: "전술 이름과 목록 밖 event_type이 그대로 저장된다"
+    regex: '"mitre_ids":\s*\[\s*"T1569\.002",\s*"Lateral Movement"\s*\],\s*"event_type":\s*"lateral_movement"'
+  - step: 4
+    note_ko: "타임라인 사건의 분류가 lateral_movement다"
+    regex: '"event_type":\s*"lateral_movement",\s*"related_findings":\s*\[\s*"F-examiner-001"'
+  - step: 5
+    note_ko: "정해진 분류 lateral로 거르면 0건이다"
+    regex: '"events":\s*\[\],\s*"total":\s*0'

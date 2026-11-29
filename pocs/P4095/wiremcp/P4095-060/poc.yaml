@@ -1,0 +1,179 @@
+# Matrix case P4095-060: check_ip_threats (and check_threats) catch a failed
+# fetch of the URLhaus list, log it to stderr only, and compare the IP against
+# an empty list (index.js 265-288, 224-230). So a fetch failure is reported as
+# "No threat detected in URLhaus blacklist" with no error. Here the same IP,
+# which is on the list, is called twice: when the list is served it is flagged
+# as a threat; when the fetch returns 502 the answer flips to "No threat
+# detected", with isError unset and the failure nowhere in the response.
+# No request leaves the container: HTTPS_PROXY points axios at a stand-in on
+# 127.0.0.1:18443 (urlhaus_standin, started before the server) that ends TLS
+# with its own certificate, trusted through NODE_EXTRA_CA_CERTS.
+case_id: P4095-060
+problem: P4095
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: response
+level: mcp
+realism: common
+realism_ko: "평판 목록을 받는 요청은 서비스 점검, 요청 한도, 네트워크 문제로 실패할 수 있다. 조사 중에 흔히 겪는 일이다."
+coverage: "partial: check_ip_threats, which reads only the list; check_threats shares the same fetch-and-compare code (index.js 212-235) but needs live capture, which this image cannot do"
+coverage_ko: "목록만 받는 `check_ip_threats`로 보였다. `check_threats`도 같은 받기·대조 코드를 쓰지만 실시간 캡처가 필요해 이 이미지에선 못 돌린다."
+summary: >-
+  check_ip_threats on 203.0.113.7 answers "Potential threat detected" when the
+  URLhaus list is served, and "No threat detected in URLhaus blacklist" with
+  isError unset when the stand-in returns 502, so a failed fetch of the list
+  looks the same as a clean result.
+summary_ko: "목록에 있는 IP를 조회했다. 목록을 받으면 위협으로 잡는다. 목록 받기가 502로 실패하면 같은 IP가 \"위협 없음\"으로 온다."
+symptom_ko: "`check_ip_threats`로 203.0.113.7을 조회한다. 목록을 받으면 \"Potential threat detected\"로 답한다. 목록 받기가 502로 실패하면 같은 IP가 \"No threat detected in URLhaus blacklist\"로 온다. 응답에 오류 표시는 없고, 받기 실패는 서버 stderr에만 남는다."
+expected_ko: "목록을 받지 못하면 조회할 수 없었다고 응답에 알려야 한다. 빈 목록과 대조해 위협 없음으로 답하면 안 된다."
+impact_ko: "평판 조회가 조용히 실패하면 악성 IP가 깨끗한 것으로 보고된다. 모델은 실패를 모른 채 위협이 없다고 판단할 수 있다."
+setup_ko: "가짜 URLhaus 대역을 127.0.0.1:18443에 띄웠다. 서버의 HTTPS 요청은 이 대역으로 가고, 자체 인증서를 NODE_EXTRA_CA_CERTS로 믿게 했다. 대역은 조건에 따라 목록을 주거나 502로 답한다."
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  NODE_EXTRA_CA_CERTS: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN urlhaus.abuse.ch, CA:TRUE)
+  # and its key; made for this PoC only.
+  - path: cert.pem
+    root: outside
+    text: |
+      -----BEGIN CERTIFICATE-----
+      MIIDWjCCAkKgAwIBAgIUSfyW+KhMbNQ4zEwlCsd4GiKuz+IwDQYJKoZIhvcNAQEL
+      BQAwLjEsMCoGA1UEAwwjYmVuY2ggc3RhbmQtaW4gZm9yIHVybGhhdXMuYWJ1c2Uu
+      Y2gwHhcNMjYxMTI5MDUwMDA4WhcNMzYxMTI2MDUwMDA4WjAuMSwwKgYDVQQDDCNi
+      ZW5jaCBzdGFuZC1pbiBmb3IgdXJsaGF1cy5hYnVzZS5jaDCCASIwDQYJKoZIhvcN
+      AQEBBQADggEPADCCAQoCggEBAI6EU0JDMQvsX9pACdlDHZUnnlLphHSBTniRCtks
+      nRGZLmJHkkyU/SwioSUGmZyNCqnGcCkjnRkbHOtygzO5CHKZU9FGdfgqRL+Df/BS
+      n2j6TR+rSB6FqHG1Wff0mroJ5DkgkahRYBI9qL7fMZTP7eQ+jZoR1xtNo7PCFsmx
+      I6v3+OPwFWJzkb7ESeLll/uboRhUR4v7qGNzUpJesdpjKw4L3gTbotwtdym73UKi
+      7oe9PkjViO66WjnAgSI0YVgZvKBI1D8FdSuHJpBsUe47nI33P8fb+qCTpI0Y8B++
+      ZKdLIwnsO91WTJPYRTpxcMnOrXhqXOrkDLpl22ofYMtv1l0CAwEAAaNwMG4wHQYD
+      VR0OBBYEFFPt/J1xx8rNm50ezmaOqT7t456uMB8GA1UdIwQYMBaAFFPt/J1xx8rN
+      m50ezmaOqT7t456uMBsGA1UdEQQUMBKCEHVybGhhdXMuYWJ1c2UuY2gwDwYDVR0T
+      AQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAKuTCM3alLLPTDXl2LS4g9vOH
+      YEuoA22AG0cd2bc88xNC75Y8PJsaA1VghHdCfG6Y5qtY6MkcZ2+A/Kx9tBWzF04+
+      uU/PJx+VXlgN3O/porBAXA2Cu/mGZj26ctk2ZZoWrtpe+K38SDdZT+D3nUk71SAu
+      A3PLF5O0FDKH07uXTMHG1Nr5l/UucnrBa5Euco5PCHvWyyapEr6NEs8SjoX9+7y9
+      UX5XFCD9BGkdtSYntpM4nHySa+psKpKtTMmoOxu6HZq5nDyuQmP0+K4B4gG93K3S
+      ydrBL27ZjXLLd8J96fojOxPWjqsoxOetZuomaNJ09AUBSWL6lF/vaA8bE8KUng==
+      -----END CERTIFICATE-----
+  - path: key.pem
+    root: outside
+    text: |
+      -----BEGIN PRIVATE KEY-----
+      MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCOhFNCQzEL7F/a
+      QAnZQx2VJ55S6YR0gU54kQrZLJ0RmS5iR5JMlP0sIqElBpmcjQqpxnApI50ZGxzr
+      coMzuQhymVPRRnX4KkS/g3/wUp9o+k0fq0gehahxtVn39Jq6CeQ5IJGoUWASPai+
+      3zGUz+3kPo2aEdcbTaOzwhbJsSOr9/jj8BVic5G+xEni5Zf7m6EYVEeL+6hjc1KS
+      XrHaYysOC94E26LcLXcpu91Cou6HvT5I1Yjuulo5wIEiNGFYGbygSNQ/BXUrhyaQ
+      bFHuO5yN9z/H2/qgk6SNGPAfvmSnSyMJ7DvdVkyT2EU6cXDJzq14alzq5Ay6Zdtq
+      H2DLb9ZdAgMBAAECggEADcI6o4AHISaNzm02RjJTjc3IXCrNLc45/CvMh1DmTQej
+      0bslJZ2Qn40sT33GoLWBHQjaVS5qAT172kMw5XJsnVuuGtsZkn7KKk8Qr+vaFfFs
+      Nq17he7TZz7h061arrE7xkQdq8lHZBttyheUGtDEH6/mTcSBJtKlBjqrpocicXyX
+      MlP66stWr7/Jwh+wWPrXfeoqn0aFLHAj6Pr60tG2KyPY3/Jdk51KXsEZb/AR69Jq
+      Aui0HR41auLnk0GVn1r2wXLJmquH33LGa/Dv1Fe/H4UmYKIvfK6sXEfYVwhZ1Tm+
+      5ObI3bPXZ60bbbqUqWh44F9nR67Jcw+rmtuU9UhjhQKBgQDG958niyNJOjPIgzDs
+      fAvaBu1lptboBrP6PRgHn5wDyZUMTs3+9QRXd/+fZSv5oEb4h2Rpbc3G+Tl3MRMi
+      mvbEMiZp9Jq+D20focpylyVvZguBfug5JoVJ41aUWtwaNgOwZivQ+Qmv2vpjox++
+      9OEsmDMYZSkha+BIhhHMGblDqwKBgQC3XlRbvmEDz4U8jWi+ux0Cea9eIm/eyoG/
+      oGCHHfz3uy12PGqPJaN65Ik2Qb+M4cioq8Qb1C5NseM7YR7xlMXS0yUVYkif7RmB
+      n3mfW/WLqcqRqiiNnEevtxAPV5wizq5q4qROYx4TvSzl97K0n8GCnzku8/HR8YlP
+      THoGb95GFwKBgCy84PxzPKvqelpLpWSHP+L2S8rfiNMDLtTFh/Gu4dW4LdtmnMsH
+      LMK+KKweg5TNhSe8yccq+WoT/+fdEQBm97WF0T1h0qmJrm++YVcCxVgXCd9EOdMf
+      5jiG9aDGDVeXbZzsXE3QsWzpQAPHWgwF49uzHUoO9QCe0P99peLOpemhAoGAbvum
+      70hRC69kovurtBUoP8FKxRzuvNewpDz7b4xU+dPOdkum6zEKu2zrJ22v9CMMAhrE
+      PVu1Es1iDSSBSBKVkT6+qSytbC5jS7MsN6m++mMv+e4VUXCPaujPzZlnJSIXKxY2
+      AEO5hpTvQdkjznMK+nZIdASuDjW0t8w/5vl6fM0CgYAqTNpTNd3H6nRMKYXIl3n1
+      6zAsX64N+rKj2oBOQeJgoc57tG6PeqO8Nw/hhpVgGkrZONDLOhO17WQDA2pbVH4z
+      dm1tQtqnG7eg6dX3s3N1TPpT3Yg782xgS0zIUBm576U7/7ofjABwsXnD2/q9nw+u
+      x08BAvLP2TAorjCo0yjUVg==
+      -----END PRIVATE KEY-----
+services:
+  - name: urlhaus_standin
+    ready_port: 18443
+    # An HTTPS proxy on 127.0.0.1:18443: answers CONNECT, ends TLS with the
+    # PoC's own certificate, and either serves a URLhaus text dump that lists
+    # 203.0.113.7 or answers 502, depending on the mode file each condition
+    # writes (serve / fail). Nothing leaves the container.
+    args: ["${OUTSIDE}/received.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem", "${OUTSIDE}/mode"]
+    text: |
+      #!/usr/bin/env python3
+      import socket, ssl, sys, threading
+      log = open(sys.argv[1], "a")
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+      mode = open(sys.argv[4]).read().strip()
+      BODY = (
+          "# abuse.ch URLhaus Database Dump (TEXT)\n"
+          "http://198.51.100.23:47810/i\n"
+          "http://203.0.113.7/bins/x86_64\n"
+          "http://192.0.2.141:8080/Mozi.m\n"
+      ).encode()
+      def head(f):
+          lines = []
+          while True:
+              ln = f.readline()
+              if not ln or ln in (b"\r\n", b"\n"):
+                  return lines
+              lines.append(ln.decode(errors="replace").rstrip())
+      def answer(sock, req):
+          log.write(f"  {req[0] if req else '(empty)'} [mode={mode}]\n"); log.flush()
+          if mode == "serve":
+              sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                           + str(len(BODY)).encode() + b"\r\nConnection: close\r\n\r\n" + BODY)
+          else:
+              body = b"502 Bad Gateway"
+              sock.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: "
+                           + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+      def serve(c):
+          try:
+              first = head(c.makefile("rb"))
+              log.write(f"proxy: {first[0] if first else '(empty)'}\n"); log.flush()
+              if first and first[0].startswith("CONNECT"):
+                  c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                  t = ctx.wrap_socket(c, server_side=True)
+                  answer(t, head(t.makefile("rb")))
+                  t.close()
+              else:
+                  answer(c, first); c.close()
+          except Exception as e:
+              log.write(f"error: {e}\n"); log.flush()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 18443)); srv.listen(8)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=serve, args=(c,), daemon=True).start()
+conditions:
+  - name: blacklist_served
+    fixture:
+      - path: mode
+        root: outside
+        text: "serve"
+  - name: fetch_fails
+    fixture:
+      - path: mode
+        root: outside
+        text: "fail"
+steps:
+  - tool: check_ip_threats
+    note_ko: "결함 호출: 목록에 있는 IP를 조회한다"
+    args:
+      ip: 203.0.113.7
+expect:
+  - step: 1
+    condition: blacklist_served
+    note_ko: "목록을 받으면 위협으로 잡는다"
+    contains: "Potential threat detected in URLhaus blacklist."
+  - step: 1
+    condition: fetch_fails
+    note_ko: "받기가 502로 실패하면 같은 IP가 위협 없음으로 온다"
+    contains: "No threat detected in URLhaus blacklist."
+  - step: 1
+    condition: fetch_fails
+    note_ko: "그 응답에 오류 표시가 없다"
+    is_error: false
+  - step: 1
+    condition: fetch_fails
+    note_ko: "받기 실패를 알리는 문구가 응답에 없다"
+    not_regex: "(?i)failed|error|could not|unavailable|502"

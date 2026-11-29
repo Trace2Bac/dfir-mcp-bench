@@ -1,0 +1,52 @@
+# Matrix case P2066-004: is_safe_path compares os.path.abspath(path), which
+# does not resolve symbolic links, so a link inside SAFE_BASE that points
+# outside it passes. A Linux triage collection keeps etc/localtime as the
+# absolute link /usr/share/zoneinfo/America/New_York; file_metadata and
+# hash_directory on the collection follow it and return the SHA-256 of the
+# analysis host's own zoneinfo file under the evidence path's name.
+case_id: P2066-004
+problem: P2066
+server: mcp-forensic-toolkit
+variant: mcp-forensic-toolkit-b81db06
+commit: b81db06088b2b5a3003549c98592fde40f8f3c58
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "리눅스 수집본은 /etc를 링크째로 담는 일이 많다. etc/localtime은 거의 모든 배포판에서 /usr/share/zoneinfo를 가리키는 절대 링크다."
+coverage: full
+summary: In a Linux triage collection, etc/localtime is the absolute link /usr/share/zoneinfo/America/New_York; file_metadata and hash_directory follow it and report the analysis host's zoneinfo file (SHA-256 e9ed07d7...) as the evidence file's hash, with no note that the path left SAFE_BASE.
+summary_ko: "수집본의 etc/localtime은 절대 경로 링크다. 서버는 이 링크를 따라가 분석 호스트 파일의 해시를 증거 파일 해시처럼 돌려준다."
+symptom_ko: "`file_metadata`와 `hash_directory`가 수집본의 etc/localtime 링크를 따라간다. 그래서 분석 호스트의 /usr/share/zoneinfo/America/New_York를 읽는다. 돌려준 SHA-256 e9ed07d7...은 분석 컨테이너에 있는 그 파일의 해시다. 응답은 이 값을 증거 경로 이름으로 싣고, 허용 위치 밖을 읽었다는 말은 없다."
+expected_ko: "링크를 푼 실제 경로로 허용 위치를 대조해야 한다. 밖을 가리키는 링크는 거부하거나 링크라고 알려야 한다."
+impact_ko: "모델은 분석 호스트 파일의 해시를 증거 파일의 해시로 기록한다. 공격자가 수집본에 링크를 넣어 두면 호스트의 다른 파일도 같은 방식으로 읽힌다."
+setup_ko: "용의 웹 서버에서 /etc를 링크째로 수집한 트리아지 사본을 두었다. etc/localtime은 원래대로 /usr/share/zoneinfo/America/New_York를 가리킨다."
+fixture:
+  - path: web01/etc/hostname
+    text: "web01\n"
+  - path: web01/etc/timezone
+    text: "America/New_York\n"
+  - path: web01/etc/localtime
+    symlink: /usr/share/zoneinfo/America/New_York
+steps:
+  - tool: file_metadata
+    note_ko: "결함 호출: 수집본의 etc/localtime 정보 보기"
+    args:
+      path: ${EVIDENCE}/web01/etc/localtime
+  - tool: hash_directory
+    note_ko: "결함 호출: 수집본 etc 폴더 해시"
+    args:
+      path: ${EVIDENCE}/web01/etc
+  - tool: file_metadata
+    note_ko: "비교 호출: 링크가 가리키는 호스트 파일을 직접 주기"
+    args:
+      path: /usr/share/zoneinfo/America/New_York
+expect:
+  - step: 1
+    note_ko: "분석 호스트의 New_York 파일 해시가 증거 파일 해시로 온다"
+    regex: '"sha256":\s*"e9ed07d7bee0c76a9d442d091ef1f01668fee7c4f26014c0a868b19fe6c18a95"'
+  - step: 2
+    note_ko: "폴더 해시에도 같은 호스트 파일 해시가 증거 경로 이름으로 실린다"
+    regex: 'web01/etc/localtime":\s*"e9ed07d7bee0c76a9d442d091ef1f01668fee7c4f26014c0a868b19fe6c18a95"'
+  - step: 3
+    note_ko: "같은 호스트 파일을 직접 주면 허용 범위 밖이라며 거부한다"
+    contains: "Access denied: path is outside the allowed directory scope."

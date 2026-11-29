@@ -1,0 +1,65 @@
+# Matrix case P2060-022: forensic-mcp's record_finding keeps only the keys in
+# _ALLOWED_FINDING_FIELDS (manager.py 89-106, 1260) and drops every other key
+# of the finding dict with no warning. A finding recorded with severity
+# "high" is answered with status STAGED and stored without severity;
+# get_findings shows the stored finding with every other field it was given.
+# (A `status` key is dropped too, but the response's finding_status says the
+# finding is a DRAFT, so only severity is shown here.)
+case_id: P2060-022
+problem: P2060
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "발견사항에 심각도를 붙이는 것은 보고서 양식의 기본이다. `record_finding` 설명에 심각도 칸이 없어도, 모델이 `severity`를 넣는 일은 충분히 생긴다."
+coverage: full
+summary: record_finding with severity "high" in the finding answers status STAGED with no warning; get_findings then shows the finding with its title, host and confidence but no severity.
+summary_ko: "발견사항에 `severity: high`를 넣어 기록하면 서버는 STAGED라고만 답하고 심각도를 말없이 버린다. 다시 읽은 발견사항에는 심각도가 없다."
+symptom_ko: "예약 작업 지속성 발견사항을 `severity: \"high\"`와 함께 기록했다. 응답은 `status: STAGED`이고 버린 칸이 있다는 경고가 없다. `get_findings`로 다시 읽으면 제목, 호스트, 신뢰도는 그대로인데 `severity`만 빠져 있다."
+expected_ko: "허용 목록 밖의 칸은 거부하거나, 적어도 어떤 칸을 버렸는지 응답에 알려야 한다."
+impact_ko: "모델은 심각도를 붙여 기록했다고 믿는다. 검토자와 보고서는 이 발견사항의 심각도를 볼 수 없다."
+setup_ko: "wks01 침해 사건을 만들고, 예약 작업 UpdaterCheck가 숨긴 PowerShell을 30분마다 돌린다는 발견사항을 schtasks 출력과 함께 기록했다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: record_finding
+    note_ko: "결함 호출: severity를 넣어 발견사항 기록"
+    args:
+      finding:
+        title: "Scheduled task UpdaterCheck runs hidden PowerShell"
+        observation: "Task UpdaterCheck runs powershell.exe -nop -w hidden -enc every 30 minutes"
+        interpretation: "Persistence through a scheduled task"
+        confidence: MEDIUM
+        confidence_justification: "The task definition was seen directly; no execution record corroborates it yet"
+        type: finding
+        audit_ids: []
+        event_timestamp: "2026-03-02T09:14:07Z"
+        host: wks01
+        severity: high
+        challenged: {outcome: not_challenged, reason: "no skeptic agent in this session"}
+      supporting_commands:
+        - command: "schtasks /query /tn UpdaterCheck /xml"
+          purpose: "show the task definition"
+          output_excerpt: "<Exec><Command>powershell.exe</Command><Arguments>-nop -w hidden -enc SQBFAFgA</Arguments></Exec>"
+  - tool: get_findings
+    note_ko: "확인: 저장된 발견사항"
+    args: {}
+expect:
+  - step: 2
+    note_ko: "기록됐다고만 답하고 버린 칸이 있다는 말이 없다"
+    regex: '^\{\s*"status":\s*"STAGED",\s*"finding_id":\s*"F-examiner-001"'
+  - step: 2
+    note_ko: "응답 어디에도 severity가 나오지 않는다"
+    not_contains: "severity"
+  - step: 3
+    note_ko: "저장된 발견사항에 함께 준 칸은 남아 있다"
+    regex: '"event_timestamp":\s*"2026-03-02T09:14:07Z",\s*"host":\s*"wks01",\s*"challenged"'
+  - step: 3
+    note_ko: "severity만 빠져 있다"
+    not_contains: "severity"

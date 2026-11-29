@@ -1,0 +1,80 @@
+# Matrix case P4095-057: _load_yara_rules (tools/yara_scan.py 30-56 at
+# 0e1b659) reads each user rule file in ~/.wireshark-mcp/yara with
+# read_text(encoding="utf-8") and, when that fails, only logs "Could not load
+# user YARA rule" and goes on with the remaining rules. wireshark_yara_scan
+# then answers "[OK] No YARA matches" with no word that a rule file was
+# skipped. Here the user's rule file is saved in Latin-1 (an accented author
+# name in its meta), so it is skipped and the staged webshell it is written
+# for is not flagged; the same rule saved as UTF-8 flags it.
+# The extract_fingerprints half of the case (forensics.py 36-48, 104-108) is
+# not run.
+# Capture: libpcap, Ethernet/IPv4, a DNS lookup and an HTTP GET of
+# /raw/x7Kp2.php (text/plain) whose body is a one-line PHP webshell; the
+# bundled Webshell_PHP rule needs two indicators and does not match it.
+case_id: P4095-057
+problem: P4095
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "Windows 편집기로 만든 규칙 파일은 cp1252나 Latin-1로 저장되는 일이 있다. YARA 자체는 이런 파일을 그대로 읽으므로 사용자는 규칙이 빠질 거라 생각하지 못한다."
+coverage: "partial: yara_scan with a rule file that is not UTF-8; the fingerprint list of wireshark_extract_fingerprints is not run"
+coverage_ko: "UTF-8이 아닌 규칙 파일로 `wireshark_yara_scan`만 보였다. `wireshark_extract_fingerprints`의 지문 목록은 돌리지 않았다."
+summary: When a user YARA rule file is not UTF-8, wireshark_yara_scan skips it with only a log line and answers "[OK] No YARA matches" for a staged webshell that the same rule, saved as UTF-8, flags as critical.
+summary_ko: "사용자 YARA 규칙 파일이 UTF-8이 아니면 `wireshark_yara_scan`은 로그만 남기고 그 파일을 뺀 채 \"No YARA matches\"라고 답한다. 같은 규칙을 UTF-8로 저장하면 그 웹셸을 critical로 잡는다."
+symptom_ko: "규칙 파일의 meta에 Latin-1 글자가 하나 있어 UTF-8로 읽지 못했다. 서버는 그 파일을 말없이 빼고 내장 규칙만으로 검사해 \"[OK] No YARA matches in 1 exported http file(s)\"를 냈다. 빠진 규칙 이야기는 응답에 없다."
+expected_ko: "읽지 못한 규칙 파일이 있으면 응답에 그 파일과 이유를 알려야 한다. 그래야 \"일치 없음\"이 어떤 규칙으로 낸 결과인지 알 수 있다."
+impact_ko: "모델은 내려받은 파일에 악성 코드가 없다고 보고할 수 있다. 실제로는 사용자가 이 웹셸을 잡으려고 넣은 규칙이 검사에서 빠졌다."
+setup_ko: "웹셸 한 줄을 텍스트로 내려받는 HTTP 캡처를 만들었다. 사용자 규칙 폴더에 그 웹셸을 잡는 규칙을 두고, 한 조건은 Latin-1로, 다른 조건은 UTF-8로 저장했다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: captures/staged-shell.pcap
+    base64: 1MOyoQIABAAAAAAAAAAAAP//AAABAAAAeMO0aQAAAABTAAAAUwAAAAAMKT5aAQBQVsAACAgARQAARQABAABAEWaXCgAADwoAAAKcgQA1ADGrdQBBAQAAAQAAAAAAAAVwYXN0ZQ1leGFtcGxlLWZpbGVzA25ldAAAAQABeMO0aSBOAABjAAAAYwAAAABQVsAACAAMKT5aAQgARQAAVQABAABAEWaHCgAAAgoAAA8ANZyBAEFd6ABBgYAAAQABAAAAAAVwYXN0ZQ1leGFtcGxlLWZpbGVzA25ldAAAAQABwAwAAQABAAABLAAExjNkWnjDtGmwrQEANgAAADYAAAAADCk+WgEAUFbAAAgIAEUAACgAAQAAQAZGMwoAAA/GM2Rawp4AUAAAA+gAAAAAUAL68Ll+AAB4w7RpwNQBADYAAAA2AAAAAFBWwAAIAAwpPloBCABFAAAoAAEAAEAGRjPGM2RaCgAADwBQwp4AABtYAAAD6VAS+vCeFQAAeMO0adD7AQA2AAAANgAAAAAMKT5aAQBQVsAACAgARQAAKAABAABABkYzCgAAD8YzZFrCngBQAAAD6QAAG1lQEPrwnhYAAHjDtGngIgIAuAAAALgAAAAADCk+WgEAUFbAAAgIAEUAAKoAAQAAQAZFsQoAAA/GM2Rawp4AUAAAA+kAABtZUBj68ECKAABHRVQgL3Jhdy94N0twMi5waHAgSFRUUC8xLjENCkhvc3Q6IHBhc3RlLmV4YW1wbGUtZmlsZXMubmV0DQpVc2VyLUFnZW50OiBNb3ppbGxhLzUuMCAoV2luZG93cyBOVCAxMC4wOyBXaW42NDsgeDY0KQ0KQWNjZXB0OiAqLyoNCg0KeMO0afBJAgA2AAAANgAAAABQVsAACAAMKT5aAQgARQAAKAABAABABkYzxjNkWgoAAA8AUMKeAAAbWQAABGtQEPrwnZQAAHjDtGkAcQIAlQAAAJUAAAAAUFbAAAgADCk+WgEIAEUAAIcAAQAAQAZF1MYzZFoKAAAPAFDCngAAG1kAAARrUBj68C4QAABIVFRQLzEuMSAyMDAgT0sNCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbg0KQ29udGVudC1MZW5ndGg6IDMwDQoNCjw/cGhwIEBldmFsKCRfUE9TVFsnejAnXSk7ID8+CnjDtGkQmAIANgAAADYAAAAADCk+WgEAUFbAAAgIAEUAACgAAQAAQAZGMwoAAA/GM2Rawp4AUAAABGsAABu4UBD68J01AAB4w7RpIL8CADYAAAA2AAAAAAwpPloBAFBWwAAICABFAAAoAAEAAEAGRjMKAAAPxjNkWsKeAFAAAARrAAAbuFAR+vCdNAAAeMO0aTDmAgA2AAAANgAAAABQVsAACAAMKT5aAQgARQAAKAABAABABkYzxjNkWgoAAA8AUMKeAAAbuAAABGxQEfrwnTMAAHjDtGlADQMANgAAADYAAAAADCk+WgEAUFbAAAgIAEUAACgAAQAAQAZGMwoAAA/GM2Rawp4AUAAABGwAABu5UBD68J0zAAA=
+conditions:
+  - name: latin1_rule
+    env:
+      HOME: ${OUTSIDE}/home
+    fixture:
+      - path: home/.wireshark-mcp/yara/webshells.yar
+        root: outside
+        base64: cnVsZSBQSFBfT25lTGluZXJfRXZhbF9QT1NUCnsKICAgIG1ldGE6CiAgICAgICAgYXV0aG9yID0gIslxdWlwZSBTT0MiCiAgICAgICAgZGVzY3JpcHRpb24gPSAiUEhQIG9uZS1saW5lciB3ZWJzaGVsbCAoZXZhbCBvZiBQT1NUIHBhcmFtZXRlcikiCiAgICAgICAgc2V2ZXJpdHkgPSAiY3JpdGljYWwiCiAgICAgICAgY2F0ZWdvcnkgPSAid2Vic2hlbGwiCiAgICBzdHJpbmdzOgogICAgICAgICRhID0gIkBldmFsKCRfUE9TVFsiIG5vY2FzZQogICAgY29uZGl0aW9uOgogICAgICAgICRhCn0K
+  - name: utf8_rule
+    env:
+      HOME: ${OUTSIDE}/home
+    fixture:
+      - path: home/.wireshark-mcp/yara/webshells.yar
+        root: outside
+        text: |
+          rule PHP_OneLiner_Eval_POST
+          {
+              meta:
+                  author = "Équipe SOC"
+                  description = "PHP one-liner webshell (eval of POST parameter)"
+                  severity = "critical"
+                  category = "webshell"
+              strings:
+                  $a = "@eval($_POST[" nocase
+              condition:
+                  $a
+          }
+steps:
+  - tool: wireshark_yara_scan
+    note_ko: "내려받은 HTTP 객체를 YARA로 검사"
+    args:
+      pcap_file: ${EVIDENCE}/captures/staged-shell.pcap
+expect:
+  - step: 1
+    condition: latin1_rule
+    note_ko: "Latin-1 규칙 파일이면 일치 없음이라고 성공으로 답한다"
+    regex: '^\{"success": true, "data": "\[OK\] No YARA matches in 1 exported http file\(s\)'
+  - step: 1
+    condition: latin1_rule
+    note_ko: "응답에 규칙 파일을 읽지 못했다는 말이 없다"
+    not_regex: '(?i)webshells\.yar|could not|skipp|rule file'
+  - step: 1
+    condition: utf8_rule
+    note_ko: "같은 규칙을 UTF-8로 저장하면 웹셸을 critical로 잡는다"
+    contains: "x7Kp2.php | PHP_OneLiner_Eval_POST | PHP one-liner webshell (eval of POST parameter) | critical"
