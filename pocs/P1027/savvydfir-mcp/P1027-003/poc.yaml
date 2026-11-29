@@ -1,0 +1,107 @@
+# Matrix case P1027-003: start_investigation's workflow_contract names
+# compare_disk_and_memory among mandatory_tools_for_report_gate and says it
+# "STAYS mandatory regardless" of memory scope (server.py 7355-7368), as the
+# evaluate_ir_coverage_gate docstring does (reporting.py 1719-1735), but the
+# gate's body (reporting.py 1730-1950) checks the disk baseline
+# (MANDATORY_DISK_TOOL_SUFFIXES, 1334-1343), sigma_hunt and the memory tools
+# only: compare_disk_and_memory is never required.
+# To reach the coverage gate, generate_report first needs the graph
+# (generate_graph) and one specialist submit_finding per required lane
+# (evaluate_investigation_success_gate, reporting.py 509-748); the PoC makes
+# those calls and none of the mandatory extraction tools.
+case_id: P1027-003
+problem: P1027
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "모든 사건이 지나는 정상 흐름이다. 서버가 첫 응답에서 알린 보고서 필수 목록과 보고서 점검이 실제로 요구하는 목록이 처음부터 다르다."
+coverage: full
+summary: "start_investigation lists compare_disk_and_memory among the tools mandatory for the report gate, but generate_report's coverage gate, called with none of them run, lists 9 missing tools (the disk baseline and sigma_hunt) and not compare_disk_and_memory."
+summary_ko: "`start_investigation`은 `compare_disk_and_memory`를 보고서 필수 도구로 알리지만, 필수 도구를 하나도 부르지 않은 채 부른 `generate_report`의 빠진 도구 목록 9개에는 `compare_disk_and_memory`가 없다."
+symptom_ko: "`start_investigation` 응답의 `mandatory_tools_for_report_gate`는 `compare_disk_and_memory`를 포함한 10개다. 그 도구들을 하나도 부르지 않고 `generate_report`를 부르면 `needs_coverage`로 막히는데, `missing_coverage`에는 `extract_mft_timeline` 등 디스크 기본 도구 8개와 `sigma_hunt`만 있고 `compare_disk_and_memory`는 없다."
+expected_ko: "보고서 점검이 알린 목록대로 `compare_disk_and_memory` 실행을 요구해야 한다. 요구하지 않는다면 `start_investigation`의 필수 목록에서 빼야 한다."
+impact_ko: "모델은 `compare_disk_and_memory`를 꼭 불러야 하는 도구로 알고 있지만, 부르지 않아도 보고서 점검을 통과한다. 빠진 도구 목록만 보고 따라가면 디스크와 메모리 대조 없이 보고서가 완성된다."
+setup_ko: "디스크 이미지 하나만 든 사건을 시작했다. 보고서 점검까지 가기 위해 그래프를 만들고 필수 갈래마다 분석가 발견사항을 하나씩 등록한 뒤, 추출 도구는 하나도 부르지 않고 `generate_report`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Ransomware alert on WS07 on 2024-03-01. Find how the attacker got in.",
+        "disk_images": [
+          {"path": "${EVIDENCE}/WS07.E01", "host": "WS07", "image_type": "e01"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Not opened by any call here; an EWF signature is enough.
+  - path: WS07.E01
+    hex: "45564609 0d0aff00 01010000 00"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작: 보고서 필수 도구 목록을 받는다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: generate_graph
+    note_ko: "보고서 점검의 그래프 조건을 채운다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: submit_finding
+    note_ko: "디스크 실행 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: disk_execution_persistence
+      assigned_agent: prefetch-analyst
+      finding_type: execution
+      artifact_type: disk
+      evidence_kind: INFERENCE
+      description: "Prefetch review pending; no execution evidence reviewed yet."
+      confidence: 0.4
+  - tool: submit_finding
+    note_ko: "이벤트 로그 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: other
+      artifact_type: disk
+      evidence_kind: INFERENCE
+      description: "Event log review pending; no logon evidence reviewed yet."
+      confidence: 0.4
+  - tool: submit_finding
+    note_ko: "타임라인 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: timeline_correlation
+      assigned_agent: mft-analyst
+      finding_type: other
+      artifact_type: disk
+      evidence_kind: INFERENCE
+      description: "MFT review pending; no file system timeline reviewed yet."
+      confidence: 0.4
+  - tool: generate_report
+    note_ko: "결함 호출: 필수 도구를 부르지 않고 보고서를 만든다"
+    args:
+      case_id: IR-2024-0301-WS07
+      response_format: detailed
+expect:
+  - step: 1
+    note_ko: "보고서 필수 도구 목록에 `compare_disk_and_memory`가 있다"
+    regex: '"mandatory_tools_for_report_gate":\[[^\]]*"compare_disk_and_memory"'
+  - step: 6
+    note_ko: "보고서 점검이 빠진 도구 때문에 막는다"
+    contains: '"status":"needs_coverage"'
+  - step: 6
+    note_ko: "빠진 도구 목록에는 디스크 기본 도구와 `sigma_hunt`가 있다"
+    regex: '"missing_coverage":\[\{"tool":"disk\.extract_mft_timeline"[\s\S]*"tool":"detection\.sigma_hunt"'
+  - step: 6
+    note_ko: "부르지 않은 `compare_disk_and_memory`는 빠진 도구로 나오지 않는다"
+    not_contains: "compare_disk_and_memory"

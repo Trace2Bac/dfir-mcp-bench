@@ -1,0 +1,94 @@
+# Matrix case P3194-004: summarize_run (server.py 3230-3255) builds its
+# post-mortem with scripts/summarize_run.py, whose _read_jsonl (130-146)
+# skips every audit line that does not parse as JSON without counting or
+# reporting it; the session, gate coverage, report-attempt and failure
+# sections (379-442) are then built from the lines that remain. export_trace
+# reads the same file with AuditLogger.read_all (audit.py 538-557), which
+# raises on such a line (tools/state_tools.py 220-223).
+# The fixture is the audit.jsonl of a session that died while appending:
+# AuditLogger writes each row as one json.dumps line and appends
+# (audit.py 563-595), so a process killed in the middle of a write leaves
+# the start of the line with no newline. The rows are sealed with audit.py's
+# own _seal_entry / _compute_entry_hash (computed with AuditLogger from the
+# analysed commit): verify_integrity (E-001), a gated generate_report
+# (E-002, exit 1), and a second generate_report with allow_partial (E-003),
+# whose completed row is cut after "outputs_summary": "report gat.
+case_id: P3194-004
+problem: P3194
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "서버 코드에 OOM 종료를 막는 장치가 여럿 있을 만큼 분석 도중 서버가 죽는 일이 실제로 있었다. 기록은 한 줄씩 덧붙여 쓰므로 쓰는 도중에 죽으면 끝이 잘린 줄이 남는다."
+coverage: full
+summary: "On an audit.jsonl whose last row, generate_report E-003's failed completed row, was cut mid-write, summarize_run answers status ok with E-002 as the only report attempt and the only failure and says nothing about an unreadable line, while export_trace on the same file fails with \"Cannot read audit log\"; the cut call silently drops out of the post-mortem."
+summary_ko: "끝이 잘린 기록 줄이 있는 `audit.jsonl`로 `summarize_run`을 부르자, 그 줄의 `generate_report` 실패가 보고서 시도 목록과 실패 목록에서 알림 없이 빠졌다. 같은 파일을 `export_trace`는 읽지 못한다."
+symptom_ko: "기록 파일에는 `generate_report`의 `E-002`와 `E-003`이 있고, `E-003`의 completed 줄은 쓰다가 잘렸다. `summarize_run`은 `status: ok`로 답하며 `report_attempts`와 `failures`에 `E-002`만 싣는다. `E-003`도, 읽지 못한 줄이 있다는 말도 없다. 같은 파일로 부른 `export_trace`는 `Cannot read audit log` 오류를 낸다. `summarize_run`은 JSON으로 읽히지 않는 줄을 조용히 건너뛴다."
+expected_ko: "읽지 못한 줄은 건너뛰더라도 그 수와 위치를 요약에 밝혀야 한다. 같은 기록을 읽는 두 도구는 손상된 줄을 같은 방식으로 다뤄야 한다."
+impact_ko: "사후 요약만 보는 분석가나 모델은 보고서 생성을 한 번만 시도했고 실패도 한 번뿐이라고 안다. 서버가 쓰다 죽은 마지막 호출이 있었다는 것을 요약에서 알 수 없다."
+setup_ko: "앞 세션이 무결성 검증 뒤 보고서 생성을 두 번 시도하다가, 두 번째 결과 줄을 쓰는 도중 서버가 죽은 분석 폴더를 두었다. 같은 폴더로 서버를 띄워 사건을 열고 `summarize_run`과 `export_trace`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: analysis/audit.jsonl
+    root: db
+    # Six whole rows and the cut seventh (no newline at the end).
+    text: |-
+      {"timestamp": "2026-11-28T09:12:04.118Z", "execution_id": "E-001", "event_type": "started", "tool": "evidence.verify_integrity", "parameters": {}, "command_line": "ewfverify /evidence/disk/WS07.E01", "agent_turn": 0, "iteration": 1, "exit_code": null, "duration_seconds": null, "outputs_summary": null, "finding_ids_generated": [], "correction_event": null, "schema_version": 2, "prev_entry_hash": null, "entry_hash": "10dadf67fbfa5666d0e491b1e4382fcac2efef95d42a76c6e277c64c29679b43"}
+      {"timestamp": "2026-11-28T09:12:41.903Z", "execution_id": "E-001", "event_type": "completed", "tool": "evidence.verify_integrity", "parameters": {}, "command_line": "ewfverify /evidence/disk/WS07.E01", "agent_turn": 0, "iteration": 1, "exit_code": 0, "duration_seconds": 37.7712, "outputs_summary": "exit=0; stdout_lines=14", "finding_ids_generated": [], "correction_event": null, "schema_version": 2, "prev_entry_hash": "10dadf67fbfa5666d0e491b1e4382fcac2efef95d42a76c6e277c64c29679b43", "entry_hash": "faaa416c84a79e764c5806c6cc585ed28dc869cd239a3e8ddf194a51a0ae5fee"}
+      {"timestamp": "2026-11-28T09:12:41.977Z", "execution_id": "E-001", "event_type": "linked", "tool": "evidence.verify_integrity", "iteration": 1, "finding_ids_generated": ["F-001"], "artifact_refs": ["/evidence/disk/WS07.E01"], "artifact_hashes": [], "raw_evidence_refs": [{"path": "/evidence/disk/WS07.E01", "role": "input", "hash_status": "unhashed_primary_input"}], "schema_version": 2, "prev_entry_hash": "faaa416c84a79e764c5806c6cc585ed28dc869cd239a3e8ddf194a51a0ae5fee", "entry_hash": "eb7230cdd186af6fd484e1c2278975eb6c220e785297beb1948950874d355599"}
+      {"timestamp": "2026-11-28T10:40:15.512Z", "execution_id": "E-002", "event_type": "started", "tool": "reporting.generate_report", "parameters": {"case_id": "IR-2024-0301-WS07", "response_format": "summary", "allow_partial": false}, "command_line": "generate_report('IR-2024-0301-WS07', response_format='summary', allow_partial=False)", "agent_turn": 0, "iteration": 1, "exit_code": null, "duration_seconds": null, "outputs_summary": null, "finding_ids_generated": [], "correction_event": null, "schema_version": 2, "prev_entry_hash": "eb7230cdd186af6fd484e1c2278975eb6c220e785297beb1948950874d355599", "entry_hash": "05e4a3c7fd7ac5a90119592ecc2af5f9ef07367ecd4926bd38c7596d4a901da5"}
+      {"timestamp": "2026-11-28T10:40:16.204Z", "execution_id": "E-002", "event_type": "completed", "tool": "reporting.generate_report", "parameters": {"case_id": "IR-2024-0301-WS07", "response_format": "summary", "allow_partial": false}, "command_line": "generate_report('IR-2024-0301-WS07', response_format='summary', allow_partial=False)", "agent_turn": null, "iteration": 1, "exit_code": 1, "duration_seconds": 0.6921, "outputs_summary": "report gated: needs_hypothesis prepare_hypothesis_context", "finding_ids_generated": [], "correction_event": null, "schema_version": 2, "prev_entry_hash": "05e4a3c7fd7ac5a90119592ecc2af5f9ef07367ecd4926bd38c7596d4a901da5", "entry_hash": "6c903f6c02e7ba978ce687fafef0792b11501cda24c8ec844844d36b11a0e39c"}
+      {"timestamp": "2026-11-28T10:41:02.330Z", "execution_id": "E-003", "event_type": "started", "tool": "reporting.generate_report", "parameters": {"case_id": "IR-2024-0301-WS07", "response_format": "summary", "allow_partial": true}, "command_line": "generate_report('IR-2024-0301-WS07', response_format='summary', allow_partial=True)", "agent_turn": 0, "iteration": 1, "exit_code": null, "duration_seconds": null, "outputs_summary": null, "finding_ids_generated": [], "correction_event": null, "schema_version": 2, "prev_entry_hash": "6c903f6c02e7ba978ce687fafef0792b11501cda24c8ec844844d36b11a0e39c", "entry_hash": "5b325518b97d3f6ba2898fcbe04ec7633c64ce1c928f59772c1bf2a34dfd0457"}
+      {"timestamp": "2026-11-28T10:41:03.087Z", "execution_id": "E-003", "event_type": "completed", "tool": "reporting.generate_report", "parameters": {"case_id": "IR-2024-0301-WS07", "response_format": "summary", "allow_partial": true}, "command_line": "generate_report('IR-2024-0301-WS07', response_format='summary', allow_partial=True)", "agent_turn": null, "iteration": 1, "exit_code": 1, "duration_seconds": 0.7573, "outputs_summary": "report gat
+steps:
+  - tool: start_investigation
+    note_ko: "같은 분석 폴더로 띄운 서버에서 사건을 다시 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: summarize_run
+    note_ko: "결함 호출: 앞 세션의 사후 요약"
+    args:
+      case_id: IR-2024-0301-WS07
+      response_format: json
+  - tool: export_trace
+    note_ko: "대조 호출: 같은 기록을 그대로 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "사후 요약은 성공으로 답한다"
+    contains: '"status":"ok"'
+  - step: 2
+    note_ko: "보고서 시도 목록에는 E-002가 있다"
+    regex: '"report_attempts":\[[^\]]*"execution_id":"E-002"'
+  - step: 2
+    note_ko: "보고서 시도 목록에 E-003이 없다"
+    not_regex: '"report_attempts":\[[^\]]*E-003'
+  - step: 2
+    note_ko: "실패 목록에는 E-002만 있고 E-003이 없다"
+    regex: '"failures":\[\{[^\]]*"execution_id":"E-002"[^\]]*\}\]'
+  - step: 2
+    note_ko: "요약 어디에도 E-003이 없다"
+    not_contains: "E-003"
+  - step: 3
+    note_ko: "같은 파일을 `export_trace`는 읽지 못한다"
+    contains: "Cannot read audit log"
+  - file_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에는 E-003의 started 줄이 있다"
+    text: '"execution_id": "E-003", "event_type": "started", "tool": "reporting.generate_report"'

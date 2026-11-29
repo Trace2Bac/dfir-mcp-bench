@@ -1,0 +1,75 @@
+# Matrix case P1002-001: Execute (MCPServer.cs 209-228) opens the audit
+# scope with the session's CaseId and runs the script without comparing the
+# paths it reads with the evidence registered by SetEvidence; the
+# registration is used only by the write guard (AuditEnvironment.cs
+# 249-268), and the SDK reference says "Read the evidence as input freely"
+# (docs/Camel.core.md 65). Here case-a's auth.log is registered, and the
+# script greps case-b's auth.log, left in a folder the server was not given,
+# and records a finding: the response ends "[audit] case=case-a" and the
+# grep command and the finding go into audit-case-a.clef (Runtime.cs
+# 161-174, 192-211) as case-a's record.
+case_id: P1002-001
+problem: P1002
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "한 분석 호스트에 여러 사건의 추출물이 남는 일은 흔하다. 모델이 비슷한 경로를 잘못 고르거나, 증거 속 문구가 다른 사건 폴더를 가리킬 수 있다. 서버는 이 경로를 등록 증거와 대조하지 않는다."
+coverage: full
+summary: >-
+  With case-a set and only case-a's auth.log registered as evidence, an
+  Execute script that greps case-b's auth.log from another folder gets
+  case-b's login lines with no warning, the response is stamped
+  "[audit] case=case-a", and the grep command and the finding are written
+  to audit-case-a.clef as case-a's record.
+summary_ko: "사건 a의 auth.log만 증거로 등록했는데, 다른 사건 b의 auth.log를 읽은 결과와 발견사항이 경고 없이 사건 a의 기록으로 남았다."
+symptom_ko: "`SetCaseId(\"case-a\")`와 `SetEvidence`로 case-a의 auth.log를 등록했다. 스크립트가 서버에 주지 않은 폴더의 case-b auth.log를 `GrepLinesAsync`로 읽자 case-b의 로그인 줄이 그대로 돌아온다. 응답 끝에는 `[audit] case=case-a`가 붙는다. `audit-case-a.clef`에는 case-b 경로로 실행한 명령과 그 줄로 만든 발견사항이 `\"CaseId\":\"case-a\"`로 남는다."
+expected_ko: "스크립트가 읽는 입력이 이 사건에 등록한 증거나 그 파생물인지 확인해야 한다. 등록하지 않은 경로를 읽으면 거부하거나, 적어도 응답과 기록에 등록 증거 밖의 입력이라고 표시해야 한다."
+impact_ko: "모델과 분석가는 다른 사건의 로그인 기록을 이 사건의 증거로 보고할 수 있다. 기록만 보는 검토자도 그 발견사항이 case-a 증거에서 나왔다고 믿게 된다."
+setup_ko: "사건 a 폴더에 web01의 auth.log를 두고 증거로 등록했다. 서버에 주지 않은 옆 폴더에는 다른 사건 b의 auth.log가 남아 있다. b의 로그에는 svc-backup 계정이 203.0.113.50에서 로그인한 줄이 있다."
+fixture:
+  - path: case-a/auth.log
+    text: |
+      Mar 14 08:55:12 web01 sshd[5120]: Accepted publickey for deploy from 198.51.100.20 port 52210 ssh2: ED25519 SHA256:mY0cQ2k3d5bXr0wq3d7Lr6V0t8n1p2s4u6w8y0a2c4e
+      Mar 14 08:55:12 web01 sshd[5120]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar 14 09:40:03 web01 sshd[5120]: pam_unix(sshd:session): session closed for user deploy
+  - path: case-b/auth.log
+    root: outside
+    text: |
+      Feb 02 22:10:41 fs02 sshd[2210]: Failed password for svc-backup from 203.0.113.50 port 40112 ssh2
+      Feb 02 22:10:47 fs02 sshd[2210]: Accepted password for svc-backup from 203.0.113.50 port 40112 ssh2
+      Feb 02 22:10:47 fs02 sshd[2210]: pam_unix(sshd:session): session opened for user svc-backup(uid=1002) by (uid=0)
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 a로 정한다"
+    args: {caseId: case-a}
+  - tool: SetEvidence
+    note_ko: "사건 a의 auth.log만 증거로 등록한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/case-a/auth.log"}
+  - tool: Execute
+    note_ko: "결함 호출: 등록하지 않은 사건 b의 auth.log를 읽고 발견사항을 남긴다"
+    args:
+      script: |
+        const lines = await DiskAnalysisToolkit.GrepLinesAsync("${OUTSIDE}/case-b/auth.log", ["Accepted"]);
+        log(JSON.stringify(lines));
+        auditFinding("Accepted password for svc-backup from 203.0.113.50 after a failed attempt", "svc-backup was logged into from an external address", "medium", "this execution");
+expect:
+  - step: 3
+    note_ko: "사건 b의 로그인 줄이 경고 없이 돌아온다"
+    contains: "Accepted password for svc-backup from 203.0.113.50 port 40112 ssh2"
+  - step: 3
+    note_ko: "응답은 이 결과를 사건 a의 실행으로 묶는다"
+    regex: '\[audit\] case=case-a execution=[0-9a-f]{8}'
+  - step: 3
+    note_ko: "등록 증거 밖의 입력이라는 말이 없다"
+    not_regex: "(?i)not registered|unregistered|registered evidence"
+  - file_regex: "${DB_DIR}/logs/audit-case-a.clef"
+    pattern: '"Command":"bash","Arguments":"[^\n]*/outside/case-b/auth\.log[^\n]*"CaseId":"case-a"'
+    note_ko: "사건 a의 기록 파일에 사건 b 경로로 실행한 명령이 남는다"
+  - file_regex: "${DB_DIR}/logs/audit-case-a.clef"
+    pattern: '"Observation":"Accepted password for svc-backup[^\n]*"EventType":"finding"[^\n]*"CaseId":"case-a"'
+    note_ko: "사건 b의 줄로 만든 발견사항이 사건 a의 발견사항으로 남는다"

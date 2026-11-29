@@ -1,0 +1,140 @@
+# Matrix case P3075-041: SAVVYDFIR-MCP has no logging middleware (server.py
+# 155-162), and extract_srum writes its audit rows only on its success and
+# artifact-absent paths. When esedbexport leaves no export folder it returns
+# {"status": "error", "error": "esedbexport produced no output."} with no
+# audit row and no state.json execution row (server.py 6914-6929);
+# extract_shimcache does the same when AppCompatCacheParser exits non-zero
+# (6661-6672, not run here).
+# esedbexport (libesedb), which the tool runs, is not in the image; the stub
+# below stands for it. Like the real tool it checks the ESE file header
+# (signature 0x89ABCDEF at offset 4) and, when the header is damaged, prints
+# its version, "Unable to open: <file>." and libesedb's error backtrace,
+# exits 1 and writes no export folder (esedbexport.c opens the input before
+# it creates <target>.export). WS12's SRUDB.dat has a zeroed header, the way
+# an interrupted copy of a live database leaves it. Each run is noted in
+# ${OUTSIDE}/calls.log.
+case_id: P3075-041
+problem: P3075
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "라이브 시스템에서 복사한 SRUDB.dat는 dirty 상태이거나 손상된 일이 흔하다. 그때 esedbexport는 열기에 실패하고 내보내기를 만들지 않는다."
+coverage: "partial: shown for extract_srum only (extract_shimcache's AppCompatCacheParser failure is the same code shape but not run); esedbexport is a stub that fails on a damaged ESE header as the real tool does"
+coverage_ko: "`extract_srum`만 보였다. `extract_shimcache`의 AppCompatCacheParser 실패는 같은 모양의 코드지만 돌리지 않았다. esedbexport는 이미지에 없어, 머리글이 손상된 ESE 파일에서 실제 도구처럼 실패하는 대역으로 바꿨다."
+summary: "In one case, extract_srum on WS07 (no SRUDB.dat) records an artifact_absent execution E-001, but extract_srum on WS12, whose SRUDB.dat esedbexport cannot open, returns \"esedbexport produced no output.\" with no execution ID, and neither audit.jsonl, state.json nor export_trace has any row for the WS12 call."
+summary_ko: "WS12의 손상된 SRUDB.dat로 부른 `extract_srum`은 esedbexport 실패를 오류로 돌려주지만 기록에는 그 호출이 한 줄도 없다. 같은 도구의 SRUM 없음(WS07)은 기록된다."
+symptom_ko: "SRUDB.dat가 없는 WS07로 부르면 `artifact_absent` 응답과 함께 `E-001`이 기록된다. 머리글이 손상된 WS12의 SRUDB.dat로 부르면 esedbexport가 `Unable to open`으로 실패하고, 응답은 `esedbexport produced no output.`과 stderr뿐이며 실행 ID가 없다. 그 뒤 `export_trace`, `audit.jsonl`, `state.json` 어디에도 WS12 호출이 없다. 대역의 호출 기록에는 esedbexport가 WS12 파일로 실행된 줄이 있다."
+expected_ko: "외부 도구 실패도 실행 기록으로 남겨야 한다. 실행한 명령, 종료 코드, stderr 요지를 completed 항목에 적고 실행 ID를 응답에 실어야 한다."
+impact_ko: "기록만 보는 분석가는 WS12의 SRUM을 분석하려 한 적이 없다고 보고, 손상된 SRUM이라는 수집 공백을 보고서에서 놓친다. 서버의 보고서 관문도 `state.json` 실행 목록에서 이 시도를 볼 수 없다."
+setup_ko: "같은 사건의 두 PC를 두었다. WS07 수집본에는 SRUM 데이터베이스가 없고, WS12 수집본의 SRUDB.dat는 머리글이 0으로 덮여 손상되어 있다. 두 PC를 차례로 `extract_srum`으로 분석하고 기록을 내보냈다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+  CALLS_LOG: ${OUTSIDE}/calls.log
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`, as in pocs/P2055 and
+      # pocs/P4093 (P2055-066, P4093-026). Here only the failure path is
+      # used: esedbexport prints its version, then "Unable to open: <file>."
+      # and libesedb's error backtrace on stderr, exits 1, and has not
+      # created <target>.export.
+      echo "esedbexport $*" >> "$CALLS_LOG"
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      echo "esedbexport 20240420"
+      echo ""
+      sig=$(od -An -tx1 -j4 -N4 "$db" 2>/dev/null | tr -d ' \n')
+      if [ "$sig" != "efcdab89" ]; then
+        echo "Unable to open: $db." >&2
+        echo "libesedb_file_header_read_data: unsupported file signature." >&2
+        echo "libesedb_file_header_read_file_io_handle: unable to read file header." >&2
+        echo "libesedb_io_handle_read_file_header: unable to read file header." >&2
+        echo "libesedb_file_open_read: unable to read file header." >&2
+        echo "libesedb_file_open_file_io_handle: unable to read from file handle." >&2
+        echo "libesedb_file_open: unable to open file: $db." >&2
+        echo "export_handle_open_input: unable to open input file." >&2
+        exit 1
+      fi
+      mkdir -p "$target.export"
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left the network on 2024-03-01. Check both finance workstations and find which host sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # WS07's collection has no SRUM folder.
+  - path: WS07/C/Windows/System32/config/.keep
+    text: ""
+  # WS12's SRUDB.dat: 2 MiB with its first 4 KiB page (the ESE header) zeroed.
+  - path: WS12/C/Windows/System32/sru/SRUDB.dat
+    size: 2097152
+  - path: calls.log
+    root: outside
+    text: ""
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "대조 호출: SRUM이 없는 WS07 분석(문서화된 없음으로 기록된다)"
+    args:
+      mount_point: ${EVIDENCE}/WS07/C
+      case_id: IR-2024-0301
+  - tool: extract_srum
+    note_ko: "결함 호출: 손상된 SRUDB.dat가 있는 WS12 분석"
+    args:
+      mount_point: ${EVIDENCE}/WS12/C
+      case_id: IR-2024-0301
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301
+expect:
+  - step: 2
+    note_ko: "WS07의 SRUM 없음은 실행 ID E-001로 기록된다"
+    regex: '"status":"artifact_absent"[\s\S]*"execution_id":"E-001"|"execution_id":"E-001"[\s\S]*"status":"artifact_absent"'
+  - step: 3
+    note_ko: "WS12 호출은 esedbexport 실패로 오류를 돌려준다"
+    contains: '"error":"esedbexport produced no output."'
+  - step: 3
+    note_ko: "응답에는 esedbexport의 열기 실패가 있다"
+    contains: "Unable to open: "
+  - step: 3
+    note_ko: "WS12 호출에는 실행 ID가 없다"
+    not_contains: '"execution_id"'
+  - step: 4
+    note_ko: "내보낸 기록에 WS12 호출이 없다"
+    not_contains: "WS12"
+  - file_contains: ${OUTSIDE}/calls.log
+    note_ko: "esedbexport는 WS12의 SRUDB.dat로 실제 실행되었다"
+    text: "WS12/C/Windows/System32/sru/SRUDB.dat"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에는 WS07 호출의 completed 줄이 있다"
+    pattern: '"execution_id": "E-001", "event_type": "completed", "tool": "disk.extract_srum", "parameters": \{"mount_point": "[^"]*/WS07/C"'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 WS12 호출이 없다"
+    text: "WS12"
+  - file_not_contains: ${DB_DIR}/analysis/state.json
+    note_ko: "사건 상태의 실행 목록에도 WS12 호출이 없다"
+    text: "WS12"

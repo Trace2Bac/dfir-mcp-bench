@@ -1,0 +1,170 @@
+# Matrix case P1021-025: the repository's investigation-workflow SKILL says
+# "extract_srum(image_path)" (.claude/skills/investigation-workflow/SKILL.md
+# 175), as for the disk tools, but extract_srum's path argument is
+# mount_point (server.py 6835-6841), joined with Windows/System32/sru/SRUDB.dat.
+# Given an image file path there, the tool finds no SRUDB.dat and records a
+# documented absence through _record_artifact_absent_audit (server.py
+# 1032-1145): status artifact_absent, "SRUM may be disabled or absent on this
+# image", and an execution row with exit code 0 whose outputs_summary says
+# status=artifact_absent. (The helper also tries to store an
+# evidence_access_gap finding with confidence 1.0; in this run none was stored,
+# findings_created is [], the add_finding error being swallowed.)
+# WS07.E01 carries an EWF signature only; its mounted volume is the folder
+# C/, whose SRUDB.dat is a placeholder with an ESE header. esedbexport is the
+# stub of pocs/P2055/savvydfir-mcp/P2055-066 (its export format, WS07's SRUM
+# network table).
+case_id: P1021-025
+problem: P1021
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "SKILL이 다른 디스크 도구와 같은 꼴로 `extract_srum(image_path)`를 적어, 모델이 이미지 파일 경로를 유일한 경로 인자 `mount_point`에 넣는 것은 안내를 따른 결과다."
+coverage: full
+summary: "Following the SKILL's extract_srum(image_path), extract_srum(mount_point=WS07.E01) answers status artifact_absent (\"SRUM may be disabled or absent on this image\") and records an exit-0 execution whose outputs_summary is status=artifact_absent; the same call on the image's mounted folder returns 51 SRUM network rows."
+summary_ko: "SKILL 안내대로 이미지 경로를 `extract_srum`에 주자 \"SRUM이 꺼졌거나 없다\"는 문서화된 부재로 답하고, 호출 기록에도 종료 코드 0의 부재 결과로 남았다. 같은 이미지의 마운트 폴더로 부르면 SRUM 행 51개가 나온다."
+symptom_ko: "`extract_srum(mount_point=.../WS07.E01)`은 `status: artifact_absent`와 \"SRUM may be disabled or absent on this image\"를 돌려주고, `audit.jsonl`에는 종료 코드 0과 `status=artifact_absent artifact=SRUDB.dat`인 실행 행이 남는다. 마운트 폴더 `C/`로 부르면 `network_entries: 51`이 나온다. 서버 저장소의 SKILL은 `image_path`로 부르라고 하지만 도구는 `mount_point`만 받고, 이미지 파일이 들어오면 경로 오류가 아니라 증거 부재로 처리한다."
+expected_ko: "SKILL의 안내를 도구 인자에 맞추고, `mount_point`가 폴더가 아니라 이미지 파일이면 부재가 아니라 잘못된 인자로 알려야 한다."
+impact_ko: "모델과 기록은 WS07에 SRUM이 없다고 본다. 같은 이미지에 SRUM 네트워크 기록(유출 흔적)이 있는데도 증거 부재로 정리되어, 이를 보지 않은 채 다음 단계로 넘어갈 수 있다."
+setup_ko: "WS07의 E01과 그 마운트 폴더(SRUDB.dat 포함)를 두었다. SKILL 안내대로 이미지 경로로 `extract_srum`을 부른 뒤, 대조로 마운트 폴더로 다시 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM network usage table on 2024-03-01 (hourly, UTC).
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db" >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1204	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c006a0073006d006900740068005c0061007000700064006100740061005c006c006f00630061006c005c006d006900630072006f0073006f00660074005c006f006e006500640072006900760065005c006f006e006500640072006900760065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1261	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c0064006f00630075006d0065006e00740073005c00720063006c006f006e0065002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	2616544	10206213
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	131516	718479
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	518859	2471936
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	3988508	19149484
+      4025	Mar 01, 2024 10:00:00.000000000	1204	1150	1689399632855040	0	0	8626277	42706927
+      4026	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	77743	385701
+      4027	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	180811	379937
+      4028	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	4702965	10899137
+      4029	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	333384	1406934
+      4030	Mar 01, 2024 11:00:00.000000000	1261	1150	1689399632855040	0	0	977683	174602
+      4031	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	203559	864038
+      4032	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	2792101	13092620
+      4033	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	357976	2020969
+      4034	Mar 01, 2024 12:00:00.000000000	1261	1150	1689399632855040	0	0	941653	96886
+      4035	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	165673	264368
+      4036	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	3386630	18371809
+      4037	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	164991	483130
+      4038	Mar 01, 2024 13:00:00.000000000	1261	1150	1689399632855040	0	0	993614	87850
+      4039	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	144174	239248
+      4040	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	1618779	6137667
+      4041	Mar 01, 2024 14:00:00.000000000	1204	1150	1689399632855040	0	0	6850031	9660572
+      4042	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	279783	1528503
+      4043	Mar 01, 2024 14:00:00.000000000	1261	1150	1689399632855040	0	0	938185	151759
+      4044	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	543342	2443340
+      4045	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	1551285	7036784
+      4046	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	178604	953413
+      4047	Mar 01, 2024 15:00:00.000000000	1261	1150	1689399632855040	0	0	997576	212244
+      4048	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	199976	881624
+      4049	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	3569550	8854174
+      4050	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	274998	1581793
+      4051	Mar 01, 2024 16:00:00.000000000	1261	1150	1689399632855040	0	0	963179	53090
+      4052	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	166838	720885
+      4053	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	4726360	6845823
+      4054	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	348888	473775
+      4055	Mar 01, 2024 17:00:00.000000000	1261	1150	1689399632855040	0	0	996180	60155
+      4056	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	234672	633567
+      4057	Mar 01, 2024 18:00:00.000000000	1187	1150	1689399632855040	0	0	2194623	6253753
+      4058	Mar 01, 2024 18:00:00.000000000	1204	1150	1689399632855040	0	0	7506165	9524973
+      4059	Mar 01, 2024 18:00:00.000000000	1032	1150	1689399632855040	0	0	383057	2014868
+      4060	Mar 01, 2024 18:00:00.000000000	1261	1150	1689399632855040	0	0	1012137	173223
+      4061	Mar 01, 2024 18:00:00.000000000	1199	1150	1689399632855040	0	0	169724	511867
+      4062	Mar 01, 2024 19:00:00.000000000	1187	1150	1689399632855040	0	0	3678836	18460607
+      4063	Mar 01, 2024 19:00:00.000000000	1032	1150	1689399632855040	0	0	359420	1598751
+      4064	Mar 01, 2024 19:00:00.000000000	1261	1150	1689399632855040	0	0	946434	99523
+      4065	Mar 01, 2024 19:00:00.000000000	1199	1150	1689399632855040	0	0	520806	2698170
+      4066	Mar 01, 2024 20:00:00.000000000	1187	1150	1689399632855040	0	0	1466283	3426244
+      4067	Mar 01, 2024 20:00:00.000000000	1032	1150	1689399632855040	0	0	168338	839732
+      4068	Mar 01, 2024 20:00:00.000000000	1261	1150	1689399632855040	0	0	936253	124922
+      4069	Mar 01, 2024 20:00:00.000000000	1199	1150	1689399632855040	0	0	153702	677752
+      4070	Mar 01, 2024 21:00:00.000000000	1261	1150	1689399632855040	0	0	998977	52152
+      4071	Mar 01, 2024 22:00:00.000000000	1261	1150	1689399632855040	0	0	997614	224537
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Not opened by any call here; an EWF signature is enough.
+  - path: WS07.E01
+    hex: "45564609 0d0aff00 01010000 00"
+  # Placeholder for SRUDB.dat: an ESE database header (checksum, signature
+  # 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does not read it.
+  - path: C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "결함 호출: SKILL 안내대로 이미지 경로를 준다"
+    args:
+      mount_point: ${EVIDENCE}/WS07.E01
+      case_id: IR-2024-0301-WS07
+  - tool: extract_srum
+    note_ko: "대조 호출: 같은 이미지의 마운트 폴더를 준다"
+    args:
+      mount_point: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "이미지 경로를 주면 SRUM이 없다는 문서화된 부재가 된다"
+    regex: '"status":"artifact_absent"[\s\S]*SRUM may be disabled or absent on this image'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "호출 기록에는 종료 코드 0의 정상 실행으로, 결과는 SRUM 부재로 남는다"
+    pattern: '(?m)^(?=[^\n]*"event_type": "completed")(?=[^\n]*"exit_code": 0,)[^\n]*"outputs_summary": "status=artifact_absent artifact=SRUDB\.dat '
+  - step: 3
+    note_ko: "마운트 폴더를 주면 SRUM 네트워크 행 51개가 나온다"
+    regex: '"status":"success","execution_id":"E-\d+","network_entries":51'

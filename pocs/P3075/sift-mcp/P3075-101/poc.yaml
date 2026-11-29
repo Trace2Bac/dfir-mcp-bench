@@ -1,0 +1,156 @@
+# Matrix case P3075-101: the gateway knows the caller's examiner from its API
+# key (sift_gateway mcp_endpoint.py 255-267: request.state.examiner) and
+# passes it on only to the eight ANALYST_TOOLS, as analyst_override
+# (mcp_endpoint.py 61-73; server.py 771-777). The stdio backends' common
+# writer fills every entry's "examiner" from resolve_examiner(), the backend
+# process's VHIR_EXAMINER, VHIR_ANALYST or OS user (sift_common audit.py
+# 44-55, 77-79, 196); AuditWriter.log takes no requester. So with a key
+# whose examiner is alice on a gateway started as examiner, add_todo stores
+# alice in todos.json while its audit entry says examiner, and run_command's
+# entry says examiner too.
+# ~/.vhir/gateway.yaml is a fixture in the form launch.py writes it
+# (write_config, as setup-sift.sh does), with the one API key belonging to
+# alice: a team that shares one SIFT gateway gives each examiner a key.
+# launch.py uses an existing gateway.yaml as it is and connects with its
+# first key. The gateway process itself runs with VHIR_EXAMINER=examiner
+# (launch.py start_gateway).
+case_id: P3075-101
+problem: P3075
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "여러 검사관이 한 SIFT 게이트웨이를 쓰며 각자 API 키를 받는 팀 구성에서 생긴다."
+coverage: full
+summary: 'Connected with alice''s API key to a gateway started as examiner, add_todo stores created_by alice in todos.json, but its audit entry in audit/forensic-mcp.jsonl says examiner "examiner", and run_command''s entry in audit/sift-mcp.jsonl also says examiner; alice is in no entry.'
+summary_ko: "examiner로 띄운 게이트웨이에 alice의 API 키로 붙어 `add_todo`를 부르면 `todos.json`에는 작성자 alice가 저장되지만, 기록 항목의 `examiner`는 \"examiner\"다. `run_command` 항목도 \"examiner\"이고, 기록 어디에도 alice가 없다."
+symptom_ko: "게이트웨이는 API 키로 확인한 요청자를 일부 도구에만 `analyst_override`로 넘기고, 백엔드의 공통 기록기는 기록 항목의 `examiner`를 언제나 백엔드 프로세스의 값으로 채운다."
+expected_ko: "기록 항목의 `examiner`는 실제 요청자(API 키의 examiner)여야 한다. 기록기가 요청자를 받아 적게 해야 한다."
+impact_ko: "기록을 검토하는 분석가는 alice가 한 작업을 게이트웨이를 띄운 examiner가 한 것으로 안다. 여러 검사관이 쓰는 게이트웨이에서 누가 어떤 명령을 실행했는지 기록으로 가릴 수 없다."
+setup_ko: "게이트웨이 설정의 API 키를 alice 한 사람에게 준 상태에서, examiner로 띄운 게이트웨이에 alice의 키로 붙었다."
+fixture:
+  - path: home/.vhir/gateway.yaml
+    root: db
+    mode: "600"
+    text: |
+      gateway:
+        host: 127.0.0.1
+        port: 4508
+        log_level: INFO
+      api_keys:
+        vhir_gw_9d40b2e61f7a3c85d0e4b1a7:
+          examiner: alice
+          role: lead
+      backends:
+        forensic-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - forensic_mcp
+          - --deferred-tools
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        sift-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - sift_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        case-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - case_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        report-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - report_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        windows-triage-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - windows_triage
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        forensic-rag-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - rag_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            ANONYMIZED_TELEMETRY: 'False'
+          enabled: true
+        threatintel-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - opencti_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            OPENCTI_URL: http://localhost:8080
+            OPENCTI_TOKEN: bench-placeholder-token
+          enabled: true
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: add_todo
+    note_ko: "결함 호출: 할 일 넣기(게이트웨이가 alice를 넘기는 도구)"
+    args: {description: "Pull Amcache from wks01"}
+  - tool: run_command
+    note_ko: "결함 호출: 명령 실행(게이트웨이가 요청자를 넘기지 않는 도구)"
+    args: {command: [hostname], purpose: "Record the analysis host"}
+expect:
+  - step: 2
+    note_ko: "할 일 번호에 alice가 들어 있다(요청자로 만들어졌다)"
+    regex: '"todo_id":\s*"TODO-alice-001"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/todos.json
+    note_ko: "할 일 파일의 작성자는 alice다"
+    pattern: '"created_by": "alice"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "그 `add_todo` 기록 항목의 `examiner`는 examiner다"
+    pattern: '"tool": "add_todo", "audit_id": "forensic-examiner-[^"]+", "examiner": "examiner"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "`run_command` 기록 항목의 `examiner`도 examiner다"
+    pattern: '"tool": "run_command", "audit_id": "sift-examiner-[^"]+", "examiner": "examiner"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "sift-mcp 기록에는 alice가 없다"
+    text: "alice"

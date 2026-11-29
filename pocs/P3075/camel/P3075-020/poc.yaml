@@ -1,0 +1,63 @@
+# Matrix case P3075-020: audit events are written from inside the tool
+# bodies (MCPServer.cs). A call the MCP SDK rejects before the body runs
+# (a missing or ill-typed `script` argument for Execute) or a call to a tool
+# the server does not have never reaches that code, so it leaves nothing in
+# the case's audit file. An Execute whose script fails is recorded
+# (AuditExecution "started" and "failed", MCPServer.cs 311, 356), which this
+# PoC uses as the contrast.
+case_id: P3075-020
+problem: P3075
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "모델은 인자 이름을 틀리거나 값의 형식을 잘못 주거나, 없는 도구 이름을 부르는 일이 있다. 이런 호출도 조사 과정의 일부다."
+coverage: full
+summary: >-
+  Execute with no arguments, Execute with "script": 5 and a call to a tool
+  named ExecuteShell are all rejected, and none of them is in audit-c1.clef;
+  the file holds only the case event and the started and failed events of
+  a later Execute whose script throws.
+summary_ko: "인자가 틀린 `Execute` 두 번과 없는 도구 호출 한 번이 모두 거부됐는데, 사건 기록에는 하나도 남지 않았다. 스크립트 오류로 끝난 `Execute`는 남았다."
+symptom_ko: "`SetCaseId(\"c1\")` 뒤 인자 없는 `Execute`, `script`가 숫자 5인 `Execute`, 없는 도구 `ExecuteShell`을 부르면 모두 오류가 돌아온다. `audit-c1.clef`에는 이 세 호출의 줄이 없다. 이어 스크립트가 예외를 던진 `Execute`는 started와 failed 두 줄로 남는다."
+expected_ko: "서버가 받은 도구 호출은 인자 검사에서 거부되든 없는 이름이든 사건 기록에 남아야 한다. 거부 사유와 받은 인자도 함께 적어야 한다."
+impact_ko: "기록만 보는 검토자는 모델이 잘못된 호출이나 없는 도구를 시도한 일을 알 수 없다. 모델이 셸 실행 같은 도구를 찾으려 한 흔적도 사라진다."
+setup_ko: "사건 ID를 c1로 정하고 인자가 틀린 호출과 없는 도구 호출을 차례로 보낸다. 끝으로 예외를 던지는 정상 형식의 `Execute`를 보낸다."
+steps:
+  - tool: SetCaseId
+    args: {caseId: c1}
+  - tool: Execute
+    note_ko: "결함 호출: 인자 없이 부른다"
+    args: {}
+  - tool: Execute
+    note_ko: "결함 호출: `script`를 숫자로 준다"
+    args: {script: 5}
+  - tool: ExecuteShell
+    note_ko: "결함 호출: 없는 도구를 부른다"
+    args: {command: "id"}
+  - tool: Execute
+    note_ko: "비교: 예외를 던지는 정상 형식의 호출"
+    args:
+      script: |
+        throw new Error("stop here");
+expect:
+  - step: 2
+    note_ko: "인자 없는 호출은 오류다"
+    is_error: true
+  - step: 3
+    note_ko: "형식이 틀린 호출은 오류다"
+    is_error: true
+  - step: 4
+    note_ko: "없는 도구 호출은 오류다"
+    is_error: true
+  - step: 5
+    note_ko: "정상 형식의 호출은 스크립트 오류로 끝난다"
+    contains: "stop here"
+  - file_regex: "${DB_DIR}/logs/audit-c1.clef"
+    pattern: '\A\{[^\n]*"EventType":"case"\}\n\{[^\n]*"Phase":"started"[^\n]*\}\n\{[^\n]*"Phase":"failed"[^\n]*\}\n\Z'
+    note_ko: "기록에는 사건 설정과 마지막 호출의 두 줄뿐이고, 거부된 세 호출은 없다"
+  - file_not_contains: "${DB_DIR}/logs/audit-c1.clef"
+    text: "ExecuteShell"
+    note_ko: "없는 도구 이름은 기록에 없다"

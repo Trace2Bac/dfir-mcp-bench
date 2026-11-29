@@ -1,0 +1,56 @@
+# Matrix case P3085-007: load_memory extracts a ZIP memory dump with
+# `/usr/bin/7z x <zip> -o<output_dir> -y`, and output_dir defaults to
+# /evidence/memory (server.py 10764-10822). /evidence is EVIDENCE_BASE in the
+# server's .mcp.json and install.sh, and the server's own path model lists
+# /evidence/ as a read-only evidence path and only /cases/ and /tmp/ as
+# writable (server.py 203-229, EVIDENCE_PATHS and OUTPUT_PATHS). A call with
+# only dump_path therefore writes the extracted dump into the evidence tree.
+# The image makes /evidence/memory as install.sh does (servers/savvydfir-mcp/
+# Dockerfile, owned by the user that runs the server); it is empty when the
+# container starts.
+case_id: P3085-007
+problem: P3085
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "메모리 덤프는 수집 도구가 ZIP으로 묶어 넘기는 일이 흔하다. 도구 설명이 `output_dir`의 기본값을 `/evidence/memory`로 적어 두어 모델은 보통 `dump_path`만 준다."
+coverage: full
+summary: "load_memory with only dump_path extracts the ZIP into /evidence/memory, the evidence tree the server's own path model treats as read-only (EVIDENCE_PATHS), and returns /evidence/memory/WS07-20240301.raw as the dump to analyse; the extracted file is written there."
+summary_ko: "`load_memory`에 ZIP 덤프 경로만 주자 서버가 증거 폴더 `/evidence/memory`에 압축을 풀고 그 파일을 분석할 덤프로 돌려주었다. 서버의 경로 규칙에서 `/evidence/`는 읽기 전용 증거 경로다."
+symptom_ko: "`load_memory(dump_path=.../WS07-mem.zip)`의 응답은 `was_extracted: true`, `raw_dump_path: /evidence/memory/WS07-20240301.raw`다. 호출 뒤 그 파일이 증거 폴더 `/evidence/memory`에 실제로 생겼다. `output_dir`의 기본값이 증거 경로이고, 서버는 이 경로가 쓰기 허용 경로(`/cases/`, `/tmp/`)인지 보지 않는다."
+expected_ko: "압축 해제 기본 위치는 사건 출력 폴더(`/cases/<case>/...`)처럼 쓰기 허용 경로여야 한다. 증거 경로에 파생물을 쓰지 않아야 한다."
+impact_ko: "증거 폴더에 서버가 만든 파일이 섞인다. 분석가나 모델은 `/evidence/memory`의 덤프를 받은 원본 증거로 볼 수 있고, 증거 폴더의 목록이나 해시가 수집 때와 달라진다."
+setup_ko: "WS07의 메모리 덤프를 ZIP 하나로 받은 상황을 만들었다. ZIP 안에는 `WS07-20240301.raw` 하나가 있다. `output_dir` 없이 `load_memory`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  # A ZIP (deflate) holding one memory image placeholder, WS07-20240301.raw:
+  # a 4,096-byte page starting with the line "WS07 memory capture 2024-03-01
+  # 18:05 (placeholder page)", the rest zero. load_memory only extracts it and
+  # looks for a *.raw file; nothing parses the dump. Made with Python zipfile.
+  - path: WS07-mem.zip
+    base64: |
+      UEsDBBQAAAAIAKaQYVjBYghAUAAAAAAQAAARAAAAV1MwNy0yMDI0MDMwMS5yYXftwTsKgDAQQEFr
+      T7GlFsLGD4rXsLAOumiRYAhaeHvPIbyZddFRosUrv7L5dD/ZpNW2b7Rr1ImbZh2kSsFvdl5htyzJ
+      H1aXBQAAAAAAKP7iA1BLAQIUABQAAAAIAKaQYVjBYghAUAAAAAAQAAARAAAAAAAAAAAAAACAAQAA
+      AABXUzA3LTIwMjQwMzAxLnJhd1BLBQYAAAAAAQABAD8AAAB/AAAAAAA=
+steps:
+  - tool: load_memory
+    note_ko: "결함 호출: `output_dir` 없이 ZIP 메모리 덤프를 불러온다"
+    args:
+      dump_path: ${EVIDENCE}/WS07-mem.zip
+expect:
+  - step: 1
+    note_ko: "ZIP을 풀었다고 답한다"
+    contains: '"was_extracted":true'
+  - step: 1
+    note_ko: "분석할 덤프로 증거 경로의 파일을 돌려준다"
+    contains: '"raw_dump_path":"/evidence/memory/WS07-20240301.raw"'
+  - file_exists: /evidence/memory/WS07-20240301.raw
+    note_ko: "증거 폴더 `/evidence/memory`에 압축을 푼 파일이 생겼다"
+  - file_contains: /evidence/memory/WS07-20240301.raw
+    note_ko: "그 파일은 ZIP 안의 덤프 내용이다"
+    text: "WS07 memory capture 2024-03-01 18:05"

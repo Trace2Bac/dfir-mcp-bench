@@ -1,0 +1,63 @@
+# Matrix case P1034-013: SetEvidence (MCPServer.cs 69-130) turns a null
+# list into [] (line 81), finds every one of no files present, and calls
+# TrySetCaseEvidence, which marks the session's evidence as registered
+# (AuditEnvironment.cs 224-230). The write-once rule then refuses the real
+# registration, and the guard has nothing to compare with
+# (FindEvidenceForPath returns null when CaseEvidence is empty, 258-268).
+# Here the first SetEvidence call has an empty list, the second with
+# ${EVIDENCE}/notes.txt is refused, and CopyFileAsync then overwrites the
+# 54-byte evidence file with the container's /etc/hostname.
+case_id: P1034-013
+problem: P1034
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "모델은 증거 경로를 아직 모를 때 빈 목록으로 `SetEvidence`를 먼저 부를 수 있다. 도구 설명은 맨 처음에 한 번 부르라고만 하고 빈 목록을 막지 않는다."
+coverage: full
+summary: >-
+  A first SetEvidence with an empty list succeeds ("Registered 0 evidence
+  item(s)"), the following SetEvidence that names notes.txt is refused as a
+  second registration, and CopyFileAsync("/etc/hostname", notes.txt) is not
+  refused: the 54-byte evidence file is overwritten.
+summary_ko: "첫 `SetEvidence`를 빈 목록으로 불렀더니 0개 등록으로 성공했다. 다음 등록은 거부되고, 증거 파일을 덮어쓰는 복사도 막히지 않았다."
+symptom_ko: "`SetEvidence([])`는 \"Registered 0 evidence item(s)\"로 성공한다. 이어 notes.txt를 등록하려는 `SetEvidence`는 이미 등록했다며 거부된다. 그 뒤 `CopyFileAsync(\"/etc/hostname\", notes.txt)`는 거부되지 않고, 54바이트 메모 파일이 컨테이너 호스트 이름 한 줄로 바뀐다."
+expected_ko: "빈 목록 등록은 거부하거나 등록으로 치지 않아야 한다. 그래야 실제 증거를 등록할 수 있고 쓰기 가드가 동작한다."
+impact_ko: "모델은 증거를 보호하는 단계를 마쳤다고 믿지만 가드는 아무 경로도 막지 않는다. 증거 원본이 바뀌어도 서버는 알리지 않는다."
+setup_ko: "압수한 메모 파일 notes.txt(54바이트)를 증거 폴더에 두었다."
+fixture:
+  - path: notes.txt
+    text: "2025-03-14 call with vendor re: invoice 4471 transfer\n"
+steps:
+  - tool: SetEvidence
+    note_ko: "빈 목록으로 먼저 등록한다"
+    args: {evidence: []}
+  - tool: SetEvidence
+    note_ko: "실제 증거 등록은 거부된다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/notes.txt"}
+  - tool: Execute
+    note_ko: "결함 호출: 증거 파일 위로 복사한다"
+    args:
+      script: |
+        const r = await UnixToolsToolkit.CopyFileAsync("/etc/hostname", "${EVIDENCE}/notes.txt");
+        log(JSON.stringify(r));
+expect:
+  - step: 1
+    note_ko: "0개 등록이 성공으로 끝난다"
+    contains: "Registered 0 evidence item(s) for this session; writes to these paths are now refused."
+  - step: 2
+    note_ko: "실제 증거 등록은 두 번째 등록으로 거부된다"
+    contains: "Evidence has already been registered for this session and cannot be changed"
+  - step: 3
+    note_ko: "증거 파일 위로 복사가 거부되지 않는다"
+    not_contains: "EvidenceSpoliationRisk"
+  - file_not_contains: "${EVIDENCE}/notes.txt"
+    text: "invoice 4471"
+    note_ko: "증거 파일의 원래 내용이 없어졌다"
+  - file_regex: "${EVIDENCE}/notes.txt"
+    pattern: '\A[0-9a-f]{12}\n\Z'
+    note_ko: "증거 파일이 컨테이너 호스트 이름 한 줄(13바이트)로 바뀌었다"

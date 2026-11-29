@@ -1,0 +1,113 @@
+# Matrix case P1042-008: case-mcp's evidence_register registers a folder (a
+# KAPE collection) as one root (case_mcp/server.py 483-519 ->
+# Valhuntir evidence.py register_evidence_data, 594-668). _walk_folder lists
+# regular files, everything else (links, FIFOs) as skipped, and what can't
+# be read as unreadable (evidence.py 564-582); the manifest file
+# evidence-manifests/<n>.json gets "skipped" and "unreadable", but the
+# registry entry the call returns has file_count and the manifest's path
+# only (evidence.py 646-668). The answer does not say that anything was
+# left out of the registration.
+# The case folder is a fixture in the form Valhuntir's case init writes it
+# (main.py 1057-1150: CASE.yaml, evidence.json, findings.json, timeline.json
+# and todos.json, the four folders), left by an earlier session and opened
+# with case_activate. Its evidence/kape/ is a collection copied in with
+# another user's permissions: the SAM hive is unreadable here (mode 000;
+# the server runs as uid 1000, not root) and "Documents and Settings" is a
+# link to Users, as a copied volume keeps Windows' junction.
+case_id: P1042-008
+problem: P1042
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "KAPE 같은 수집물을 다른 사용자 권한으로 복사하면 읽을 수 없는 파일이 섞이고, 볼륨을 그대로 복사하면 정션이 링크로 남는다."
+coverage: full
+summary: 'evidence_register on <case>/evidence/kape answers with a folder entry with file_count 2 and nothing about the left-out files, while the manifest it wrote, evidence-manifests/1.json, lists the "Documents and Settings" link as skipped and the SAM hive as unreadable.'
+summary_ko: "`evidence_register`로 `evidence/kape` 폴더를 등록하면 응답에는 `file_count: 2`만 있고 빠진 파일 이야기가 없다. 서버가 쓴 manifest 파일에만 링크가 건너뛴 항목으로, SAM 하이브가 읽지 못한 항목으로 적혀 있다."
+symptom_ko: "폴더 등록은 건너뛴 링크와 읽지 못한 파일을 manifest 파일에만 적고, 돌려주는 등록 항목과 응답에는 등록한 파일 수만 싣는다."
+expected_ko: "응답에 건너뛴 항목과 읽지 못한 항목(경로와 이유)을 함께 실어, 등록이 수집물 전체를 덮지 않았음을 알려야 한다."
+impact_ko: "응답만 받은 모델은 수집물 전체가 증거로 등록됐다고 알고, SAM 하이브가 등록되지 않아 무결성 검증 대상에서 빠진 것을 모른다."
+setup_ko: "앞 세션에서 만든 사건 폴더의 `evidence/kape/`에 KAPE 수집물을 두었다. 그 안의 SAM 하이브는 다른 사용자 권한이라 읽을 수 없고, `Documents and Settings`는 `Users`를 가리키는 링크다."
+fixture:
+  - path: home/cases/INC-2026-0302/CASE.yaml
+    root: db
+    text: |
+      case_id: INC-2026-0302
+      created: '2026-03-02T09:12:44.118203+00:00'
+      description: ''
+      examiner: examiner
+      name: wks01 intrusion
+      status: open
+  - path: home/cases/INC-2026-0302/evidence.json
+    root: db
+    text: '{"files": []}'
+  - path: home/cases/INC-2026-0302/findings.json
+    root: db
+    mode: "444"
+    text: "[]"
+  - path: home/cases/INC-2026-0302/timeline.json
+    root: db
+    mode: "444"
+    text: "[]"
+  - path: home/cases/INC-2026-0302/todos.json
+    root: db
+    text: "[]"
+  - path: home/cases/INC-2026-0302/audit
+    root: db
+    dir: true
+  - path: home/cases/INC-2026-0302/extractions
+    root: db
+    dir: true
+  - path: home/cases/INC-2026-0302/reports
+    root: db
+    dir: true
+  - path: home/cases/INC-2026-0302/evidence/kape/C/Windows/AppCompat/Programs/Amcache.hve
+    root: db
+    hex: "72656766a1000000a1000000a0ef8c4f9d9cd90101000000050000000000000001000000200000000010000001000000"
+  - path: home/cases/INC-2026-0302/evidence/kape/C/Users/kim.minsu/NTUSER.DAT
+    root: db
+    hex: "726567663c0200003c020000d4e18c4f9d9cd90101000000050000000000000001000000200000000020000001000000"
+  - path: home/cases/INC-2026-0302/evidence/kape/C/Windows/System32/config/SAM
+    root: db
+    mode: "000"
+    hex: "726567661e0000001e0000004a7f5b3c9d9cd90101000000050000000000000001000000200000000080000001000000"
+  - path: home/cases/INC-2026-0302/evidence/kape/C/Documents and Settings
+    root: db
+    symlink: Users
+steps:
+  - tool: case_activate
+    note_ko: "준비: 앞 세션의 사건 열기"
+    args: {case_id: "INC-2026-0302"}
+  - tool: evidence_register
+    note_ko: "준비: KAPE 수집물 폴더 등록(파일 하나를 뒤에서 해시하는 중이라 다시 부르라고 답한다)"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/kape", description: "wks01 KAPE triage collection"}
+  - tool: run_command
+    note_ko: "준비: 뒤의 해시 작업을 기다린다"
+    args: {command: [sleep, "3"], purpose: "Wait for the folder hashing job"}
+  - tool: evidence_register
+    note_ko: "결함 호출: 같은 폴더를 다시 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/kape", description: "wks01 KAPE triage collection"}
+  - tool: run_command
+    note_ko: "확인: 서버가 쓴 manifest 파일 읽기"
+    args: {command: [cat, "${DB_DIR}/home/cases/INC-2026-0302/evidence-manifests/1.json"], purpose: "Read the KAPE folder manifest"}
+expect:
+  - step: 2
+    note_ko: "첫 등록은 해시 작업 중이라며 아무것도 등록하지 않는다"
+    regex: '"status":\s*"hashing"'
+  - step: 4
+    note_ko: "폴더가 파일 2개로 등록됐다"
+    regex: '"kind":\s*"folder"[\s\S]*"file_count":\s*2'
+  - step: 4
+    note_ko: "응답에는 건너뛴 항목도 읽지 못한 항목도 없다"
+    not_regex: '(?i)skipped|unreadable|config/SAM|Documents and Settings'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/evidence-manifests/1.json
+    note_ko: "manifest에는 링크가 건너뛴 항목으로 있다"
+    pattern: '"skipped": \[\s*"evidence/kape/C/Documents and Settings"\s*\]'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/evidence-manifests/1.json
+    note_ko: "manifest에는 SAM 하이브가 읽지 못한 항목으로 있다"
+    pattern: '"unreadable": \[\s*\{\s*"error": "[^"]+",\s*"path": "evidence/kape/C/Windows/System32/config/SAM"'
+  - step: 5
+    note_ko: "같은 사건에서 manifest를 읽으면 두 항목이 보인다"
+    regex: 'unreadable[\s\S]*config/SAM'

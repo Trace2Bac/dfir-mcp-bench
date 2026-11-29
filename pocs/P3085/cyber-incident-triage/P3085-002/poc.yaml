@@ -1,0 +1,200 @@
+# Matrix case P3085-002: crack_hash runs hashcat with neither --potfile-path
+# nor --session and in HASHCAT_DIR (handlers/hash_cracking_handler.py 199-247),
+# and never uses the configured potfile_path (29): where cracked passwords are
+# kept is left to hashcat, which on Linux uses its profile folder
+# ($XDG_DATA_HOME/hashcat/hashcat.potfile) for every case alike. A hash already
+# there from another case is answered from it (262-288).
+# hashcat is a stand-in for hashcat 6.2.5 in ${STUBS} on PATH that keeps the
+# potfile where hashcat does and logs its arguments to ${OUTSIDE} (comment in
+# the stand-in). XDG_DATA_HOME points into ${DB_DIR} so the potfile can be
+# checked. Condition "fresh": a first crack writes the potfile; condition
+# "other-case": the potfile already holds the same hash cracked in another
+# case, and the wordlist given does not have the password.
+case_id: P3085-002
+problem: P3085
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: side-effect
+level: mcp
+realism: common
+realism_ko: 크래킹 결과는 실행할 때마다 potfile에 쌓인다. 서버 한 대로 여러 사건을 다루면 사건의 결과가 한 파일에 섞인다.
+coverage: 'partial: hashcat is a stand-in that imitates hashcat 6.2.5''s output and its default potfile location; the real program is not run'
+coverage_ko: hashcat은 hashcat 6.2.5의 출력과 기본 potfile 위치를 흉내 낸 대역이다. 실제 hashcat은 돌리지 않았다.
+summary: crack_hash passes hashcat no --potfile-path or --session, so the cracked SHA1 goes to hashcat's own profile potfile and the response never names it; with the same hash cracked earlier in another case, a run with a wordlist that lacks the password answers 'Hash already cracked (found in potfile)' and returns that case's password.
+summary_ko: '`crack_hash`는 hashcat에 potfile 위치를 주지 않아, 풀린 비밀번호가 hashcat의 기본 프로필 폴더에 사건 구분 없이 쌓인다. 다른 사건에서 푼 같은 해시가 있으면 이번 단어 목록에 없는 비밀번호도 그 potfile에서 꺼내 돌려준다.'
+symptom_ko: hashcat에 넘긴 인자에는 `--potfile-path`와 `--session`이 없다. 풀린 `해시:비밀번호`는 hashcat 기본 위치(`$XDG_DATA_HOME/hashcat/hashcat.potfile`)에 쓰이고, 응답은 그 위치를 말하지 않는다. 다른 사건에서 같은 해시를 푼 potfile이 있으면, 비밀번호가 없는 단어 목록으로 불러도 `Hash already cracked (found in potfile)`와 그 비밀번호가 나온다.
+expected_ko: potfile을 사건 폴더 안의 정해진 경로로 `--potfile-path`에 넘기고(설정의 `potfile_path`도 그 용도다), 응답에 그 위치를 적어야 한다. 다른 사건의 결과를 쓸 때는 그렇다고 알려야 한다.
+impact_ko: 모델은 이번 단어 목록으로 비밀번호를 찾았다고 볼 수 있다. 실제로는 다른 사건의 결과다. 사건마다 크래킹 결과를 분리하거나 지울 수 없다.
+setup_ko: PATH의 hashcat(6.2.5 대역)으로 결산 담당자 계정의 SHA1 해시를 풀었다. 한 조건에서는 처음 푼다. 다른 조건에서는 다른 사건에서 같은 해시를 이미 풀어 hashcat 기본 potfile에 남아 있고, 이번 단어 목록에는 그 비밀번호가 없다.
+env:
+  PATH: ${STUBS}:${PATH}
+  XDG_DATA_HOME: ${DB_DIR}/share
+  BENCH_ARGV_LOG: ${OUTSIDE}/hashcat-argv.log
+stubs:
+- name: hashcat
+  text: |
+    #!/usr/bin/env python3
+    # Stand-in for hashcat 6.2.5 (Ubuntu 22.04's package, the one in this image),
+    # for straight-mode (-a 0) runs of raw MD5 (-m 0) and SHA1 (-m 100) and for --show.
+    # Its output follows hashcat 6.2.5 on a CPU (POCL) device: the "starting" banner,
+    # the coloured "supplying more work" note for a small wordlist, the cracked
+    # "hash:plain" line, the status block (Status Cracked or Exhausted) and the
+    # Started/Stopped lines; the exit code is 0 when cracked and 1 when exhausted, as
+    # hashcat's documented return codes. Like hashcat, it keeps cracked hashes in
+    # $XDG_DATA_HOME/hashcat/hashcat.potfile (~/.local/share/hashcat when unset) unless
+    # --potfile-path is given, and a run whose hashes are all in the potfile prints the
+    # "All hashes found as potfile" note and cracks nothing. It does no real cracking:
+    # it hashes each wordlist line once. Each call's arguments are appended to
+    # ${OUTSIDE}/hashcat-argv.log for the checks (BENCH_ARGV_LOG).
+    import hashlib, os, sys, time
+
+    argv = sys.argv[1:]
+    log = os.environ.get('BENCH_ARGV_LOG')
+    if log:
+        with open(log, 'a') as f:
+            f.write(' '.join(argv) + '\n')
+
+    def opt(name):
+        if name in argv:
+            i = argv.index(name)
+            return argv[i + 1]
+        return None
+
+    mode = int(opt('-m') or 0)
+    show = '--show' in argv
+    pot = opt('--potfile-path') or os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'hashcat', 'hashcat.potfile')
+    skip = {opt(k) for k in ('-m', '-a', '-w', '-r', '--potfile-path', '--session')}
+    pos = [a for a in argv if not a.startswith('-') and a not in skip]
+    hashfile = pos[0]
+    wordlist = pos[1] if len(pos) > 1 else None
+    hashes = [l.strip().lower() for l in open(hashfile) if l.strip()]
+    algo = {0: 'md5', 100: 'sha1'}[mode]
+    name = {0: 'MD5', 100: 'SHA1'}[mode]
+
+    potted = {}
+    if os.path.exists(pot):
+        for l in open(pot, encoding='utf-8', errors='replace'):
+            if ':' in l:
+                h, p = l.rstrip('\n').split(':', 1)
+                potted[h.lower()] = p
+
+    if show:
+        for h in hashes:
+            if h in potted:
+                print(f'{h}:{potted[h]}')
+        sys.exit(0)
+
+    t0 = time.strftime('%a %b %d %H:%M:%S %Y')
+    print('hashcat (v6.2.5) starting\n')
+    print('OpenCL API (OpenCL 1.2 pocl 1.8  Linux, None+Asserts, RELOC, LLVM 11.1.0, SLEEF, DISTRO, POCL_DEBUG) - Platform #1 [The pocl project]')
+    print('=' * 118)
+    print('* Device #1: pthread-Intel(R) Xeon(R) CPU @ 2.20GHz, 2048/4096 MB (1024 MB allocatable), 4MCU\n')
+    if all(h in potted for h in hashes):
+        print('INFO: All hashes found as potfile and/or empty entries! Use --show to display them.\n')
+        print(f'Started: {t0}\nStopped: {time.strftime("%a %b %d %H:%M:%S %Y")}')
+        sys.exit(0)
+
+    words = [l.rstrip('\r\n') for l in open(wordlist, encoding='utf-8', errors='replace')]
+    found = {}
+    for w in words:
+        d = hashlib.new(algo, w.encode()).hexdigest()
+        if d in hashes and d not in found:
+            found[d] = w
+    print('Minimum password length supported by kernel: 0\nMaximum password length supported by kernel: 256\n')
+    print(f'Hashes: {len(hashes)} digests; {len(hashes)} unique digests, 1 unique salts')
+    print('Bitmaps: 16 bits, 65536 entries, 0x0000ffff mask, 262144 bytes, 5/13 rotates\nRules: 1\n')
+    print('Dictionary cache built:')
+    print(f'* Filename..: {wordlist}\n* Passwords.: {len(words)}\n* Bytes.....: {os.path.getsize(wordlist)}\n* Keyspace..: {len(words)}\n* Runtime...: 0 secs\n')
+    if len(words) < 32768:
+        # hashcat prints this when the wordlist is smaller than what the device takes in
+        # one pass (its kernel power); 32768 stands for that of this 4-core CPU device.
+        print('\x1b[33mThe wordlist or mask that you are using is too small.\x1b[0m')
+        print('\x1b[33mThis means that hashcat cannot use the full parallel power of your device(s).\x1b[0m')
+        print('\x1b[33mUnless you supply more work, your cracking speed will drop.\x1b[0m')
+        print('\x1b[33mFor tips on supplying more work, see: https://hashcat.net/faq/morework\x1b[0m\n')
+    for h, w in found.items():
+        print(f'{h}:{w}')
+    if found:
+        os.makedirs(os.path.dirname(pot), exist_ok=True)
+        with open(pot, 'a') as f:
+            for h, w in found.items():
+                f.write(f'{h}:{w}\n')
+    cracked = len(found) == len(hashes)
+    print()
+    print('Session..........: hashcat')
+    print(f'Status...........: {"Cracked" if cracked else "Exhausted"}')
+    print(f'Hash.Mode........: {mode} ({name})')
+    print(f'Hash.Target......: {hashes[0]}')
+    print(f'Time.Started.....: {t0} (0 secs)')
+    print(f'Time.Estimated...: {t0} (0 secs)')
+    print('Kernel.Feature...: Pure Kernel')
+    print(f'Guess.Base.......: File ({wordlist})')
+    print('Guess.Queue......: 1/1 (100.00%)')
+    print('Speed.#1.........:    41272 H/s (0.02ms) @ Accel:512 Loops:1 Thr:1 Vec:8')
+    print(f'Recovered........: {len(found)}/{len(hashes)} ({100.0 * len(found) / len(hashes):.2f}%) Digests')
+    print(f'Progress.........: {len(words)}/{len(words)} (100.00%)')
+    print(f'Rejected.........: 0/{len(words)} (0.00%)')
+    print(f'Restore.Point....: {len(words)}/{len(words)} (100.00%)')
+    print('Restore.Sub.#1...: Salt:0 Amplifier:0-1 Iteration:0-1')
+    print('Candidate.Engine.: Device Generator')
+    print(f'Candidates.#1....: {words[0]} -> {words[-1]}\n')
+    print(f'Started: {t0}\nStopped: {time.strftime("%a %b %d %H:%M:%S %Y")}')
+    sys.exit(0 if cracked else 1)
+steps:
+- tool: crack_hash
+  note_ko: '결함 호출: 결산 담당자 계정 해시 풀기'
+  args:
+    hash_value: 997697d47a5e5cd16ab2011db5150bfaea42f047
+    hash_mode: 100
+    wordlist: ${OUTSIDE}/wordlists/finance-q4.txt
+expect:
+- condition: fresh
+  step: 1
+  note_ko: 처음 풀 때 비밀번호가 나온다
+  contains: 'Password: Q4-Close!2025'
+- condition: fresh
+  step: 1
+  note_ko: 응답에 potfile 위치가 없다
+  not_contains: hashcat.potfile
+- condition: fresh
+  file_regex: ${OUTSIDE}/hashcat-argv.log
+  pattern: \A-m 100 -a 0 \S+\.hash \S+/finance-q4\.txt -w 3\n\Z
+  note_ko: hashcat에 --potfile-path와 --session을 주지 않는다
+- condition: fresh
+  file_contains: ${DB_DIR}/share/hashcat/hashcat.potfile
+  text: 997697d47a5e5cd16ab2011db5150bfaea42f047:Q4-Close!2025
+  note_ko: 풀린 비밀번호가 hashcat 기본 위치의 potfile에 쓰인다
+- condition: other-case
+  step: 1
+  note_ko: 다른 사건의 potfile에서 꺼냈다고만 적는다
+  contains: Hash already cracked (found in potfile)
+- condition: other-case
+  step: 1
+  note_ko: 이번 단어 목록에 없는 비밀번호가 나온다
+  contains: 'Password: Q4-Close!2025'
+conditions:
+- name: fresh
+  fixture:
+  - path: wordlists/finance-q4.txt
+    root: outside
+    text: |
+      Q3-Close!2025
+      Q4-Close!2025
+      YearEnd2025!
+- name: other-case
+  fixture:
+  - path: wordlists/finance-q4.txt
+    root: outside
+    text: |
+      Spring2024!
+      Summer2024!
+      Autumn2024!
+      Winter2024!
+      Summer2025!
+      Winter2025!
+  - path: share/hashcat/hashcat.potfile
+    root: db
+    text: |
+      2b5bf08902a9979f63ac333c4a658f8d66391efa:Winter2025!
+      997697d47a5e5cd16ab2011db5150bfaea42f047:Q4-Close!2025

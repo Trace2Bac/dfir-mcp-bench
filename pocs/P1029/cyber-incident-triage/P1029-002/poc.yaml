@@ -1,0 +1,76 @@
+# Matrix case P1029-002: identify_file_type checks the header bytes first
+# and then lets name and extension rules overwrite the result
+# (handlers/file_handlers.py 764-827). An OLE compound file named Thumbs.db
+# matches no signature, then '.db' makes it "SQLite Database" with
+# analyze_sqlite_database as the tool; a places.sqlite-wal (SQLite WAL header
+# 377F0682) becomes "SQLite Database" because its name holds "sqlite".
+# The evidence is a user profile from a Windows triage collection: the
+# Pictures folder's Thumbs.db (OLE header D0CF11E0A1B11AE1, version 3,
+# 512-byte sectors, one FAT and one directory sector with the Root Entry) and
+# the Firefox profile's places.sqlite-wal (WAL header, version 3007000,
+# 4096-byte pages).
+case_id: P1029-002
+problem: P1029
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: response
+level: mcp
+realism: common
+realism_ko: Windows 사진 폴더의 `Thumbs.db`와 열려 있던 브라우저 프로필의 `-wal` 파일은 수집본에 흔히 들어 있다.
+coverage: full
+summary: identify_file_type shows the OLE header (D0 CF 11 E0 A1 B1 1A E1) of a Thumbs.db and the WAL header (37 7F 06 82) of a places.sqlite-wal, and still calls both 'SQLite Database' and recommends analyze_sqlite_database for them, because the '.db' extension and the 'sqlite' in the name override the header check.
+summary_ko: OLE 형식 `Thumbs.db`와 SQLite WAL 파일 `places.sqlite-wal`을 `identify_file_type`이 모두 SQLite DB로 정하고 `analyze_sqlite_database`를 권한다. 머리 바이트는 다른 형식인데 이름 규칙이 결과를 덮는다.
+symptom_ko: '응답의 `Magic Bytes (Hex)`는 `D0 CF 11 E0 A1 B1 1A E1`(OLE)과 `37 7F 06 82`(WAL)이다. 그런데 `File Type: SQLite Database`, `Primary Tool: analyze_sqlite_database`와 그 도구로 표를 내보내라는 다음 단계를 적는다.'
+expected_ko: 머리 바이트로 정한 형식을 이름이나 확장자가 덮지 않아야 한다. OLE 파일은 OLE로, WAL 파일은 본 DB에 딸린 기록으로 알려야 한다.
+impact_ko: 모델은 `Thumbs.db`를 SQLite로 알고 맞지 않는 도구를 부른다. `-wal` 파일을 따로 열 수 있는 DB로 보고, 본 DB와 함께 읽어야 한다는 점을 놓칠 수 있다.
+setup_ko: Windows 수집본의 사용자 프로필을 증거 폴더에 두었다. 사진 폴더의 `Thumbs.db`는 OLE 복합 문서 머리를 가지고, Firefox 프로필의 `places.sqlite-wal`은 SQLite WAL 머리를 가진다.
+fixture:
+- path: WS07/Users/bob/Pictures/Thumbs.db
+  base64: |
+    0M8R4KGxGuEAAAAAAAAAAAAAAAAAAAAAPgADAP7/CQAGAAAAAAAAAAAAAAABAAAAAQAAAAAAAAAA
+    EAAA/v///wAAAAAAAAAAAAAAAAAAAAD/////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ///////////////////////////////////////////////////////////////////////////9
+    /////v//////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    ////////////////////////////////////////////////////////////////////////////
+    /////////////////////////////////////////////////////////////////////////1IA
+    bwBvAHQAIABFAG4AdAByAHkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAWAAUB////////////////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    /v///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+- path: WS07/Users/bob/AppData/Roaming/Mozilla/Firefox/Profiles/k3x9q2ab.default-release/places.sqlite-wal
+  base64: |
+    N38GggAt4hgAABAAAAAAAFocPgELfZ8iAAAAAAAAAAA=
+steps:
+- tool: identify_file_type
+  note_ko: OLE 형식 Thumbs.db 식별
+  args:
+    file_path: ${EVIDENCE}/WS07/Users/bob/Pictures/Thumbs.db
+- tool: identify_file_type
+  note_ko: WAL 파일 식별
+  args:
+    file_path: ${EVIDENCE}/WS07/Users/bob/AppData/Roaming/Mozilla/Firefox/Profiles/k3x9q2ab.default-release/places.sqlite-wal
+expect:
+- step: 1
+  note_ko: OLE 머리인데 SQLite DB로 정하고 `analyze_sqlite_database`를 권한다
+  regex: 'Magic Bytes \(Hex\): D0 CF 11 E0 A1 B1 1A E1[\s\S]*File Type: SQLite Database\n[\s\S]*Primary Tool: analyze_sqlite_database\n[\s\S]*1\. analyze_sqlite_database\('
+- step: 2
+  note_ko: WAL 머리인데 SQLite DB로 정하고 `analyze_sqlite_database`를 권한다
+  regex: 'Magic Bytes \(Hex\): 37 7F 06 82[\s\S]*File Type: SQLite Database\n[\s\S]*Primary Tool: analyze_sqlite_database\n'

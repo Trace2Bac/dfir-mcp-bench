@@ -1,0 +1,73 @@
+# Matrix case P1034-018: evidence_register refuses a file this case's
+# audit records as an operation's output, but it matches recorded outputs
+# by their path (Valhuntir evidence.py 392-503: _recorded_outputs indexes
+# each output by its real path, _made_here looks the file up by its path).
+# run_command's overwrite guard lets cp file a new file into evidence/
+# (security.py 171-188, 237-247: a new path under evidence/ is allowed), and
+# cp's destination is no output flag, so the copy is not recorded as an
+# output either. A sorted copy of an sshd log that the server recorded as
+# sort's output is refused, and the same bytes copied into evidence/ then
+# register as an original, with no derivation mark.
+case_id: P1034-018
+problem: P1034
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "등록이 출력 파일을 거부하면 모델이 `evidence/`로 복사해 다시 등록하는 것은 자연스러운 다음 시도다. 사건 밖 경로를 거부할 때 서버가 내는 안내도 `cp ... evidence/`를 권한다."
+coverage: full
+summary: A sorted sshd log that run_command sort -o wrote is refused by evidence_register as "an output this case recorded", but after run_command cp copies it into <case>/evidence/, evidence_register registers the copy as original evidence with the same hash and no derivation note.
+summary_ko: "`sort -o`로 만든 정렬본은 `evidence_register`가 \"이 사건이 기록한 출력\"이라며 거부하지만, `cp`로 `evidence/`에 복사한 같은 내용은 파생 표시 없이 원본 증거로 등록된다."
+symptom_ko: "등록 거부는 출력 기록의 경로로만 파생물을 알아본다. `cp`로 `evidence/`에 새 파일을 만드는 것은 막지 않고 그 복사도 출력으로 기록하지 않아, 같은 바이트의 파생물이 원본 증거로 등록된다."
+expected_ko: "`evidence/`로 들어가는 사본도 출력으로 기록하거나, 등록할 때 이 사건이 기록한 출력과 해시로도 대조해 파생물이면 거부하거나 원본과 이어 두어야 한다."
+impact_ko: "등록 목록에는 정렬본이 원본 증거로 올라간다. 그 파일을 인용한 발견사항은 원본에서 바로 나온 것으로 보이고, 실제 원본 `auth.log`와의 관계는 사라진다."
+setup_ko: "사건을 만든 뒤 web01의 sshd 로그를 `sort -o`로 정렬해 사건 폴더에 정렬본을 만들었다."
+fixture:
+  - path: web01/auth.log
+    text: |
+      Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2
+      Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar  2 09:58:11 web01 sshd[2101]: Accepted publickey for alice from 198.51.100.40 port 50122 ssh2: ED25519 SHA256:q2c8Vh0mJ0c6t1Y0bQ3rX8uE2kZf9n4sWlP7aD5gHjM
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 로그 정렬본을 사건 폴더에 만들기"
+    args:
+      command: [sort, "-o", "${DB_DIR}/home/cases/INC-2026-0302/sorted.txt", "${EVIDENCE}/web01/auth.log"]
+      purpose: "Sort the web01 auth log by time"
+  - tool: evidence_register
+    note_ko: "비교 호출: 정렬본을 그대로 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/sorted.txt", description: "web01 auth log"}
+  - tool: run_command
+    note_ko: "결함 호출: 정렬본을 evidence/로 복사"
+    args:
+      command: [cp, "${DB_DIR}/home/cases/INC-2026-0302/sorted.txt", "${DB_DIR}/home/cases/INC-2026-0302/evidence/sorted.txt"]
+      purpose: "Place the auth log in the evidence folder"
+  - tool: evidence_register
+    note_ko: "결함 호출: 복사본 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/sorted.txt", description: "web01 auth log"}
+expect:
+  - step: 2
+    note_ko: "정렬본이 이 호출의 출력으로 기록됐다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 3
+    note_ko: "정렬본은 이 사건이 기록한 출력이라며 거부된다"
+    contains: "is an output this case recorded"
+  - step: 4
+    note_ko: "evidence/로의 복사는 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 5
+    note_ko: "같은 바이트의 복사본이 정렬본의 해시로 등록된다"
+    regex: '"path":\s*"[^"]*/evidence/sorted\.txt"[\s\S]*"sha256":\s*"92d95aaabc4637cf112bade9dd871810fd60524827e07bbb18e0f0b3e82e800b"|"sha256":\s*"92d95aaabc4637cf112bade9dd871810fd60524827e07bbb18e0f0b3e82e800b"[\s\S]*"path":\s*"[^"]*/evidence/sorted\.txt"'
+  - step: 5
+    note_ko: "파생물이라는 표시가 없다"
+    not_regex: '(?i)"error"|derivation|derived|output this case recorded'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "기록에는 sort가 쓴 사건 최상위 sorted.txt만 출력으로 남아 있다"
+    pattern: '"outputs": \[\{"path": "[^"]*/INC-2026-0302/sorted\.txt"[^\]]*"sha256": "92d95aaa'

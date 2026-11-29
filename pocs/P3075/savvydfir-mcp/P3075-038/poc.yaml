@@ -1,0 +1,90 @@
+# Matrix case P3075-038: SAVVYDFIR-MCP has no logging middleware (a plain
+# FastMCP, server.py 155-162); each tool body writes its own audit rows, and
+# for runner tools the rows are written inside SafeRunner.run. SafeRunner.run
+# rejects a /dev/ argument before it allocates an execution ID or writes the
+# started row (runners/base.py 446-468), and verify_integrity turns the
+# exception into "Runner error: ..." with execution_id null
+# (tools/evidence.py 267-289). The rejected call is therefore not in
+# audit.jsonl at all, while an accepted verify_integrity call is.
+case_id: P3075-038
+problem: P3075
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "라이브 시스템이나 연결한 디스크를 다루는 요청에서 모델이 `/dev/sdb` 같은 장치 경로를 `image_path`로 주는 일이 있다. 서버 설명은 `image_path`를 증거 파일의 절대 경로라고만 한다."
+coverage: full
+summary: "verify_integrity on /dev/sdb is rejected by SafeRunner with \"Runner error\" and execution_id null, and audit.jsonl and export_trace have no row for it, while the earlier verify_integrity call on the case image has its started and completed rows; the rejection leaves no trace in the audit log the server calls court-admissible."
+summary_ko: "`verify_integrity(image_path=/dev/sdb)`가 실행기에서 거부되었는데 `audit.jsonl`에는 그 호출이 한 줄도 남지 않았다. 앞서 받아들여진 `verify_integrity` 호출은 started와 completed 두 줄이 남는다."
+symptom_ko: "사건 이미지로 부른 `verify_integrity`는 `E-001`의 started와 completed 줄을 남긴다. 이어서 `/dev/sdb`로 부르면 응답은 `Runner error: Argument '/dev/sdb' resolves to a system path ...`이고 `execution_id`는 `null`이다. 그 뒤 `export_trace`에는 `E-001`의 started, completed, linked 세 줄뿐이고, `audit.jsonl`에도 `/dev/sdb`가 없다. 실행기는 경로를 거부한 뒤에야 실행 ID를 정하고 기록을 쓰며, 서버에는 호출을 따로 기록하는 층이 없다."
+expected_ko: "거부된 호출도 받은 인자와 거부 이유를 기록에 남겨야 한다. 서버 층에서 모든 도구 호출을 기록하거나, 실행기가 거부할 때 거부 항목을 써야 한다."
+impact_ko: "`export_trace`로 조사 과정을 재구성하는 분석가는 장치 경로를 검증하려던 시도와 그 거부를 볼 수 없다. 기록만 보면 무결성 검증은 사건 이미지에 한 번 한 것이 전부다."
+setup_ko: "사건 하나를 열고 사건 이미지로 `verify_integrity`를 한 번 부른 뒤, 장치 경로 `/dev/sdb`로 다시 불렀다. 마지막에 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Verify the WS07 evidence and find what ran on 2024-03-01.",
+        "disk_images": [
+          {"path": "${EVIDENCE}/WS07.raw", "host": "WS07", "image_type": "raw"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # A 1 MiB zero-filled raw image placeholder; verify_integrity runs
+  # ewfverify on it and logs the run (started, completed, linked) whatever
+  # ewfverify says.
+  - path: WS07.raw
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: verify_integrity
+    note_ko: "대조 호출: 사건 이미지의 무결성 검증(기록된다)"
+    args:
+      image_path: ${EVIDENCE}/WS07.raw
+  - tool: verify_integrity
+    note_ko: "결함 호출: 장치 경로로 무결성 검증"
+    args:
+      image_path: /dev/sdb
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "사건 이미지 호출은 실행 ID를 받는다"
+    contains: '"execution_id":"E-001"'
+  - step: 3
+    note_ko: "장치 경로 호출은 실행기에서 거부된다"
+    contains: "Runner error: Argument '/dev/sdb' resolves to a system path"
+  - step: 3
+    note_ko: "거부된 호출에는 실행 ID가 없다"
+    contains: '"execution_id":null'
+  - step: 4
+    note_ko: "기록에는 사건 이미지 호출(E-001)의 started, completed, linked 세 줄만 있다"
+    contains: '"entry_count":3,'
+  - step: 4
+    note_ko: "거부된 호출의 실행 ID(E-002)는 기록에 없다"
+    not_contains: '"E-002"'
+  - step: 4
+    note_ko: "내보낸 기록에 장치 경로 호출이 없다"
+    not_contains: "/dev/sdb"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에는 사건 이미지 호출의 completed 줄이 있다"
+    pattern: '"execution_id": "E-001", "event_type": "completed", "tool": "evidence.verify_integrity"'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 장치 경로 호출이 없다"
+    text: "/dev/sdb"

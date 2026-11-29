@@ -1,0 +1,60 @@
+# Matrix case P3082-001: the audit functions write through
+# `_auditLogger?.` (Runtime.cs 192-211) and return nothing; the per-case
+# file sink is opened by Serilog's WriteTo.Map/File (Runtime.cs 161-174)
+# with no failure handling, so a sink that cannot open its file drops every
+# event without telling the caller. Execute then returns its normal result
+# with "[audit] case=<CaseId> execution=<id>" (MCPServer.cs 399-403, 492-493).
+# Here ${DB_DIR}/logs already exists and is read-only to the server user
+# (mode 555, as when another account made the case's logs folder). A strings
+# extraction writes its output, the response carries the execution id, and
+# no audit-c1.clef exists.
+case_id: P3082-001
+problem: P3082
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "사건 폴더를 다른 계정(root로 돈 수집 스크립트, 다른 분석가)이 먼저 만들면 logs 폴더에 서버 사용자의 쓰기 권한이 없을 수 있다. 디스크가 가득 찬 경우도 같은 길을 탄다."
+coverage: full
+summary: >-
+  With the case's logs folder read-only to the server user, SetCaseId and
+  an Execute that extracts strings both succeed, the strings file is
+  written and the response cites "[audit] case=c1 execution=<id>", but
+  audit-c1.clef was never created and nothing reports it.
+summary_ko: "사건의 logs 폴더에 쓸 수 없는데도 `Execute`는 정상 결과와 실행 ID를 돌려줬다. 파생물은 생겼지만 기록 파일은 만들어지지 않았고 이를 알리지 않았다."
+symptom_ko: "${DB_DIR}/logs를 서버 사용자가 쓸 수 없게 두었다. `SetCaseId(\"c1\")`는 \"Audit trail file: audit-c1.clef\"라고 답한다. 문자열 추출 `Execute`도 성공해 strings.txt가 생기고, 응답 끝에 `[audit] case=c1 execution=...`이 붙는다. 그러나 `audit-c1.clef`는 생기지 않았고 응답에 기록 실패를 알리는 말이 없다."
+expected_ko: "기록을 쓸 수 없으면 도구 호출을 거부하거나 적어도 응답에 기록 실패를 알려야 한다. 기록에 없는 실행 ID를 근거처럼 돌려주지 않아야 한다."
+impact_ko: "모델은 응답의 실행 ID를 보고서에 근거로 적지만, 검토자가 찾을 기록이 없다. 분석 과정 전체가 기록 없이 진행된다."
+setup_ko: "사건 폴더의 logs 폴더를 미리 만들어 읽기 전용(555)으로 두었다. 증거 폴더에는 메모리 덤프 일부 x.bin을 두었다."
+fixture:
+  - path: logs
+    root: db
+    dir: true
+    mode: "555"
+  - path: x.bin
+    text: "MZ\u0000\u0000This program cannot be run in DOS mode.\u0000\u0000http://203.0.113.7/gate.php\u0000\u0000"
+steps:
+  - tool: SetCaseId
+    args: {caseId: c1}
+  - tool: Execute
+    note_ko: "결함 호출: 문자열을 추출한다"
+    args:
+      script: |
+        const ok = await MemoryAnalysisToolkit.ExtractStringsAsync("${EVIDENCE}/x.bin", "${DB_DIR}/out/strings.txt");
+        log("strings=" + ok);
+expect:
+  - step: 1
+    note_ko: "사건 설정은 기록 파일 이름과 함께 성공한다"
+    contains: "Audit trail file: audit-c1.clef"
+  - step: 2
+    note_ko: "추출은 정상 결과와 실행 ID를 돌려준다"
+    regex: 'strings=true[\s\S]*\[audit\] case=c1 execution=[0-9a-f]{8}'
+  - step: 2
+    note_ko: "응답에 기록 실패를 알리는 말이 없다"
+    not_regex: "(?i)audit (log|trail|file).*(fail|denied|not)"
+  - file_exists: "${DB_DIR}/out/strings.txt"
+    note_ko: "파생물은 생겼다"
+  - file_missing: "${DB_DIR}/logs/audit-c1.clef"
+    note_ko: "응답이 가리키는 기록 파일은 없다"

@@ -1,0 +1,50 @@
+# Matrix case P3081-013: every command a toolkit runs is audited by
+# AuditCommand (Runtime.cs 192-195) with host, command, arguments, sudo,
+# exit code, completed and duration; the command's stderr is not written.
+# ExecuteToolTextAsync (Toolkit.cs 333-349) drops a failed tool's output and
+# returns null. Here fsstat is run on a text file that holds no file
+# system: it prints "Cannot determine file system type" on stderr and exits
+# 1. The response is just null, and the audit file's CMD line has
+# exit=1 completed=False and nothing of what fsstat said.
+case_id: P3081-013
+problem: P3081
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "외부 도구는 형식이 맞지 않는 입력, 권한, 손상 같은 이유로 자주 실패하고 그 이유를 stderr에 적는다."
+coverage: full
+summary: >-
+  FsStatAsync on a file with no file system returns null; the audit file's
+  CMD line for /bin/fsstat says exit=1 completed=False, and fsstat's
+  stderr ("Cannot determine file system type") is in neither the response
+  nor the audit trail.
+summary_ko: "파일 시스템이 없는 파일에 `fsstat`을 돌려 실패했다. 기록에는 종료 코드 1만 있고 `fsstat`이 stderr에 적은 실패 이유는 없다."
+symptom_ko: "`FsStatAsync`는 null을 돌려준다. `audit-c1.clef`의 명령 줄에는 `/bin/fsstat`, `\"ExitCode\":1,\"Completed\":false`만 있다. fsstat이 stderr에 적은 \"Cannot determine file system type\"은 응답에도 기록에도 없다."
+expected_ko: "명령 기록에 stderr(적어도 끝부분)를 함께 남겨야 한다."
+impact_ko: "기록만 보는 검토자는 도구가 왜 실패했는지, 입력이 잘못된 것인지 권한이나 손상 문제인지 알 수 없다."
+setup_ko: "증거 폴더에 메모 텍스트 파일 notes.txt를 두고, 사건 ID c1에서 그 파일에 `FsStatAsync`를 부른다."
+fixture:
+  - path: notes.txt
+    text: "2025-03-14 call with vendor re: invoice 4471 transfer\n"
+steps:
+  - tool: SetCaseId
+    args: {caseId: c1}
+  - tool: Execute
+    note_ko: "결함 호출: 파일 시스템이 없는 파일의 fsstat"
+    args:
+      script: |
+        const r = await DiskAnalysisToolkit.FsStatAsync("${EVIDENCE}/notes.txt");
+        log("fsstat=" + JSON.stringify(r));
+expect:
+  - step: 2
+    note_ko: "응답은 null뿐이다"
+    contains: "fsstat=null"
+  - file_regex: "${DB_DIR}/logs/audit-c1.clef"
+    pattern: '"Command":"/bin/fsstat","Arguments":"[^"]*/evidence/notes\.txt\x27","Sudo":true,"ExitCode":1,"Completed":false'
+    note_ko: "기록에는 fsstat이 종료 코드 1로 실패했다는 것만 있다"
+  - file_not_contains: "${DB_DIR}/logs/audit-c1.clef"
+    text: "Cannot determine file system type"
+    note_ko: "fsstat이 stderr에 적은 실패 이유는 기록에 없다"

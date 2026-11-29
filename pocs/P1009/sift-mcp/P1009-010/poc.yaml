@@ -1,0 +1,178 @@
+# Matrix case P1009-010: case-mcp resolves its case from ~/.vhir/active_case
+# first and uses VHIR_CASE_DIR only as a fallback "for containers, tests,
+# non-standard deployments" (case_mcp/server.py 227-251), while sift_common's
+# resolve_case_dir, which sift-mcp uses for run_command's case, its
+# extractions folder and its audit entry, takes VHIR_CASE_DIR first
+# (sift_common/__init__.py 13-36; sift_mcp/server.py 247-264; audit.py
+# 98-99 the same order). When the gateway's environment has VHIR_CASE_DIR
+# pointing at one case and another case is active, one investigation's
+# records split between two cases.
+# gateway.yaml's backend env takes VHIR_CASE_DIR as ${VHIR_CASE_DIR} from
+# the shell that starts the gateway (setup-sift.sh 1802, stdio_backend.py
+# 128-135). launch.py clears VHIR_* from the gateway's environment, so the
+# value is written into a gateway.yaml fixture in the form launch.py
+# writes it (write_config); launch.py uses an existing gateway.yaml as it is.
+case_id: P1009-010
+problem: P1009
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "셸에 `VHIR_CASE_DIR`를 남긴 채 게이트웨이를 띄우고 다른 사건을 활성화하는 경우다. vhir CLI도 이 변수가 남아 있으면 활성 사건을 계속 덮는다고 경고한다."
+coverage: full
+summary: With VHIR_CASE_DIR pointing at case INC-2026-0215 in the gateway's environment and INC-2026-0302 made active, run_command runs in INC-2026-0215's extractions folder and is recorded in INC-2026-0215's audit with that case's id, while evidence_register in the same session registers into INC-2026-0302 and is recorded there.
+summary_ko: "게이트웨이 환경의 `VHIR_CASE_DIR`가 INC-2026-0215를 가리키고 INC-2026-0302가 활성이면, `run_command`의 추출 폴더와 기록은 INC-2026-0215에, 같은 세션의 `evidence_register` 등록과 기록은 INC-2026-0302에 남는다."
+symptom_ko: "case-mcp는 활성 사건 표시를 먼저 읽고, sift-mcp는 `VHIR_CASE_DIR`를 먼저 읽는다. 두 값이 다르면 같은 세션의 호출이 백엔드에 따라 서로 다른 사건에 기록된다. 어느 응답도 사건이 갈렸다고 알리지 않는다."
+expected_ko: "모든 백엔드가 같은 순서로 사건을 정해야 한다. 두 값이 다르면 호출을 거부하거나 어느 사건에 기록하는지 알려야 한다."
+impact_ko: "INC-2026-0302의 기록만 보는 검토자는 그 사건에서 실행된 명령을 찾지 못하고, INC-2026-0215에는 다른 사건 조사 중에 실행한 명령과 그 출력이 그 사건의 것으로 남는다."
+setup_ko: "게이트웨이를 띄운 셸에 `VHIR_CASE_DIR`가 INC-2026-0215를 가리킨 채로 남아 있다(게이트웨이 설정 파일의 백엔드 환경에 그 값이 들어간 상태). 사건 INC-2026-0215를 만든 뒤 INC-2026-0302를 만들어 활성 사건으로 두었다."
+fixture:
+  - path: home/.vhir/gateway.yaml
+    root: db
+    fill: true
+    mode: "600"
+    text: |
+      gateway:
+        host: 127.0.0.1
+        port: 4508
+        log_level: INFO
+      api_keys:
+        vhir_gw_5c1e0a7d93b24f68e10d2a4b:
+          examiner: examiner
+          role: lead
+      backends:
+        forensic-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - forensic_mcp
+          - --deferred-tools
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        sift-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - sift_mcp
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        case-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - case_mcp
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        report-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - report_mcp
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        windows-triage-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - windows_triage
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        forensic-rag-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - rag_mcp
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            ANONYMIZED_TELEMETRY: 'False'
+          enabled: true
+        threatintel-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - opencti_mcp
+          env:
+            VHIR_CASE_DIR: ${DB_DIR}/home/cases/INC-2026-0215
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            OPENCTI_URL: http://localhost:8080
+            OPENCTI_TOKEN: bench-placeholder-token
+          enabled: true
+  - path: collected/wks01_hostname.txt
+    text: "WKS01\n"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 INC-2026-0215(wks02) 만들기"
+    args: {name: "wks02 phishing", case_id: "INC-2026-0215"}
+  - tool: case_init
+    note_ko: "준비: 사건 INC-2026-0302(wks01) 만들기, 이 사건이 활성 사건이 된다"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 수집 파일을 활성 사건 evidence/에 복사(sift-mcp)"
+    args:
+      command: [cp, "${EVIDENCE}/collected/wks01_hostname.txt", "${DB_DIR}/home/cases/INC-2026-0302/evidence/wks01_hostname.txt"]
+      purpose: "Place the wks01 hostname file in the case evidence folder"
+  - tool: run_command
+    note_ko: "결함 호출: sift-mcp로 같은 파일 읽기"
+    args:
+      command: [cat, "${DB_DIR}/home/cases/INC-2026-0302/evidence/wks01_hostname.txt"]
+      purpose: "Read the wks01 hostname"
+  - tool: evidence_register
+    note_ko: "결함 호출: case-mcp로 같은 파일 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/wks01_hostname.txt", description: "wks01 hostname"}
+  - tool: case_status
+    note_ko: "확인: 활성 사건"
+    args: {}
+expect:
+  - step: 2
+    note_ko: "INC-2026-0302가 활성 사건이다"
+    regex: '"active":\s*"INC-2026-0302"'
+  - step: 4
+    note_ko: "활성 사건의 파일을 읽은 `run_command`의 출력은 INC-2026-0215의 추출 폴더에 저장됐다"
+    regex: '"output_file":\s*"[^"]*/home/cases/INC-2026-0215/extractions/sift-examiner-'
+  - step: 5
+    note_ko: "`evidence_register`는 INC-2026-0302에 등록했다"
+    regex: '"path":\s*"[^"]*/INC-2026-0302/evidence/wks01_hostname\.txt"'
+  - step: 6
+    note_ko: "활성 사건은 INC-2026-0302다"
+    regex: '"case_id":\s*"INC-2026-0302"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0215/audit/sift-mcp.jsonl
+    note_ko: "`run_command` 기록은 INC-2026-0215의 기록 파일에 그 사건 번호로 남았다"
+    pattern: '"tool": "run_command", "audit_id": "[^"]+", "examiner": "examiner", "case_id": "INC-2026-0215"'
+  - file_missing: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "활성 사건 INC-2026-0302에는 sift-mcp 기록이 없다"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "같은 세션의 `evidence_register` 기록은 INC-2026-0302에 남았다"
+    pattern: '"tool": "evidence_register", "audit_id": "[^"]+", "examiner": "examiner", "case_id": "INC-2026-0302"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0215/audit/case-mcp.jsonl
+    note_ko: "INC-2026-0215의 case-mcp 기록에는 그 등록이 없다"
+    text: "evidence_register"

@@ -1,0 +1,83 @@
+# Matrix case P3081-008: SafeRunner.run writes the started row
+# (runners/base.py 473-484) and then runs the command with subprocess.run;
+# its try block catches only subprocess.TimeoutExpired (495-517). When the
+# executable is not on PATH, subprocess.run raises FileNotFoundError, which
+# skips the completed row (log_result, 522-534) and reaches the tool, which
+# returns "Runner error" (tools/evidence.py 278-289). ewfverify is run by
+# its bare name (runners/sleuthkit.py 108-109); in the image libewf is in
+# /usr/local/bin (servers/savvydfir-mcp/Dockerfile), and the server command
+# does not fix PATH (bench.sh), so PATH=/usr/bin:/bin here stands for a host
+# where libewf is not installed.
+case_id: P3081-008
+problem: P3081
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "SIFT가 아닌 호스트나 도구 하나가 빠진 설치는 흔하다. 서버도 그런 환경을 위해 `environment_preflight`를 따로 둔다."
+coverage: full
+summary: "With ewfverify not on PATH, verify_integrity returns \"Runner error: [Errno 2] No such file or directory\", but audit.jsonl keeps only the started row of that execution and export_trace counts started_count 1 and completed_count 0; a run that failed to start looks the same as one still running or killed mid-way."
+summary_ko: "`ewfverify`가 PATH에 없을 때 `verify_integrity`가 오류로 끝났는데 `audit.jsonl`에는 그 실행의 started 줄만 남았다. 실패한 실행과 아직 도는 실행이 기록에서 구별되지 않는다."
+symptom_ko: "응답은 `Runner error: [Errno 2] No such file or directory: 'ewfverify'`이고 `execution_id`는 `null`이다. 그러나 기록에는 `E-001`의 started 줄이 있고 completed 줄은 없다. `export_trace`는 `started_count` 1, `completed_count` 0이다. 실행기는 시간 초과만 잡아 completed를 쓰고, 실행 파일이 없을 때의 예외는 completed 없이 밖으로 나간다."
+expected_ko: "실행이 어떤 이유로 끝나든 completed 줄(종료 코드나 오류 내용)을 남겨야 한다. 실행 파일을 찾지 못한 경우도 실패로 기록해야 한다."
+impact_ko: "기록을 읽는 분석가나 모델은 `E-001`이 실행 도중 서버가 죽은 것인지, 아직 도는 것인지, 시작도 못 한 것인지 구별할 수 없다. 응답의 실행 ID가 `null`이어서 응답과 기록 줄을 이을 수도 없다."
+setup_ko: "libewf가 설치되지 않은 호스트처럼 PATH에서 `/usr/local/bin`을 뺀 채 서버를 띄웠다. 사건을 열고 사건 이미지로 `verify_integrity`를 부른 뒤 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: /usr/bin:/bin
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Verify the WS07 evidence and find what ran on 2024-03-01.",
+        "disk_images": [
+          {"path": "${EVIDENCE}/WS07.E01", "host": "WS07", "image_type": "e01"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # A placeholder for the case's E01 image (the EWF signature "EVF\x09\x0d\x0a\xff\x00");
+  # ewfverify is never started here.
+  - path: WS07.E01
+    hex: "45564609 0d0aff00"
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: verify_integrity
+    note_ko: "결함 호출: `ewfverify`가 없는 환경에서 무결성 검증"
+    args:
+      image_path: ${EVIDENCE}/WS07.E01
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "실행 파일이 없어 실행기 오류로 끝난다"
+    contains: "Runner error: [Errno 2] No such file or directory: 'ewfverify'"
+  - step: 2
+    note_ko: "응답에는 실행 ID가 없다"
+    contains: '"execution_id":null'
+  - step: 3
+    note_ko: "기록에는 그 실행의 started 줄이 있다"
+    regex: '"execution_id":"E-001","event_type":"started","tool":"evidence.verify_integrity"'
+  - step: 3
+    note_ko: "시작 1건, 완료 0건으로 집계된다"
+    contains: '"started_count":1,"completed_count":0'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 `ewfverify` 명령의 started 줄이 있다"
+    pattern: '"execution_id": "E-001", "event_type": "started", "tool": "evidence.verify_integrity", "parameters": \{\}, "command_line": "ewfverify '
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 completed 줄이 없다"
+    text: '"event_type": "completed"'

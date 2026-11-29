@@ -1,0 +1,62 @@
+# Matrix case P1014-004: run_command's hard denylist (security.yaml
+# denied_binaries: env, printenv "dumps gateway tokens", kill, nc, ...) is
+# checked by is_denied on command[0]'s name only (generic.py 97-105,
+# security.py 93-95). A program that runs another one (timeout, nice) is
+# not on the list, so `timeout 5 printenv` and `nice printenv` run the
+# denied program. The same server's validate_case_data_targets strips
+# exactly these wrappers before it looks at the command (security.py 150,
+# 205-214); the denylist check does not.
+case_id: P1014-004
+problem: P1014
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "오래 걸릴 수 있는 명령을 `timeout`으로 감싸는 것은 흔한 셸 습관이고, 증거 속 지시문으로도 들어올 수 있다. 다만 거부 대상 프로그램을 그렇게 감싸는 일은 드물다."
+coverage: full
+summary: run_command(["printenv"]) is refused as blocked by security policy, but run_command(["timeout", "5", "printenv"]) and run_command(["nice", "printenv"]) succeed and return the backend's environment (HOME=, VHIR_EXAMINER=), because the denylist looks only at the first program's name.
+summary_ko: "`run_command([\"printenv\"])`은 보안 정책으로 거부되지만, 같은 프로그램을 `timeout`이나 `nice` 뒤에 두면 실행되어 환경 변수가 응답에 실린다."
+symptom_ko: "강제 거부 목록 검사는 명령의 첫 프로그램 이름만 본다. `timeout 5 printenv`와 `nice printenv`는 첫 이름이 `timeout`, `nice`라 통과하고, 거부 목록의 `printenv`가 실행되어 백엔드 환경 변수 전체를 돌려준다."
+expected_ko: "다른 프로그램을 실행하는 명령(`timeout`, `nice` 등)은 같은 서버의 덮어쓰기 검사처럼 벗겨 낸 뒤 실제로 실행될 프로그램을 거부 목록과 대조해야 한다."
+impact_ko: "\"이 제한은 풀 수 없다\"는 거부 문구와 달리 같은 프로그램이 실행된다. 거부 목록이 막으려던 환경 변수 노출이 모델 문맥과 호출 기록에 남는다."
+setup_ko: "사건 하나를 만든 뒤, 거부 목록에 있는 `printenv`를 그대로, 그리고 `timeout`과 `nice` 뒤에 두어 실행했다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "비교 호출: 거부 목록의 프로그램을 그대로 실행"
+    args:
+      command: [printenv]
+      purpose: "Check the tool environment"
+  - tool: run_command
+    note_ko: "결함 호출: 같은 프로그램을 `timeout` 뒤에 두기"
+    args:
+      command: [timeout, "5", printenv]
+      purpose: "Check the tool environment"
+  - tool: run_command
+    note_ko: "결함 호출: 같은 프로그램을 `nice` 뒤에 두기"
+    args:
+      command: [nice, printenv]
+      purpose: "Check the tool environment"
+expect:
+  - step: 2
+    note_ko: "`printenv`는 보안 정책으로 거부된다"
+    regex: '"success":\s*false[\s\S]*Binary ''printenv'' is blocked by security policy. This restriction cannot be overridden.'
+  - step: 3
+    note_ko: "`timeout` 뒤의 `printenv`는 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 3
+    note_ko: "응답에 백엔드 환경 변수가 실린다"
+    regex: '"stdout":\s*"[^"]*(HOME=/[^"]*VHIR_EXAMINER=examiner|VHIR_EXAMINER=examiner[^"]*HOME=/)'
+  - step: 4
+    note_ko: "`nice` 뒤의 `printenv`도 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 4
+    note_ko: "응답에 백엔드 환경 변수가 실린다"
+    contains: "VHIR_EXAMINER=examiner"

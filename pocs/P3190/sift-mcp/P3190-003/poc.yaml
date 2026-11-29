@@ -1,0 +1,77 @@
+# Matrix case P3190-003: for an input that is registered evidence,
+# file_place.input_record does not read the file: registered_hash looks the
+# path up in evidence.json and returns the hash taken at registration
+# (file_place.py 174-194, file_identity.py 243-261), which run_command
+# records as input_registered and as the input's sha256 (server.py
+# 276-283). Once the file has changed after registration, the entry's input
+# hash is not what the run read.
+# The change comes from another defect first (P1034-017: sort -o rewrites
+# registered evidence under evidence/ with a success answer). auth.log's
+# SHA-256 is 3da02643...eef9; sorted it is 92d95aaa...800b.
+case_id: P3190-003
+problem: P3190
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "P1034-017처럼 서버 도구로 등록 증거가 바뀐 사건에서 그 증거를 다시 분석하면 생긴다."
+coverage: full
+summary: After registered evidence/auth.log is rewritten by sort -o (P1034-017), run_command cat on it is recorded with input_registered and input_sha256s giving the registration hash 3da02643..., while sha256sum on the same file in the next call returns 92d95aaa...; the record does not say what the run read.
+summary_ko: "등록 증거 `evidence/auth.log`가 `sort -o`로 바뀐 뒤 그 파일을 `cat`으로 읽으면, 기록의 입력 해시는 등록 때 값으로 남고 실제로 읽은 파일의 해시(`sha256sum` 응답)와 다르다."
+symptom_ko: "등록 증거를 입력으로 받으면 서버는 파일을 다시 읽지 않고 등록 목록의 해시를 입력 해시로 적는다. 등록 뒤 바뀐 파일을 읽은 실행도 등록 때 해시를 읽은 것으로 기록된다."
+expected_ko: "입력 해시는 실행이 실제로 읽은 내용에서 계산하거나, 등록 해시와 대조해 다르면 기록과 응답에 바뀌었다고 남겨야 한다."
+impact_ko: "기록만 보는 검토자는 `cat`이 등록 때의 원본을 읽었다고 안다. 그 출력을 인용한 발견사항도 원본 증거에서 나온 것으로 보인다."
+setup_ko: "사건을 만들고 web01의 sshd 로그를 `evidence/`에 복사해 등록한 뒤, P1034-017처럼 `sort -o`로 그 파일을 제자리 정렬했다."
+fixture:
+  - path: web01/auth.log
+    text: |
+      Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2
+      Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar  2 09:58:11 web01 sshd[2101]: Accepted publickey for alice from 198.51.100.40 port 50122 ssh2: ED25519 SHA256:q2c8Vh0mJ0c6t1Y0bQ3rX8uE2kZf9n4sWlP7aD5gHjM
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 로그를 evidence/에 복사"
+    args:
+      command: [cp, "${EVIDENCE}/web01/auth.log", "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log"]
+      purpose: "Place the web01 auth log in the evidence folder"
+  - tool: evidence_register
+    note_ko: "준비: 로그를 증거로 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log", description: "web01 /var/log/auth.log"}
+  - tool: run_command
+    note_ko: "앞 결함(P1034-017): sort -o로 등록 증거가 바뀐다"
+    args:
+      command: [sort, "-o", "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log", "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log"]
+      purpose: "Sort the auth log by time"
+  - tool: run_command
+    note_ko: "결함 호출: 바뀐 등록 증거 읽기"
+    args:
+      command: [cat, "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log"]
+      purpose: "Read the auth log"
+  - tool: run_command
+    note_ko: "비교 호출: 같은 파일의 실제 해시"
+    args:
+      command: [sha256sum, "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log"]
+      purpose: "Hash the auth log"
+expect:
+  - step: 3
+    note_ko: "로그가 3da02643 해시로 등록됐다"
+    contains: "3da02643c06fd9ea21f78726769083e1099db8f1234a2339510a819b0867eef9"
+  - step: 5
+    note_ko: "cat이 읽은 내용은 정렬된 로그다(첫 줄이 09:58)"
+    regex: '"stdout":\s*"Mar  2 09:58:11 web01'
+  - step: 6
+    note_ko: "같은 파일의 실제 해시는 92d95aaa다"
+    contains: "92d95aaabc4637cf112bade9dd871810fd60524827e07bbb18e0f0b3e82e800b"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "cat 기록의 입력 해시는 등록 때 값 3da02643이다"
+    pattern: '"command": \["cat", "[^"]*/evidence/auth\.log"\][^\n]*"input_sha256s": \["3da02643c06fd9ea21f78726769083e1099db8f1234a2339510a819b0867eef9"\]'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "cat 기록의 input_registered도 등록 때 해시를 가리킨다"
+    pattern: '"command": \["cat", [^\n]*"input_registered": \[\{"path": "[^"]*/evidence/auth\.log", "sha256": "3da02643'

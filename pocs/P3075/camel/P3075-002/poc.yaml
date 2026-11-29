@@ -1,0 +1,54 @@
+# Matrix case P3075-002: Camel writes its audit events from inside each
+# tool's body (AuditEvent calls in MCPServer.cs), not around every call.
+# VerifyEvidence (MCPServer.cs 143-154) returns "No evidence has been
+# registered for this session" before any AuditEvent, so the refusal is not
+# in the audit trail. SetEvidence's refusal of a missing file is audited
+# (MCPServer.cs 103-109), which this PoC uses as the contrast. The audit
+# file is ${DB_DIR}/logs/audit-c1.clef (--case-dir ${DB_DIR}, Program.cs
+# 66-73).
+case_id: P3075-002
+problem: P3075
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "도구 설명은 `SetEvidence` 뒤에 부르라고 하지만, 모델이 순서를 바꿔 `VerifyEvidence`부터 부르는 일은 생긴다."
+coverage: full
+summary: >-
+  VerifyEvidence called before any evidence is registered is refused
+  ("No evidence has been registered for this session"), and the refusal is
+  not in audit-c1.clef, while SetEvidence's refusal of a missing file in the
+  same session is recorded there.
+summary_ko: "증거 등록 전에 `VerifyEvidence`를 불러 거부됐는데, 이 거부가 사건 기록에 없다. 같은 세션의 `SetEvidence` 거부는 기록에 남았다."
+symptom_ko: "`SetCaseId(\"c1\")` 뒤 `VerifyEvidence`는 \"No evidence has been registered for this session\"으로 거부된다. `audit-c1.clef`에는 이 호출의 흔적이 없다. 같은 세션에서 없는 파일로 부른 `SetEvidence`의 거부는 \"Refused to register evidence\"로 기록된다."
+expected_ko: "도구 호출은 성공과 거부를 가리지 않고 모두 사건 기록에 남아야 한다. 도구 본문이 아니라 호출 단위로 기록하는 편이 맞다."
+impact_ko: "기록만 보는 검토자는 이 세션에서 증거 검증을 시도한 적이 없다고 안다. 검증 순서를 어긴 일도 기록으로 확인할 수 없다."
+setup_ko: "사건 ID를 c1로 정하고, 증거를 등록하기 전에 검증을 부른다. 이어 없는 파일로 등록을 시도한다."
+steps:
+  - tool: SetCaseId
+    args: {caseId: c1}
+  - tool: VerifyEvidence
+    note_ko: "결함 호출: 등록 전 검증"
+  - tool: SetEvidence
+    note_ko: "비교: 없는 파일로 등록을 시도한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/usb01.dd"}
+expect:
+  - step: 2
+    note_ko: "검증은 등록된 증거가 없다며 거부된다"
+    contains: "No evidence has been registered for this session"
+  - step: 3
+    note_ko: "등록도 파일이 없어 거부된다"
+    contains: "Evidence NOT registered"
+  - file_contains: "${DB_DIR}/logs/audit-c1.clef"
+    text: "Refused to register evidence for session"
+    note_ko: "등록 거부는 기록에 남는다"
+  - file_not_contains: "${DB_DIR}/logs/audit-c1.clef"
+    text: "No evidence has been registered"
+    note_ko: "검증 거부는 기록에 없다"
+  - file_regex: "${DB_DIR}/logs/audit-c1.clef"
+    pattern: '\A\{[^\n]*"EventType":"case"\}\n\{[^\n]*"EventType":"evidence"[^\n]*\}\n\Z'
+    note_ko: "기록에는 사건 설정과 등록 거부 두 줄뿐이다"

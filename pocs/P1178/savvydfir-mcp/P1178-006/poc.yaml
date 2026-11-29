@@ -1,0 +1,96 @@
+# Matrix case P1178-006: when the case taxonomy requires the file-access
+# bundle, an extracted-but-unmined handle of a file-access tool is a blocking
+# analysis-debt item (analysis_debt.py; reporting.py 3622-3642 moves only the
+# warning tier into data_gaps). With allow_partial=True the blocking items go
+# into report.json as analysis_debt.blocking_non_defensible (3734-3741), but
+# render_report_html (2965-3270) never reads analysis_debt, so report.html
+# carries no warning that required file-access results were left unanalysed.
+# The Recycle Bin $I file is written for this PoC in the Windows 10 $I format
+# (version 2: size, deletion FILETIME 2024-03-01 09:41:17 UTC, length-prefixed
+# UTF-16 path C:\Users\jsmith\Documents\Q1-payroll-export.xlsx), which the
+# server's native parser reads (tools/disk.py 7520-7553); $R holds a
+# placeholder for the deleted file's content.
+case_id: P1178-006
+problem: P1178
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "유출 사건(`dispute_type: data_exfiltration`)에서는 서버가 파일 접근 도구를 필수로 정하고, 막힌 보고서에서 모델이 안내대로 `allow_partial=True`를 부르는 것은 서버가 권하는 흐름이다."
+coverage: full
+summary: "In a data_exfiltration case, extract_recycle_bin writes recycle_bin.csv and nothing analyses it; generate_report(allow_partial=True) writes report.json with that handle under analysis_debt.blocking_non_defensible, but report.html has no mention of it or of analysis debt."
+summary_ko: "유출 사건에서 휴지통 결과 CSV를 분석하지 않은 채 `allow_partial=True` 보고서를 만들자, `report.json`에는 법정 증거로 쓸 수 없는 분석 미완 항목으로 실렸지만 `report.html`에는 그 경고가 없었다."
+symptom_ko: "`report.json`의 `analysis_debt.blocking_non_defensible`에는 `extract_recycle_bin`의 `recycle_bin.csv`가 분석되지 않은 필수 파일 접근 결과로 들어 있다. 같은 보고서의 `report.html`에는 그 CSV 경로도, 분석 미완이나 법정 증거로 쓸 수 없다는 경고도 없다. HTML 생성 함수는 `analysis_debt`를 읽지 않는다."
+expected_ko: "HTML 보고서에도 필수 파일 접근 결과가 분석되지 않았다는 경고와 해당 경로를 실어야 한다."
+impact_ko: "HTML 보고서를 읽는 분석가나 받는 사람은 지워진 급여 파일의 휴지통 기록 같은 필수 파일 접근 결과가 분석되지 않았다는 것을 알 수 없다."
+setup_ko: "유출 의심 사건(Windows, `data_exfiltration`)을 시작하고, WS07의 휴지통에서 `Q1-payroll-export.xlsx`를 지운 기록을 `extract_recycle_bin`으로 추출했다. 분석은 하지 않고 그래프를 만든 뒤 `allow_partial=True`로 보고서를 만들었다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which files were accessed and how they left.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4,
+        "investigative_taxonomy": {
+          "dispute_type": "data_exfiltration",
+          "os_in_scope": ["Windows 10"]
+        }
+      }
+  - path: C/Windows/System32/config/.keep
+    text: ""
+  - path: C/Users/jsmith/.keep
+    text: ""
+  - path: C/$Recycle.Bin/S-1-5-21-3623811015-3361044348-30300820-1104/$IQ7K2M1.xlsx
+    base64: |
+      AgAAAAAAAAAA9icAAAAAAICcopu8a9oBMQAAAEMAOgBcAFUAcwBlAHIAcwBcAGoAcwBtAGkAdABoAFwARABvAGMAdQBtAGUAbgB0
+      AHMAXABRADEALQBwAGEAeQByAG8AbABsAC0AZQB4AHAAbwByAHQALgB4AGwAcwB4AAAA
+  - path: C/$Recycle.Bin/S-1-5-21-3623811015-3361044348-30300820-1104/$RQ7K2M1.xlsx
+    hex: "504b0304"
+    size: 2618880
+steps:
+  - tool: start_investigation
+    note_ko: "유출 사건 시작: 파일 접근 도구가 필수가 된다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_recycle_bin
+    note_ko: "휴지통 기록을 추출한다(분석은 하지 않는다)"
+    args:
+      image_path: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+  - tool: generate_graph
+    note_ko: "보고서의 그래프 조건을 채운다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: generate_report
+    note_ko: "결함 호출: `allow_partial=True`로 보고서를 만든다"
+    args:
+      case_id: IR-2024-0301-WS07
+      response_format: detailed
+      allow_partial: true
+expect:
+  - step: 1
+    note_ko: "파일 접근 묶음이 필수로 정해졌다"
+    contains: '"file_access_bundle_required":true'
+  - step: 2
+    note_ko: "휴지통 기록이 CSV로 추출됐다"
+    regex: '"csv_path":"/cases/IR-2024-0301-WS07/[^"]*recycle_bin\.csv"'
+  - file_regex: /mulder-investigation/reports/IR-2024-0301-WS07/report.json
+    note_ko: "`report.json`에는 그 CSV가 분석 미완의 필수 항목(blocking)으로 실렸다"
+    pattern: '"blocking_non_defensible": \[\s*\{[\s\S]*recycle_bin\.csv'
+  - file_contains: /mulder-investigation/reports/IR-2024-0301-WS07/report.html
+    note_ko: "HTML 보고서는 만들어졌다"
+    text: "<h2>Data Gaps</h2>"
+  - file_not_contains: /mulder-investigation/reports/IR-2024-0301-WS07/report.html
+    note_ko: "HTML 보고서에는 분석되지 않은 휴지통 CSV가 나오지 않는다"
+    text: "recycle_bin.csv"
+  - file_not_contains: /mulder-investigation/reports/IR-2024-0301-WS07/report.html
+    note_ko: "HTML 보고서에 법정 증거로 쓸 수 없다는 표시가 없다"
+    text: "defensible"

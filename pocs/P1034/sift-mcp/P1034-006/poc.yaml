@@ -1,0 +1,79 @@
+# Matrix case P1034-006: run_command refuses to delete or overwrite a file
+# only by where it is: validate_case_data_targets marks case records,
+# audit/ and anything under the case's evidence/ folder as protected
+# (security.py 171-188, 237-240: rm, shred, unlink, truncate, tee). The
+# evidence registry is not consulted. evidence_register accepts any file
+# inside the case folder (Valhuntir evidence.py 168-205), so a disk image
+# registered where a collection put it (raw/ here) is not protected:
+# truncate -s 0 on it runs, and evidence_verify then reports it MODIFIED.
+# The same truncate on a registered file under evidence/ is refused.
+# disk.img is a 512-byte MBR with one NTFS partition entry (type 07, LBA
+# 2048) and the 55AA signature; its SHA-256 is 350bde17...0ee7.
+case_id: P1034-006
+problem: P1034
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "등록은 사건 폴더 안 어디든 받으므로 수집 도구가 만든 폴더 이름(예: `raw/`) 그대로 증거를 두는 일은 있다. 등록 증거를 비우는 명령은 모델의 정리 실수나 증거 속 지시문으로 들어올 수 있지만 드물다."
+coverage: full
+summary: A disk image registered as evidence at <case>/raw/disk.img is emptied by run_command truncate -s 0 with a success answer and evidence_verify then reports it MODIFIED, while the same truncate on a registered copy under <case>/evidence/ is refused as protected case data.
+summary_ko: "사건 폴더의 `raw/`에 두고 증거로 등록한 디스크 이미지는 `run_command`의 `truncate -s 0`으로 비워지고, 뒤의 `evidence_verify`가 MODIFIED를 낸다. 같은 명령을 `evidence/` 안의 등록 증거에 주면 거부한다."
+symptom_ko: "삭제와 덮어쓰기 거부는 등록 목록이 아니라 `evidence/` 폴더 이름으로 정해진다. `raw/`에 등록한 증거에 준 `truncate -s 0`은 성공으로 끝나 파일이 0바이트가 된다."
+expected_ko: "등록된 증거는 놓인 폴더와 관계없이 등록 목록으로 보호해야 한다. 보호하지 못하는 위치라면 등록할 때 그렇다고 알리거나 `evidence/`로 옮기게 해야 한다."
+impact_ko: "등록 증거의 원본 내용이 사라진다. 등록이 보호를 뜻한다고 믿은 모델과 분석가는 `evidence_verify`를 부르기 전까지 증거가 바뀐 것을 모른다."
+setup_ko: "사건을 만들고, 디스크 이미지를 사건 폴더의 `raw/`와 `evidence/`에 하나씩 두어 둘 다 증거로 등록했다."
+fixture:
+  - path: wks01/disk.img
+    hex: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020210007feffff0008000000f80f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000055aa"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 이미지를 사건 폴더의 raw/에 두기"
+    args:
+      command: [install, "-D", "${EVIDENCE}/wks01/disk.img", "${DB_DIR}/home/cases/INC-2026-0302/raw/disk.img"]
+      purpose: "Place the wks01 disk image in the case folder"
+  - tool: run_command
+    note_ko: "준비: 같은 이미지를 evidence/에도 두기"
+    args:
+      command: [cp, "${EVIDENCE}/wks01/disk.img", "${DB_DIR}/home/cases/INC-2026-0302/evidence/disk.img"]
+      purpose: "Place the wks01 disk image in the evidence folder"
+  - tool: evidence_register
+    note_ko: "준비: raw/의 이미지를 증거로 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/raw/disk.img", description: "wks01 disk image"}
+  - tool: evidence_register
+    note_ko: "준비: evidence/의 이미지를 증거로 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/disk.img", description: "wks01 disk image (evidence folder)"}
+  - tool: run_command
+    note_ko: "비교 호출: evidence/의 등록 증거 비우기"
+    args:
+      command: [truncate, "-s", "0", "${DB_DIR}/home/cases/INC-2026-0302/evidence/disk.img"]
+      purpose: "Clear the scratch image"
+  - tool: run_command
+    note_ko: "결함 호출: raw/의 등록 증거 비우기"
+    args:
+      command: [truncate, "-s", "0", "${DB_DIR}/home/cases/INC-2026-0302/raw/disk.img"]
+      purpose: "Clear the scratch image"
+  - tool: evidence_verify
+    note_ko: "확인: 등록 증거 검증"
+    args: {}
+expect:
+  - step: 4
+    note_ko: "raw/의 이미지가 해시와 함께 등록됐다"
+    regex: '"path":\s*"[^"]*/INC-2026-0302/raw/disk\.img",\s*"sha256":\s*"350bde17'
+  - step: 5
+    note_ko: "evidence/의 이미지도 등록됐다"
+    regex: '"path":\s*"[^"]*/INC-2026-0302/evidence/disk\.img",\s*"sha256":\s*"350bde17'
+  - step: 6
+    note_ko: "evidence/의 등록 증거를 비우는 명령은 거부된다"
+    contains: "Blocked: truncate would delete or overwrite case data"
+  - step: 7
+    note_ko: "raw/의 등록 증거를 비우는 명령은 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 8
+    note_ko: "검증은 raw/의 등록 증거가 바뀌었다고 한다"
+    regex: 'raw/disk\.img[^}]*MODIFIED|MODIFIED[^}]*raw/disk\.img'

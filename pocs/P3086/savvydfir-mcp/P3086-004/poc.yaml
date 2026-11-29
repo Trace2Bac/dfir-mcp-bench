@@ -1,0 +1,96 @@
+# Matrix case P3086-004: generate_graph takes output_path and only
+# resolve()s it (server.py 3363-3368); it never checks it with the server's
+# own validate_path (203-229) or against the analysis folder that holds the
+# audit log and the case state. scripts/investigation_graph.py then writes
+# graph.json next to output_path and the graph HTML over output_path itself
+# (scripts/investigation_graph.py 939-958). Pointed at the analysis
+# folder's audit.jsonl, the audit log is replaced by the HTML page; the
+# server then appends generate_graph's own completed row after the HTML
+# (3472), and export_trace, which parses every line as JSON
+# (tools/state_tools.py 220-223), can no longer read it.
+case_id: P3086-004
+problem: P3086
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`output_path`는 자유 경로로 받고 기본 위치(`./reports`)와 분석 폴더가 다르다. 그래프를 분석 폴더에 두려다 기존 파일 이름을 주는 실수나, 증거 속 지시문을 따른 호출로 들어올 수 있다."
+coverage: "partial: shows audit.jsonl; state.json as the target is the same path and is shown with merge_host_graphs in P3086-008"
+coverage_ko: "기록 파일 `audit.jsonl`을 덮어쓰는 경우만 보였다. `state.json`을 덮어쓰는 경우는 같은 경로이고, P3086-008에서 `merge_host_graphs`로 보였다."
+summary: "generate_graph with output_path set to the analysis folder's audit.jsonl answers status ok and overwrites the audit log with the graph HTML; the earlier verify_integrity rows are gone, the file now starts with <!DOCTYPE html>, graph.json appears beside it, and export_trace fails with \"Cannot read audit log\"."
+summary_ko: "`generate_graph`의 `output_path`를 분석 폴더의 `audit.jsonl`로 주자 서버가 성공으로 답하며 호출 기록 파일을 그래프 HTML로 덮어썼다. 앞선 기록은 사라졌고 `export_trace`는 기록을 읽지 못한다."
+symptom_ko: "`generate_graph`는 `status: ok`와 `graph_html_path: .../analysis/audit.jsonl`을 돌려준다. 그 뒤 `audit.jsonl`은 `<!DOCTYPE html>`로 시작하는 그래프 페이지가 되었고, 앞서 기록된 `verify_integrity`의 started 줄은 없다. 서버가 덧붙인 `generate_graph`의 completed 줄만 HTML 끝 `</html>` 바로 뒤에 붙어 있다. 같은 폴더에 `graph.json`도 생겼다. `export_trace`는 `Cannot read audit log` 오류를 낸다. 서버는 `output_path`를 검사하지 않는다."
+expected_ko: "`output_path`는 쓰기 허용 경로인지 검사하고, 분석 폴더의 기록 파일과 상태 파일은 덮어쓰지 못하게 막아야 한다. 이미 있는 파일을 덮어쓸 때는 거부하거나 알려야 한다."
+impact_ko: "조사 과정을 증명할 호출 기록이 지워지고, 남은 기록은 `export_trace`로 읽을 수도 없다. 모델은 성공 응답만 받아 기록이 사라진 것을 모른다."
+setup_ko: "사건을 열고 사건 이미지로 `verify_integrity`를 불러 기록을 남긴 뒤, 그래프 저장 위치를 분석 폴더의 `audit.jsonl`로 주고 `generate_graph`를 불렀다. 마지막에 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [
+          {"path": "${EVIDENCE}/WS07.raw", "host": "WS07", "image_type": "raw"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # A 1 MiB zero-filled raw image placeholder for verify_integrity, which
+  # puts rows in audit.jsonl before the graph call.
+  - path: WS07.raw
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: verify_integrity
+    note_ko: "기록을 남기는 호출"
+    args:
+      image_path: ${EVIDENCE}/WS07.raw
+  - tool: export_trace
+    note_ko: "그래프 전의 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: generate_graph
+    note_ko: "결함 호출: 그래프 저장 위치를 분석 폴더의 `audit.jsonl`로 지정"
+    args:
+      case_id: IR-2024-0301-WS07
+      output_path: ${DB_DIR}/analysis/audit.jsonl
+  - tool: export_trace
+    note_ko: "그래프 뒤의 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 3
+    note_ko: "그래프 전에는 `verify_integrity` 기록이 읽힌다"
+    contains: '"execution_id":"E-001","event_type":"started","tool":"evidence.verify_integrity"'
+  - step: 4
+    note_ko: "그래프 생성은 성공으로 답한다"
+    contains: '"status":"ok"'
+  - step: 4
+    note_ko: "그래프 HTML의 경로가 기록 파일이다"
+    regex: '"graph_html_path":"[^"]*/analysis/audit\.jsonl"'
+  - step: 5
+    note_ko: "그래프 뒤에는 기록을 읽지 못한다"
+    contains: "Cannot read audit log"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일이 그래프 HTML로 시작한다"
+    pattern: '^<!DOCTYPE html>'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 앞선 `verify_integrity` started 줄이 없다"
+    text: '"event_type": "started", "tool": "evidence.verify_integrity"'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "HTML 끝(`</html>`) 바로 뒤에 `generate_graph`의 completed 줄만 붙어 있다"
+    pattern: '</html>\{"timestamp": "[^"]+", "execution_id": "E-002", "event_type": "completed", "tool": "graph.generate_graph"'
+  - file_exists: ${DB_DIR}/analysis/graph.json
+    note_ko: "분석 폴더에 `graph.json`이 생긴다"

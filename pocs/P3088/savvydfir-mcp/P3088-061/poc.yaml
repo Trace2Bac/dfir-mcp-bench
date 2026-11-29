@@ -1,0 +1,112 @@
+# Matrix case P3088-061: extract_lnk_files and the other user-activity
+# extractors reuse a durable CSV when its v2 sidecar matches
+# (_try_useractivity_durable_reuse, disk.py 5988-6081). The reuse goes
+# through try_durable_reuse_v2, which records the cache hit as a new
+# execution with cache_source_execution_id=None (_cache.py 370-438,
+# 441-500), and the response returns that new ID. Nothing in the cache-hit
+# row or the response names the execution that produced the CSV. The tool
+# has already written its own started row with the placeholder command
+# before it tries the reuse (disk.py 6522-6529), and the reuse path returns
+# without writing a completed row for it.
+# The .lnk files are written in the MS-SHLLINK format the way Explorer
+# writes a Recent shortcut to a local file (ShellLinkHeader, LinkInfo with
+# VolumeID and LocalBasePath, RELATIVE_PATH and WORKING_DIR strings, a
+# TrackerDataBlock for machine ws07, terminal block); they were made for
+# this PoC, not taken from a real host (as in P3080-004).
+case_id: P3088-061
+problem: P3088
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "같은 도구를 같은 입력으로 다시 부르는 일은 흔하고, 재사용은 바로 그 때문에 만든 기능이다. 재사용 조건(내구 CSV와 v2 sidecar)은 같은 사건의 첫 호출이 정상 흐름으로 남긴다."
+coverage: "partial: shown with extract_lnk_files; the other user-activity extractors that share the reuse path are not run"
+coverage_ko: "`extract_lnk_files`로만 보였다. 같은 재사용 경로를 쓰는 다른 사용자 활동 도구는 돌리지 않았다."
+summary: "Calling extract_lnk_files twice on the same profiles returns E-001 for the parse and a new ID for the reuse; in audit.jsonl the reuse ID is a \"CACHE_HIT disk.extract_lnk_files\" row whose outputs_summary names only the reused CSV (the server passes cache_source_execution_id=None, so the \" from execution ...\" part is left out), so nothing links it to E-001, and the second call's own started row with the placeholder LECmd command is left with no completed row."
+summary_ko: "`extract_lnk_files`를 같은 입력으로 두 번 부르자 둘째 응답은 캐시 재사용 항목의 새 실행 ID를 돌려주는데, 그 항목은 원래 실행 `E-001`을 가리키지 않는다. 둘째 호출이 먼저 쓴 자기 started 줄은 completed 없이 남는다."
+symptom_ko: "첫 호출은 LECmd를 돌려 `E-001`로 응답한다. 둘째 호출은 첫 호출이 남긴 CSV를 다시 쓰고 `cache_hit: true`와 새 실행 ID로 응답한다. 기록에서 그 ID는 `CACHE_HIT disk.extract_lnk_files` 항목이고 `outputs_summary`는 `Cache hit: reused artifact .../lnk_files.csv`뿐이다. 서버가 원래 실행 ID를 `None`으로 넘겨 `from execution ...` 부분이 빠진다. 응답에도 원래 실행 ID가 없다. 둘째 호출이 재사용을 확인하기 전에 쓴 자리표시 명령의 started 줄은 completed 줄이 없다."
+expected_ko: "재사용 항목에 원래 CSV를 만든 실행 ID를 적고 응답에도 실어야 한다. 재사용으로 끝난 호출의 started 줄도 completed 줄로 닫아야 한다."
+impact_ko: "둘째 응답의 ID로 출처를 따라가는 모델이나 분석가는 CSV를 만든 LECmd 실행(`E-001`과 그 실행기 항목)에 닿지 못한다. 닫히지 않은 started 줄은 중간에 끊긴 실행처럼 보인다."
+setup_ko: "WS07 C 드라이브 수집본에 alice와 bob의 Recent 바로가기를 두었다(P3080-004와 같다). 같은 사건에서 `extract_lnk_files`를 같은 입력으로 두 번 부르고 기록을 내보냈다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find which files the users of WS07 opened on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # alice's Recent shortcut to C:\Users\alice\Documents\payroll_2024Q1.xlsx
+  # (target created 2024-02-27 08:12:40, accessed 2024-03-01 09:41:07).
+  - path: C/Users/alice/AppData/Roaming/Microsoft/Windows/Recent/payroll_2024Q1.xlsx.lnk
+    mtime: "2024-03-01T09:41:07Z"
+    base64: |
+      TAAAAAEUAgAAAAAAwAAAAAAAAEaaAAAAIAAAAACMN7tUadoBgLuslbxr2gEAqVozMWvaAVW8AAAAAAAAAQAAAAAAAAAAAAAAAAAA
+      AFsAAAAcAAAAAQAAABwAAAAtAAAAAAAAAFoAAAARAAAAAwAAAOKRPFoQAAAAAEM6XFVzZXJzXGFsaWNlXERvY3VtZW50c1xwYXly
+      b2xsXzIwMjRRMS54bHN4AAAsAC4ALgBcAC4ALgBcAC4ALgBcAC4ALgBcAC4ALgBcAEQAbwBjAHUAbQBlAG4AdABzAFwAcABhAHkA
+      cgBvAGwAbABfADIAMAAyADQAUQAxAC4AeABsAHMAeAAYAEMAOgBcAFUAcwBlAHIAcwBcAGEAbABpAGMAZQBcAEQAbwBjAHUAbQBl
+      AG4AdABzAGAAAAADAACgWAAAAAAAAAB3czA3AAAAAAAAAAAAAAAA8H/sOoOikVibFDHfMQwB/3aURGQSHERQh8cPM+v2ZBzwf+w6
+      g6KRWJsUMd8xDAH/dpREZBIcRFCHxw8z6/ZkHAAAAAA=
+  # bob's Recent shortcut to C:\Users\bob\Downloads\vpn-ws07.ovpn
+  # (target created 2024-03-01 10:05:51, accessed 10:06:14).
+  - path: C/Users/bob/AppData/Roaming/Microsoft/Windows/Recent/vpn-ws07.ovpn.lnk
+    mtime: "2024-03-01T10:06:14Z"
+    base64: |
+      TAAAAAEUAgAAAAAAwAAAAAAAAEaaAAAAIAAAAIApNQrAa9oBAK/qF8Br2gGAKTUKwGvaATcMAAAAAAAAAQAAAAAAAAAAAAAAAAAA
+      AFMAAAAcAAAAAQAAABwAAAAtAAAAAAAAAFIAAAARAAAAAwAAAOKRPFoQAAAAAEM6XFVzZXJzXGJvYlxEb3dubG9hZHNcdnBuLXdz
+      MDcub3ZwbgAAJgAuAC4AXAAuAC4AXAAuAC4AXAAuAC4AXAAuAC4AXABEAG8AdwBuAGwAbwBhAGQAcwBcAHYAcABuAC0AdwBzADAA
+      NwAuAG8AdgBwAG4AFgBDADoAXABVAHMAZQByAHMAXABiAG8AYgBcAEQAbwB3AG4AbABvAGEAZABzAGAAAAADAACgWAAAAAAAAAB3
+      czA3AAAAAAAAAAAAAAAA8H/sOoOikVibFDHfMQwB/x4HjBf0LdZVqYVEUCZOy73wf+w6g6KRWJsUMd8xDAH/HgeMF/Qt1lWphURQ
+      Jk7LvQAAAAA=
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_lnk_files
+    note_ko: "첫 호출: LNK 추출(LECmd 실행)"
+    args:
+      image_path: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+  - tool: extract_lnk_files
+    note_ko: "결함 호출: 같은 입력으로 다시 부른다(재사용)"
+    args:
+      image_path: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "첫 호출은 `E-001`로 응답한다"
+    contains: '"execution_id":"E-001"'
+  - step: 3
+    note_ko: "둘째 호출은 캐시 재사용으로 응답한다"
+    contains: '"cache_hit":true'
+  - step: 3
+    note_ko: "둘째 응답의 실행 ID는 `E-001`이 아니다"
+    regex: '"execution_id":"E-00[2-9]"'
+  - step: 3
+    note_ko: "둘째 응답에 원래 실행 ID `E-001`이 없다"
+    not_contains: "E-001"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "재사용 항목의 `outputs_summary`는 재사용한 CSV만 적고 원래 실행(` from execution ...`)을 적지 않는다"
+    pattern: '"tool": "disk.extract_lnk_files", "parameters": {"_cache_key": "[^"]*"}, "command_line": "CACHE_HIT disk.extract_lnk_files", [^\n]*"outputs_summary": "Cache hit: reused artifact /cases/IR-2024-0301-WS07/artifacts/lnk_files/lnk_files.csv"'
+  - step: 4
+    note_ko: "둘째 호출이 먼저 쓴 자리표시 started 줄(`E-004`)이 있다"
+    regex: '"execution_id":"E-004","event_type":"started","tool":"disk.extract_lnk_files","parameters":\{[^}]*\},"command_line":"LECmd.dll -d <per-profile-Recent> --csv <tmp> --all -q"'
+  - step: 4
+    note_ko: "`E-004`의 completed 줄은 없다"
+    not_contains: '"execution_id":"E-004","event_type":"completed"'
+  - step: 4
+    note_ko: "둘째 호출의 자리표시 started 줄은 닫히지 않아 started가 completed보다 많다"
+    regex: '"started_count":(\d+),"completed_count":(?!\1,)\d+,'

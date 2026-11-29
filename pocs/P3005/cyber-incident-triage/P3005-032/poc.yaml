@@ -1,0 +1,73 @@
+# Matrix case P3005-032: for an image prepared through WSL (LVM or APFS),
+# get_readable_file_path keeps one copy per file name in the case's
+# extracted/ folder and returns an existing copy before it looks at the path
+# (utils/forensic_file_access.py 272-280, 341-349): another folder's file of
+# the same name comes back instead.
+# An earlier session prepared srv01 (an LVM2 Ubuntu server) through WSL and
+# read /home/alice/.bash_history, which left extracted/.bash_history. The
+# fixture is that session's state in the server's own formats: the registry
+# entry handlers/image_handlers.py 369-387 writes for wsl_lvm (without
+# 'mounter'), with this server's paths, and the copy in the case's
+# extracted/ folder. WSL itself is not on Linux, so the mount and the first
+# extraction are not run; the new session reads root's .bash_history.
+case_id: P3005-032
+problem: P3005
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: response
+level: mcp
+realism: possible
+realism_ko: '`.bash_history`, `authorized_keys`처럼 사용자마다 이름이 같은 파일을 차례로 읽는 일은 흔하다. 다만 WSL(LVM, APFS)로 준비한 이미지에서만 생긴다.'
+coverage: 'partial: the WSL LVM mount and the first extraction are a fixture of the server''s own registry and copy; WSL does not run on Linux'
+coverage_ko: WSL 마운트와 첫 추출은 돌리지 않고, 서버가 남기는 등록부 항목과 사본을 서버 형식대로 미리 두었다. WSL은 Linux에서 돌지 않는다.
+summary: 'read_text_file of /<image ID>/root/.bash_history on an image prepared through WSL LVM returns alice''s command history (the copy an earlier read of /home/alice/.bash_history left in extracted/), under ''READING FILE: .bash_history'', with nothing to say it is another user''s file.'
+summary_ko: WSL LVM으로 준비한 이미지에서 root의 `.bash_history`를 읽으면 앞서 읽은 alice의 `.bash_history` 사본이 나온다. 같은 파일 이름이라 앞 사본을 돌려주고, 다른 사용자의 파일이라는 표시는 없다.
+symptom_ko: '`/<이미지 ID>/root/.bash_history`를 요청했다. 응답은 `READING FILE: .bash_history`와 함께 `scp billing-export.csv alice@10.20.0.15:/tmp/` 같은 alice의 명령을 낸다. 응답에는 요청한 경로와 다른 파일이라는 말이 없다.'
+expected_ko: 사본은 이미지 안 전체 경로로 구별해 두고, 요청한 경로의 파일만 돌려줘야 한다.
+impact_ko: 모델은 root 계정이 결제 자료를 외부로 복사했다고 적는다. 실제 root의 명령 기록은 보지 못한다.
+setup_ko: 앞 세션에서 LVM 우분투 서버 srv01을 WSL로 준비하고 alice의 `.bash_history`를 읽었다. 그때 남은 등록부 항목과 `extracted/.bash_history` 사본을 서버 형식대로 두었다. 새 세션에서 root의 `.bash_history`를 읽었다.
+fixture:
+- path: forensic_output/prepared_images_registry.json
+  root: db
+  text: |-
+    {
+      "/srv/evidence/CASE-2025-1190/srv01.dd": {
+        "image_path": "/srv/evidence/CASE-2025-1190/srv01.dd",
+        "hash": "a3f09c41d27e5b6c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+        "name": "srv01",
+        "unique_image_id": "srv01_linux_a3f09c41d27e",
+        "mount_type": "wsl_lvm",
+        "mount_point": "/mnt/ubuntu_forensics",
+        "lv_device": "/dev/mapper/ubuntu--vg-ubuntu--lv",
+        "loop_device": "/dev/loop3",
+        "access_point": "/opt/cyber-incident-triage/forensic_output/forensic_access/srv01_linux_a3f09c41d27e",
+        "case_dir": "/opt/cyber-incident-triage/forensic_output/cases/srv01_linux_a3f09c41d27e",
+        "fs_type": "ext4",
+        "os_family": "linux",
+        "partition_offset": 0,
+        "partition_number": 0,
+        "all_partitions": [],
+        "prep_time": "2025-11-18T14:20:07.553120",
+        "status": "prepared"
+      }
+    }
+- path: forensic_output/cases/srv01_linux_a3f09c41d27e/extracted/.bash_history
+  root: db
+  text: |
+    ls -la ~/projects
+    cd ~/projects/billing && git pull
+    scp billing-export.csv alice@10.20.0.15:/tmp/
+    history | tail
+steps:
+- tool: read_text_file
+  note_ko: '결함 호출: root의 명령 기록 읽기'
+  args:
+    file_path: /srv01_linux_a3f09c41d27e/root/.bash_history
+expect:
+- step: 1
+  note_ko: root의 기록을 요청했는데 alice의 명령이 나온다
+  regex: 'READING FILE: \.bash_history\\n[\s\S]*Source Image: /srv/evidence/CASE-2025-1190/srv01.dd[\s\S]*scp billing-export\.csv alice@10\.20\.0\.15:/tmp/'
+- step: 1
+  note_ko: 다른 파일이라는 말이 없다
+  not_regex: (?i)cached|alice/\.bash_history|different file

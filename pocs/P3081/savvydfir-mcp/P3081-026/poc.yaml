@@ -1,0 +1,146 @@
+# Matrix case P3081-026: hayabusa_hunt writes its started row (E-NNN,
+# detection.hayabusa_hunt) before it looks for the binary (server.py
+# 5083-5096). It runs `hayabusa csv-timeline ...` with a 1800-second limit;
+# when that runs out, the TimeoutExpired branch returns
+# {"status": "error", "error": "Hayabusa timed out after 1800 seconds.",
+# "execution_id": E-NNN} with no log_result call (5224-5231), so the started
+# row is never completed, although the response hands the ID to the model.
+# The exit-0 and non-zero paths both write a completed row (5240-5290,
+# 5377-5390).
+# Hayabusa: the server takes the first of "hayabusa", /usr/local/bin/hayabusa,
+# ... whose `help` exits 0 with "Yamato Security" in its output (5097-5112).
+# The stub below is put first on PATH. It answers `help` with Hayabusa's
+# banner lines, and for `csv-timeline` it writes Hayabusa's standard-profile
+# CSV header with no detections and exits 0 for System.evtx (a quick run),
+# and stays busy on Security.evtx, as Hayabusa does on a large log. The
+# timed-out call holds the run for more than 30 minutes.
+case_id: P3081-026
+problem: P3081
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: time-size
+level: mcp
+realism: possible
+realism_ko: "수백 개 EVTX나 수 GB짜리 Security.evtx에서는 Hayabusa의 규칙 수천 개 검사가 30분을 넘길 수 있다. 서버도 이 도구에 30분 한도를 따로 두었다."
+coverage: "partial: Hayabusa is a stub that answers help, finishes a run on System.evtx with no detections, and stays busy on Security.evtx; no EVTX is parsed"
+coverage_ko: "Hayabusa는 `help`에 답하고, System.evtx는 탐지 없이 바로 끝내고, Security.evtx에서는 끝나지 않는 흉내 스크립트다. EVTX를 실제로 읽지는 않는다."
+summary: "hayabusa_hunt on Security.evtx with Hayabusa running past 1800 seconds returns \"Hayabusa timed out after 1800 seconds.\" with execution_id E-002, but audit.jsonl has only the started row of E-002, while the earlier run on System.evtx (E-001) has its completed row; export_trace counts started 2, completed 1, so the ID the model was given points at an execution the log shows as never finished."
+summary_ko: "Hayabusa가 1800초를 넘기자 `hayabusa_hunt`는 시간 초과 오류와 실행 ID E-002를 돌려주었지만, 기록에는 E-002의 started 줄만 남았다. 정상으로 끝난 앞 실행은 completed 줄을 남긴다."
+symptom_ko: "System.evtx로 부른 `hayabusa_hunt`(E-001)는 탐지 없이 끝나고 started와 completed 줄을 남긴다. Security.evtx로 부른 둘째 호출은 Hayabusa가 1800초를 넘겨 `Hayabusa timed out after 1800 seconds.`와 `execution_id: E-002`를 돌려준다. 그런데 `audit.jsonl`에는 E-002의 started 줄만 있고, `export_trace`는 `started_count` 2, `completed_count` 1을 센다."
+expected_ko: "시간 초과로 끝난 실행도 `exit_code` -1과 시간 초과 이유를 담은 completed 줄을 남겨야 한다."
+impact_ko: "모델이 응답의 E-002로 기록을 찾으면 시작만 있고 끝이 없는 실행을 본다. 분석가는 Hayabusa가 아직 도는지, 서버가 죽었는지, 시간 초과로 끝났는지 기록만으로 가릴 수 없다."
+setup_ko: "사건을 연 뒤의 상황이다. WS07의 System.evtx와 Security.evtx를 두고, Security.evtx에서 30분 안에 끝나지 않는 Hayabusa를 PATH 앞에 두었다. System.evtx로 `hayabusa_hunt`를 한 번 부르고, 이어서 Security.evtx로 불렀다. 마지막에 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: hayabusa
+    text: |
+      #!/bin/sh
+      # Stub of Hayabusa 3.x (Yamato Security). `hayabusa help` prints the
+      # banner and usage and exits 0, as the release binary does. `hayabusa
+      # csv-timeline -f <evtx> ... -o <csv> ...` writes the standard
+      # profile's CSV header (Timestamp,RuleTitle,Level,Computer,Channel,
+      # EventID,RecordID,Details,ExtraFieldInfo) with no detection rows for
+      # System.evtx, and for Security.evtx stands for a scan that has not
+      # finished: it keeps running past hayabusa_hunt's 1800-second limit.
+      case "$1" in
+        help)
+          echo "Hayabusa v3.9.0 - Dev Build"
+          echo "Yamato Security (https://github.com/Yamato-Security/hayabusa - @SecurityYamato)"
+          echo ""
+          echo "Usage:"
+          echo "  hayabusa.exe <COMMAND> [OPTIONS]"
+          exit 0 ;;
+        csv-timeline)
+          shift
+          evtx=""; out=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -f|-d) evtx="$2"; shift 2 ;;
+              -o) out="$2"; shift 2 ;;
+              -r|-c|-m) shift 2 ;;
+              *) shift ;;
+            esac
+          done
+          case "$evtx" in
+            */Security.evtx) exec sleep 1830 ;;
+          esac
+          echo "Timestamp,RuleTitle,Level,Computer,Channel,EventID,RecordID,Details,ExtraFieldInfo" > "$out"
+          exit 0 ;;
+        *) echo "error: unrecognized subcommand '$1'" >&2; exit 2 ;;
+      esac
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholders for WS07's System.evtx and Security.evtx: the EVTX file
+  # header signature "ElfFile\0" on 1 MiB files. The stub does not read them.
+  - path: C/Windows/System32/winevt/Logs/System.evtx
+    hex: "456c6646696c6500"
+    size: 1048576
+  - path: C/Windows/System32/winevt/Logs/Security.evtx
+    hex: "456c6646696c6500"
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: hayabusa_hunt
+    note_ko: "대조 호출: System.evtx 검사는 끝나고 completed 줄을 남긴다"
+    args:
+      evtx_path: ${EVIDENCE}/C/Windows/System32/winevt/Logs/System.evtx
+      case_id: IR-2024-0301-WS07
+  - tool: hayabusa_hunt
+    note_ko: "결함 호출: Security.evtx 검사가 1800초 안에 끝나지 않는다"
+    timeout_s: 2000
+    args:
+      evtx_path: ${EVIDENCE}/C/Windows/System32/winevt/Logs/Security.evtx
+      case_id: IR-2024-0301-WS07
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "System.evtx 검사는 실행 ID E-001로 끝난다"
+    contains: '"execution_id":"E-001"'
+  - step: 3
+    note_ko: "Hayabusa 시간 초과 오류로 끝난다"
+    contains: '"error":"Hayabusa timed out after 1800 seconds."'
+  - step: 3
+    note_ko: "응답은 실행 ID E-002를 모델에게 준다"
+    contains: '"execution_id":"E-002"'
+  - step: 3
+    note_ko: "호출은 실제로 1800초 넘게 걸렸다"
+    min_seconds: 1800
+  - step: 4
+    note_ko: "E-002의 started 줄은 있다"
+    regex: '"execution_id":"E-002","event_type":"started","tool":"detection.hayabusa_hunt"'
+  - step: 4
+    note_ko: "E-002의 completed 줄은 없다"
+    not_contains: '"execution_id":"E-002","event_type":"completed"'
+  - step: 4
+    note_ko: "끝난 E-001은 completed 줄이 있다"
+    contains: '"execution_id":"E-001","event_type":"completed"'
+  - step: 4
+    note_ko: "시작 2건, 완료 1건으로 센다"
+    contains: '"started_count":2,"completed_count":1'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에도 E-002는 started 줄만 있다"
+    pattern: '"execution_id": "E-002", "event_type": "started", "tool": "detection.hayabusa_hunt"'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 E-002의 completed 줄이 없다"
+    text: '"execution_id": "E-002", "event_type": "completed"'

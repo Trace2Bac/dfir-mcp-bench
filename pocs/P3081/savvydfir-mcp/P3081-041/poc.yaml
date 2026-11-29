@@ -1,0 +1,71 @@
+# Matrix case P3081-041: generate_graph runs scripts/investigation_graph.py
+# with subprocess.run outside SafeRunner (server.py 3409-3432). When the
+# script exits non-zero, the response keeps its stderr (3427-3432), but the
+# completed row gets only exit_code 1 and outputs_summary
+# "error: investigation_graph.py exited N" (3462-3481). Here state_path
+# points at a state.json that does not exist, and the script prints
+# "ERROR: state.json not found: <path>" and returns 1
+# (scripts/investigation_graph.py 888-895).
+case_id: P3081-041
+problem: P3081
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "`state_path`는 모델이 적는 인자다. 사건 이름이 들어간 폴더를 짐작해 적는 식으로 없는 경로를 주는 일은 흔하다."
+coverage: full
+summary: "generate_graph with a state_path that does not exist returns stderr \"ERROR: state.json not found: ...\", but its completed row in audit.jsonl and export_trace says only exit_code 1 and \"error: investigation_graph.py exited 1\"; the reason for the failure is in the response alone."
+summary_ko: "없는 `state_path`로 부른 `generate_graph`의 실패 이유가 응답의 `stderr`에만 있고, 기록의 completed 줄에는 종료 코드와 `investigation_graph.py exited 1`뿐이다."
+symptom_ko: "응답의 `stderr`는 `ERROR: state.json not found: <경로>`다. 그러나 `E-001`의 completed 줄에는 `exit_code` 1과 `outputs_summary: error: investigation_graph.py exited 1`만 있고 `stderr`의 문구가 없다. 서버는 스크립트의 stderr를 응답에만 넣는다."
+expected_ko: "completed 줄에 실패 이유(stderr의 앞부분이나 요약)를 함께 남겨야 한다. 실행기를 거치는 다른 도구처럼 `stderr_snippet`을 적는 것이 바람직하다."
+impact_ko: "응답을 보지 못한 분석가가 기록만으로 조사를 재구성하면 그래프 생성이 왜 실패했는지 알 수 없다. 잘못된 경로 때문인지 스크립트 결함인지 기록으로는 가릴 수 없다."
+setup_ko: "사건을 연 뒤, 사건 이름 폴더 아래 있다고 짐작한 없는 `state.json` 경로를 `state_path`로 주고 `generate_graph`를 불렀다. 마지막에 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: generate_graph
+    note_ko: "결함 호출: 없는 `state.json` 경로로 그래프 생성"
+    args:
+      case_id: IR-2024-0301-WS07
+      state_path: ${DB_DIR}/analysis/IR-2024-0301-WS07/state.json
+      output_path: ${DB_DIR}/reports/IR-2024-0301-WS07/graph.html
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "응답의 `stderr`에는 실패 이유가 있다"
+    regex: '"stderr":"ERROR: state\.json not found: [^"]*IR-2024-0301-WS07/state\.json'
+  - step: 3
+    note_ko: "기록의 completed 줄은 종료 코드와 스크립트 이름만 적는다"
+    regex: '"execution_id":"E-001","event_type":"completed","tool":"graph.generate_graph".*"exit_code":1,"duration_seconds":[0-9.]+,"outputs_summary":"error: investigation_graph\.py exited 1"'
+  - step: 3
+    note_ko: "내보낸 기록에 실패 이유 문구가 없다"
+    not_contains: "not found"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일의 completed 줄도 같다"
+    pattern: '"event_type": "completed", "tool": "graph.generate_graph".*"outputs_summary": "error: investigation_graph\.py exited 1"'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 실패 이유 문구가 없다"
+    text: "state.json not found"

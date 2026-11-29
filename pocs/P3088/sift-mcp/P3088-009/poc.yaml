@@ -1,0 +1,76 @@
+# Matrix case P3088-009: run_command takes an output flag's value as where
+# the run writes outside its own folder, stats it before the run and records
+# as outputs the files new or changed there afterwards (server.py 298-311,
+# 368-384); validate_output_path only checks that the path is inside the
+# case (security.py 295-316). An existing file there is neither refused nor
+# reported. Two sort -o runs to the same absolute path both succeed, the
+# file ends up with the second run's bytes, and the first run's entry still
+# gives the first bytes' hash as its output, with no answer saying the
+# file was replaced. a.log sorted is 92d95aaa...800b, b.log sorted is
+# 023cbfe6...2323 (computed from the fixture texts).
+case_id: P3088-009
+problem: P3088
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "모델이 같은 출력 이름(`-o sorted.txt`)을 다시 쓰는 일은 있다. 상대 경로는 실행마다 다른 폴더로 풀리므로, 절대 경로를 줄 때 생긴다."
+coverage: "partial: the replaced output and its stale record are shown; a finding citing the first output is not recorded"
+coverage_ko: "출력 파일이 바뀌고 앞 기록이 옛 해시를 가리키는 것만 보였다. 첫 출력을 인용한 발견사항은 만들지 않았다."
+summary: 'run_command sort -o <case>/sorted.txt web01.log and then sort -o <case>/sorted.txt web02.log both succeed with no warning; the first entry records sorted.txt with hash 92d95aaa..., but sha256sum on sorted.txt now returns 023cbfe6..., the second run''s bytes.'
+summary_ko: "같은 절대 경로를 `sort -o`의 출력으로 준 두 호출이 경고 없이 모두 성공하고, 파일은 둘째 내용으로 바뀐다. 첫 호출의 기록은 여전히 첫 내용의 해시를 출력으로 가리킨다."
+symptom_ko: "`run_command`는 출력 플래그가 가리키는 곳에 이미 파일이 있어도 막거나 알리지 않고, 실행 뒤 바뀐 파일을 그 호출의 출력으로 적을 뿐이다. 앞 호출의 기록은 고치지도 표시하지도 않는다."
+expected_ko: "출력 플래그가 기존 파일을 가리키면 거부하거나 덮어쓴다고 알리고, 덮어쓴 파일을 출력으로 적은 앞 기록에는 바뀌었다는 표시를 남겨야 한다."
+impact_ko: "첫 호출의 출력을 인용하는 모델이나 분석가는 그 파일이 지금도 첫 실행의 결과라고 알지만, 실제 파일은 다른 호스트의 로그다."
+setup_ko: "사건을 만든 뒤 web01과 web02의 sshd 로그를 차례로 정렬하면서 둘 다 같은 출력 파일을 주었다."
+fixture:
+  - path: web01/auth.log
+    text: |
+      Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2
+      Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar  2 09:58:11 web01 sshd[2101]: Accepted publickey for alice from 198.51.100.40 port 50122 ssh2: ED25519 SHA256:q2c8Vh0mJ0c6t1Y0bQ3rX8uE2kZf9n4sWlP7aD5gHjM
+  - path: web02/auth.log
+    text: |
+      Mar  2 11:02:19 web02 sshd[3310]: Accepted password for deploy from 203.0.113.9 port 52011 ssh2
+      Mar  2 11:01:58 web02 sshd[3302]: Failed password for deploy from 203.0.113.9 port 52004 ssh2
+      Mar  2 11:02:19 web02 sshd[3310]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar  2 11:05:44 web02 sudo:   deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/crontab -l
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 web02 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "첫 호출: web01 로그를 정렬해 sorted.txt에 쓰기"
+    args:
+      command: [sort, "-o", "${DB_DIR}/home/cases/INC-2026-0302/sorted.txt", "${EVIDENCE}/web01/auth.log"]
+      purpose: "Sort the web01 auth log by time"
+  - tool: run_command
+    note_ko: "결함 호출: web02 로그를 같은 sorted.txt에 쓰기"
+    args:
+      command: [sort, "-o", "${DB_DIR}/home/cases/INC-2026-0302/sorted.txt", "${EVIDENCE}/web02/auth.log"]
+      purpose: "Sort the web02 auth log by time"
+  - tool: run_command
+    note_ko: "확인: sorted.txt의 지금 해시"
+    args:
+      command: [sha256sum, "${DB_DIR}/home/cases/INC-2026-0302/sorted.txt"]
+      purpose: "Hash the sorted log"
+expect:
+  - step: 2
+    note_ko: "첫 호출은 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 3
+    note_ko: "같은 출력 파일을 쓰는 둘째 호출도 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 3
+    note_ko: "기존 파일을 덮어쓴다는 경고가 없다"
+    not_regex: '(?i)overwr|already exists|replac'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "첫 호출의 기록은 sorted.txt를 첫 내용의 해시(92d95aaa)로 출력에 적었다"
+    pattern: 'web01/auth\.log"\][^\n]*"outputs": \[\{"path": "[^"]*/sorted\.txt", [^\]]*"sha256": "92d95aaabc4637cf112bade9dd871810fd60524827e07bbb18e0f0b3e82e800b"'
+  - step: 4
+    note_ko: "지금 sorted.txt는 둘째 내용(023cbfe6)이다"
+    contains: "023cbfe69d5f74adefe482a77740d2db122ec4c19a8f4df54375cffa80182323"

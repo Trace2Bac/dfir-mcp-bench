@@ -1,0 +1,76 @@
+# Matrix case P3191-023: AuditWriter.log writes elapsed_ms only when it is
+# given (sift_common audit.py 191-205), and its only timestamp, ts, is taken
+# when the entry is written, after the work. run_command passes elapsed_ms
+# (sift_mcp/server.py 421), as do windows-triage's own entries
+# (windows_triage/server.py 432-452); case-mcp's evidence_register (which
+# hashes the file, case_mcp/server.py 507-511) and backup_case (which copies
+# the case, server.py 900-908), sift-mcp's get_tool_help (server.py
+# 152-154) and the gateway's reference entry for a check_* lookup
+# (sift_gateway reference.py 81-101) pass none. Their entries have a ts and
+# no start time or duration.
+case_id: P3191-023
+problem: P3191
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: time-size
+level: mcp
+realism: common
+realism_ko: "증거 등록, 사건 백업, 도구 도움말 조회, 기준 데이터 조회는 조사마다 하는 흔한 호출이다."
+coverage: "partial: four of the tools that pass no elapsed_ms; how long each one took is not measured"
+coverage_ko: "`elapsed_ms`를 넘기지 않는 도구 가운데 넷만 보였다. 각 호출이 실제로 걸린 시간은 재지 않았다."
+summary: 'Entries for evidence_register, backup_case, get_tool_help and the gateway''s check_file reference entry have a ts and no elapsed_ms, while run_command''s entry and windows-triage''s own check_file entry in the same case carry elapsed_ms.'
+summary_ko: "`evidence_register`, `backup_case`, `get_tool_help`, 게이트웨이의 `check_file` 참조 항목은 작업이 끝난 뒤의 `ts` 하나만 있고 걸린 시간이 없다. 같은 사건의 `run_command` 항목과 windows-triage 자신의 `check_file` 항목에는 `elapsed_ms`가 있다."
+symptom_ko: "공통 기록기는 호출한 쪽이 넘길 때만 걸린 시간을 적는다. 증거 해시 계산, 사건 복사, 도움말 조회, 참조 응답 저장은 넘기지 않아 시작 시각이나 걸린 시간이 남지 않는다."
+expected_ko: "모든 기록 항목에 시작 시각과 걸린 시간을 적어야 한다. 기록기가 호출 전후를 직접 재면 빠지지 않는다."
+impact_ko: "기록만 보는 검토자는 큰 증거의 해시 계산이나 백업이 언제 시작해 얼마나 걸렸는지 알 수 없고, 다른 호출과의 앞뒤 관계를 끝난 시각으로만 짐작한다."
+setup_ko: "사건을 만들고 수집 파일 하나를 증거로 등록한 뒤, 사건을 백업하고 도구 도움말과 기준 데이터를 조회하고 명령 하나를 실행했다."
+fixture:
+  - path: collected/wks01_hostname.txt
+    text: "WKS01\n"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 수집 파일을 evidence/에 복사"
+    args:
+      command: [cp, "${EVIDENCE}/collected/wks01_hostname.txt", "${DB_DIR}/home/cases/INC-2026-0302/evidence/wks01_hostname.txt"]
+      purpose: "Place the wks01 hostname file in the evidence folder"
+  - tool: evidence_register
+    note_ko: "결함 호출: 증거 등록(해시 계산)"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0302/evidence/wks01_hostname.txt", description: "wks01 hostname"}
+  - tool: backup_case
+    note_ko: "결함 호출: 사건 백업"
+    args: {destination: "${DB_DIR}/backups", purpose: "Before the memory analysis"}
+  - tool: get_tool_help
+    note_ko: "결함 호출: 도구 도움말"
+    args: {tool_name: MFTECmd}
+  - tool: check_file
+    note_ko: "결함 호출: 기준 데이터 조회(게이트웨이 참조 항목)"
+    args: {path: "C:\\Windows\\System32\\svchost.exe"}
+expect:
+  - step: 3
+    note_ko: "증거가 등록됐다"
+    regex: '"sha256":\s*"[0-9a-f]{64}"'
+  - step: 4
+    note_ko: "백업이 만들어졌다"
+    not_regex: '^\{\s*"error"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "같은 사건의 `run_command` 항목에는 `elapsed_ms`가 있다"
+    pattern: '"tool": "run_command", [^\n]*"elapsed_ms": [0-9.]+'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "`evidence_register` 항목에는 `elapsed_ms`가 없다"
+    pattern: '(?m)^(?![^\n]*"elapsed_ms")\{"ts": "[^"]+", "mcp": "case-mcp", "tool": "evidence_register"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "`backup_case` 항목에는 `elapsed_ms`가 없다"
+    pattern: '(?m)^(?![^\n]*"elapsed_ms")\{"ts": "[^"]+", "mcp": "case-mcp", "tool": "backup_case"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "`get_tool_help` 항목에는 `elapsed_ms`가 없다"
+    pattern: '(?m)^(?![^\n]*"elapsed_ms")\{"ts": "[^"]+", "mcp": "sift-mcp", "tool": "get_tool_help"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-gateway.jsonl
+    note_ko: "게이트웨이의 `check_file` 참조 항목에는 `elapsed_ms`가 없다"
+    pattern: '(?m)^(?![^\n]*"elapsed_ms")\{"ts": "[^"]+", "mcp": "sift-gateway", "tool": "check_file"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/windows-triage-mcp.jsonl
+    note_ko: "windows-triage 자신의 `check_file` 항목에는 `elapsed_ms`가 있다"
+    pattern: '"tool": "check_file", [^\n]*"elapsed_ms": [0-9.]+'

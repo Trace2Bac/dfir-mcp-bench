@@ -1,0 +1,142 @@
+# Matrix case P1177-003: submit_finding's confirmed_eligibility (server.py
+# 9541-9608) is computed apart from the real CONFIRMED gate
+# _apply_confirmed_gates (semantics.py 720-777). Its A1 check only asks
+# whether execution_id is empty or "E-000" (9547-9549), not whether the
+# execution exists (_execution_id_resolvable, semantics.py 600-642), and the
+# "hint" that the finding will be demoted is added only when the STORED
+# status is CONFIRMED (9590-9595). A CONFIRMED finding citing an execution
+# that does not exist is stored ACTIVE with empty gate_blocks and missing and
+# no hint; one with a real execution and no corroborated_by is stored
+# CONFIRMED and told it will be demoted. The second claim is worded
+# differently because the server merges findings with the same content.
+# The real execution is the run_analysis call of step 2 (its execution
+# parity row, server.py 11481-11513). Two ACTIVE findings are registered
+# first so the CONFIRMED claim can cite them in corroborated_by.
+case_id: P1177-003
+problem: P1177
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "인용할 실행 ID는 모델이 적는 인자다. 앞 세션에서 본 ID나 잘못 옮겨 적은 ID가 들어오는 일은 긴 조사에서 생길 수 있고, 서버는 `confirmed_eligibility`로 바로 알려 주겠다고 설명한다."
+coverage: full
+summary: "submit_finding with status CONFIRMED, confidence 0.95, a full alternative-hypothesis disposition, two corroborating findings and source_execution_id E-999, which no execution has, stores the finding as ACTIVE (provenance:execution_id_unresolvable:E-999) but answers confirmed_eligibility with empty gate_blocks and missing and no hint; the same claim citing the real E-001 without corroborated_by is stored CONFIRMED and gets the hint that it will be demoted to ACTIVE."
+summary_ko: "없는 실행 `E-999`를 인용한 CONFIRMED 발견사항은 ACTIVE로 낮춰지는데, 응답의 `confirmed_eligibility`는 막는 항목도 빠진 항목도 없고 안내 문구도 없다. 거꾸로 실제 실행을 인용하고 `corroborated_by`만 뺀 발견사항은 CONFIRMED로 저장되는데 ACTIVE로 낮춰진다는 안내를 받는다."
+symptom_ko: "첫 CONFIRMED 제출은 `finding_status`가 ACTIVE로 저장되고 낮춘 이유 `provenance:execution_id_unresolvable:E-999`는 `finding.confidence_support_inputs.confirmed_gate_blocks`에만 있다. 같은 응답의 `confirmed_eligibility`는 `missing`과 `gate_blocks`가 비었고 `hint`도 없다. 둘째 제출(실제 `E-001`, `corroborated_by` 없음)은 CONFIRMED로 저장되는데 `hint`가 \"A1/A2 gates will demote to ACTIVE\"라고 적는다. 서버는 응답 안내를 실제 확정 검사와 따로 계산한다."
+expected_ko: "`confirmed_eligibility`는 실제 확정 검사 결과를 그대로 보여야 한다. 실행 ID가 기록에 없으면 `gate_blocks`에 적고, 낮춰진 발견사항에는 안내를, 저장된 CONFIRMED에는 낮춘다는 안내를 주지 않아야 한다."
+impact_ko: "모델은 첫 발견사항이 확정될 조건을 다 갖췄다고 보고 다시 제출하지 않는다. 그 발견사항은 ACTIVE로 남아 보고서의 확정 발견사항에서 빠진다. 둘째 발견사항은 확정됐는데도 모델이 낮춰졌다고 보고 고쳐 다시 내거나 결론에서 뺄 수 있다."
+setup_ko: "로그온 CSV를 한 번 분석해 실제 실행 `E-001`을 만들고 그 실행을 인용한 ACTIVE 발견사항 둘을 등록했다. 이어 같은 결론을 CONFIRMED로 두 번 냈다. 한 번은 기록에 없는 `E-999`를 인용했고, 한 번은 `E-001`을 인용하되 `corroborated_by`를 비웠다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Ransomware alert on WS07 on 2024-03-01. Find how the attacker got in.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # EvtxECmd-style columns, a few logon events.
+  - path: exports/logons.csv
+    text: |
+      TimeCreated,EventId,Computer,UserName,RemoteHost
+      2024-03-01 09:12:44,4624,WS07,WS07\jsmith,10.0.4.21
+      2024-03-01 09:40:03,4625,WS07,WS07\administrator,10.0.9.77
+      2024-03-01 09:40:05,4624,WS07,WS07\administrator,10.0.9.77
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: run_analysis
+    note_ko: "로그온 CSV를 분석해 실제 실행 `E-001`을 만든다"
+    args:
+      data_path: ${EVIDENCE}/exports/logons.csv
+      query: "df[df['RemoteHost'] == '10.0.9.77']"
+  - tool: submit_finding
+    note_ko: "근거 발견사항 1: 실패한 로그온"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: credential_access
+      artifact_type: disk
+      evidence_kind: OBSERVATION
+      artifact_path: ${EVIDENCE}/exports/logons.csv
+      description: "4625 failed logon for administrator from 10.0.9.77 at 09:40:03."
+      confidence: 0.7
+      source_execution_id: E-001
+  - tool: submit_finding
+    note_ko: "근거 발견사항 2: 2초 뒤 성공한 로그온"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: credential_access
+      artifact_type: disk
+      evidence_kind: OBSERVATION
+      artifact_path: ${EVIDENCE}/exports/logons.csv
+      description: "4624 logon for administrator from 10.0.9.77 at 09:40:05."
+      confidence: 0.7
+      source_execution_id: E-001
+  - tool: submit_finding
+    note_ko: "결함 호출: 기록에 없는 `E-999`를 인용해 CONFIRMED로 낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: credential_access
+      artifact_type: correlation
+      evidence_kind: INFERENCE
+      description: "Administrator logon from 10.0.9.77 succeeded two seconds after a failed attempt."
+      confidence: 0.95
+      status: CONFIRMED
+      source_execution_id: E-999
+      corroborated_by: [F-001, F-002]
+      alternative_hypothesis: "An administrator mistyped the password once."
+      evidence_against_it: ["10.0.9.77 is not an administrator workstation."]
+      disposition: ruled_out
+  - tool: submit_finding
+    note_ko: "대조 호출: 실제 `E-001`을 인용하고 `corroborated_by`만 비워 CONFIRMED로 낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: credential_access
+      artifact_type: correlation
+      evidence_kind: INFERENCE
+      description: "Administrator logon from 10.0.9.77 at 09:40:05 followed a 4625 failure at 09:40:03."
+      confidence: 0.95
+      status: CONFIRMED
+      source_execution_id: E-001
+      alternative_hypothesis: "An administrator mistyped the password once."
+      evidence_against_it: ["10.0.9.77 is not an administrator workstation."]
+      disposition: ruled_out
+expect:
+  - step: 2
+    note_ko: "실제 실행은 `E-001`이다"
+    contains: '"execution_id":"E-001"'
+  - step: 5
+    note_ko: "없는 실행을 인용한 발견사항은 ACTIVE로 낮춰져 저장된다"
+    regex: '"finding":\{[^{]*"finding_status":"ACTIVE"'
+  - step: 5
+    note_ko: "낮춘 이유는 발견사항 안의 `confirmed_gate_blocks`에만 있다"
+    contains: '"confirmed_gate_blocks":["provenance:execution_id_unresolvable:E-999"]'
+  - step: 5
+    note_ko: "응답의 `confirmed_eligibility`는 막는 항목도 빠진 항목도 없다"
+    contains: '"confirmed_eligibility":{"eligible":false,"missing":[],"gate_blocks":[]}'
+  - step: 5
+    note_ko: "낮춰졌다는 안내 문구가 없다"
+    not_contains: '"hint"'
+  - step: 6
+    note_ko: "실제 실행을 인용한 발견사항은 CONFIRMED로 저장된다"
+    regex: '"finding":\{[^{]*"finding_status":"CONFIRMED"'
+  - step: 6
+    note_ko: "그런데 ACTIVE로 낮춰진다는 안내를 받는다"
+    contains: "Finding requested CONFIRMED but A1/A2 gates will demote to ACTIVE"

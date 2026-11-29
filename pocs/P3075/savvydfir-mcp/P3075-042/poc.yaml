@@ -1,0 +1,94 @@
+# Matrix case P3075-042: SAVVYDFIR-MCP is a plain FastMCP with no logging
+# middleware (server.py 155-162); audit rows are written only inside tool
+# bodies. A call to a tool name the server does not register, and a call
+# whose arguments fail the tool's input schema, are rejected by FastMCP
+# before any tool body runs, so neither leaves an audit row.
+# start_investigation's own next_required_tools names mount_image, which is
+# not registered (matrix case P1021-006). verify_integrity is the logged
+# control call.
+case_id: P3075-042
+problem: P3075
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "`start_investigation` 응답이 등록되지 않은 `mount_image`를 다음 도구로 안내하므로 모델은 그 이름을 그대로 부른다. 도구마다 경로 인자 이름이 달라(`image_path`, `mount_point`) 인자 이름을 틀리는 일도 흔하다."
+coverage: full
+summary: "mount_image, which start_investigation names as the next tool but the server does not register, and extract_srum called with image_path instead of mount_point both come back as errors, but export_trace and audit.jsonl hold only the earlier verify_integrity call's rows; calls rejected before a tool body runs are not logged."
+summary_ko: "서버가 안내한 `mount_image`와 인자 이름을 틀린 `extract_srum` 호출이 둘 다 오류로 끝났는데 `audit.jsonl`에는 남지 않았다. 앞서 부른 `verify_integrity`만 기록된다."
+symptom_ko: "`start_investigation`의 `next_required_tools`는 `mount_image`를 부르라고 한다. 그 이름으로 부르면 없는 도구라는 오류가 온다. `extract_srum`에 `mount_point` 대신 `image_path`를 주면 입력 검증 오류가 온다. 그 뒤 `export_trace`에는 `verify_integrity`의 세 줄만 있다. 도구 본문에 닿기 전에 거부된 호출은 기록할 층이 없다."
+expected_ko: "없는 도구 이름과 입력 검증 실패도 받은 이름, 인자, 거부 이유와 함께 기록해야 한다. 서버 층(미들웨어)에서 모든 호출을 기록하는 것이 바람직하다."
+impact_ko: "`export_trace`로 조사 과정을 재구성하는 분석가는 이미지 마운트와 SRUM 분석을 시도했다가 실패한 일을 볼 수 없다. 기록만 보면 두 단계는 시도하지 않은 것이다."
+setup_ko: "사건을 열고 사건 이미지로 `verify_integrity`를 부른 뒤, 서버가 안내한 `mount_image`와 인자 이름을 틀린 `extract_srum`을 불렀다. 마지막에 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [
+          {"path": "${EVIDENCE}/WS07.raw", "host": "WS07", "image_type": "raw"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # A 1 MiB zero-filled raw image placeholder for verify_integrity, the
+  # logged control call.
+  - path: WS07.raw
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작(응답이 `mount_image`를 안내한다)"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: verify_integrity
+    note_ko: "대조 호출: 기록되는 호출"
+    args:
+      image_path: ${EVIDENCE}/WS07.raw
+  - tool: mount_image
+    note_ko: "결함 호출: 서버가 안내한 등록되지 않은 도구"
+    args:
+      image_path: ${EVIDENCE}/WS07.raw
+  - tool: extract_srum
+    note_ko: "결함 호출: `mount_point` 대신 `image_path`로 SRUM 분석"
+    args:
+      image_path: ${EVIDENCE}/WS07.raw
+      case_id: IR-2024-0301-WS07
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 1
+    note_ko: "서버가 `mount_image`를 다음 도구로 안내한다"
+    contains: '"tool":"mount_image"'
+  - step: 3
+    note_ko: "`mount_image` 호출은 오류다"
+    is_error: true
+  - step: 4
+    note_ko: "인자 이름을 틀린 `extract_srum` 호출은 오류다"
+    is_error: true
+  - step: 4
+    note_ko: "오류는 빠진 `mount_point` 인자 때문이다"
+    contains: "mount_point"
+  - step: 5
+    note_ko: "내보낸 기록은 `verify_integrity`의 세 줄뿐이다"
+    contains: '"entry_count":3,'
+  - step: 5
+    note_ko: "내보낸 기록의 모든 줄이 `evidence.verify_integrity`다"
+    not_regex: '"tool":"(?!evidence\.verify_integrity")'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 `mount_image` 호출이 없다"
+    text: "mount_image"
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 `extract_srum` 호출이 없다"
+    text: "srum"

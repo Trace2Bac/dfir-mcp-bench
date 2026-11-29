@@ -1,0 +1,104 @@
+# Matrix case P3080-004: execution IDs belong to runner executions, not to
+# tool calls. extract_lnk_files allocates its own ID and writes a started row
+# with the placeholder command "LECmd.dll -d <per-profile-Recent> --csv <tmp>
+# --all -q" (disk.py 6522-6529), then runs LECmd once per profile through
+# SafeRunner.run (6567-6580), which allocates a new ID for each run and
+# writes the real command under it (runners/base.py 473-484). The response
+# carries only the tool's own ID (6150-6210), so the IDs under which the
+# commands that produced the data were logged appear nowhere in it.
+# extract_registry_run_keys and the other user-activity tools do the same
+# (disk.py 5309-5363, 6317-6326); only extract_lnk_files is run here.
+# The .lnk files are written in the MS-SHLLINK format the way Explorer
+# writes a Recent shortcut to a local file (ShellLinkHeader, LinkInfo with
+# VolumeID and LocalBasePath, RELATIVE_PATH and WORKING_DIR strings, a
+# TrackerDataBlock for machine ws07, terminal block); they were made for
+# this PoC, not taken from a real host.
+case_id: P3080-004
+problem: P3080
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "사용자 프로필이 둘 이상인 Windows 이미지는 흔하다. 사용자 활동 도구는 프로필마다 실행기를 따로 부른다."
+coverage: "partial: shown with extract_lnk_files on two profiles; extract_registry_run_keys and the other user-activity tools are not run"
+coverage_ko: "`extract_lnk_files`와 프로필 둘로만 보였다. `extract_registry_run_keys`와 다른 사용자 활동 도구는 돌리지 않았다."
+summary: "extract_lnk_files on a volume with Recent shortcuts for alice and bob returns execution_id E-001, which in audit.jsonl is the placeholder command \"LECmd.dll -d <per-profile-Recent> ...\"; the two LECmd commands that actually ran are logged as E-002 and E-003, and neither ID is anywhere in the response."
+summary_ko: "`extract_lnk_files`가 응답한 실행 ID `E-001`은 기록에서 자리표시 명령만 가리킨다. 실제로 돈 LECmd 명령 둘은 `E-002`, `E-003`으로 따로 적혔는데 응답 어디에도 그 ID가 없다."
+symptom_ko: "alice와 bob 두 프로필의 Recent 바로가기로 `extract_lnk_files`를 부르면 응답의 `execution_id`는 `E-001`이다. 기록에서 `E-001`의 명령은 `LECmd.dll -d <per-profile-Recent> --csv <tmp> --all -q`라는 자리표시다. 프로필마다 실제로 돈 LECmd 명령은 실행기가 새로 정한 `E-002`(alice)와 `E-003`(bob)에 적혔다. 응답에는 `E-002`와 `E-003`이 없다."
+expected_ko: "한 도구 호출 안의 실행은 응답이 싣는 실행 ID와 이어져야 한다. 실행기 실행을 그 호출의 ID 아래 적거나, 응답에 실제 실행 ID 목록을 함께 실어야 한다."
+impact_ko: "모델이나 분석가가 응답의 `E-001`로 기록을 찾으면 자리표시 명령만 나오고, 실제로 어떤 명령이 어느 프로필 폴더를 읽었는지 알 수 없다. 응답에서 실제 실행 항목으로 이어지는 길이 없다."
+setup_ko: "WS07 C 드라이브 수집본에 alice와 bob 두 사용자의 Recent 폴더를 두고, 각 폴더에 최근 연 파일의 바로가기를 하나씩 넣었다. `extract_lnk_files`를 부르고 기록을 내보냈다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find which files the users of WS07 opened on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # alice's Recent shortcut to C:\Users\alice\Documents\payroll_2024Q1.xlsx
+  # (target created 2024-02-27 08:12:40, accessed 2024-03-01 09:41:07).
+  - path: C/Users/alice/AppData/Roaming/Microsoft/Windows/Recent/payroll_2024Q1.xlsx.lnk
+    mtime: "2024-03-01T09:41:07Z"
+    base64: |
+      TAAAAAEUAgAAAAAAwAAAAAAAAEaaAAAAIAAAAACMN7tUadoBgLuslbxr2gEAqVozMWvaAVW8AAAAAAAAAQAAAAAAAAAAAAAAAAAA
+      AFsAAAAcAAAAAQAAABwAAAAtAAAAAAAAAFoAAAARAAAAAwAAAOKRPFoQAAAAAEM6XFVzZXJzXGFsaWNlXERvY3VtZW50c1xwYXly
+      b2xsXzIwMjRRMS54bHN4AAAsAC4ALgBcAC4ALgBcAC4ALgBcAC4ALgBcAC4ALgBcAEQAbwBjAHUAbQBlAG4AdABzAFwAcABhAHkA
+      cgBvAGwAbABfADIAMAAyADQAUQAxAC4AeABsAHMAeAAYAEMAOgBcAFUAcwBlAHIAcwBcAGEAbABpAGMAZQBcAEQAbwBjAHUAbQBl
+      AG4AdABzAGAAAAADAACgWAAAAAAAAAB3czA3AAAAAAAAAAAAAAAA8H/sOoOikVibFDHfMQwB/3aURGQSHERQh8cPM+v2ZBzwf+w6
+      g6KRWJsUMd8xDAH/dpREZBIcRFCHxw8z6/ZkHAAAAAA=
+  # bob's Recent shortcut to C:\Users\bob\Downloads\vpn-ws07.ovpn
+  # (target created 2024-03-01 10:05:51, accessed 10:06:14).
+  - path: C/Users/bob/AppData/Roaming/Microsoft/Windows/Recent/vpn-ws07.ovpn.lnk
+    mtime: "2024-03-01T10:06:14Z"
+    base64: |
+      TAAAAAEUAgAAAAAAwAAAAAAAAEaaAAAAIAAAAIApNQrAa9oBAK/qF8Br2gGAKTUKwGvaATcMAAAAAAAAAQAAAAAAAAAAAAAAAAAA
+      AFMAAAAcAAAAAQAAABwAAAAtAAAAAAAAAFIAAAARAAAAAwAAAOKRPFoQAAAAAEM6XFVzZXJzXGJvYlxEb3dubG9hZHNcdnBuLXdz
+      MDcub3ZwbgAAJgAuAC4AXAAuAC4AXAAuAC4AXAAuAC4AXAAuAC4AXABEAG8AdwBuAGwAbwBhAGQAcwBcAHYAcABuAC0AdwBzADAA
+      NwAuAG8AdgBwAG4AFgBDADoAXABVAHMAZQByAHMAXABiAG8AYgBcAEQAbwB3AG4AbABvAGEAZABzAGAAAAADAACgWAAAAAAAAAB3
+      czA3AAAAAAAAAAAAAAAA8H/sOoOikVibFDHfMQwB/x4HjBf0LdZVqYVEUCZOy73wf+w6g6KRWJsUMd8xDAH/HgeMF/Qt1lWphURQ
+      Jk7LvQAAAAA=
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_lnk_files
+    note_ko: "결함 호출: 두 프로필의 LNK 추출"
+    args:
+      image_path: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "두 프로필의 바로가기를 읽었다"
+    contains: '"profiles_with_data":["alice","bob"]'
+  - step: 2
+    note_ko: "응답의 실행 ID는 `E-001`이다"
+    contains: '"execution_id":"E-001"'
+  - step: 2
+    note_ko: "응답에 `E-002`가 없다"
+    not_contains: "E-002"
+  - step: 2
+    note_ko: "응답에 `E-003`이 없다"
+    not_contains: "E-003"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록에서 `E-001`은 자리표시 명령이다"
+    pattern: '"execution_id": "E-001", "event_type": "started", "tool": "disk.extract_lnk_files", [^\n]*"command_line": "LECmd.dll -d <per-profile-Recent> --csv <tmp> --all -q"'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "alice 폴더의 실제 LECmd 명령은 `E-002`로 적혔다"
+    pattern: '"execution_id": "E-002", "event_type": "started", "tool": "disk.extract_lnk_files", [^\n]*"command_line": "[^"]*LECmd -d [^"]*/Users/alice/AppData/Roaming/Microsoft/Windows/Recent '
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "bob 폴더의 실제 LECmd 명령은 `E-003`으로 적혔다"
+    pattern: '"execution_id": "E-003", "event_type": "started", "tool": "disk.extract_lnk_files", [^\n]*"command_line": "[^"]*LECmd -d [^"]*/Users/bob/AppData/Roaming/Microsoft/Windows/Recent '

@@ -1,0 +1,126 @@
+# Matrix case P1026-002: VolatilityRunner classifies a symbol failure as
+# missing_symbols and prefixes the audit outputs_summary with
+# "tool_incompatible: missing_symbols" so that, as its comment says, the
+# report gate recognises "Vol3 can't run on this evidence" as a legitimate gap
+# (runners/volatility.py 405-474). The gate does not read that prefix: it takes
+# only exit_code 0 as success (_execution_was_successful, reporting.py
+# 1556-1579) and asks for a retry of any mandatory tool whose runs all failed
+# (1783-1828), so the same call, which fails the same way each time, is
+# demanded again.
+# WS07.raw is a 4 MiB placeholder, not a real memory image: Volatility 3 in
+# this image cannot find a Windows kernel in it and fails with "Unable to
+# validate the plugin requirements: [...symbol_table_name...]", the symbol
+# error a real dump gives when its symbol table cannot be obtained (as on an
+# analysis host without network access to the symbol server). The steps after
+# the two list_processes calls are those of P1027-003 plus a memory-lane
+# finding, so generate_report reaches the coverage gate.
+case_id: P1026-002
+problem: P1026
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "네트워크가 막힌 분석 호스트에서는 Volatility 3가 심볼 표를 내려받지 못해 같은 오류가 흔히 난다. 서버가 이 경우를 따로 구별하는 것 자체가 실제 조사(Run 9)에서 겪은 일이라는 뜻이다."
+coverage: "partial: the symbol error comes from a placeholder file, not from a real dump whose symbols cannot be fetched"
+coverage_ko: "심볼 오류는 실제 덤프가 아니라 자리 표시 파일에서 났다. 실제 덤프에서 심볼을 받지 못하는 경우와 오류 분류는 같지만 오류 문구는 다를 수 있다."
+summary: "list_processes fails twice on the memory image with a Volatility symbol error, each run recorded as \"tool_incompatible: missing_symbols\", which the runner's comment says the report gate accepts as a legitimate gap; generate_report's coverage gate still lists memory.list_processes as a mandatory tool whose prior execution did not succeed, \"retry\"."
+summary_ko: "메모리 덤프에서 `list_processes`가 심볼 오류로 두 번 실패해 기록에 `tool_incompatible: missing_symbols`가 붙었다. 실행기 주석은 보고서 점검이 이를 정당한 빈 곳으로 인정한다고 적지만, `generate_report`는 여전히 `list_processes`를 다시 하라고 요구한다."
+symptom_ko: "두 번의 `list_processes` 실행은 호출 기록에 종료 코드 1과 `tool_incompatible: missing_symbols`로 남는다. 이어 부른 `generate_report`의 `missing_coverage`에는 `memory.list_processes`가 \"A prior execution was recorded but did not succeed; retry.\"로 들어 있다. 보고서 점검은 종료 코드 0만 성공으로 보고 이 분류를 읽지 않는다."
+expected_ko: "보고서 점검은 `tool_incompatible`로 분류된 실행을 실행기 주석대로 정당한 빈 곳으로 받아 데이터 공백으로 기록하고, 같은 조건의 재시도를 요구하지 않아야 한다."
+impact_ko: "모델은 결과가 같을 수밖에 없는 `list_processes`를 계속 다시 부르거나, 보고서를 만들려고 `allow_partial=True`로 점검을 건너뛴다. 심볼 문제라는 정당한 공백이 보고서에 남지 않는다."
+setup_ko: "메모리 덤프가 든 사건을 시작하고, 심볼을 찾지 못하는 덤프로 `list_processes`를 두 번 불렀다. 이어 보고서 점검까지 가기 위해 그래프와 갈래별 분석가 발견사항을 만들고 `generate_report`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Ransomware alert on WS07 on 2024-03-01. Find how the attacker got in.",
+        "disk_images": [],
+        "memory_dumps": ["${EVIDENCE}/memory/WS07.raw"],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # A 4 MiB placeholder for WS07's memory image (all zero bytes).
+  - path: memory/WS07.raw
+    size: 4194304
+steps:
+  - tool: start_investigation
+    note_ko: "메모리 덤프가 든 사건을 시작한다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: list_processes
+    note_ko: "프로세스 목록: 심볼 오류로 실패한다"
+    args:
+      dump_path: ${EVIDENCE}/memory/WS07.raw
+    timeout_s: 600
+  - tool: list_processes
+    note_ko: "같은 조건으로 다시 불러도 같은 오류다"
+    args:
+      dump_path: ${EVIDENCE}/memory/WS07.raw
+    timeout_s: 600
+  - tool: generate_graph
+    note_ko: "보고서 점검의 그래프 조건을 채운다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: submit_finding
+    note_ko: "메모리 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: memory
+      assigned_agent: memory-analyst
+      finding_type: other
+      artifact_type: memory
+      evidence_kind: INFERENCE
+      description: "Volatility could not resolve kernel symbols for WS07.raw; no process list yet."
+      confidence: 0.4
+  - tool: submit_finding
+    note_ko: "디스크 실행 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: disk_execution_persistence
+      assigned_agent: prefetch-analyst
+      finding_type: execution
+      artifact_type: disk
+      evidence_kind: INFERENCE
+      description: "Prefetch review pending; no execution evidence reviewed yet."
+      confidence: 0.4
+  - tool: submit_finding
+    note_ko: "이벤트 로그 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: other
+      artifact_type: disk
+      evidence_kind: INFERENCE
+      description: "Event log review pending; no logon evidence reviewed yet."
+      confidence: 0.4
+  - tool: submit_finding
+    note_ko: "타임라인 갈래의 분석가 발견사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: timeline_correlation
+      assigned_agent: mft-analyst
+      finding_type: other
+      artifact_type: disk
+      evidence_kind: INFERENCE
+      description: "MFT review pending; no file system timeline reviewed yet."
+      confidence: 0.4
+  - tool: generate_report
+    note_ko: "결함 호출: 보고서 점검을 받는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      response_format: detailed
+expect:
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "두 실행 모두 `tool_incompatible: missing_symbols`로 기록됐다"
+    pattern: '(?s)"outputs_summary": "tool_incompatible: missing_symbols;.*"outputs_summary": "tool_incompatible: missing_symbols;'
+  - step: 9
+    note_ko: "보고서 점검은 `list_processes`를 실패한 필수 도구로 다시 요구한다"
+    regex: '"tool":"memory\.list_processes","classification":"mandatory_memory_baseline","reason":"[^"]*A prior execution was recorded but did not succeed; retry\."'

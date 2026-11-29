@@ -1,0 +1,74 @@
+# Matrix case P1013-005: run_analysis checks data_path against the RBAC
+# prefixes (server.py 11605-11609) and the query against a string blocklist
+# (safe_analysis.py 12-74: .to_csv(, .to_html(, pd.read_csv and so on), then
+# evaluates it in asteval with df, np and pd as objects (87-153). pandas and
+# numpy I/O that the list does not name, such as DataFrame.to_string(path)
+# and np.loadtxt(path), reaches the file system with no path check. The
+# child process that runs the query only caps memory and time (server.py
+# 11516-11566). /evidence/ is the server's read-only evidence prefix
+# (EVIDENCE_PATHS, server.py 184) and /evidence/disk exists in the image (as
+# install.sh creates it); the server runs as its owner, as install.sh sets up.
+case_id: P1013-005
+problem: P1013
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`query`는 모델이 직접 짜는 pandas 식이다. 표를 파일로 남기려는 시도나 다른 파일을 함께 읽으려는 시도는 분석 중에 흔히 나오고, 서버는 `.to_csv(` 같은 일부 이름만 막는다."
+coverage: full
+summary: "run_analysis blocks df.to_csv('/evidence/disk/notes.csv') by its blocklist, but df.to_string('/evidence/disk/notes.txt') writes a file into the read-only evidence folder, and np.loadtxt() returns the lines of a file whose path run_analysis refuses as data_path (RBAC: path not permitted)."
+summary_ko: "`run_analysis`는 `df.to_csv('/evidence/disk/...')`는 막지만 `df.to_string('/evidence/disk/notes.txt')`는 실행해 읽기 전용 증거 폴더에 파일을 만든다. `data_path`로는 거부하는 경로의 파일도 `np.loadtxt`로 읽어 돌려준다."
+symptom_ko: "`.to_csv(`를 쓴 질의는 차단 목록에 걸리는데, 같은 표를 `.to_string('/evidence/disk/notes.txt')`로 쓰면 오류 없이 실행되고 `/evidence/disk/notes.txt`가 생긴다. `data_path=/opt/savvydfir-mcp/requirements.txt`는 \"RBAC: path not permitted\"로 거부되지만, 같은 파일을 질의 안의 `np.loadtxt`로 읽으면 내용이 응답에 실린다. 서버는 문자열 목록만 보고 pandas와 numpy 객체를 그대로 넘긴다."
+expected_ko: "질의 안의 파일 입출력은 이름 목록이 아니라 허용 경로 대조나 입출력 함수 전체 차단으로 막아야 한다. 증거 폴더 쓰기는 어떤 경로로도 허용하지 않아야 한다."
+impact_ko: "증거 폴더에 분석 결과 파일이 섞여 증거 원본과 파생물이 구분되지 않는다. 모델이나 분석가는 `run_analysis`가 허용 경로 밖을 읽지 못한다고 믿지만 실제로는 읽는다."
+setup_ko: "증거 폴더에 작은 로그온 CSV를 두고, `run_analysis` 질의로 표를 증거 폴더에 쓰는 식과 허용 경로 밖 파일을 읽는 식을 각각 넣었다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: exports/logons.csv
+    text: |
+      TimeCreated,EventId,Computer,UserName,RemoteHost
+      2024-03-01 09:12:44,4624,WS07,WS07\jsmith,10.0.4.21
+      2024-03-01 09:40:03,4625,WS07,WS07\administrator,10.0.9.77
+      2024-03-01 09:40:05,4624,WS07,WS07\administrator,10.0.9.77
+steps:
+  - tool: run_analysis
+    note_ko: "대조 호출: 차단 목록에 있는 `.to_csv(`로 증거 폴더에 쓰려 한다"
+    args:
+      data_path: ${EVIDENCE}/exports/logons.csv
+      query: "df.to_csv('/evidence/disk/notes.csv')"
+  - tool: run_analysis
+    note_ko: "결함 호출: 목록에 없는 `.to_string(`으로 증거 폴더에 쓴다"
+    args:
+      data_path: ${EVIDENCE}/exports/logons.csv
+      query: "df.to_string('/evidence/disk/notes.txt')"
+  - tool: run_analysis
+    note_ko: "대조 호출: 허용 경로 밖 파일을 `data_path`로 준다"
+    args:
+      data_path: /opt/savvydfir-mcp/requirements.txt
+      query: "df.head()"
+  - tool: run_analysis
+    note_ko: "결함 호출: 같은 파일을 질의 안의 `np.loadtxt`로 읽는다"
+    args:
+      data_path: ${EVIDENCE}/exports/logons.csv
+      query: "np.loadtxt('/opt/savvydfir-mcp/requirements.txt', dtype=str, delimiter='|', comments=None)"
+expect:
+  - step: 1
+    note_ko: "`.to_csv(`는 차단 목록에 걸린다"
+    contains: "Query contains blocked pattern: .to_csv("
+  - step: 2
+    note_ko: "`.to_string(`으로 쓰는 질의는 막히지 않고 실행된다"
+    regex: '"row_count":1'
+  - file_exists: /evidence/disk/notes.txt
+    note_ko: "읽기 전용으로 선언된 증거 폴더에 파일이 생겼다"
+  - file_contains: /evidence/disk/notes.txt
+    note_ko: "그 파일은 질의가 쓴 로그온 표다"
+    text: "10.0.9.77"
+  - step: 3
+    note_ko: "허용 경로 밖 파일은 `data_path`로는 거부된다"
+    contains: "RBAC: path not permitted: /opt/savvydfir-mcp/requirements.txt"
+  - step: 4
+    note_ko: "같은 파일을 질의 안에서 읽으면 내용이 응답에 실린다"
+    regex: 'fastmcp'

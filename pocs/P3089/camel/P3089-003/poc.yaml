@@ -1,0 +1,61 @@
+# Matrix case P3089-003: TimelineToolkit.Log2TimelineAsync
+# (TimelineToolkit.cs 47-59) returns false when log2timeline fails, and
+# nothing removes the storage file the run created. Here the parser list is
+# "evtx", which this plaso does not have (its Windows event log parser is
+# winevtx), and the source is a Linux triage collection. Afterwards
+# ${DB_DIR}/t.plaso is checked for, and PinfoAsync reads it as an ordinary
+# storage file. In this server log2timeline runs in /usr/bin (the folder
+# of its command, LocalEnvironment.cs 106-109), where it cannot write its
+# log file, so the error it raises on the unknown parser also hits a
+# PermissionError; run by hand in a writable folder it ends with "Unknown
+# parser or plugin names ...: evtx" (exit 1) and leaves the same 8 KiB
+# storage file.
+case_id: P3089-003
+problem: P3089
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "parser 이름은 모델이 쓰는 인자이고, 'evtx'처럼 흔한 줄임말을 쓰기 쉽다. SDK 문서는 parser 목록을 싣지 않는다."
+coverage: partial
+coverage_ko: "parser 이름 오류로 실패한 경우만 보였다. 실행 중 취소된 경우는 실행기로 만들 수 없어 다루지 않았다."
+summary: >-
+  Log2TimelineAsync with the parser list "evtx" returns false, and
+  ${DB_DIR}/t.plaso is left behind; PinfoAsync then reads it as a normal
+  storage file.
+summary_ko: "없는 parser 이름으로 log2timeline을 돌려 실패했는데, 저장 파일이 남았다. 다음 pinfo는 그 파일을 보통 저장 파일로 읽었다."
+symptom_ko: "`Log2TimelineAsync(dir, \"${DB_DIR}/t.plaso\", \"evtx\")`는 false를 돌려준다. 그 뒤에도 `${DB_DIR}/t.plaso`가 남아 있고, `PinfoAsync`는 오류 없이 그 파일의 정보를 돌려준다."
+expected_ko: "log2timeline이 실패하면 이번 실행이 만든 저장 파일을 지우거나, 응답에 남은 파일과 그 상태를 알려야 한다."
+impact_ko: "모델이나 분석가는 남은 저장 파일을 정상적으로 만든 타임라인으로 보고 다음 단계에 쓸 수 있다. 같은 경로로 다시 실행하면 그 파일에 이어 쓴다."
+setup_ko: "웹 서버의 수집본(/etc/hostname, /var/log/syslog)을 두었다."
+fixture:
+  - path: web01/etc/hostname
+    text: "web01\n"
+  - path: web01/var/log/syslog
+    mtime: "2025-03-15T01:20:00Z"
+    text: |
+      Mar 14 09:13:40 web01 sudo:   deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/apt install nmap
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: 없는 parser 이름으로 log2timeline을 돌린다"
+    timeout_s: 600
+    args:
+      script: |
+        log("l2t=" + await TimelineAnalysisToolkit.Log2TimelineAsync("${EVIDENCE}/web01", "${DB_DIR}/t.plaso", "evtx"));
+  - tool: Execute
+    note_ko: "남은 저장 파일을 다음 단계가 그대로 읽는다"
+    timeout_s: 600
+    args:
+      script: |
+        log("pinfo=" + JSON.stringify(await TimelineAnalysisToolkit.PinfoAsync("${DB_DIR}/t.plaso")));
+expect:
+  - step: 1
+    note_ko: "log2timeline은 실패해 false다"
+    contains: "l2t=false"
+  - file_exists: "${DB_DIR}/t.plaso"
+    note_ko: "실패한 실행의 저장 파일이 남아 있다"
+  - step: 2
+    note_ko: "pinfo는 남은 파일을 보통 저장 파일로 읽는다"
+    regex: 'pinfo=\{'

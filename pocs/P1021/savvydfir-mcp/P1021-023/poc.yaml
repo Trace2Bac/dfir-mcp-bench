@@ -1,0 +1,68 @@
+# Matrix case P1021-023: when the manifest's investigative_taxonomy requires
+# the file-access bundle (dispute_type data_exfiltration with Windows in
+# scope, reporting.py 1362-1412), start_investigation appends the 8
+# file-access extractors (FILE_ACCESS_TOOL_SUFFIXES, analysis_debt.py 90-92)
+# to next_required_tools with "image_path" set to disk_images[0]["path"]
+# (server.py 7452-7480). A second disk image gets no file-access entry, and
+# the bundle is added to mandatory_tools_for_report_gate for the whole case.
+# The E01s are not opened by start_investigation; an EWF signature is enough.
+case_id: P1021-023
+problem: P1021
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: response
+level: mcp
+realism: possible
+realism_ko: "매니페스트는 `disk_images` 배열을 받고, 사용자 PC와 파일 서버처럼 이미지가 둘인 유출 사건은 흔한 정상 흐름이다. `dispute_type`이 `data_exfiltration`이고 Windows가 범위면 서버가 파일 접근 묶음을 요구한다."
+coverage: full
+summary: "start_investigation on a data_exfiltration manifest with two Windows disk images (WS07 and FS01) lists the 8 required file-access extractors in next_required_tools, every one with image_path set to the first image (WS07.E01); no file-access call is suggested for FS01.E01, although the bundle is required for the report."
+summary_ko: "이미지가 둘인 유출 사건을 시작하면 서버가 필수 파일 접근 도구 8개를 안내하는데, 8개 모두 첫 이미지(`WS07.E01`)만 `image_path`로 적는다. 둘째 이미지(`FS01.E01`)에 대한 파일 접근 안내는 없다."
+symptom_ko: "`next_required_tools`에 `extract_shellbags`, `extract_lnk_files` 등 파일 접근 도구 8개가 붙는데 인자는 모두 `{\"image_path\": \".../WS07.E01\"}`이다. 둘째 이미지 `FS01.E01`은 `mount_image` 안내에만 나오고(그것도 매니페스트 항목 전체를 문자열로 바꾼 값이다) 파일 접근 도구 안내에는 한 번도 나오지 않는다. 같은 응답은 이 8개를 보고서 필수 도구에도 넣는다."
+expected_ko: "파일 접근 묶음이 필요한 사건이면 Windows 디스크 이미지마다 8개 도구를 안내해야 한다. 아니면 첫 이미지만 안내한다고 응답에 밝혀야 한다."
+impact_ko: "안내를 따른 모델은 첫 이미지에서만 파일 접근 흔적을 모으고 둘째 이미지는 보지 않는다. 같은 도구 이름으로 보고서 필수 조건이 채워지므로 둘째 이미지를 빠뜨린 것이 드러나지 않는다."
+setup_ko: "유출 의심 사건으로, 사용자 PC `WS07`과 파일 서버 `FS01`의 E01 두 개가 든 매니페스트를 준비했다. `dispute_type`은 `data_exfiltration`, 운영체제 범위는 Windows다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    fill: true
+    text: |
+      {
+        "case_id": "IR-2024-0301-EXFIL",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left the network on 2024-03-01. Find which files were accessed and how they left.",
+        "disk_images": [
+          {"path": "${EVIDENCE}/WS07.E01", "host": "WS07", "image_type": "e01"},
+          {"path": "${EVIDENCE}/FS01.E01", "host": "FS01", "image_type": "e01"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4,
+        "investigative_taxonomy": {
+          "dispute_type": "data_exfiltration",
+          "os_in_scope": ["Windows 10", "Windows Server 2019"]
+        }
+      }
+  - path: WS07.E01
+    hex: "45564609 0d0aff00 01010000 00"
+  - path: FS01.E01
+    hex: "45564609 0d0aff00 01010000 00"
+steps:
+  - tool: start_investigation
+    note_ko: "결함 호출: 이미지가 둘인 유출 사건을 시작한다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+expect:
+  - step: 1
+    note_ko: "파일 접근 묶음이 필수로 정해졌다"
+    contains: '"file_access_bundle_required":true'
+  - step: 1
+    note_ko: "둘째 이미지는 `mount_image` 안내에만 나온다(매니페스트 항목을 통째로 문자열로 바꾼 값)"
+    regex: '"tool":"mount_image","arguments":\{"image_path":"\{''path'': ''[^'']*/FS01\.E01'''
+  - step: 1
+    note_ko: "파일 접근 도구 8개가 모두 첫 이미지 `WS07.E01`을 `image_path`로 적는다"
+    regex: '("arguments":\{"image_path":"[^"]*/WS07\.E01"\},"reason":"dispute_type=''data_exfiltration''[^"]*"\}[,\]][\s\S]*){8}'
+  - step: 1
+    note_ko: "둘째 이미지 `FS01.E01`을 `image_path`로 적은 파일 접근 안내는 없다"
+    not_regex: '"arguments":\{"image_path":"[^"]*/FS01\.E01"\}'

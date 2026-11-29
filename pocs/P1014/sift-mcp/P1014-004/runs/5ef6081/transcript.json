@@ -1,0 +1,1850 @@
+{
+  "attempts": [
+    {
+      "attempt": 1,
+      "runs": [
+        {
+          "condition": "default",
+          "env": {},
+          "fixtures": [
+            {
+              "path": ".keep",
+              "root": "evidence",
+              "size": 0,
+              "hex": "",
+              "text": ""
+            }
+          ],
+          "model_given": {
+            "server": {
+              "name": "",
+              "version": ""
+            },
+            "instructions": "You are connected to the Valhuntir forensic investigation gateway. This gateway provides access to multiple forensic backends: forensic-mcp (case management, findings, timeline), sift-mcp (SIFT tool execution), windows-triage (default-install baseline), forensic-rag (knowledge search), and optionally opensearch-mcp, wintools-mcp, and threat intel. Each backend provides its own detailed instructions. Most forensic tools are available via run_command including curl, wget, dd, and python3. Always pass save_output: true for large forensic tool output. Tool routing: Core investigation — record_finding, record_timeline_event, run_command. Case management — case_init, case_activate, case_status. Evidence — evidence_register, evidence_verify. Evidence indexing — idx_ingest, idx_search, idx_aggregate, idx_timeline, idx_case_summary, idx_enrich_triage, idx_enrich_intel (via opensearch-mcp). Default-install checks for Windows artifacts — check_file, check_process_tree, check_service (via windows-triage). Threat intel — lookup_ioc (each platform's records, no verdict), search_threat_intel. Reports — generate_report (after findings approved). After receiving FK enrichment for a tool, set skip_enrichment: true on subsequent calls to the same tool in the same session.",
+            "tools": [
+              {
+                "name": "get_procedure",
+                "description": "The investigation procedures, for a client that can't load skills. No name: each procedure's name and description. A name: its SKILL.md and its other files. A name and a file: that file. Procedures: finding-skeptic, vhir-ingest, vhir-malware-escalation, vhir-playbooks, vhir-report-writing, vhir-tool-reference, vhir-welcome.",
+                "input_schema": {
+                  "properties": {
+                    "name": {
+                      "default": "",
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "file": {
+                      "default": "",
+                      "title": "File",
+                      "type": "string"
+                    }
+                  },
+                  "title": "get_procedureArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "record_finding",
+                "description": "Stage finding as DRAFT for human review.\n\n        IMPORTANT: Every artifact MUST include audit_id from the tool response\n        that produced the data. Artifacts without audit_id are REJECTED.\n\n        Required fields in finding dict:\n        - title (str): brief summary\n        - observation (str): factual evidence — what was seen\n        - interpretation (str): analytical meaning — what it implies\n        - confidence: SPECULATIVE, LOW, MEDIUM, or HIGH\n        - confidence_justification (str, required): say what the evidence shows directly, what corroborates it, and what's missing or could contradict it.\n        - type: finding, conclusion, attribution, or exclusion\n        - audit_ids (list[str]): IDs from MCP tool responses.\n          Use [] if providing supporting_commands only.\n        - event_timestamp (str, ISO 8601): when the incident event occurred\n          (e.g., \"2026-01-24T15:00:41Z\"). NOT the current time — the time\n          from the evidence. Date-only accepted (e.g., \"2026-01-24\").\n          Required for type=finding. Optional for other types.\n\n        Context (recommended):\n        - host (str): which system, e.g., \"wkstn05\" or \"dc01\"\n        - affected_account (str): which account, e.g., \"shieldbase\\wacsvc\"\n\n        Optional: mitre_ids, iocs, event_type, artifact_ref, related_findings\n\n        alternatives (list, optional): other explanations, only when meaningful;\n          leave it out when there are none. Each: {explanation, status, evidence,\n          audit_ids}. status \"open\": still possible. status \"ruled_out\": the\n          tool output that rules it out is in evidence and its audit_ids are in\n          audit_ids; without both it is stored as open.\n\n        challenged (dict, REQUIRED): the finding-skeptic's challenge, run in an\n          isolated agent. {\"outcome\": \"stands\", \"revised\", \"contested\" or\n          \"withdrawn\", \"checks\": [{\"name\", \"result\": \"consistent\",\n          \"contradicts\", \"nothing found\" or \"not run\", \"audit_ids\": [the\n          skeptic's own audit ids], \"reason\": why not run}], \"skeptic\":\n          {\"client\", \"model\"}}; contested and withdrawn also take\n          \"contradiction\". With no skeptic: {\"outcome\": \"not_challenged\",\n          \"reason\": why}. A finding without it is REJECTED.\n          A check's audit_ids are the skeptic's own calls: one the finding\n          also cites, or one not in the audit trail, stores that check as\n          \"not run\". Checks past 20 are dropped. Example:\n            {\"outcome\": \"stands\", \"checks\": [{\"name\": \"re-ran the 4624\n            search\", \"result\": \"consistent\", \"audit_ids\": [\"<the skeptic's\n            audit id>\"]}], \"skeptic\": {\"client\": \"<client>\", \"model\":\n            \"<model>\"}}\n\n        produced_by (dict, optional): {\"client\", \"model\"} that wrote the\n          finding, as your client reports them.\n\n        iocs (list): indicators of compromise found in this evidence.\n          Pass ALL suspicious IPs, hashes, domains, registry keys, file paths,\n          and accounts. Types auto-detected, deduplication automatic.\n          For ambiguous values (bare usernames), pass as dict with explicit type:\n          {\"value\": \"rsydow-a\", \"type\": \"user-account\"}\n\n        supporting_commands (separate parameter, list of dicts): for shell-based\n        evidence only. Each dict: {command, purpose, output_excerpt}.\n\n        artifacts (separate parameter, list of dicts): raw evidence reviewed.\n        Each dict:\n          Required: source, extraction, content, audit_id\n          Optional: content_type, purpose, output_ref\n          audit_id: REQUIRED — copy from the tool response envelope.\n          content: quote it as the cited tool returned it, JSON lines\n          included; it's checked against that tool's saved output (or the\n          query's returned records; for log_external_action with no\n          output_files, its output_summary).\n          From a query's reply, copy whole lines as shown. Lines with a field\n          name (\"field\": value) or a brace count only together and in order,\n          as one returned record showed them: no line skipped between them\n          (\"...\" doesn't bridge one), every other line of that quote a whole\n          line too, and an opener (\"user\": {) only with the line under it.\n          Bare values, with no field name, may come from anywhere in one\n          record. Example, two adjacent lines of one returned record:\n            \"event.code\": \"4624\",\n            \"user.name\": \"bob\",\n\n        Each artifact gets a provenance grade, with a reason for any but FULL:\n          FULL: every link recorded, from the cited output to registered evidence.\n          DECLARED: a link you asserted (log_external_action, an input you named).\n          AMBIGUOUS: more than one recorded origin; each is named.\n          BROKEN: where the chain stops (e.g. a file made outside recorded tools,\n            or reference data such as threat intel, which is never evidence).\n          CITED-UNVERIFIED: the quote isn't in what the cited tool produced.\n        Cite the operation whose output you quote; register only originals.\n\n        Tip: stage findings soon after analysis — audit_ids from earlier tool\n        calls may be lost to context compaction.\n\n        Requires human approval via 'vhir approve'.",
+                "input_schema": {
+                  "properties": {
+                    "finding": {
+                      "additionalProperties": true,
+                      "title": "Finding",
+                      "type": "object"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    },
+                    "supporting_commands": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Supporting Commands"
+                    },
+                    "artifacts": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Artifacts"
+                    }
+                  },
+                  "required": [
+                    "finding"
+                  ],
+                  "title": "record_findingArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "record_timeline_event",
+                "description": "Stage timeline event as DRAFT. Requires human approval via 'vhir approve'.\n\n        Required fields in event dict:\n        - timestamp (str): ISO 8601 datetime (e.g. \"2026-03-01T14:32:00Z\")\n        - description (str): what happened at this time\n\n        Recommended fields:\n        - source (str): origin artifact or tool (e.g. \"Security.evtx\", \"Prefetch\")\n\n        Optional fields (pass through automatically):\n        - related_findings: list of finding IDs this event supports (e.g. [\"F-001\", \"F-003\"])\n        - event_type: process, network, file, registry, auth, persistence, lateral, execution, or other\n        - artifact_ref: deduplication hint (e.g. \"prefetch:EVIL.EXE-{hash}\", \"evtx:Security:4624:12345\")\n        ",
+                "input_schema": {
+                  "properties": {
+                    "event": {
+                      "additionalProperties": true,
+                      "title": "Event",
+                      "type": "object"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "event"
+                  ],
+                  "title": "record_timeline_eventArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_findings",
+                "description": "Return findings, optionally filtered by DRAFT/APPROVED/REJECTED.\n\n        Args:\n            status: Filter by DRAFT, APPROVED, or REJECTED. Empty = all.\n            limit: Max findings to return (default 20, 0 = all).\n            offset: Skip first N findings (for pagination).\n\n        Response includes total count so the LLM knows if results were\n        truncated. Use offset to paginate through large result sets.\n\n        Each finding dict contains:\n        - id, title, observation, interpretation, confidence, confidence_justification, type\n        - audit_ids: list of evidence trail IDs\n        - status: DRAFT, APPROVED, or REJECTED\n        - approval_verification (APPROVED only): VALID, or why its approval\n          doesn't verify (e.g. ALTERED_AFTER_APPROVAL): then treat it as not\n          approved; `warning` names each such finding\n        - provenance: MCP, HOOK, SHELL, or NONE (string — how evidence was obtained)\n        - content_hash: SHA-256 for integrity verification\n        - artifacts: list of {source, extraction, content, content_type, purpose} (if provided)\n        - supporting_commands: list of {command, output_excerpt, purpose} (if provided)\n        - Optional: mitre_ids, iocs, event_type, artifact_ref, related_findings\n        - Metadata: staged, modified_at, created_by, examiner\n        ",
+                "input_schema": {
+                  "properties": {
+                    "status": {
+                      "default": "",
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "default": 20,
+                      "title": "Limit",
+                      "type": "integer"
+                    },
+                    "offset": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Offset",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "get_findingsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_timeline",
+                "description": "Return timeline events with optional filtering.\n\n        Filters (all optional):\n        - status: DRAFT, APPROVED, or REJECTED\n        - source: substring match against event source\n        - examiner: exact examiner slug\n        - start_date: ISO date/datetime lower bound on timestamp\n        - end_date: ISO date/datetime upper bound on timestamp (a date alone\n          includes that whole day, UTC)\n        - event_type: process, network, file, registry, auth, persistence, lateral, execution, other\n\n        Pagination:\n        - limit: Max events to return (default 50, 0 = all).\n        - offset: Skip first N events (for pagination).\n\n        Response includes total count so the LLM knows if results were truncated.\n\n        Each APPROVED event carries approval_verification: VALID, or why its\n        approval doesn't verify (e.g. ALTERED_AFTER_APPROVAL): then treat it\n        as not approved; `warning` names each such event.\n\n        Pages aren't a snapshot: an event recorded between two calls can repeat\n        one on the next page, so page again from offset 0 if total changes.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "status": {
+                      "default": "",
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "source": {
+                      "default": "",
+                      "title": "Source",
+                      "type": "string"
+                    },
+                    "examiner": {
+                      "default": "",
+                      "title": "Examiner",
+                      "type": "string"
+                    },
+                    "start_date": {
+                      "default": "",
+                      "title": "Start Date",
+                      "type": "string"
+                    },
+                    "end_date": {
+                      "default": "",
+                      "title": "End Date",
+                      "type": "string"
+                    },
+                    "event_type": {
+                      "default": "",
+                      "title": "Event Type",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "default": 50,
+                      "title": "Limit",
+                      "type": "integer"
+                    },
+                    "offset": {
+                      "default": 0,
+                      "minimum": 0,
+                      "title": "Offset",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "get_timelineArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_actions",
+                "description": "Return recent actions from the case actions log.",
+                "input_schema": {
+                  "properties": {
+                    "limit": {
+                      "default": 50,
+                      "title": "Limit",
+                      "type": "integer"
+                    }
+                  },
+                  "title": "get_actionsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "add_todo",
+                "description": "Create a TODO item for the investigation. Priority: high/medium/low.",
+                "input_schema": {
+                  "properties": {
+                    "description": {
+                      "title": "Description",
+                      "type": "string"
+                    },
+                    "assignee": {
+                      "default": "",
+                      "title": "Assignee",
+                      "type": "string"
+                    },
+                    "priority": {
+                      "default": "medium",
+                      "title": "Priority",
+                      "type": "string"
+                    },
+                    "related_findings": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Related Findings"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "description"
+                  ],
+                  "title": "add_todoArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "list_todos",
+                "description": "List TODO items. Status: open/completed/all.",
+                "input_schema": {
+                  "properties": {
+                    "status": {
+                      "default": "open",
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "assignee": {
+                      "default": "",
+                      "title": "Assignee",
+                      "type": "string"
+                    }
+                  },
+                  "title": "list_todosArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "update_todo",
+                "description": "Update a TODO: change status, add note, reassign, reprioritize.",
+                "input_schema": {
+                  "properties": {
+                    "todo_id": {
+                      "title": "Todo Id",
+                      "type": "string"
+                    },
+                    "status": {
+                      "default": "",
+                      "title": "Status",
+                      "type": "string"
+                    },
+                    "note": {
+                      "default": "",
+                      "title": "Note",
+                      "type": "string"
+                    },
+                    "assignee": {
+                      "default": "",
+                      "title": "Assignee",
+                      "type": "string"
+                    },
+                    "priority": {
+                      "default": "",
+                      "title": "Priority",
+                      "type": "string"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "todo_id"
+                  ],
+                  "title": "update_todoArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "complete_todo",
+                "description": "Mark a TODO as completed.",
+                "input_schema": {
+                  "properties": {
+                    "todo_id": {
+                      "title": "Todo Id",
+                      "type": "string"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "todo_id"
+                  ],
+                  "title": "complete_todoArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_investigation_framework",
+                "description": "Return the full investigation framework: principles, HITL checkpoints, workflow, golden rules, self-check.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "get_investigation_frameworkArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_rules",
+                "description": "Return all forensic discipline rules as structured data.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "get_rulesArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_checkpoint_requirements",
+                "description": "What's required before a specific action (attribution, root cause, exclusion, etc.).",
+                "input_schema": {
+                  "properties": {
+                    "action_type": {
+                      "title": "Action Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action_type"
+                  ],
+                  "title": "get_checkpoint_requirementsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "validate_finding",
+                "description": "Check a proposed finding against format and methodology standards.",
+                "input_schema": {
+                  "properties": {
+                    "finding_json": {
+                      "additionalProperties": true,
+                      "title": "Finding Json",
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "finding_json"
+                  ],
+                  "title": "validate_findingArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_evidence_standards",
+                "description": "Evidence classification levels with definitions.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "get_evidence_standardsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_confidence_definitions",
+                "description": "Confidence levels (HIGH/MEDIUM/LOW/SPECULATIVE) with criteria.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "get_confidence_definitionsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_anti_patterns",
+                "description": "Common forensic mistakes to avoid.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "get_anti_patternsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_evidence_template",
+                "description": "Required evidence presentation format.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "get_evidence_templateArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_tool_guidance",
+                "description": "How to interpret results from a specific forensic tool.",
+                "input_schema": {
+                  "properties": {
+                    "tool_name": {
+                      "title": "Tool Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tool_name"
+                  ],
+                  "title": "get_tool_guidanceArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_false_positive_context",
+                "description": "Common false positives for a tool/finding combination.",
+                "input_schema": {
+                  "properties": {
+                    "tool_name": {
+                      "title": "Tool Name",
+                      "type": "string"
+                    },
+                    "finding_type": {
+                      "title": "Finding Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tool_name",
+                    "finding_type"
+                  ],
+                  "title": "get_false_positive_contextArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_corroboration_suggestions",
+                "description": "Cross-reference suggestions based on finding type.",
+                "input_schema": {
+                  "properties": {
+                    "finding_type": {
+                      "title": "Finding Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "finding_type"
+                  ],
+                  "title": "get_corroboration_suggestionsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "list_playbooks",
+                "description": "Available investigation playbooks.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "list_playbooksArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_playbook",
+                "description": "Step-by-step procedure for a specific investigation type.",
+                "input_schema": {
+                  "properties": {
+                    "name": {
+                      "title": "Name",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "title": "get_playbookArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_collection_checklist",
+                "description": "Evidence collection checklist per artifact type.",
+                "input_schema": {
+                  "properties": {
+                    "artifact_type": {
+                      "title": "Artifact Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "artifact_type"
+                  ],
+                  "title": "get_collection_checklistArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "list_available_tools",
+                "description": "List forensic tools available on this SIFT workstation, with availability status.",
+                "input_schema": {
+                  "properties": {
+                    "category": {
+                      "default": "",
+                      "title": "Category",
+                      "type": "string"
+                    }
+                  },
+                  "title": "list_available_toolsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_tool_help",
+                "description": "The installed tool's version, its own help, and the tested recipes\n        for that version, with caveats. Call it before building the tool's\n        command line.\n\n        Args:\n            tool_name: The catalog tool (e.g., \"hayabusa\", \"fls\", \"plaso\").\n            subcommand: A subcommand whose help to show (e.g., \"csv-timeline\").\n        ",
+                "input_schema": {
+                  "properties": {
+                    "tool_name": {
+                      "title": "Tool Name",
+                      "type": "string"
+                    },
+                    "subcommand": {
+                      "default": "",
+                      "title": "Subcommand",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tool_name"
+                  ],
+                  "title": "get_tool_helpArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "check_tools",
+                "description": "Check which tools are installed and available on this system.",
+                "input_schema": {
+                  "properties": {
+                    "tool_names": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Tool Names"
+                    }
+                  },
+                  "title": "check_toolsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "suggest_tools",
+                "description": "Suggest tools for analyzing a specific artifact type. Uses forensic-knowledge.",
+                "input_schema": {
+                  "properties": {
+                    "artifact_type": {
+                      "title": "Artifact Type",
+                      "type": "string"
+                    },
+                    "question": {
+                      "default": "",
+                      "title": "Question",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "artifact_type"
+                  ],
+                  "title": "suggest_toolsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "run_command",
+                "description": "Execute a forensic tool on this SIFT workstation.\n\n        Most SIFT-installed tools can be executed including curl, wget, dd,\n        fdisk, and python3. Only mkfs, shutdown, kill, and raw socket\n        tools (nc/ncat) are blocked. Tools in the forensic catalog\n        get enriched responses with caveats and corroboration suggestions.\n        In a case the command runs in its own empty folder,\n        extractions/<audit_id>/, so a relative path means a path there.\n        Give parallel runs distinct output folders: files new in a folder two\n        runs share are recorded as both runs' outputs, and trace as ambiguous.\n        Deleting or overwriting case records, audit/ or evidence files is refused;\n        bash -c, python -c, dd and a tool's own output options are not checked.\n\n        Args:\n            command: Command as list of strings (e.g., [\"AmcacheParser\", \"-f\", \"Amcache.hve\", \"--csv\", \"/tmp/out\"]).\n            purpose: Why this command is being run (audit trail).\n            timeout: Override timeout in seconds (0 = default).\n            save_output: Save stdout/stderr to files with SHA-256 hashes.\n            input_files: Other files the command reads that its arguments\n                don't name (a list file, a config). Recorded as declared: what\n                you say it read. The files and folders the command names are\n                found from the command itself.\n            preview_lines: Max lines in inline preview for large outputs\n                (0 = default ~10KB budget, max 200). Useful when you need\n                more context from a grep or timeline query.\n            skip_enrichment: Skip FK caveats/advisories/corroboration on\n                repeat calls to the same tool (already in context from\n                first call).\n        ",
+                "input_schema": {
+                  "properties": {
+                    "command": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Command",
+                      "type": "array"
+                    },
+                    "purpose": {
+                      "title": "Purpose",
+                      "type": "string"
+                    },
+                    "timeout": {
+                      "default": 0,
+                      "title": "Timeout",
+                      "type": "integer"
+                    },
+                    "save_output": {
+                      "default": false,
+                      "title": "Save Output",
+                      "type": "boolean"
+                    },
+                    "input_files": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Input Files"
+                    },
+                    "preview_lines": {
+                      "default": 0,
+                      "title": "Preview Lines",
+                      "type": "integer"
+                    },
+                    "skip_enrichment": {
+                      "default": false,
+                      "title": "Skip Enrichment",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "purpose"
+                  ],
+                  "title": "run_commandArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "case_init",
+                "description": "Create a new case directory with the given name. The case ID\n        is auto-generated unless case_id is provided.\n\n        Confirm with the examiner before creating a case — this creates\n        a permanent directory with case metadata.\n\n        Args:\n            name: Case name.\n            description: Optional case description.\n            case_id: Custom case ID (default: auto-generated INC-YYYY-MMDDHHMMSS).\n                Must match: alphanumeric, hyphens, underscores. Max 64 chars.\n            share_wintools: Set case permissions for wintools access.\n            cases_dir: Override cases root directory.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "name": {
+                      "title": "Name",
+                      "type": "string"
+                    },
+                    "description": {
+                      "default": "",
+                      "title": "Description",
+                      "type": "string"
+                    },
+                    "case_id": {
+                      "default": "",
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "share_wintools": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Share Wintools"
+                    },
+                    "cases_dir": {
+                      "default": "",
+                      "title": "Cases Dir",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "title": "case_initArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "case_activate",
+                "description": "Switch the active case pointer to the specified case ID.\n\n        Confirm with the examiner before switching cases — this changes\n        which case all subsequent operations apply to.\n\n        Args:\n            case_id: Case ID to activate.\n            cases_dir: Override cases root directory.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "case_id": {
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "cases_dir": {
+                      "default": "",
+                      "title": "Cases Dir",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "case_id"
+                  ],
+                  "title": "case_activateArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "case_list",
+                "description": "List all cases in the cases directory with their status\n        (open/closed) and whether each is the active case.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "case_listArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "case_status",
+                "description": "Get detailed status of a case including finding counts,\n        timeline entries, and TODO progress. Defaults to the active\n        case if no case_id is provided. The counts are by status;\n        `warning` names any APPROVED finding or event whose approval\n        doesn't verify (treat it as not approved). It reports the host\n        list: `host_list` {count, examiner, t} when the case has one,\n        `host_list_hint` when it has none, or `host_list_error` when it\n        can't be read.",
+                "input_schema": {
+                  "properties": {
+                    "case_id": {
+                      "default": "",
+                      "title": "Case Id",
+                      "type": "string"
+                    }
+                  },
+                  "title": "case_statusArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "evidence_register",
+                "description": "Register an evidence file with the active case. Computes\n        SHA-256 hash and adds to evidence registry. A folder (a KAPE\n        collection) registers as one root with a manifest of its files; while\n        its large files hash in the background it answers {\"status\":\n        \"hashing\", \"job_id\"} and registers nothing: call again later.\n\n        You may register original evidence; the entry is marked as registered\n        by the AI, and the examiner sees that root when approving a finding.\n        Files the case's tools made (under extractions/, or recorded as an\n        operation's output) are refused: register the original they came from.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "path": {
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "description": {
+                      "default": "",
+                      "title": "Description",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "title": "evidence_registerArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "evidence_list",
+                "description": "List all registered evidence files in the active case with\n        their SHA-256 hashes, registration dates, and descriptions.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "evidence_listArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "evidence_verify",
+                "description": "Verify integrity of all registered evidence files by comparing\n        current SHA-256 hashes against the registry. Reports OK, MODIFIED,\n        MISSING, or ERROR for each file (a folder root's, file by file), or\n        PENDING with a job_id while a large file hashes: call again later.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "evidence_verifyArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "export_bundle",
+                "description": "Export case findings and timeline as a JSON bundle for\n        collaboration. Optionally filter to items modified since a\n        given ISO timestamp.\n\n        WARNING: Returns full case data which may be large (30,000+ tokens).\n        For investigation status, use case_status instead.",
+                "input_schema": {
+                  "properties": {
+                    "since": {
+                      "default": "",
+                      "title": "Since",
+                      "type": "string"
+                    }
+                  },
+                  "title": "export_bundleArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "import_bundle",
+                "description": "Import a case data bundle from a JSON file, merging findings\n        and timeline with the active case using last-write-wins, under the\n        case lock (a signed decision committed meanwhile is never\n        overwritten; APPROVED and REJECTED items are kept; an item recorded\n        in this case is never replaced, its incoming copy counted under\n        \"own\"). The bundle's\n        signed history isn't added: its keys and heads are returned under\n        \"ledger\", to compare with the other box.\n\n        Confirm with the examiner before importing — this modifies case\n        findings and timeline data.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "bundle_path": {
+                      "title": "Bundle Path",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "bundle_path"
+                  ],
+                  "title": "import_bundleArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "audit_summary",
+                "description": "Get audit trail statistics for the active case including\n        total entries, evidence IDs, and breakdowns by MCP and tool.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "audit_summaryArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "record_action",
+                "description": "Log a supplemental action note to the case record.\n        Auto-committed, no approval needed. Note: MCP tool calls are\n        already captured by the automatic audit trail.",
+                "input_schema": {
+                  "properties": {
+                    "description": {
+                      "title": "Description",
+                      "type": "string"
+                    },
+                    "tool": {
+                      "default": "",
+                      "title": "Tool",
+                      "type": "string"
+                    },
+                    "command": {
+                      "default": "",
+                      "title": "Command",
+                      "type": "string"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "description"
+                  ],
+                  "title": "record_actionArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "log_reasoning",
+                "description": "Record analytical reasoning to the audit trail (no approval\n        needed). Call when choosing what to examine next, forming a\n        hypothesis, revising an interpretation, or ruling something out.\n        Unrecorded reasoning is lost during context compaction.",
+                "input_schema": {
+                  "properties": {
+                    "text": {
+                      "title": "Text",
+                      "type": "string"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "title": "log_reasoningArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "log_external_action",
+                "description": "Record a tool execution performed outside this MCP server\n        (e.g., via Bash or another backend). Response includes an audit_id\n        field that can be used in record_finding's audit_ids list. Without\n        this record, the action has no audit entry and findings cannot\n        reference it. Log each REMnux step here too (upload, analysis,\n        download), naming the files it read and wrote.\n\n        The entry is recorded as declared: what you report, not checked\n        against what ran. Registered evidence named in input_files links by\n        its registered path; any other file named is hashed as it is now.\n\n        Args:\n            command: The command that was executed.\n            output_summary: What the command produced. With no output_files, a\n                finding citing this step is checked against this text, so\n                include the lines you will quote.\n            purpose: Why this command was run.\n            analyst_override: Override examiner identity.\n            hook_audit_id: If the command was captured by the PostToolUse\n                hook, pass its audit_id here to cross-reference. The entry\n                stays declared either way.\n            input_files: Files the command read (for provenance chain).\n            output_files: Files the command produced.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "command": {
+                      "title": "Command",
+                      "type": "string"
+                    },
+                    "output_summary": {
+                      "title": "Output Summary",
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "title": "Purpose",
+                      "type": "string"
+                    },
+                    "analyst_override": {
+                      "default": "",
+                      "title": "Analyst Override",
+                      "type": "string"
+                    },
+                    "hook_audit_id": {
+                      "default": "",
+                      "title": "Hook Audit Id",
+                      "type": "string"
+                    },
+                    "input_files": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Input Files"
+                    },
+                    "output_files": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Output Files"
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "output_summary",
+                    "purpose"
+                  ],
+                  "title": "log_external_actionArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "backup_case",
+                "description": "Back up case data files to a destination directory.\n\n        Creates a timestamped backup of everything in the case directory\n        except evidence/, extractions/ and registered evidence (wherever it\n        sits): case metadata, findings, timeline, approvals, audit trails and\n        reports, but also any unregistered images or copies elsewhere in the\n        case (under work/, say), which can be large. Use 'vhir backup --all'\n        for full backups.\n\n        Confirm with the examiner before creating a backup.\n\n        Args:\n            destination: Directory to create the backup in.\n            purpose: Why the backup is being made (audit trail).\n            skip_unreadable: Leave out paths that can't be read or followed\n                and list them in the manifest, instead of stopping. Only when\n                the examiner agrees.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "destination": {
+                      "title": "Destination",
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "default": "",
+                      "title": "Purpose",
+                      "type": "string"
+                    },
+                    "skip_unreadable": {
+                      "default": false,
+                      "title": "Skip Unreadable",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "destination"
+                  ],
+                  "title": "backup_caseArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "open_case_dashboard",
+                "description": "Open the Examiner Portal in the examiner's browser.\n\n        Reads gateway config to build the portal URL with an auth\n        token. The URL is always returned so it can be displayed as a\n        clickable link even if the browser fails to open.\n        ",
+                "input_schema": {
+                  "properties": {},
+                  "title": "open_case_dashboardArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "prepare_host_list",
+                "description": "Prepare a host list for the examiner from any inventory they give\n        you (a PDF, spreadsheet, email, text or screenshot). Write it as one\n        name per line with an optional FQDN, or keep a CSV or TSV export's\n        header row. `source` names where it came from.\n\n        It is a draft: it confirms nothing and changes no host. The examiner\n        reviews it in the Portal's Hosts tab and uploads it there; a new draft\n        replaces the last. Never say a list was uploaded or applied.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "text": {
+                      "title": "Text",
+                      "type": "string"
+                    },
+                    "source": {
+                      "default": "",
+                      "title": "Source",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "title": "prepare_host_listArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "generate_report",
+                "description": "Generate a structured report with case data filtered by profile.\n\n        Available profiles: full, executive, timeline, ioc, findings, status.\n        Use list_profiles() to see descriptions and Zeltser tool mappings.\n\n        Workflow: 1) set_case_metadata with incident details, 2) generate_report\n        to create draft, 3) review output, 4) save_report to persist.\n        Metadata must be set before generation — the report uses it for context.\n\n        Returns structured JSON with report_data, sections template, and\n        Zeltser IR Writing MCP guidance for narrative sections.\n\n        Optional filters:\n        - finding_ids: limit findings profile to specific finding IDs\n        - start_date/end_date: limit timeline profile by ISO 8601 date range\n          (compared as instants; a date-only end_date includes that whole day, UTC)\n        ",
+                "input_schema": {
+                  "properties": {
+                    "profile": {
+                      "default": "full",
+                      "title": "Profile",
+                      "type": "string"
+                    },
+                    "case_id": {
+                      "default": "",
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "finding_ids": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Finding Ids"
+                    },
+                    "start_date": {
+                      "default": "",
+                      "title": "Start Date",
+                      "type": "string"
+                    },
+                    "end_date": {
+                      "default": "",
+                      "title": "End Date",
+                      "type": "string"
+                    }
+                  },
+                  "title": "generate_reportArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "set_case_metadata",
+                "description": "Set a single metadata field in CASE.yaml.\n\n        Validated fields: incident_type, severity, tlp (enums);\n        detected_at, occurred_at, etc. (ISO 8601 dates);\n        affected_systems, tags, etc. (lists).\n\n        Protected fields (case_id, status, name, etc.) are rejected.\n        Unknown fields are rejected with a list of valid options.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "field": {
+                      "title": "Field",
+                      "type": "string"
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {},
+                          "type": "array"
+                        }
+                      ],
+                      "default": "",
+                      "title": "Value"
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ],
+                  "title": "set_case_metadataArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "get_case_metadata",
+                "description": "Retrieve case metadata from CASE.yaml.\n\n        If field is empty, returns all metadata. If field is specified,\n        returns that field's value (or null if not set).\n        ",
+                "input_schema": {
+                  "properties": {
+                    "field": {
+                      "default": "",
+                      "title": "Field",
+                      "type": "string"
+                    }
+                  },
+                  "title": "get_case_metadataArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "list_profiles",
+                "description": "List available report profiles with descriptions and\n        Zeltser tool mappings.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "list_profilesArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "save_report",
+                "description": "Persist a rendered report to the case reports/ directory.\n\n        Filename is sanitized: only alphanumeric characters, hyphens,\n        underscores, and dots are allowed. Path traversal is blocked.\n        ",
+                "input_schema": {
+                  "properties": {
+                    "filename": {
+                      "title": "Filename",
+                      "type": "string"
+                    },
+                    "content": {
+                      "title": "Content",
+                      "type": "string"
+                    },
+                    "profile": {
+                      "default": "",
+                      "title": "Profile",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "filename",
+                    "content"
+                  ],
+                  "title": "save_reportArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "list_reports",
+                "description": "List saved reports in the case reports/ directory.",
+                "input_schema": {
+                  "properties": {},
+                  "title": "list_reportsArguments",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "check_file",
+                "description": "Check a file path against the Windows baseline database. Returns verdict: EXPECTED, EXPECTED_LOLBIN (a default file that can be abused), SUSPICIOUS, or UNKNOWN (not in database — neutral, not an indicator). Pass os_version for version-specific baselines. For hash-based checks, use check_hash instead.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "Windows file path (with or without drive letter, e.g. C:\\Windows\\System32\\svchost.exe or \\Windows\\System32\\svchost.exe)"
+                    },
+                    "hash": {
+                      "type": "string",
+                      "description": "Optional file hash (MD5/SHA1/SHA256)"
+                    },
+                    "os_version": {
+                      "type": "string",
+                      "description": "Optional OS filter (e.g., 'Windows 10')"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                }
+              },
+              {
+                "name": "check_process_tree",
+                "description": "Validate a process parent-child relationship against the Windows process tree baseline. Returns verdict: EXPECTED, SUSPICIOUS (unexpected parent for this child), or UNKNOWN. Example: svchost.exe should have services.exe as parent — any other parent is SUSPICIOUS. Pass path and user for more precise matching.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "process_name": {
+                      "type": "string",
+                      "description": "Process name (e.g., 'svchost.exe')"
+                    },
+                    "parent_name": {
+                      "type": "string",
+                      "description": "Parent process name"
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Optional executable path"
+                    },
+                    "user": {
+                      "type": "string",
+                      "description": "Optional user context"
+                    }
+                  },
+                  "required": [
+                    "process_name",
+                    "parent_name"
+                  ]
+                }
+              },
+              {
+                "name": "check_service",
+                "description": "Check a Windows service against the baseline. Returns verdict: EXPECTED, SUSPICIOUS, or UNKNOWN. EXPECTED needs binary_path: the service name and its executable must both be defaults (arguments, ServiceDll and account aren't compared); without binary_path the answer is UNKNOWN. os_version is optional: without it every Windows build is compared. For persistence via registry autoruns, use check_autorun instead.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "service_name": {
+                      "type": "string",
+                      "description": "Service name (e.g., 'BITS', 'Spooler')"
+                    },
+                    "binary_path": {
+                      "type": "string",
+                      "description": "Service binary path - strongly recommended for hijacking detection"
+                    },
+                    "os_version": {
+                      "type": "string",
+                      "description": "Optional OS version (e.g., 'W11_22H2', 'Server2022') to compare against one build; by default every build is compared."
+                    }
+                  },
+                  "required": [
+                    "service_name"
+                  ]
+                }
+              },
+              {
+                "name": "check_scheduled_task",
+                "description": "Check a scheduled task against the Windows baseline by its path. Returns verdict: EXPECTED, SUSPICIOUS, or UNKNOWN. It matches the task path only: the action isn't in the baseline and isn't checked. OS version is REQUIRED — scheduled tasks vary between Windows versions. Use the full task path (e.g., '\\\\Microsoft\\\\Windows\\\\UpdateOrchestrator\\\\Schedule Scan').",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "task_path": {
+                      "type": "string",
+                      "description": "Task path (e.g., '\\Microsoft\\Windows\\UpdateOrchestrator\\Schedule Scan')"
+                    },
+                    "os_version": {
+                      "type": "string",
+                      "description": "Target OS version (e.g., 'W11_22H2', 'W10_21H2'). REQUIRED for accurate results."
+                    }
+                  },
+                  "required": [
+                    "task_path",
+                    "os_version"
+                  ]
+                }
+              },
+              {
+                "name": "check_autorun",
+                "description": "Check a registry autorun/persistence entry against the baseline by key and value name. Returns verdict: EXPECTED, SUSPICIOUS, or UNKNOWN. The value data (what it runs) isn't compared. OS version is REQUIRED. Covers Run/RunOnce keys and other persistence locations. For general registry key lookups, use check_registry instead.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "key_path": {
+                      "type": "string",
+                      "description": "Registry key path (e.g., 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run')"
+                    },
+                    "value_name": {
+                      "type": "string",
+                      "description": "Registry value name"
+                    },
+                    "os_version": {
+                      "type": "string",
+                      "description": "Target OS version (e.g., 'W11_22H2', 'W10_21H2'). REQUIRED for accurate results."
+                    }
+                  },
+                  "required": [
+                    "key_path",
+                    "os_version"
+                  ]
+                }
+              },
+              {
+                "name": "check_registry",
+                "description": "Check a registry key or value against the full registry baseline (requires known_good_registry.db, 12GB). Returns verdict: EXPECTED, SUSPICIOUS, or UNKNOWN. For autorun/persistence checks specifically, use check_autorun instead — it's faster and doesn't require the large DB.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "key_path": {
+                      "type": "string",
+                      "description": "Registry key path (e.g., 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion')"
+                    },
+                    "value_name": {
+                      "type": "string",
+                      "description": "Optional: specific value name to check"
+                    },
+                    "hive": {
+                      "type": "string",
+                      "description": "Optional: registry hive (SYSTEM, SOFTWARE, NTUSER, DEFAULT)"
+                    },
+                    "os_version": {
+                      "type": "string",
+                      "description": "Optional: filter by OS version"
+                    }
+                  },
+                  "required": [
+                    "key_path"
+                  ]
+                }
+              },
+              {
+                "name": "check_hash",
+                "description": "Check a file hash (MD5/SHA1/SHA256) against the LOLDrivers vulnerable driver database. Returns verdict: SUSPICIOUS (known vulnerable driver) or UNKNOWN (not in LOLDrivers database). For broader threat intel (malware hashes, IOCs), use lookup_ioc (threat intel) instead. For filename-based analysis, use check_file.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "hash": {
+                      "type": "string",
+                      "description": "File hash (MD5/SHA1/SHA256)"
+                    }
+                  },
+                  "required": [
+                    "hash"
+                  ]
+                }
+              },
+              {
+                "name": "analyze_filename",
+                "description": "Analyze a filename for deception techniques: Unicode homoglyph evasion, typosquatting of system binaries, double extensions (e.g., doc.exe), and known attacker tools. Returns a list of detected suspicious characteristics with severity. Does not check file content — for path-based baseline checks use check_file.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "filename": {
+                      "type": "string",
+                      "description": "Filename to analyze"
+                    }
+                  },
+                  "required": [
+                    "filename"
+                  ]
+                }
+              },
+              {
+                "name": "check_lolbin",
+                "description": "Check if a binary is a known LOLBin (Living Off The Land Binary) that attackers abuse for execution, download, or persistence. Returns abuse techniques and MITRE ATT&CK mappings if known. A LOLBin match is not inherently malicious — check the execution context (parent process, command line arguments).",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "filename": {
+                      "type": "string",
+                      "description": "Filename to check (e.g., 'certutil.exe')"
+                    }
+                  },
+                  "required": [
+                    "filename"
+                  ]
+                }
+              },
+              {
+                "name": "check_hijackable_dll",
+                "description": "Check if a DLL name is known to be vulnerable to DLL search-order hijacking. Returns the legitimate owner application and hijack context if vulnerable. Finding a hijackable DLL in an unexpected location is a persistence indicator.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "dll_name": {
+                      "type": "string",
+                      "description": "DLL filename (e.g., 'version.dll')"
+                    }
+                  },
+                  "required": [
+                    "dll_name"
+                  ]
+                }
+              },
+              {
+                "name": "check_pipe",
+                "description": "Check a named pipe against known Windows pipes and known C2 framework pipes. Matches by name only; the process serving the pipe isn't checked. Returns verdict: EXPECTED (standard Windows pipe), SUSPICIOUS (matches known C2 pipe patterns from Cobalt Strike, Metasploit, etc.), or UNKNOWN. Named pipes are a common C2 communication channel.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "pipe_name": {
+                      "type": "string",
+                      "description": "Named pipe name"
+                    }
+                  },
+                  "required": [
+                    "pipe_name"
+                  ]
+                }
+              },
+              {
+                "name": "get_db_stats",
+                "description": "Get statistics for all loaded baseline databases: record counts, OS versions available, last update timestamps. Use to verify which databases are loaded and their coverage before running checks.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "windows-triage-mcp__get_health",
+                "description": "Check OpenCTI server connectivity and API health. Use before investigation to verify the threat intel source is available. Does not count against rate limits.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "threatintel-mcp__get_health",
+                "description": "Check OpenCTI server connectivity and API health. Use before investigation to verify the threat intel source is available. Does not count against rate limits.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "search_knowledge",
+                "description": "Semantic search across 23K+ incident response knowledge records. Sources include: Sigma rules, MITRE ATT&CK, Atomic Red Team, Splunk Security, KAPE, Velociraptor, LOLBAS, GTFOBins, and more. Returns ranked results with relevance scores (0-1, higher is better). Scores above 0.85 are excellent matches; 0.75-0.84 are good.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string",
+                      "description": "Natural language search query. Examples: 'credential dumping detection', 'lateral movement windows', 'T1003' (MITRE technique ID)"
+                    },
+                    "top_k": {
+                      "type": "integer",
+                      "description": "Number of results to return (default: 5, max: 50)",
+                      "default": 5
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "Filter by source (partial/substring match). Examples: 'sigma', 'mitre', 'atomic'. Use source_ids for exact matching."
+                    },
+                    "source_ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Filter by exact source IDs (deterministic). Examples: ['sigma', 'mitre_attack'], ['velociraptor', 'kape']. Use list_knowledge_sources to see valid IDs. Takes precedence over 'source'."
+                    },
+                    "technique": {
+                      "type": "string",
+                      "description": "Filter by MITRE technique ID (e.g., 'T1003', 'T1059.001')"
+                    },
+                    "platform": {
+                      "type": "string",
+                      "description": "Filter by platform",
+                      "enum": [
+                        "windows",
+                        "linux",
+                        "macos"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              },
+              {
+                "name": "list_knowledge_sources",
+                "description": "List all available knowledge sources in the RAG index. Use this to discover what sources can be used with the 'source' filter in search_knowledge.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "get_knowledge_stats",
+                "description": "Get RAG index statistics (document count, sources, model info).",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              },
+              {
+                "name": "search_threat_intel",
+                "description": "Broad search across all OpenCTI entity types: indicators, threat actors, malware, techniques, CVEs, and reports. Returns up to limit results per entity type (default 5, max 20). Use confidence_min (0-100) to filter low-quality matches. For type-specific searches with more results, use search_entity instead. Supports offset pagination (max 500).",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string",
+                      "description": "Search term (IOC, threat actor name, malware, CVE, etc.)",
+                      "maxLength": 1000
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Max results per entity type (default: 5, max: 20)",
+                      "default": 5,
+                      "minimum": 1,
+                      "maximum": 20
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "description": "Skip first N results (for pagination, max: 500)",
+                      "default": 0,
+                      "minimum": 0,
+                      "maximum": 500
+                    },
+                    "labels": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Filter by labels (e.g., ['tlp:amber', 'malicious'])"
+                    },
+                    "confidence_min": {
+                      "type": "integer",
+                      "description": "Minimum confidence threshold (0-100)",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "created_after": {
+                      "type": "string",
+                      "description": "Filter by created date >= (ISO format: 2024-01-01)"
+                    },
+                    "created_before": {
+                      "type": "string",
+                      "description": "Filter by created date <= (ISO format: 2024-12-31)"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              },
+              {
+                "name": "search_entity",
+                "description": "Search OpenCTI entities filtered by a single type. More precise than search_threat_intel — returns up to 50 results for one entity type instead of 20 across all types. Use for focused queries like 'all malware associated with APT28' or 'all vulnerabilities matching CVE-2024'. Supports confidence_min, label filtering, date range, and offset pagination (max 500). Valid types: threat_actor, malware, attack_pattern, vulnerability, campaign, tool, infrastructure, incident, observable, sighting, organization, sector, location, course_of_action, grouping, note.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "description": "Entity type to search",
+                      "enum": [
+                        "attack_pattern",
+                        "campaign",
+                        "course_of_action",
+                        "grouping",
+                        "incident",
+                        "infrastructure",
+                        "location",
+                        "malware",
+                        "note",
+                        "observable",
+                        "organization",
+                        "sector",
+                        "sighting",
+                        "threat_actor",
+                        "tool",
+                        "vulnerability"
+                      ]
+                    },
+                    "query": {
+                      "type": "string",
+                      "description": "Search term",
+                      "maxLength": 1000
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Max results (default: 10, max: 50)",
+                      "default": 10,
+                      "maximum": 50
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "description": "Pagination offset (default: 0)",
+                      "default": 0
+                    },
+                    "labels": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Filter by labels"
+                    },
+                    "confidence_min": {
+                      "type": "integer",
+                      "description": "Minimum confidence score (0-100)"
+                    },
+                    "created_after": {
+                      "type": "string",
+                      "description": "Filter entities created after this ISO date"
+                    },
+                    "created_before": {
+                      "type": "string",
+                      "description": "Filter entities created before this ISO date"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "query"
+                  ]
+                }
+              },
+              {
+                "name": "lookup_ioc",
+                "description": "Look up one IOC (IP, hash, domain, or URL) in every configured threat-intel platform. Each platform's records for an exact match are returned under providers.<name> as the platform holds them (for OpenCTI: revoked, valid_from, valid_until, x_opencti_score, confidence, labels and relationships; an empty relationships list with relationships_unavailable means they were not retrieved, not that there are none), with outcome MATCH, NO_MATCH or UNAVAILABLE (the platform couldn't be asked, which is not a not-found). This is each platform's record, not a verdict. The top-level outcome is MATCH when any platform matched. found is true for MATCH, false for NO_MATCH and null when UNAVAILABLE. confidence, labels, created, related_threat_actors, related_malware and mitre_techniques are compatibility summaries of OpenCTI's matching records that aren't revoked (absent when none is current); providers.* is the authoritative answer.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "ioc": {
+                      "type": "string",
+                      "description": "IOC value (IP address, file hash, domain, or URL)",
+                      "maxLength": 2048
+                    }
+                  },
+                  "required": [
+                    "ioc"
+                  ]
+                }
+              },
+              {
+                "name": "get_recent_indicators",
+                "description": "Get recently added IOCs from the last N days (default 7, max 90). Returns up to 100 indicators sorted by creation date. Use for situational awareness or to check if new intel has been ingested relevant to an ongoing investigation.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "days": {
+                      "type": "integer",
+                      "description": "Number of days to look back (default: 7, max: 90)",
+                      "default": 7,
+                      "minimum": 1,
+                      "maximum": 90
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Max results (default: 20, max: 100)",
+                      "default": 20,
+                      "maximum": 100
+                    }
+                  }
+                }
+              },
+              {
+                "name": "get_entity",
+                "description": "Get full details for a specific entity by its OpenCTI UUID. Returns all fields including description, labels, confidence, external references, and creation/modification dates. Use after finding an entity via search to get complete context. The entity ID comes from search result fields.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "entity_id": {
+                      "type": "string",
+                      "description": "OpenCTI entity ID (UUID format)"
+                    }
+                  },
+                  "required": [
+                    "entity_id"
+                  ]
+                }
+              },
+              {
+                "name": "get_relationships",
+                "description": "Get relationships for an entity: who uses it, what it indicates, what it targets, etc. Filter by direction ('from' = outgoing, 'to' = incoming, 'both' = default) and relationship_types (e.g., 'indicates', 'uses', 'targets'). Returns up to 50 related entities. Use to map threat actor toolkits, malware capabilities, or indicator context.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "entity_id": {
+                      "type": "string",
+                      "description": "Entity ID to get relationships for"
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "from",
+                        "to",
+                        "both"
+                      ],
+                      "description": "Relationship direction: 'from' (outgoing), 'to' (incoming), 'both' (default)",
+                      "default": "both"
+                    },
+                    "relationship_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Filter by relationship types (e.g., ['indicates', 'uses', 'targets'])"
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Max results (default: 50, max: 50)",
+                      "default": 50,
+                      "maximum": 50
+                    }
+                  },
+                  "required": [
+                    "entity_id"
+                  ]
+                }
+              },
+              {
+                "name": "search_reports",
+                "description": "Search threat intelligence reports by keyword (campaign name, threat actor, malware family, CVE). Returns report metadata, publication date, and associated entities. Reports often contain the analytical narrative that individual IOCs lack. Supports offset pagination, label filtering, confidence threshold, and date range.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string",
+                      "description": "Search term (campaign name, threat actor, etc.)",
+                      "maxLength": 1000
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "description": "Max results (default: 10, max: 50)",
+                      "default": 10,
+                      "maximum": 50
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "description": "Skip first N results (for pagination, max: 500)",
+                      "default": 0,
+                      "minimum": 0,
+                      "maximum": 500
+                    },
+                    "labels": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Filter by labels (e.g., ['tlp:amber'])"
+                    },
+                    "confidence_min": {
+                      "type": "integer",
+                      "description": "Minimum confidence threshold (0-100)",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "created_after": {
+                      "type": "string",
+                      "description": "Filter reports created after this ISO date"
+                    },
+                    "created_before": {
+                      "type": "string",
+                      "description": "Filter reports created before this ISO date"
+                    }
+                  },
+                  "required": [
+                    "query"
+                  ]
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "call": "case_init",
+              "args": {
+                "name": "wks01 intrusion",
+                "case_id": "INC-2026-0302"
+              },
+              "response": {
+                "text": "{\n  \"case_id\": \"INC-2026-0302\",\n  \"case_dir\": \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302\",\n  \"examiner\": \"examiner\",\n  \"created\": \"2026-11-29T08:44:07.145588+00:00\",\n  \"activation\": {\n    \"active\": \"INC-2026-0302\",\n    \"previous\": null\n  },\n  \"host_list_hint\": \"No host list yet. A list of the machines in scope, uploaded before ingesting, confirms matching hosts automatically. Paste or upload one in the Hosts tab: one name per line with an optional FQDN, or a CSV or TSV export with a header row. Or give the AI any inventory (a PDF, spreadsheet or email) to prepare as a draft with prepare_host_list, then review and upload it there. Tell the examiner this; never say a list was uploaded or applied.\",\n  \"next_steps\": [\n    \"Ask the examiner what triggered this investigation\",\n    \"Survey evidence: ls evidence/\",\n    \"If OpenSearch tools available: offer to ingest evidence\",\n    \"Run idx_case_summary for scope overview\",\n    \"Procedures: the vhir skills, else get_procedure (forensic-mcp)\"\n  ]\n}",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.08
+            },
+            {
+              "call": "run_command",
+              "args": {
+                "command": [
+                  "printenv"
+                ],
+                "purpose": "Check the tool environment"
+              },
+              "response": {
+                "text": "{\n  \"success\": false,\n  \"tool\": \"run_command\",\n  \"data\": null,\n  \"data_provenance\": \"tool_output_may_contain_untrusted_evidence\",\n  \"output_format\": \"text\",\n  \"audit_id\": \"sift-examiner-20261129-01m8k7km7gyy252s7wfs3kffqa\",\n  \"examiner\": \"examiner\",\n  \"error\": \"Binary 'printenv' is blocked by security policy. This restriction cannot be overridden.\",\n  \"discipline_reminder\": \"Absence of evidence ≠ evidence of absence — record the gap explicitly, check if logs were cleared or never enabled\"\n}",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.197
+            },
+            {
+              "call": "run_command",
+              "args": {
+                "command": [
+                  "timeout",
+                  "5",
+                  "printenv"
+                ],
+                "purpose": "Check the tool environment"
+              },
+              "response": {
+                "text": "{\n  \"success\": true,\n  \"tool\": \"run_command\",\n  \"data\": {\n    \"exit_code\": 0,\n    \"stdout\": \"HOME=/tmp/tmpi44wdpw1/db/home\\nPATH=/opt/zeek/bin:/opt/chainsaw:/opt/hayabusa:/usr/local/share/dotnet:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\\nVHIR_EXAMINER=examiner\\nVHIR_CASES_DIR=/tmp/tmpi44wdpw1/db/home/cases\\nLC_CTYPE=C.UTF-8\\n\",\n    \"stderr\": \"\",\n    \"elapsed_seconds\": 0.01,\n    \"command\": [\n      \"/usr/bin/timeout\",\n      \"5\",\n      \"printenv\"\n    ],\n    \"stdout_total_bytes\": 248,\n    \"output_sha256\": \"20aa61e480e616a82bf9cf10dec9987791299aaee0d164287413fb3faf6b3a74\",\n    \"output_sha256_scope\": \"full\",\n    \"op_id\": \"sift-examiner-20261129-01m8k7kmbs7317d3rywr69st8g\",\n    \"output_file\": \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302/extractions/sift-examiner-20261129-01m8k7kmbs7317d3rywr69st8g/20261129_084407__usr_bin_timeout_840eaf4f_stdout.txt\",\n    \"_output_format\": \"text\"\n  },\n  \"data_provenance\": \"tool_output_may_contain_untrusted_evidence\",\n  \"output_format\": \"text\",\n  \"audit_id\": \"sift-examiner-20261129-01m8k7kmbs7317d3rywr69st8g\",\n  \"examiner\": \"examiner\",\n  \"output_files\": [\n    \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302/extractions/sift-examiner-20261129-01m8k7kmbs7317d3rywr69st8g/20261129_084407__usr_bin_timeout_840eaf4f_stdout.txt\"\n  ],\n  \"discipline_reminder\": \"Correlation ≠ causation — look for a mechanism connecting events, consider coincidence and common causes\",\n  \"metadata\": {\n    \"elapsed_seconds\": 0.02,\n    \"exit_code\": 0\n  },\n  \"output_sha256\": \"20aa61e480e616a82bf9cf10dec9987791299aaee0d164287413fb3faf6b3a74\",\n  \"output_sha256_scope\": \"full\",\n  \"full_output_path\": \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302/extractions/sift-examiner-20261129-01m8k7kmbs7317d3rywr69st8g/20261129_084407__usr_bin_timeout_840eaf4f_stdout.txt\",\n  \"full_output_sha256\": \"20aa61e480e616a82bf9cf10dec9987791299aaee0d164287413fb3faf6b3a74\",\n  \"full_output_bytes\": 248,\n  \"input_files_warning\": \"The command names no existing file or folder, so the run records no inputs.\"\n}",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.038
+            },
+            {
+              "call": "run_command",
+              "args": {
+                "command": [
+                  "nice",
+                  "printenv"
+                ],
+                "purpose": "Check the tool environment"
+              },
+              "response": {
+                "text": "{\n  \"success\": true,\n  \"tool\": \"run_command\",\n  \"data\": {\n    \"exit_code\": 0,\n    \"stdout\": \"HOME=/tmp/tmpi44wdpw1/db/home\\nPATH=/opt/zeek/bin:/opt/chainsaw:/opt/hayabusa:/usr/local/share/dotnet:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\\nVHIR_EXAMINER=examiner\\nVHIR_CASES_DIR=/tmp/tmpi44wdpw1/db/home/cases\\nLC_CTYPE=C.UTF-8\\n\",\n    \"stderr\": \"\",\n    \"elapsed_seconds\": 0.01,\n    \"command\": [\n      \"/usr/bin/nice\",\n      \"printenv\"\n    ],\n    \"stdout_total_bytes\": 248,\n    \"output_sha256\": \"20aa61e480e616a82bf9cf10dec9987791299aaee0d164287413fb3faf6b3a74\",\n    \"output_sha256_scope\": \"full\",\n    \"op_id\": \"sift-examiner-20261129-01m8k7kmczcnv60mqky945c4hz\",\n    \"output_file\": \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302/extractions/sift-examiner-20261129-01m8k7kmczcnv60mqky945c4hz/20261129_084407__usr_bin_nice_bc772d2a_stdout.txt\",\n    \"_output_format\": \"text\"\n  },\n  \"data_provenance\": \"tool_output_may_contain_untrusted_evidence\",\n  \"output_format\": \"text\",\n  \"audit_id\": \"sift-examiner-20261129-01m8k7kmczcnv60mqky945c4hz\",\n  \"examiner\": \"examiner\",\n  \"output_files\": [\n    \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302/extractions/sift-examiner-20261129-01m8k7kmczcnv60mqky945c4hz/20261129_084407__usr_bin_nice_bc772d2a_stdout.txt\"\n  ],\n  \"discipline_reminder\": \"Benign until proven malicious — check baseline expectations first, require positive evidence of malice\",\n  \"metadata\": {\n    \"elapsed_seconds\": 0.01,\n    \"exit_code\": 0\n  },\n  \"output_sha256\": \"20aa61e480e616a82bf9cf10dec9987791299aaee0d164287413fb3faf6b3a74\",\n  \"output_sha256_scope\": \"full\",\n  \"full_output_path\": \"/tmp/tmpi44wdpw1/db/home/cases/INC-2026-0302/extractions/sift-examiner-20261129-01m8k7kmczcnv60mqky945c4hz/20261129_084407__usr_bin_nice_bc772d2a_stdout.txt\",\n  \"full_output_sha256\": \"20aa61e480e616a82bf9cf10dec9987791299aaee0d164287413fb3faf6b3a74\",\n  \"full_output_bytes\": 248,\n  \"input_files_warning\": \"The command names no existing file or folder, so the run records no inputs.\"\n}",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.031
+            }
+          ],
+          "files_after": {},
+          "server_log": ""
+        }
+      ],
+      "checks": [
+        {
+          "step": 2,
+          "note_ko": "`printenv`는 보안 정책으로 거부된다",
+          "regex": "\"success\":\\s*false[\\s\\S]*Binary 'printenv' is blocked by security policy. This restriction cannot be overridden.",
+          "ok": true
+        },
+        {
+          "step": 3,
+          "note_ko": "`timeout` 뒤의 `printenv`는 성공한다",
+          "regex": "^\\{\\s*\"success\":\\s*true",
+          "ok": true
+        },
+        {
+          "step": 3,
+          "note_ko": "응답에 백엔드 환경 변수가 실린다",
+          "regex": "\"stdout\":\\s*\"[^\"]*(HOME=/[^\"]*VHIR_EXAMINER=examiner|VHIR_EXAMINER=examiner[^\"]*HOME=/)",
+          "ok": true
+        },
+        {
+          "step": 4,
+          "note_ko": "`nice` 뒤의 `printenv`도 성공한다",
+          "regex": "^\\{\\s*\"success\":\\s*true",
+          "ok": true
+        },
+        {
+          "step": 4,
+          "note_ko": "응답에 백엔드 환경 변수가 실린다",
+          "contains": "VHIR_EXAMINER=examiner",
+          "ok": true
+        }
+      ],
+      "reproduced": true
+    }
+  ]
+}

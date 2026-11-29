@@ -1,0 +1,119 @@
+# Matrix case P3081-025: sigma_hunt writes its started row (E-NNN,
+# detection.sigma_hunt) before it does anything (server.py 4122-4136) and
+# writes a completed row for its validation failures
+# (_finalize_validation_failure, 4141-4170). When Chainsaw runs past its
+# 300-second limit on a single EVTX file, the TimeoutExpired branch returns
+# {"status": "error", "error": "Chainsaw timed out after 300 seconds."} with
+# no log_result call (4417-4426), so the started row is never completed; a
+# folder with no prioritized fallback file returns the same way (4446-4456).
+# A started row with no completed row is also what audit.py says marks an
+# execution interrupted by a server crash.
+# Chainsaw: the server takes the first of "chainsaw", /usr/local/bin/chainsaw,
+# ... that answers `--version` with exit 0 (4206-4221). The stub below is put
+# first on PATH; it answers --version as Chainsaw 2.x does and stays busy on
+# `hunt`, as Chainsaw does on a large or slow EVTX. Its hunt output is never
+# read, so it writes none.
+case_id: P3081-025
+problem: P3081
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: time-size
+level: mcp
+realism: possible
+realism_ko: "Security.evtx가 수 GB인 서버나 오래 쌓인 로그에서는 Chainsaw가 Sigma 규칙 수천 개를 도는 데 5분을 넘길 수 있다. 서버 코드에 폴더 시간 초과 뒤 파일 하나로 다시 도는 경로가 있을 만큼 실제로 겪은 일이다."
+coverage: "partial: Chainsaw is a stub that answers --version and stays busy on hunt; no EVTX is parsed"
+coverage_ko: "Chainsaw는 `--version`에 답하고 `hunt`에서 끝나지 않는 흉내 스크립트다. EVTX를 실제로 읽지는 않는다."
+summary: "sigma_hunt on Security.evtx with Chainsaw running past 300 seconds returns \"Chainsaw timed out after 300 seconds.\" with no execution_id, and audit.jsonl keeps only the started row of that execution (E-002), while the earlier rejected sigma_hunt call (E-001) has its completed row; export_trace counts started 2, completed 1, so the timed-out hunt looks like one still running or cut off by a crash."
+summary_ko: "Chainsaw가 300초를 넘기자 `sigma_hunt`는 시간 초과 오류를 돌려주었지만 기록에는 그 실행의 started 줄만 남았다. 같은 도구의 인자 거부는 completed 줄을 남긴다."
+symptom_ko: "`response_format: markdown`으로 부른 `sigma_hunt`(E-001)는 거부되고 started와 completed 줄을 모두 남긴다. Security.evtx로 부른 둘째 호출(E-002)은 Chainsaw가 300초를 넘겨 `Chainsaw timed out after 300 seconds.`로 끝난다. 응답에는 `execution_id`가 없고, `audit.jsonl`에는 E-002의 started 줄만 있다. `export_trace`는 `started_count` 2, `completed_count` 1을 센다."
+expected_ko: "시간 초과로 끝난 실행도 `exit_code` -1과 시간 초과 이유를 담은 completed 줄을 남겨야 한다. 응답에도 그 실행 ID를 실어야 한다."
+impact_ko: "기록을 보는 분석가나 `export_trace`를 받은 모델은 E-002가 아직 도는 중인지, 서버가 죽어 끊겼는지, 시간 초과로 끝났는지 가릴 수 없다. Sigma 검사가 끝나지 않았다는 사실도 기록에서 확인할 수 없다."
+setup_ko: "사건을 연 뒤의 상황이다. WS07의 Security.evtx 하나를 두고, 5분 안에 끝나지 않는 Chainsaw를 PATH 앞에 두었다. 형식을 잘못 준 `sigma_hunt`를 한 번 부르고, 이어서 Security.evtx로 `sigma_hunt`를 불렀다. 마지막에 `export_trace`로 기록을 받았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: chainsaw
+    text: |
+      #!/bin/sh
+      # Stub of Chainsaw 2.x (WithSecureLabs). `chainsaw --version` prints
+      # "chainsaw <version>" and exits 0, as the release binary does. `chainsaw
+      # hunt ...` stands for a hunt that has not finished: it prints Chainsaw's
+      # banner line and keeps running past sigma_hunt's 300-second limit.
+      case "$1" in
+        --version|-V) echo "chainsaw 2.10.1"; exit 0 ;;
+        hunt) echo "[+] Loading forensic artefacts from: $2" >&2; exec sleep 330 ;;
+        *) echo "error: unrecognized subcommand '$1'" >&2; exit 2 ;;
+      esac
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for WS07's Security.evtx: the EVTX file header signature
+  # "ElfFile\0" on a 1 MiB file. The Chainsaw stub does not read it.
+  - path: C/Windows/System32/winevt/Logs/Security.evtx
+    hex: "456c6646696c6500"
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: sigma_hunt
+    note_ko: "대조 호출: 형식을 잘못 준 호출은 거부되고 completed 줄을 남긴다"
+    args:
+      evtx_path: ${EVIDENCE}/C/Windows/System32/winevt/Logs/Security.evtx
+      case_id: IR-2024-0301-WS07
+      response_format: markdown
+  - tool: sigma_hunt
+    note_ko: "결함 호출: Chainsaw가 300초 안에 끝나지 않는다"
+    timeout_s: 420
+    args:
+      evtx_path: ${EVIDENCE}/C/Windows/System32/winevt/Logs/Security.evtx
+      case_id: IR-2024-0301-WS07
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "형식 오류로 거부된다"
+    contains: 'response_format must be \"summary\" or \"detailed\".'
+  - step: 3
+    note_ko: "Chainsaw 시간 초과 오류로 끝난다"
+    contains: '"error":"Chainsaw timed out after 300 seconds."'
+  - step: 3
+    note_ko: "시간 초과 응답에는 실행 ID가 없다"
+    not_contains: "execution_id"
+  - step: 3
+    note_ko: "호출은 실제로 300초 넘게 걸렸다"
+    min_seconds: 300
+  - step: 4
+    note_ko: "시간 초과 실행(E-002)의 started 줄은 있다"
+    regex: '"execution_id":"E-002","event_type":"started","tool":"detection.sigma_hunt"'
+  - step: 4
+    note_ko: "E-002의 completed 줄은 없다"
+    not_contains: '"execution_id":"E-002","event_type":"completed"'
+  - step: 4
+    note_ko: "거부된 E-001은 completed 줄이 있다"
+    contains: '"execution_id":"E-001","event_type":"completed"'
+  - step: 4
+    note_ko: "시작 2건, 완료 1건으로 센다"
+    contains: '"started_count":2,"completed_count":1'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에도 E-002는 started 줄만 있다"
+    pattern: '"execution_id": "E-002", "event_type": "started", "tool": "detection.sigma_hunt"'
+  - file_not_contains: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록 파일에 E-002의 completed 줄이 없다"
+    text: '"execution_id": "E-002", "event_type": "completed"'

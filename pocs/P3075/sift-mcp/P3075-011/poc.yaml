@@ -1,0 +1,108 @@
+# Matrix case P3075-011: case-mcp, forensic-mcp and report-mcp are FastMCP
+# servers that write their audit entry in each tool's body (AuditWriter.log),
+# and several tools have no such call: case-mcp's case_status, evidence_list,
+# evidence_verify and audit_summary (case_mcp/server.py 440-477, 524-549,
+# 637-646), forensic-mcp's get_findings and list_todos (forensic_mcp/
+# server.py 394-443, 557-564), report-mcp's list_reports (report_mcp/
+# server.py 1184-1209), among others. Nothing else records a call (the
+# gateway audits only HTTP backends, sift_gateway server.py 818-836), so
+# these calls leave no entry in the case's audit/. add_todo and
+# generate_report, which do log, are called first so that each backend's
+# audit file exists.
+case_id: P3075-011
+problem: P3075
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "`case_status`, `evidence_verify`, `get_findings`는 조사 중 자주 부르는 조회 도구라 특별한 조건 없이 생긴다."
+coverage: "partial: six of the read tools without an audit call (case_status, evidence_list, evidence_verify, list_todos, get_findings, list_reports) and audit_summary are called; the others (case_list, get_timeline, get_actions, get_case_metadata, list_profiles, ...) are not"
+coverage_ko: "기록 코드가 없는 도구 가운데 `case_status`, `evidence_list`, `evidence_verify`, `list_todos`, `get_findings`, `list_reports`와 `audit_summary`만 불렀다. 나머지(`case_list`, `get_timeline`, `get_actions`, `get_case_metadata`, `list_profiles` 등)는 부르지 않았다."
+summary: After case_init, add_todo and generate_report, the calls case_status, evidence_list, evidence_verify, list_todos, get_findings and list_reports all succeed, but audit_summary's by_tool lists only the three earlier tools and none of the six is in audit/case-mcp.jsonl, audit/forensic-mcp.jsonl or audit/report-mcp.jsonl.
+summary_ko: "`case_status`, `evidence_list`, `evidence_verify`, `list_todos`, `get_findings`, `list_reports`는 모두 성공하지만, `audit_summary`의 도구별 건수와 각 백엔드 기록 파일 어디에도 이 호출들이 없다. 같은 백엔드의 `case_init`, `add_todo`, `generate_report`는 기록된다."
+symptom_ko: "도구 본문에서 기록을 쓰는 백엔드에서 기록 코드가 없는 조회 도구는 호출이 기록에 전혀 남지 않는다. 게이트웨이도 stdio 백엔드 호출은 따로 기록하지 않는다."
+expected_ko: "모든 도구 호출은 성공이든 실패든 사건 기록에 남아야 한다. 도구마다 기록 코드를 넣는 대신 공통 처리기에서 기록해야 빠지지 않는다."
+impact_ko: "기록만 보는 검토자는 모델이 증거 검증 결과나 발견사항 목록을 언제 받아 보고 판단했는지 알 수 없고, 기록 요약도 실제 호출보다 적게 센다."
+setup_ko: "사건을 만들고 할 일 하나와 상태 보고서 하나를 만든 뒤, 조회 도구 여섯 개와 기록 요약을 차례로 불렀다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(case-mcp 기록)"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: add_todo
+    note_ko: "준비: 할 일 넣기(forensic-mcp 기록)"
+    args: {description: "Pull Amcache from wks01"}
+  - tool: generate_report
+    note_ko: "준비: 상태 보고서 만들기(report-mcp 기록)"
+    args: {profile: status}
+  - tool: case_status
+    note_ko: "결함 호출: 사건 상태 조회"
+    args: {}
+  - tool: evidence_list
+    note_ko: "결함 호출: 등록 증거 목록"
+    args: {}
+  - tool: evidence_verify
+    note_ko: "결함 호출: 등록 증거 검증"
+    args: {}
+  - tool: list_todos
+    note_ko: "결함 호출: 할 일 목록"
+    args: {}
+  - tool: get_findings
+    note_ko: "결함 호출: 발견사항 목록"
+    args: {}
+  - tool: list_reports
+    note_ko: "결함 호출: 저장된 보고서 목록"
+    args: {}
+  - tool: audit_summary
+    note_ko: "확인: 기록 요약"
+    args: {}
+expect:
+  - step: 4
+    note_ko: "`case_status`가 성공한다"
+    regex: '"case_id":\s*"INC-2026-0302"'
+  - step: 5
+    note_ko: "`evidence_list`가 성공한다"
+    not_regex: '"error"'
+  - step: 6
+    note_ko: "`evidence_verify`가 성공한다"
+    not_regex: '"error"'
+  - step: 7
+    note_ko: "`list_todos`가 앞에서 넣은 할 일을 돌려준다"
+    contains: "Pull Amcache from wks01"
+  - step: 8
+    note_ko: "`get_findings`가 성공한다"
+    regex: '"total":\s*0'
+  - step: 9
+    note_ko: "`list_reports`가 성공한다"
+    regex: '"reports":\s*\['
+  - step: 10
+    note_ko: "기록 요약에는 앞의 기록된 도구가 있다"
+    regex: '"case_init":\s*1[\s\S]*"add_todo":\s*1|"add_todo":\s*1[\s\S]*"case_init":\s*1'
+  - step: 10
+    note_ko: "기록 요약에는 조회 도구 여섯 개가 하나도 없다"
+    not_regex: '"(case_status|evidence_list|evidence_verify|list_todos|get_findings|list_reports)"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "case-mcp 기록에 `case_status`가 없다"
+    text: '"tool": "case_status"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "case-mcp 기록에 `evidence_verify`가 없다"
+    text: '"tool": "evidence_verify"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "case-mcp 기록에 `evidence_list`가 없다"
+    text: '"tool": "evidence_list"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "forensic-mcp 기록에 `get_findings`가 없다"
+    text: '"tool": "get_findings"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "forensic-mcp 기록에 `list_todos`가 없다"
+    text: '"tool": "list_todos"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/report-mcp.jsonl
+    note_ko: "report-mcp 기록에 `list_reports`가 없다"
+    text: '"tool": "list_reports"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "같은 백엔드의 `add_todo`는 기록됐다"
+    pattern: '"tool": "add_todo"'

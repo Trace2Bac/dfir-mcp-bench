@@ -1,0 +1,170 @@
+# Matrix case P1002-013: extract_srum takes case_id as an argument and uses it
+# for its output and staging paths, /cases/srum/<case_id, 20 characters>.export
+# and <...>_srum_network.csv (server.py 6880-6882, 6908-6929, 7024-7031),
+# without comparing it with the case start_investigation loaded. Its findings
+# go to the loaded case's state (_state_manager.add_finding, 7037-7097) and its
+# execution row to audit.jsonl, both in the analysis folder fixed when the
+# server started (server.py 166-177; the bench gives
+# SAVVYDFIR_ANALYSIS_DIR=${DB_DIR}/analysis). So one call leaves its export
+# under the other case's name and its findings and execution row in the
+# loaded case's files.
+# esedbexport (libesedb), which the tool runs, is not in the image; the stub
+# is that of pocs/P2055/savvydfir-mcp/P2055-066 (its export format, WS07's
+# SRUM network table of 2024-03-01). SRUDB.dat is a placeholder with an ESE
+# header that the stub does not read.
+case_id: P1002-013
+problem: P1002
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "README의 다중 호스트 절차는 호스트마다 다른 사건 번호로 따로 조사하게 한다. `case_id`는 모델이 호출마다 적는 인자라, 다른 호스트의 매니페스트에서 본 번호를 옮겨 적는 실수가 그대로 들어오고 서버는 이를 거부하지 않는다."
+coverage: full
+summary: "With case IR-2024-0301-WS07 loaded, extract_srum(case_id=IR-2024-0301-FS01) writes its SRUM export and network CSV under /cases/srum/IR_2024_0301_FS01, but the srum findings it creates are stored in state.json, whose case_id is IR-2024-0301-WS07, and its execution row goes to the same analysis folder's audit.jsonl."
+summary_ko: "WS07 사건을 불러 둔 서버에서 `extract_srum`을 FS01 사건 번호로 부르자, 내보내기와 CSV는 FS01 이름 폴더에 생기고 발견사항과 실행 기록은 WS07 사건의 상태 파일과 호출 기록에 쌓였다."
+symptom_ko: "`case_id=IR-2024-0301-FS01`로 부른 `extract_srum`은 `/cases/srum/IR_2024_0301_FS01.export`와 `IR_2024_0301_FS01_srum_network.csv`를 만든다. 같은 호출이 만든 SRUM 발견사항은 `case_id`가 `IR-2024-0301-WS07`인 `state.json`에 들어가고, 실행 행은 같은 폴더의 `audit.jsonl`에 `case_id: IR-2024-0301-FS01` 인자와 함께 남는다. 서버는 인자 `case_id`를 불러 둔 사건과 비교하지 않는다."
+expected_ko: "인자 `case_id`가 불러 둔 사건과 다르면 거부하거나, 출력과 기록을 모두 같은 사건 기준으로 남겨야 한다."
+impact_ko: "WS07 사건의 발견사항 목록과 보고서에는 FS01 이름으로 내보낸 SRUM 결과가 WS07 것으로 실린다. FS01 사건 쪽에는 출력 파일만 있고 발견사항과 실행 기록이 없어, 어느 사건에서 무엇을 돌렸는지 기록으로 맞출 수 없다."
+setup_ko: "WS07 사건을 시작한 서버에서, 모델이 다른 호스트 FS01의 사건 번호를 `case_id`에 적어 WS07의 마운트 폴더로 `extract_srum`을 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM network usage table on 2024-03-01 (hourly, UTC).
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db" >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1204	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c006a0073006d006900740068005c0061007000700064006100740061005c006c006f00630061006c005c006d006900630072006f0073006f00660074005c006f006e006500640072006900760065005c006f006e006500640072006900760065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1261	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c0064006f00630075006d0065006e00740073005c00720063006c006f006e0065002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	2616544	10206213
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	131516	718479
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	518859	2471936
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	3988508	19149484
+      4025	Mar 01, 2024 10:00:00.000000000	1204	1150	1689399632855040	0	0	8626277	42706927
+      4026	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	77743	385701
+      4027	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	180811	379937
+      4028	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	4702965	10899137
+      4029	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	333384	1406934
+      4030	Mar 01, 2024 11:00:00.000000000	1261	1150	1689399632855040	0	0	977683	174602
+      4031	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	203559	864038
+      4032	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	2792101	13092620
+      4033	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	357976	2020969
+      4034	Mar 01, 2024 12:00:00.000000000	1261	1150	1689399632855040	0	0	941653	96886
+      4035	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	165673	264368
+      4036	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	3386630	18371809
+      4037	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	164991	483130
+      4038	Mar 01, 2024 13:00:00.000000000	1261	1150	1689399632855040	0	0	993614	87850
+      4039	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	144174	239248
+      4040	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	1618779	6137667
+      4041	Mar 01, 2024 14:00:00.000000000	1204	1150	1689399632855040	0	0	6850031	9660572
+      4042	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	279783	1528503
+      4043	Mar 01, 2024 14:00:00.000000000	1261	1150	1689399632855040	0	0	938185	151759
+      4044	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	543342	2443340
+      4045	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	1551285	7036784
+      4046	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	178604	953413
+      4047	Mar 01, 2024 15:00:00.000000000	1261	1150	1689399632855040	0	0	997576	212244
+      4048	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	199976	881624
+      4049	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	3569550	8854174
+      4050	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	274998	1581793
+      4051	Mar 01, 2024 16:00:00.000000000	1261	1150	1689399632855040	0	0	963179	53090
+      4052	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	166838	720885
+      4053	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	4726360	6845823
+      4054	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	348888	473775
+      4055	Mar 01, 2024 17:00:00.000000000	1261	1150	1689399632855040	0	0	996180	60155
+      4056	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	234672	633567
+      4057	Mar 01, 2024 18:00:00.000000000	1187	1150	1689399632855040	0	0	2194623	6253753
+      4058	Mar 01, 2024 18:00:00.000000000	1204	1150	1689399632855040	0	0	7506165	9524973
+      4059	Mar 01, 2024 18:00:00.000000000	1032	1150	1689399632855040	0	0	383057	2014868
+      4060	Mar 01, 2024 18:00:00.000000000	1261	1150	1689399632855040	0	0	1012137	173223
+      4061	Mar 01, 2024 18:00:00.000000000	1199	1150	1689399632855040	0	0	169724	511867
+      4062	Mar 01, 2024 19:00:00.000000000	1187	1150	1689399632855040	0	0	3678836	18460607
+      4063	Mar 01, 2024 19:00:00.000000000	1032	1150	1689399632855040	0	0	359420	1598751
+      4064	Mar 01, 2024 19:00:00.000000000	1261	1150	1689399632855040	0	0	946434	99523
+      4065	Mar 01, 2024 19:00:00.000000000	1199	1150	1689399632855040	0	0	520806	2698170
+      4066	Mar 01, 2024 20:00:00.000000000	1187	1150	1689399632855040	0	0	1466283	3426244
+      4067	Mar 01, 2024 20:00:00.000000000	1032	1150	1689399632855040	0	0	168338	839732
+      4068	Mar 01, 2024 20:00:00.000000000	1261	1150	1689399632855040	0	0	936253	124922
+      4069	Mar 01, 2024 20:00:00.000000000	1199	1150	1689399632855040	0	0	153702	677752
+      4070	Mar 01, 2024 21:00:00.000000000	1261	1150	1689399632855040	0	0	998977	52152
+      4071	Mar 01, 2024 22:00:00.000000000	1261	1150	1689399632855040	0	0	997614	224537
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for SRUDB.dat: an ESE database header (checksum, signature
+  # 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does not read it.
+  - path: C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+steps:
+  - tool: start_investigation
+    note_ko: "WS07 사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "결함 호출: 다른 호스트의 사건 번호로 SRUM을 분석한다"
+    args:
+      mount_point: ${EVIDENCE}/C
+      case_id: IR-2024-0301-FS01
+  - tool: read_state
+    note_ko: "불러 둔 사건의 상태를 읽는다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "내보내기는 FS01 사건 이름의 폴더에 생긴다"
+    contains: '"export_dir":"/cases/srum/IR_2024_0301_FS01.export"'
+  - file_exists: /cases/srum/IR_2024_0301_FS01_srum_network.csv
+    note_ko: "FS01 이름의 네트워크 CSV가 생겼다"
+  - file_regex: ${DB_DIR}/analysis/state.json
+    note_ko: "상태 파일은 WS07 사건의 것인데 같은 호출의 SRUM 발견사항이 들어 있다"
+    pattern: '^\{\s*"case_id": "IR-2024-0301-WS07",[\s\S]*"finding_type": "srum_network_usage_summary"'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "실행 행은 FS01 인자와 함께 같은 분석 폴더의 호출 기록에 남는다"
+    pattern: '(?m)^(?=[^\n]*"event_type": "completed")(?=[^\n]*"case_id": "IR-2024-0301-FS01")[^\n]*"tool": "disk\.extract_srum"'
+  - step: 3
+    note_ko: "WS07 사건 상태의 발견사항 수에 SRUM 결과가 들어갔다"
+    regex: '"case_id":"IR-2024-0301-WS07"[\s\S]*"findings_count":[1-9]'

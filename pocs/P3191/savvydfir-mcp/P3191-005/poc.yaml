@@ -1,0 +1,123 @@
+# Matrix case P3191-005: extract_srum (like extract_shimcache) writes its
+# started and completed audit rows together after all its work, in
+# _record_tool_success_audit (server.py 1263-1346, 7104-7127): the started
+# row's timestamp is the time the work ended, while the completed row's
+# duration_seconds is measured from a start time taken before esedbexport ran
+# (6869-6870). The two rows' timestamps are therefore milliseconds apart
+# although the run took seconds.
+# esedbexport (libesedb) is not in the image; the stub below stands for it,
+# in its export format (as in pocs/P2055 and pocs/P4093: P2055-066,
+# P4093-026), and takes 3 seconds before it writes the tables.
+case_id: P3191-005
+problem: P3191
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: time-size
+level: mcp
+realism: common
+realism_ko: "SRUM 내보내기는 실제 데이터베이스에서 몇 초에서 몇 분이 걸린다. 성공한 호출은 언제나 이렇게 기록된다."
+coverage: "partial: shown for extract_srum only (extract_shimcache uses the same helper); esedbexport is a stub that takes 3 seconds and writes the SRUM tables in its export format"
+coverage_ko: "`extract_srum`만 보였다. `extract_shimcache`도 같은 함수로 기록한다. esedbexport는 이미지에 없어, 3초 걸려 실제 내보내기 형식으로 표를 쓰는 대역으로 바꿨다."
+summary: "extract_srum takes over 3 seconds (esedbexport runs 3 s), and its completed audit row says duration_seconds 3.x, but the started row's timestamp is in the same second as the completed row's, written after the work ended; the audit log puts the start of the execution about 3 seconds after it really started."
+summary_ko: "`extract_srum`이 3초 넘게 걸렸는데 기록의 started 시각은 completed 시각과 같은 초다. started 줄은 작업이 끝난 뒤에 쓰인다."
+symptom_ko: "호출은 3초 넘게 걸렸고 completed 줄의 `duration_seconds`도 3초가 넘는다. 그런데 started 줄의 `timestamp`는 completed 줄과 같은 초이고 몇 밀리초 앞설 뿐이다. 서버는 작업을 마친 뒤 started와 completed를 잇달아 쓴다."
+expected_ko: "started 줄은 외부 도구를 실행하기 전에 써야 한다. 늦게 쓸 수밖에 없다면 실제 시작 시각을 따로 적어야 한다."
+impact_ko: "기록으로 타임라인을 재구성하는 분석가는 SRUM 내보내기가 실제보다 3초 늦게 시작했다고 보고, started와 completed 사이 시간이 `duration_seconds`와 맞지 않는 까닭을 알 수 없다. 도중에 서버가 죽으면 started 줄조차 남지 않는다."
+setup_ko: "WS07의 SRUM 데이터베이스를 C 드라이브 수집본 자리에 두고 `extract_srum`을 한 번 불렀다. 내보내기는 3초 걸린다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+  CALLS_LOG: ${OUTSIDE}/calls.log
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`, as in pocs/P2055 and
+      # pocs/P4093 (P2055-066, P4093-026): like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM network usage table on 2024-03-01 (hourly, UTC).
+      # Each run is noted in $CALLS_LOG.
+      echo "esedbexport $*" >> "$CALLS_LOG"
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db." >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      # Reading the 2 MiB database and writing the tables takes a few seconds.
+      sleep 3
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	1150406	9203248
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	167562	1005372
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	454969	3184783
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	538057	2152228
+      4025	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	310218	930654
+      4026	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	522820	4182560
+      4027	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	1019815	8158520
+      4028	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	285233	1140932
+      4029	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	532029	3192174
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for SRUDB.dat: an ESE database header (checksum, signature
+  # 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does not read it.
+  - path: C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+  - path: calls.log
+    root: outside
+    text: ""
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "결함 호출: 3초 걸리는 SRUM 분석"
+    args:
+      mount_point: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "호출은 3초 넘게 걸렸다"
+    min_seconds: 3
+  - step: 2
+    note_ko: "호출은 성공한다"
+    contains: '"status":"success","execution_id":"E-001"'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "E-001의 started와 completed 시각은 같은 초인데 completed의 duration_seconds는 3초가 넘는다"
+    pattern: '"timestamp": "(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d{3}Z", "execution_id": "E-001", "event_type": "started", "tool": "disk.extract_srum"[^\n]*\n\{"timestamp": "\1\.\d{3}Z", "execution_id": "E-001", "event_type": "completed", "tool": "disk.extract_srum"[^\n]*"duration_seconds": [3-9]\.'
