@@ -8,11 +8,12 @@
 # the virtualenv's python here); it calls Volatility 3 in process and runs no
 # external program.
 #
-# The lock is VolPilot's own, so no constraints file is added. One locked
-# package is left out: leechcorepyc (PCILeech acquisition, pulled in by
+# The lock is VolPilot's own, so no constraints file is added. On arm64 one
+# locked package is left out: leechcorepyc (PCILeech acquisition, pulled in by
 # volatility3[full] for parity; VolPilot's pyproject.toml notes that no
 # Windows plugin it wraps uses it). It has wheels only for x86_64 Linux and
-# Windows, and its sdist does not build on aarch64 Linux.
+# Windows, and its sdist does not build on aarch64 Linux. On amd64 the whole
+# lock is installed.
 #
 # Volatility's symbol folders (volatility3/symbols and
 # volatility3/framework/symbols in the virtualenv) are left writable by every
@@ -37,6 +38,7 @@ FROM ${BASE_IMAGE}
 ARG REF
 ARG PATCHES=""
 ARG REPO=https://github.com/cpuu/VolPilot.git
+ARG TARGETARCH
 
 COPY servers/volpilot/patches/ /tmp/bench-patches/
 
@@ -51,8 +53,13 @@ RUN set -eux; \
     rm -rf /opt/volpilot; \
     mv /tmp/src /opt/volpilot; \
     cd /opt/volpilot; \
+    case "$TARGETARCH" in \
+        amd64) skip= ;; \
+        arm64) skip="--no-install-package leechcorepyc" ;; \
+        *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
     UV_PROJECT_ENVIRONMENT=/opt/volpilot/.venv uv sync -q --frozen --no-cache --python python3.12 \
-        --extra full --no-install-package leechcorepyc; \
+        --extra full $skip; \
     V=$(/opt/volpilot/.venv/bin/python -c 'import os, volatility3; print(os.path.dirname(volatility3.__file__))'); \
     mkdir -p "$V/symbols" "$V/framework/symbols"; \
     chmod -R a+rwX "$V/symbols" "$V/framework/symbols"; \

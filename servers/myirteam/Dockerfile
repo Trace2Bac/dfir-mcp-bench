@@ -15,10 +15,11 @@
 # the manifest names, and /opt/myirteam-bench/tools.env sets the two
 # variables for each (the hash is the installed file's, taken at build):
 # - Hayabusa 3.10.0, the EVTX analyzer (HAYABUSA_EXE): the rules and config
-#   of the lin-*-gnu release, with the binary built from the v3.10.0 tag
-#   (cargo build --release --locked, Rust 1.95.0, its rust-version) on the
-#   base image, because the release binary needs glibc 2.38 and the base
-#   image (Ubuntu 22.04) has 2.35. No musl build exists for aarch64.
+#   of the lin-*-gnu release. The gnu release binary needs glibc 2.38 and
+#   the base image (Ubuntu 22.04) has 2.35, so on x86-64 the binary is the
+#   release's static lin-x64-musl build, and on 64-bit Arm, which has no
+#   musl build, it is built from the v3.10.0 tag (cargo build --release
+#   --locked, Rust 1.95.0, its rust-version) on the base image.
 # - YARA-X 1.19.0 (yr, the release binary), the primary YARA backend
 #   (YARAX_EXE), and classic YARA (/usr/bin/yara, 4.1.3 from Ubuntu 22.04 in
 #   the base image), the fallback (YARA_EXE); the manifest gives no version
@@ -51,9 +52,19 @@
 
 ARG BASE_IMAGE
 
-# Hayabusa 3.10.0's binary, built against the base image's glibc.
+# Hayabusa 3.10.0's binary: the release's musl build on x86-64, else built
+# against the base image's glibc.
 FROM ${BASE_IMAGE} AS hayabusa-build
+ARG TARGETARCH
 RUN set -eux; \
+    if [ "$TARGETARCH" = amd64 ]; then \
+        curl -fsSL -o /tmp/hayabusa.zip https://github.com/Yamato-Security/hayabusa/releases/download/v3.10.0/hayabusa-3.10.0-lin-x64-musl.zip; \
+        echo "9f2f2415c74e4dd8ddb0f0fd1fc240921cc0a91a5c07e66a4a75fe652a592861  /tmp/hayabusa.zip" | sha256sum -c -; \
+        python3 -c 'import sys, zipfile; open(sys.argv[2], "wb").write(zipfile.ZipFile(sys.argv[1]).read("hayabusa-3.10.0-lin-x64-musl"))' /tmp/hayabusa.zip /tmp/hayabusa-bin; \
+        chmod 755 /tmp/hayabusa-bin; rm /tmp/hayabusa.zip; \
+        /tmp/hayabusa-bin help >/dev/null; \
+        exit 0; \
+    fi; \
     apt-get update -qq; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         gcc g++ libc6-dev make perl pkg-config cmake >/dev/null; \
@@ -73,7 +84,8 @@ ARG TARGETARCH
 
 # Hayabusa 3.10.0 (rules and config) and YARA-X 1.19.0, the versions the
 # manifest names, from their GitHub releases (hashes as the releases list
-# them); Hayabusa's release binary is replaced by the one built above.
+# them); Hayabusa's gnu release binary is replaced by the one from the stage
+# above.
 RUN set -eux; \
     case "$TARGETARCH" in \
         arm64) h=lin-aarch64-gnu; hsum=726623a238549c3274ae998ec11de7b205f728ebd592a776cd6eb8d82a3746ad; \

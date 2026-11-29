@@ -9,13 +9,15 @@
 # in its repository) with the docker CLI and runs every command in it
 # (docker_manager.py). The bench has no Docker daemon inside a run, so:
 #
-# - The "sidecar" stage rebuilds that image from mcp-dfir's own Dockerfile at
-#   REF for this platform (the published image is amd64 only), pinned to what
-#   the published image holds: python 3.12.13-slim (Debian trixie), the Debian
-#   binutils and sleuthkit versions in it, Volatility 3 at the commit it cloned
-#   (9424c3a, develop on 2026-04-11, 2.28.x) and its Python packages
-#   (sidecar-constraints.txt). Its file system is copied to
-#   /opt/mcp-dfir-sidecar/rootfs.
+# - The "sidecar" stage is that image's file system, copied to
+#   /opt/mcp-dfir-sidecar/rootfs. On amd64 it is the published image itself
+#   (androsh7/forensics-docker:0.1.2, pinned by digest). The published image
+#   is amd64 only, so on arm64 it is rebuilt from mcp-dfir's own Dockerfile at
+#   REF, pinned to what the published image holds: python 3.12.13-slim (Debian
+#   trixie), the Debian binutils and sleuthkit versions in it, Volatility 3 at
+#   the commit it cloned (9424c3a, develop on 2026-04-11, 2.28.x) and its
+#   Python packages (sidecar-constraints.txt). The mount points docker would
+#   create (/evidence, /analysis, /symbols, /artifacts) are added in both.
 # - /usr/local/bin/docker is servers/mcp-dfir/docker.py, a stand-in for the
 #   docker CLI calls python_on_whales makes (inspect, run, start, exec, stop,
 #   rm): it runs each command in that file system with proot, the case's
@@ -36,16 +38,20 @@
 
 ARG BASE_IMAGE
 ARG REF
+ARG TARGETARCH
 
-# The forensics image as mcp-dfir's Dockerfile builds it, with its unpinned
-# inputs pinned (see above). Same steps, user and paths; only the versions are
-# fixed. python:3.12.13-slim is the index (multi-platform) digest.
+# amd64: the published forensics image (its only platform), as mcp-dfir runs it.
+FROM androsh7/forensics-docker:0.1.2@sha256:85239eb962eb444609d7e85d75d030f23dd249c87caabbb2fab3bd9b711bf2f3 AS sidecar-amd64
+
+# arm64: the forensics image as mcp-dfir's Dockerfile builds it, with its
+# unpinned inputs pinned (see above). Same steps, user and paths; only the
+# versions are fixed. python:3.12.13-slim is the index (multi-platform) digest.
 # leechcorepyc (in Volatility 3's "full" extra, for reading live memory
 # through LeechCore/PCILeech devices) publishes x86_64 wheels only, and its
 # sdist needs a C toolchain the slim image lacks; on other platforms the rest
 # of the extra is installed without it. No tool here reads live memory: every
 # command takes a file under /evidence.
-FROM python:3.12.13-slim@sha256:229a2c5bfa27522db7815ea81f9bed70af17ccb9de9fc7ad142b1877b5830d36 AS sidecar
+FROM python:3.12.13-slim@sha256:229a2c5bfa27522db7815ea81f9bed70af17ccb9de9fc7ad142b1877b5830d36 AS sidecar-arm64
 
 ARG VOLATILITY3_COMMIT=9424c3a601edac0cb2c21d064a7e737c8741aa94
 
@@ -81,12 +87,14 @@ RUN PIP_CONSTRAINT=/tmp/sidecar-constraints.txt pip install --upgrade pip setupt
 && rm /tmp/sidecar-constraints.txt
 
 RUN useradd -m -d /tools analyst \
-&& chown -R analyst:analyst /tools \
-&& mkdir /evidence /analysis /symbols /artifacts
+&& chown -R analyst:analyst /tools
+
+FROM sidecar-${TARGETARCH} AS sidecar
 
 # proot 5.4.0, built from source on BASE_IMAGE: Ubuntu 22.04's proot (5.1.0)
 # kills every process it starts with SIGSEGV on arm64 (tested on Docker
 # Desktop's kernel), and 5.4.0 is the release current on the analysis date.
+# Built the same way on amd64, so both platforms run the same proot.
 FROM ${BASE_IMAGE} AS proot
 
 ARG PROOT_COMMIT=bd5a5f63d72f8210d8cee76195eb9f0749e5bd70
@@ -120,6 +128,8 @@ RUN set -eux; \
     apt-get update -qq; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libtalloc2 >/dev/null; \
     rm -rf /var/lib/apt/lists/*; \
+    mkdir -p /opt/mcp-dfir-sidecar/rootfs/evidence /opt/mcp-dfir-sidecar/rootfs/analysis \
+        /opt/mcp-dfir-sidecar/rootfs/symbols /opt/mcp-dfir-sidecar/rootfs/artifacts; \
     sed -i '1i #!/usr/bin/python3 -I' /usr/local/bin/docker; \
     chmod 755 /usr/local/bin/docker
 

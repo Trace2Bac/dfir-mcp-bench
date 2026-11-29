@@ -19,8 +19,9 @@
 #   <repo>/.tools/<binary>, then sidr on PATH, so the source tree stays where
 #   it was checked out (installed editable, as uv sync does).
 # - diec, Detect It Easy's console program (die_analyze_file,
-#   die_scan_directory), found on PATH, then in fixed folders. DIE publishes
-#   no Linux arm64 build, so diec is built here from DIE-engine's source.
+#   die_scan_directory), found on PATH, then in fixed folders. On amd64 it is
+#   taken from DIE's own Ubuntu 22.04 package; DIE publishes no Linux arm64
+#   build, so on arm64 diec is built here from DIE-engine's source.
 #
 # Not installable: the remote targets of remote_collect_artifacts and
 # remote_get_system_info (a Windows host reached over WinRM, SSH or SMB),
@@ -31,12 +32,34 @@
 # servers/winforensics-mcp/variants/<variant>.env.
 
 ARG BASE_IMAGE
+ARG TARGETARCH
 
-# diec from DIE-engine 3.21 (commit 72947a0), the release current on the
-# analysed commit's day (cce7f36, 2026-09-29), built from its console_source
-# only (no GUI). Built in its own stage on the base image (Ubuntu 22.04) so
-# that the compiler and Qt headers stay out of the final image.
-FROM ${BASE_IMAGE} AS diec
+# diec from DIE-engine 3.21, the release current on the analysed commit's day
+# (cce7f36, 2026-09-29). Each stage below leaves the same layout in /out:
+# usr/bin/diec and its databases (db, db_custom, info, yara_rules) under
+# usr/lib/die. The package's diec links the same Qt libraries (QtCore,
+# QtScript) as the source build, and its four databases are identical to
+# those of commit 72947a0.
+
+# amd64: diec and its databases from DIE's release package for Ubuntu 22.04
+# (die_3.21_Ubuntu_22.04_amd64.deb, checked by its sha256); the GUI programs
+# (die, diel) in it are left out.
+FROM ${BASE_IMAGE} AS diec-amd64
+RUN set -eux; \
+    curl -fsSL -o /tmp/die.deb \
+        https://github.com/horsicq/DIE-engine/releases/download/3.21/die_3.21_Ubuntu_22.04_amd64.deb; \
+    echo "c59e2fcab4203eac44fc172a2209ebb209b27c4d2e883f9830ac42583f186007  /tmp/die.deb" | sha256sum -c -; \
+    dpkg-deb -x /tmp/die.deb /tmp/die; \
+    mkdir -p /out/usr/bin /out/usr/lib/die; \
+    cp /tmp/die/usr/bin/diec /out/usr/bin/; \
+    cp -r /tmp/die/usr/lib/die/db /tmp/die/usr/lib/die/db_custom /tmp/die/usr/lib/die/info \
+        /tmp/die/usr/lib/die/yara_rules /out/usr/lib/die/; \
+    rm -rf /tmp/die /tmp/die.deb
+
+# arm64: built from DIE-engine 3.21 (commit 72947a0), its console_source only
+# (no GUI). Built in its own stage on the base image (Ubuntu 22.04) so that
+# the compiler and Qt headers stay out of the final image.
+FROM ${BASE_IMAGE} AS diec-arm64
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         build-essential qtbase5-dev qtscript5-dev qttools5-dev-tools libqt5svg5-dev >/dev/null
 RUN set -eux; \
@@ -52,6 +75,8 @@ RUN set -eux; \
     mkdir -p /out/usr/bin /out/usr/lib/die; \
     cp build/release/diec /out/usr/bin/; \
     cp -r Detect-It-Easy/db Detect-It-Easy/db_custom XInfoDB/info XYara/yara_rules /out/usr/lib/die/
+
+FROM diec-${TARGETARCH} AS diec
 
 FROM ${BASE_IMAGE}
 
