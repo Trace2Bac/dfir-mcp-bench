@@ -163,6 +163,17 @@ server_cmd() {
     # evidence and YARA rule roots and work folders in ${DB_DIR}, unless the
     # PoC sets them.
     myirteam) echo 'sh -c '"'"'. /opt/myirteam-bench/tools.env && export ARTIFACT_EVIDENCE_ROOTS="${ARTIFACT_EVIDENCE_ROOTS-$0}" IRCOLLECT_EVIDENCE_ROOTS="${IRCOLLECT_EVIDENCE_ROOTS-$0}" YARA_RULE_ROOTS="${YARA_RULE_ROOTS-$0}" ARTIFACT_WORK_DIR="${ARTIFACT_WORK_DIR-$1/artifact-work}" IRCOLLECT_WORK_DIR="${IRCOLLECT_WORK_DIR-$1/ircollect-work}" && exec python3 -I /opt/myirteam-bench/mux.py /opt/myirteam /opt/myirteam/.venv/bin/python'"'"' ${EVIDENCE} ${DB_DIR}' ;;
+    # Its bridge behind servers/mcp-velociraptor/launch.py, which first starts a
+    # Velociraptor server and one client (endpoint) in the container, with their
+    # configs, datastore and logs in ${DB_DIR}/velociraptor, and gives the
+    # bridge that server's API client config.
+    mcp-velociraptor) echo 'python3 -I /opt/mcp-velociraptor-bench/launch.py ${DB_DIR}' ;;
+    # Autopsy's MCP module without the desktop application: its Java HTTP server
+    # with the case database ${EVIDENCE}/autopsy.db open (AUTOPSY_CASE_DB unless
+    # the PoC sets it; no case open if the file is missing), behind the STDIO
+    # wrapper Autopsy ships, started by servers/autopsy/launch.sh. Its token,
+    # port file and logs go to ${DB_DIR}.
+    autopsy) echo '/opt/autopsy-bench/launch.sh ${DB_DIR} ${EVIDENCE}' ;;
     *) echo "no server command for $1" >&2; exit 1 ;;
     esac
 }
@@ -236,6 +247,15 @@ server_tools() {
     # Python SDK's client, as the bench starts it.
     myirteam)
         docker run --rm --entrypoint python3 "$(variant_image "$1")" -c $'import asyncio\nfrom mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\nasync def main():\n    p = StdioServerParameters(command="python3", args=["-I", "/opt/myirteam-bench/mux.py", "/opt/myirteam", "/opt/myirteam/.venv/bin/python"])\n    async with stdio_client(p, errlog=open("/dev/null", "w")) as (r, w), ClientSession(r, w) as s:\n        await s.initialize()\n        print(" ".join(t.name for t in (await s.list_tools()).tools))\nasyncio.run(main())' 2>/dev/null ;;
+    # A bridge to a Velociraptor server: its tools are listed over MCP stdio with
+    # the Python SDK's client, as the bench starts it (with its server).
+    mcp-velociraptor)
+        docker run --rm --entrypoint python3 "$(variant_image "$1")" -c $'import asyncio\nfrom mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\nasync def main():\n    p = StdioServerParameters(command="python3", args=["-I", "/opt/mcp-velociraptor-bench/launch.py", "/tmp/mcp-velociraptor-tools"])\n    async with stdio_client(p, errlog=open("/dev/null", "w")) as (r, w), ClientSession(r, w) as s:\n        await s.initialize()\n        print(" ".join(t.name for t in (await s.list_tools()).tools))\nasyncio.run(main())' 2>/dev/null ;;
+    # A Java server behind a Node.js stdio wrapper: its tools are listed over MCP
+    # stdio with the SDK's client, as the bench starts it (no case open).
+    autopsy)
+        docker run --rm --entrypoint /opt/node/bin/node -w /opt/autopsy/Tools/autopsy-mcp-stdio "$(variant_image "$1")" --input-type=module -e \
+            'import { Client } from "@modelcontextprotocol/sdk/client/index.js"; import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"; const c = new Client({ name: "bench", version: "0" }); await c.connect(new StdioClientTransport({ command: "/opt/autopsy-bench/launch.sh", args: ["/tmp/autopsy-tools", "/tmp/autopsy-tools"], stderr: "ignore" })); console.log((await c.listTools()).tools.map(t => t.name).join(" ")); await c.close();' ;;
     *) echo "no tool listing for the server of $1" >&2; exit 1 ;;
     esac
 }
