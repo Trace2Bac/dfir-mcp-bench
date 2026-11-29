@@ -1,0 +1,74 @@
+# Matrix case P4117-081: extract_prefetch (tools/disk.py 2703-) lists the
+# Prefetch folder as sorted(glob("*.pf")) and keeps the first max_entries
+# names (`pf_files = pf_files[:max_entries]`) before parsing any of them, so
+# the files after that point in name order are never read. records_count is
+# the length of the cut list, and nothing in the response says that more
+# .pf files were there.
+#
+# Evidence: the real C:\Windows\Prefetch folder of DESKTOP-SDN1RPT (Windows
+# 10) from DFIR Madness's "The Stolen Szechuan Sauce" case, 197 .pf files,
+# from `./bench.sh prepare szechuan-prefetch`; `setup` places it in the
+# collected C drive. max_entries is set to 100, a documented argument (the
+# default is 200).
+case_id: P4117-081
+problem: P4117
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "사용 중인 Windows 10 PC의 Prefetch 폴더에는 .pf가 수백 개 있다. 이 사건 PC에도 197개가 있다. 응답 크기를 줄이려고 `max_entries`를 낮추는 것도 흔하다."
+coverage: "partial: shown with max_entries 100 on a real folder of 197 .pf files; the default 200 cuts in the same way on a folder of more than 200"
+coverage_ko: "실제 .pf 197개 폴더에 `max_entries` 100으로 보였다. 기본값 200도 .pf가 200개를 넘는 폴더에서 같은 방식으로 자른다."
+data: szechuan-prefetch
+summary: >-
+  On a real Windows 10 Prefetch folder of 197 .pf files, extract_prefetch
+  with max_entries 100 returns records_count 100 and status success with no
+  sign that 97 files were not read; the files are cut by name before
+  parsing, so the programs after RUNTIMEBROKER.EXE in name order, among them
+  SC.EXE, TASKKILL.EXE and WSCRIPT.EXE, are missing.
+summary_ko: "실제 Windows 10 PC의 .pf 197개 폴더에서 `max_entries` 100으로 Prefetch를 추출했다. 서버는 100건을 성공으로 돌려주고, 97개를 읽지 않았다는 말이 없다. 이름순으로 앞 100개만 읽어 SC.EXE, TASKKILL.EXE, WSCRIPT.EXE 같은 뒤쪽 프로그램이 빠진다."
+symptom_ko: "`extract_prefetch`는 `records_count: 100`, `status: success`를 돌려준다. 폴더에는 .pf가 197개 있다. 서버는 파일 이름순으로 앞 100개(RUNTIMEBROKER.EXE까지)만 남기고, SC.EXE, TASKKILL.EXE, WSCRIPT.EXE를 포함한 나머지 97개는 열지도 않는다. 응답에는 전체 파일 수도, 잘렸다는 표시도 없다."
+expected_ko: "전체 .pf 수를 함께 돌려주고, 일부만 실었으면 잘렸다고 알려야 한다. 자를 때도 이름순이 아니라 실행 시각 같은 의미 있는 순서를 써야 한다."
+impact_ko: "모델과 분석가는 이 PC에서 실행된 프로그램이 100개뿐이라고 읽는다. 서비스를 만드는 sc.exe, 프로세스를 끄는 taskkill.exe, 스크립트를 돌리는 wscript.exe처럼 이름이 뒤쪽인 실행 흔적을 놓친다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건 Windows 10 PC(DESKTOP-SDN1RPT)의 실제 Prefetch 폴더(.pf 197개)를 C 드라이브 수집본 자리에 두었다. 응답을 줄이려고 `max_entries`를 100으로 주었다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "SZECHUAN-DESKTOP",
+        "mode": "blind",
+        "investigation_goal": "Find the programs run on DESKTOP-SDN1RPT.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: C/Windows
+    dir: true
+setup:
+  - "ln -s ${DATA}/szechuan-prefetch/Prefetch ${EVIDENCE}/C/Windows/Prefetch"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_prefetch
+    note_ko: "결함 호출: max_entries 100으로 Prefetch 추출"
+    args:
+      image_path: ${EVIDENCE}/C
+      case_id: SZECHUAN-DESKTOP
+      max_entries: 100
+    timeout_s: 600
+  - run: "ls ${EVIDENCE}/C/Windows/Prefetch | grep -c '\\.pf$'; ls ${EVIDENCE}/C/Windows/Prefetch | grep '\\.pf$' | sed -n '100p;101p'; ls ${EVIDENCE}/C/Windows/Prefetch | grep -E '^(SC|TASKKILL|WSCRIPT)\\.EXE-'"
+    note_ko: "비교: 폴더의 .pf 수, 이름순 100·101번째 파일, sc·taskkill·wscript의 .pf"
+expect:
+  - step: 2
+    note_ko: "서버는 100건을 성공으로 돌려준다"
+    regex: '"status":\s*"success"[\s\S]*"records_count":\s*100\b'
+  - step: 3
+    note_ko: "폴더에는 .pf가 197개 있고, 이름순 100번째는 RUNTIMEBROKER.EXE이며, 그 뒤에 SC.EXE·TASKKILL.EXE·WSCRIPT.EXE의 .pf가 있다"
+    regex: '^197\nRUNTIMEBROKER\.EXE-1163E293\.pf\nRUNTIMEBROKER\.EXE-175F5C00\.pf\nSC\.EXE-[0-9A-F]{8}\.pf\nTASKKILL\.EXE-[0-9A-F]{8}\.pf\nWSCRIPT\.EXE-[0-9A-F]{8}\.pf\n?$'

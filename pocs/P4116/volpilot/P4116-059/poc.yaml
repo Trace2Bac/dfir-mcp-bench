@@ -1,0 +1,67 @@
+# Matrix case P4116-059: detect_process_anomalies (plugins/correlation.py
+# 94-170) flags processes with fixed rules. Rule 2 compares every name not in
+# _LEGIT_NAMES (correlation.py 71-74) with those names by edit distance
+# (0 < distance <= 2 is "name_masquerading", severity high), and Rule 4 puts
+# csrss.exe in _SESSION0_PROCESSES (correlation.py 65-68), so every csrss.exe
+# outside Session 0 is a "session0_violation", severity high. On Windows 10,
+# sihost.exe (the Shell Infrastructure Host of every interactive logon) is at
+# distance 2 from svchost.exe, and each interactive session has its own
+# csrss.exe in that session.
+#
+# Evidence: the memory image of DESKTOP-SDN1RPT from DFIR Madness's "The
+# Stolen Szechuan Sauce" case (Windows 10 build 19041, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, with the symbol table for its kernel
+# made at prepare time from Microsoft's public PDB; `setup` places it in
+# volatility3's symbol folder (the image has none).
+case_id: P4116-059
+problem: P4116
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "사용자가 로그온한 Windows 10 PC라면 sihost.exe와 세션 0이 아닌 csrss.exe가 늘 있다. 실제 사건 PC의 메모리 이미지에서 그대로 나왔다."
+coverage: "partial: the edit-distance and Session 0 rules on the processes of one real Windows 10 image; LsaIso.exe and iexplore.exe, other names near the list, are not running in this image"
+coverage_ko: "실제 Windows 10 이미지 하나의 프로세스로 편집 거리 규칙과 세션 0 규칙만 보였다. 목록 이름과 가까운 다른 정상 프로세스(LsaIso.exe, iexplore.exe)는 이 이미지에 없다."
+data: szechuan-memory
+summary: >-
+  On a real Windows 10 desktop memory image, detect_process_anomalies
+  reports sihost.exe (PID 3232) as "name_masquerading" of svchost.exe and
+  the session-2 csrss.exe (PID 6384) as "session0_violation", both severity
+  high, while windows_pslist shows them as the normal processes of the
+  logged-on session 2 (sihost.exe from svchost.exe PID 448, csrss.exe beside
+  winlogon.exe in session 2).
+summary_ko: "실제 Windows 10 PC 메모리 이미지에서 정상 프로세스인 sihost.exe를 svchost.exe 위장으로, 세션 2의 csrss.exe를 세션 0 위반으로 판정했다. 둘 다 심각도 high다. 둘 다 로그온한 사용자 세션의 정상 프로세스다."
+symptom_ko: "`detect_process_anomalies`는 sihost.exe(PID 3232)를 `name_masquerading`(svchost.exe와 편집 거리 2)으로, csrss.exe(PID 6384)를 `session0_violation`(세션 2)으로 내고 둘 다 `high`로 표시한다. `windows_pslist`에서 sihost.exe의 부모는 svchost.exe(PID 448)이고, csrss.exe는 winlogon.exe와 같은 세션 2에 있다."
+expected_ko: "sihost.exe는 정상 이름 목록에 있어야 한다. csrss.exe는 대화형 세션마다 하나씩 있으니 세션 0만 정상으로 보면 안 된다."
+impact_ko: "모델과 분석가는 정상 프로세스 둘을 악성 위장 프로세스로 읽고 조사 시간을 쓴다. 고위험 판정이 늘 나오니 진짜 경보도 묻힌다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 Windows 10 PC(DESKTOP-SDN1RPT) 메모리 이미지(2GiB)를 증거 폴더에 두었다. 이 커널의 심볼 테이블은 Microsoft 공개 PDB로 준비 단계에서 미리 만들어 로컬에 두었다. 실행 중에는 네트워크를 쓰지 않는다."
+setup:
+  - "mkdir -p /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows && cp -r ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows/"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+steps:
+  - tool: detect_process_anomalies
+    note_ko: "결함 호출: 규칙 기반 프로세스 이상 탐지"
+    timeout_s: 1800
+  - tool: windows_pslist
+    note_ko: "비교 호출: 같은 이미지의 프로세스 목록(부모, 세션)"
+    timeout_s: 900
+expect:
+  - step: 1
+    note_ko: "정상 프로세스 sihost.exe를 svchost.exe 위장으로 high 판정한다"
+    regex: '"pid": 3232,\s*"name": "sihost.exe",\s*"rule": "name_masquerading",\s*"detail": "Similar to svchost.exe \(edit distance=2\)",\s*"severity": "high"'
+  - step: 1
+    note_ko: "세션 2의 csrss.exe를 세션 0 위반으로 high 판정한다"
+    regex: '"pid": 6384,\s*"name": "csrss.exe",\s*"rule": "session0_violation",\s*"detail": "Running in Session 2, expected Session 0",\s*"severity": "high"'
+  - step: 2
+    note_ko: "sihost.exe의 부모는 svchost.exe(PID 448)이고 세션 2에 있다"
+    regex: '"PID": 3232,\s*"PPID": 448,\s*"ImageFileName": "sihost.exe",[^}]*"SessionId": 2'
+  - step: 2
+    note_ko: "PID 448은 svchost.exe다"
+    regex: '"PID": 448,\s*"PPID": \d+,\s*"ImageFileName": "svchost.exe"'
+  - step: 2
+    note_ko: "csrss.exe(PID 6384)와 winlogon.exe가 같은 세션 2에 있다"
+    regex: '"PID": 6384,[^}]*"ImageFileName": "csrss.exe",[^}]*"SessionId": 2[\s\S]*"ImageFileName": "winlogon.exe",[^}]*"SessionId": 2'

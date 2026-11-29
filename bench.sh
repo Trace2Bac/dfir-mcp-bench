@@ -460,7 +460,24 @@ run_poc() {
     root) user=0:0 ;;
     *) echo "$f: run_as must be root" >&2; return 1 ;;
     esac
+    # `data: <dataset> [...]` mounts prepared evidence too large for the repo
+    # (data/evidence/<dataset>, from `./bench.sh prepare <dataset>`) read-only
+    # at ${DATA}/<dataset>; `fuse: true` lets the server mount FUSE file
+    # systems (ewfmount, vshadowmount) as on a SIFT host.
+    local extra_args=() ds
+    for ds in $(yaml_field "$f" data); do
+        if [ ! -d "data/evidence/$ds" ] || [ -e "data/evidence/$ds/.preparing" ]; then
+            echo "$f needs data/evidence/$ds: run ./bench.sh prepare $ds" >&2; return 1
+        fi
+        extra_args+=(-v "$ROOT/data/evidence/$ds:/data/$ds:ro")
+    done
+    case "$(yaml_field "$f" fuse)" in
+    '' | false) ;;
+    true) extra_args+=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined) ;;
+    *) echo "$f: fuse must be true or false" >&2; return 1 ;;
+    esac
     docker run --rm --entrypoint "" --user "$user" -e HOME=/tmp ${net_args[@]+"${net_args[@]}"} \
+        ${extra_args[@]+"${extra_args[@]}"} \
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \
         -e BENCH_SERVER_CMD="$(server_cmd "$v")" ${model_args[@]+"${model_args[@]}"} \
         -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \
@@ -500,6 +517,9 @@ prepare)
     nist-data-leakage) in_tools bash datasets/nist-data-leakage/fetch.sh ;;
     nist-data-leakage-triage) in_tools bash datasets/nist-data-leakage/make_triage.sh ;;
     synthetic-dns-smtp) in_tools python3 datasets/synthetic-dns-smtp/make_pcap.py data/evidence/synthetic-dns-smtp/sample.pcap ;;
+    macos-unifiedlogs) in_tools bash datasets/macos-unifiedlogs/fetch.sh ;;
+    szechuan-memory) in_tools bash datasets/szechuan-memory/fetch.sh ;;
+    szechuan-prefetch) in_tools bash datasets/szechuan-prefetch/fetch.sh ;;
     findevil-samples)
         # A real Debian /etc, pinned by digest, to give one scenario a system's
         # size. Taken here because fetch.sh runs without Docker. Files Docker

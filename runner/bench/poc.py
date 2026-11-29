@@ -565,6 +565,8 @@ def _prepare(
         "DB_DIR": str(roots["db"]),
         "OUTSIDE": str(roots["outside"]),
         "STUBS": str(roots["stubs"]),
+        # prepared datasets that bench.sh mounts read-only for `data:` (data/evidence/<dataset>)
+        "DATA": "/data",
         "PATH": os.environ.get("PATH", ""),
         # the user the server runs as, for fixtures that record file owners (a baseline)
         "UID": str(os.getuid()),

@@ -1,0 +1,68 @@
+# Matrix case P2191-002: the server keeps one volatility3 Context for the
+# whole session (session.py 25-47, plugins/_common.py 106-110), and
+# run_plugin (plugins/_common.py 133-171) writes a tool's optional arguments
+# into that Context's plugin config only when they are given
+# (`if extra_config: ... ctx.config[...] = value`). run_vadyarascan
+# (plugins/memory.py 114-127) adds pid only when it is not 0, so after a
+# call with pid, a later call that leaves pid at its default (0, "all
+# processes" in the description) still runs with the old pid. The session's
+# result cache (session.py 118-133) keys on the arguments, so that later call
+# is a real, but narrowed, scan.
+#
+# Evidence: the DC01 memory image of DFIR Madness's "The Stolen Szechuan
+# Sauce" case (Windows Server 2012 R2, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, read offline with the Volatility
+# Foundation's Windows symbol pack (placed by `setup`).
+case_id: P2191-002
+problem: P2191
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "한 프로세스를 먼저 검사하고, 이어 같은 패턴으로 전체 프로세스를 검사하는 것은 흔한 순서다."
+coverage: "partial: windows_vadyarascan only; the other tools that set pid (and dumpfiles' and pedump's other optional arguments) go through the same run_plugin"
+coverage_ko: "`windows_vadyarascan`만 보였다. pid를 받는 다른 도구와 `dumpfiles`, `pedump`의 다른 선택 인자도 같은 `run_plugin`을 거친다."
+data: szechuan-memory
+summary: >-
+  On a real Windows Server 2012 R2 memory image, windows_vadyarascan for
+  "ntdll.dll" with pid 404 and then with no pid ("0 = all processes")
+  returns, the second time, matches from PID 404 (wininit.exe) only, while a
+  third scan with pid 324 finds the same string in csrss.exe: the first
+  call's pid stays in the session's shared volatility3 configuration.
+summary_ko: "한 프로세스(PID 404)를 검사한 뒤 pid 없이 전체 검사를 했더니 PID 404 결과만 나왔다. 이어 PID 324를 검사하면 같은 문자열이 csrss.exe에도 있다. 앞 호출의 pid가 세션 설정에 남은 것이다."
+symptom_ko: "`windows_vadyarascan`을 `pid: 404`로 부른 뒤 pid 없이 부르면, 전체 프로세스를 검사한다는 설명과 달리 결과가 모두 PID 404(wininit.exe)다. 바로 뒤 `pid: 324`로 부르면 csrss.exe에서도 `ntdll.dll`이 나온다."
+expected_ko: "pid를 주지 않은 호출은 앞 호출과 상관없이 전체 프로세스를 검사해야 한다. 호출마다 선택 인자를 새로 정하거나 지워야 한다."
+impact_ko: "모델과 분석가는 전체 검사에서 한 프로세스에만 문자열이 있다고 읽는다. 다른 프로세스에 있는 악성 문자열을 놓친다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 DC01 메모리 이미지(Windows Server 2012 R2, 2GiB)를 증거 폴더에 두었다. 심볼은 Volatility Foundation의 Windows 심볼 팩을 로컬에 두어 오프라인으로 읽었다."
+setup:
+  - "ln -s ${DATA}/szechuan-memory/symbols/windows.zip /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows.zip"
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/citadeldc01.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/citadeldc01.mem
+steps:
+  - tool: windows_vadyarascan
+    note_ko: "먼저 wininit.exe(PID 404)만 검사"
+    args:
+      yara_rule: ntdll.dll
+      pid: 404
+    timeout_s: 1800
+  - tool: windows_vadyarascan
+    note_ko: "결함 호출: pid 없이 같은 문자열로 전체 프로세스 검사"
+    args:
+      yara_rule: ntdll.dll
+    timeout_s: 1800
+  - tool: windows_vadyarascan
+    note_ko: "비교 호출: csrss.exe(PID 324)만 검사"
+    args:
+      yara_rule: ntdll.dll
+      pid: 324
+    timeout_s: 900
+expect:
+  - step: 2
+    note_ko: "pid 없는 전체 검사의 결과가 모두 PID 404다"
+    regex: '^\{\s*"plugin": "vadyarascan",\s*"results": \[\s*(\{[^{}]*"PID": 404,[^{}]*\},?\s*)+\]\s*\}$'
+  - step: 3
+    note_ko: "csrss.exe(PID 324)에도 같은 문자열이 있다"
+    regex: '"PID": 324,[^}]*"ImageFileName": "csrss.exe",[^}]*"Rule": "r1"'
