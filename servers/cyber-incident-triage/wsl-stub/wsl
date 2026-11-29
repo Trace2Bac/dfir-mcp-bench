@@ -1,0 +1,36 @@
+#!/bin/sh
+# A Linux stand-in for wsl.exe (Windows Subsystem for Linux), which exists
+# only on Windows. It is installed only in the cyber-incident-triage-39e8509-
+# wsl-stub variant, first on PATH, so the server's WSL code paths (the LVM
+# and APFS mounters, browse_wsl_path) get past "WSL not available" and run
+# their commands in the container's own Linux, as they would run them in the
+# WSL distribution.
+#
+# How it imitates wsl.exe:
+# - `wsl [-d <distro>] [-u <user>] [--cd <dir>] <command line>`: wsl.exe hands
+#   the rest of its command line to the distribution's default shell
+#   (bash -c "<command line>"). Here the server's subprocess(shell=True) has
+#   already split the line with /bin/sh, which applies the same quoting and
+#   $-expansion rules bash would, so the words are run as they are. On
+#   Windows cmd.exe sits in front instead (it does not expand $ or ', but
+#   does expand %VAR% and treats & | < > outside double quotes).
+# - `wsl ... -e|--exec <program> [args]`: runs the program without a shell.
+# - `-d` is accepted and ignored (there is one "distribution", this one).
+# - `-u root` cannot be honoured: the bench runs the server as an
+#   unprivileged user, so commands run as that user. Commands that need root
+#   (losetup, vgchange, mount) fail as they do in a WSL distribution where
+#   the user is not root or the tools are missing.
+# - Anything else wsl.exe offers (--install, --list, --mount, --shutdown, ...)
+#   is not stood in: an error and exit code 1.
+while [ $# -gt 0 ]; do
+    case "$1" in
+    -d|--distribution|-u|--user) shift 2 ;;
+    --cd) cd "$2" || exit 1; shift 2 ;;
+    -e|--exec) shift; exec "$@" ;;
+    --) shift; break ;;
+    -*) echo "wsl stand-in: option $1 is not stood in" >&2; exit 1 ;;
+    *) break ;;
+    esac
+done
+[ $# -gt 0 ] || { echo "wsl stand-in: no command (an interactive shell is not stood in)" >&2; exit 1; }
+exec "$@"

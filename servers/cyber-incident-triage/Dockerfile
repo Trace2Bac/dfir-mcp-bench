@@ -23,7 +23,8 @@
 #   analyze_jump_lists, kape_parse_artifact, get_kape_modules_catalog) report
 #   it missing.
 # - WSL (wsl.exe) does not exist on Linux: the LVM and APFS mounters and
-#   browse_wsl_path, which run their commands through it, fail.
+#   browse_wsl_path, which run their commands through it, fail (the
+#   wsl-stub variant below adds a stand-in).
 #
 # Built by `./bench.sh build <variant>`, which reads the build arguments from
 # servers/cyber-incident-triage/variants/<variant>.env.
@@ -154,6 +155,15 @@ WORKDIR /mulder-investigation
 # changes.
 FROM cirt AS kape-stub
 COPY --chmod=755 servers/cyber-incident-triage/kape-stub/kape.exe /opt/cyber-incident-triage/Tools/kape_binaries/kape.exe
+
+# TARGET=wsl-stub (variant cyber-incident-triage-39e8509-wsl-stub): the
+# server as above with a Linux stand-in for wsl.exe first on PATH. wsl.exe
+# is Windows-only; the stand-in (wsl-stub/wsl) runs the command line the
+# server gives it in the container's own Linux, as wsl.exe runs it in the
+# distribution's shell (see its comments), so the LVM and APFS mounters and
+# browse_wsl_path get past "WSL not available". No server code changes.
+FROM cirt AS wsl-stub
+COPY --chmod=755 servers/cyber-incident-triage/wsl-stub/wsl /usr/local/bin/wsl
 
 # The default image: the cirt stage as it is.
 FROM cirt
