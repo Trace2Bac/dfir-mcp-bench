@@ -1,0 +1,103 @@
+# Matrix case P2060-023: record_hypotheses validates each hypotheses[] item
+# with the pydantic model Hypothesis, which has no extra setting, so keys the
+# model does not have are dropped without a word (server.py 9912-9941, 9964;
+# models/hypothesis.py 96-160). The description's example item has no key
+# that links findings; the model's key is related_finding_ids. An item that
+# links its finding as "finding_ids" is stored with related_finding_ids [] and
+# the response is status ok.
+case_id: P2060-023
+problem: P2060
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "도구 설명의 예시에는 발견 사항을 잇는 키가 없다. 모델은 finding_ids처럼 그럴듯한 이름을 지어 쓰기 쉽다."
+coverage: full
+summary: "A hypothesis given to record_hypotheses with \"finding_ids\": [\"F-001\"], a key name the description's example does not rule out, is recorded with status ok and recorded_count 1, but the report generate_report builds shows it with related_finding_ids [], with nothing in the response about the dropped key; with related_finding_ids the link is kept."
+summary_ko: "가설에 근거 발견 사항을 `finding_ids`라는 키로 붙였더니 오류 없이 `ok`가 나왔다. 저장된 가설에는 연결된 발견 사항이 없다."
+symptom_ko: "lsass 접근 발견 사항 F-001을 근거로 가설을 넣었다. 키 이름은 `finding_ids`로 했다. 응답은 `status: ok`, `recorded_count: 1`이고 `rejected`도 비어 있다. 그런데 보고서에 실린 가설의 `related_finding_ids`는 빈 목록이다. 서버는 모르는 키를 알리지 않고 버린다. 키를 `related_finding_ids`로 쓰면 F-001이 남는다."
+expected_ko: "모르는 키가 있으면 거부하거나 응답에 알려야 한다. 설명 예시에도 발견 사항을 잇는 키를 보여야 한다."
+impact_ko: "모델은 가설에 근거가 연결됐다고 믿는다. 기록에는 근거 없는 가설이 남고, 보고서에서 가설과 발견 사항의 연결이 빠질 수 있다."
+setup_ko: "사건에 Sysmon의 lsass 접근 발견 사항 하나를 넣었다. 그 발견 사항을 근거로 자격 증명 탈취 가설을 기록했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Credential theft is suspected on WS07 on 2024-03-01. Find out how credentials were taken.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: submit_finding
+    note_ko: "근거가 될 lsass 접근 발견 사항"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: credential_access
+      artifact_type: disk
+      artifact_subtype: evtx
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/evtx/evtx_timeline.csv
+      evidence_kind: OBSERVATION
+      description: "Sysmon EID 10: C:\\Users\\Public\\Documents\\svcupd.exe opened lsass.exe with GrantedAccess 0x1410"
+      confidence: 0.8
+      mitre_technique: T1003.001
+      timestamp_observed: "2024-03-01T10:06:31Z"
+  - tool: record_hypotheses
+    note_ko: "결함 호출: 근거 발견 사항을 finding_ids 키로 붙인다"
+    args:
+      case_id: IR-2024-0301-WS07
+      hypotheses:
+        - attack_class: "credential-theft via LSASS access"
+          initial_pivot: "Sysmon EID 10 lsass access by svcupd.exe at 10:06:31"
+          expected_evidence_chain: ["Prefetch first-run of svcupd.exe", "EVTX 4624 from the dumped account"]
+          rank: 1
+          status: ACTIVE
+          mitre_techniques: ["T1003.001"]
+          finding_ids: ["F-001"]
+  - tool: generate_report
+    note_ko: "보고서를 만들어 저장된 가설을 본다"
+    args:
+      case_id: IR-2024-0301-WS07
+      response_format: detailed
+      allow_partial: true
+  - tool: record_hypotheses
+    note_ko: "비교 호출: 같은 가설을 related_finding_ids 키로 넣는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      hypotheses:
+        - attack_class: "credential-theft via LSASS access (linked)"
+          initial_pivot: "Sysmon EID 10 lsass access by svcupd.exe at 10:06:31"
+          expected_evidence_chain: ["Prefetch first-run of svcupd.exe", "EVTX 4624 from the dumped account"]
+          rank: 2
+          status: ACTIVE
+          mitre_techniques: ["T1003.001"]
+          related_finding_ids: ["F-001"]
+  - tool: generate_report
+    note_ko: "비교 호출: 보고서를 다시 만든다"
+    args:
+      case_id: IR-2024-0301-WS07
+      response_format: detailed
+      allow_partial: true
+expect:
+  - step: 3
+    note_ko: "모르는 키를 알리지 않고 ok로 기록한다"
+    regex: '"status":"ok"[\s\S]*"recorded_count":1,"rejected":\[\]'
+  - step: 4
+    note_ko: "보고서의 가설에 연결된 발견 사항이 없다"
+    regex: '"attack_class":"credential-theft via LSASS access","[^}]*"related_finding_ids":\[\]'
+  - step: 6
+    note_ko: "related_finding_ids로 넣으면 F-001이 연결된다"
+    regex: '"attack_class":"credential-theft via LSASS access \(linked\)","[^}]*"related_finding_ids":\["F-001"\]'

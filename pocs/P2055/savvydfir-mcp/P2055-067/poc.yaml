@@ -1,0 +1,135 @@
+# Matrix case P2055-067: submit_finding takes timestamp_observed, but its
+# docstring's parameter list does not mention it (server.py 9276-9300,
+# 9369-9410), so neither its form nor its time zone is given. A value with no
+# offset is taken as UTC (9454-9470). find_temporal_clusters orders findings by
+# timestamp_observed first.
+# Here a Linux jump host (web01) logs in Korea Standard Time (UTC+9), as
+# syslog does by default, with no offset in the line; the Windows findings
+# are in UTC. The SSH login on web01 at 09:58:12 KST (00:58:12 UTC) is
+# followed by an RDP logon from web01 to WS07 at 00:59:40 UTC and the first
+# run of svcupd.exe at 01:02:05 UTC. Given as the syslog line shows it, the
+# SSH login is stored as 09:58:12Z, nine hours late, and the three steps no
+# longer cluster; with +09:00 they do.
+case_id: P2055-067
+problem: P2055
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "syslog 줄에는 시간대가 없고 서버의 현지 시각이 찍힌다. 그 시각을 그대로 옮겨 넣기 쉽다. 도구 설명은 이 인자의 형식과 시간대를 알려 주지 않는다."
+coverage: full
+summary: "submit_finding stores timestamp_observed \"2024-03-01T09:58:12\", an SSH login copied from a syslog line written in KST, as 2024-03-01T09:58:12Z without a word; its description does not document the argument, and find_temporal_clusters then finds no cluster for the SSH login, the RDP logon 90 seconds later and the malware run, which cluster once the same time is given with +09:00."
+summary_ko: "syslog의 현지 시각을 시간대 없이 넣자 서버가 그 값을 UTC로 저장했다. 9시간 어긋난 SSH 로그인은 뒤이은 RDP 로그온, 악성 파일 실행과 시간 군집으로 묶이지 않는다."
+symptom_ko: "web01의 SSH 로그인 시각 \"2024-03-01T09:58:12\"를 `timestamp_observed`로 넣었다. 서버는 알림 없이 `2024-03-01T09:58:12Z`로 저장했다. 실제 시각은 한국 시간이라 UTC로는 00:58:12다. 이 상태로 시간 군집을 찾으면 `cluster_count`가 0이다. 같은 시각을 `+09:00`을 붙여 넣으면 세 사건이 한 군집으로 묶인다."
+expected_ko: "도구 설명에 `timestamp_observed`의 형식과 시간대를 밝혀야 한다. 시간대 없는 값은 UTC로 가정한다고 응답에 알리거나 거부해야 한다."
+impact_ko: "모델은 SSH 침입과 RDP 이동을 서로 다른 시각의 일로 볼 수 있다. 서버 안내대로 군집을 근거로 확정하는 단계도 밟지 못한다."
+setup_ko: "사건에 발견 사항 세 개를 넣었다. 한국 시간으로 기록된 리눅스 경유 서버 web01의 SSH 로그인, web01에서 WS07로 들어온 RDP 로그온, svcupd.exe 첫 실행이다. 실제로는 4분 안에 이어진 일이다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "WS07 was accessed over RDP from the Linux jump host web01 (KST, UTC+9) on 2024-03-01. Reconstruct the intrusion path.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # web01's /var/log/auth.log as rsyslog writes it (traditional format, local
+  # time, no year or offset); the host's time zone is Asia/Seoul.
+  - path: web01/var/log/auth.log
+    text: |
+      Mar  1 09:57:58 web01 sshd[2231]: Failed password for deploy from 203.0.113.50 port 51122 ssh2
+      Mar  1 09:58:12 web01 sshd[2231]: Accepted password for deploy from 203.0.113.50 port 51122 ssh2
+      Mar  1 09:58:12 web01 sshd[2231]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar  1 09:58:13 web01 systemd-logind[612]: New session 41 of user deploy.
+  - path: web01/etc/timezone
+    text: |
+      Asia/Seoul
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: submit_finding
+    note_ko: "RDP 로그온 기록(UTC)"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: event_auth
+      assigned_agent: evtx-analyst
+      finding_type: lateral_movement
+      artifact_type: disk
+      artifact_subtype: evtx
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/evtx/evtx_timeline.csv
+      evidence_kind: OBSERVATION
+      description: "Security 4624 LogonType 10 (RDP) for CORP\\svc_backup from 10.1.4.20 (web01)"
+      confidence: 0.8
+      timestamp_observed: "2024-03-01T00:59:40Z"
+  - tool: submit_finding
+    note_ko: "svcupd.exe 첫 실행 기록(UTC)"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: disk_execution_persistence
+      assigned_agent: prefetch-analyst
+      finding_type: execution
+      artifact_type: disk
+      artifact_subtype: prefetch
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/prefetch/prefetch.csv
+      evidence_kind: OBSERVATION
+      description: "SVCUPD.EXE-1F3A92C4.pf: first run of C:\\Users\\Public\\Documents\\svcupd.exe (run count 1)"
+      confidence: 0.8
+      timestamp_observed: "2024-03-01T01:02:05Z"
+  - tool: submit_finding
+    note_ko: "결함 호출: web01 syslog의 SSH 로그인 시각을 시간대 없이 넣는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: timeline_correlation
+      assigned_agent: linux-analyst
+      finding_type: lateral_movement
+      artifact_type: disk
+      artifact_subtype: syslog
+      artifact_path: ${EVIDENCE}/web01/var/log/auth.log
+      evidence_kind: OBSERVATION
+      description: "web01 /var/log/auth.log: 'Mar  1 09:58:12 web01 sshd[2231]: Accepted password for deploy from 203.0.113.50 port 51122 ssh2'"
+      confidence: 0.8
+      timestamp_observed: "2024-03-01T09:58:12"
+  - tool: find_temporal_clusters
+    note_ko: "시간 군집 찾기"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: submit_finding
+    note_ko: "비교 호출: 같은 SSH 로그인 시각을 +09:00을 붙여 넣는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: timeline_correlation
+      assigned_agent: linux-analyst
+      finding_type: lateral_movement
+      artifact_type: disk
+      artifact_subtype: syslog
+      artifact_path: ${EVIDENCE}/web01/var/log/auth.log
+      evidence_kind: OBSERVATION
+      description: "web01 /var/log/auth.log (KST): 'Mar  1 09:58:12 web01 sshd[2231]: Accepted password for deploy from 203.0.113.50 port 51122 ssh2'"
+      confidence: 0.8
+      timestamp_observed: "2024-03-01T09:58:12+09:00"
+  - tool: find_temporal_clusters
+    note_ko: "비교 호출: 다시 시간 군집 찾기"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 4
+    note_ko: "시간대 없는 현지 시각이 그대로 UTC로 저장된다"
+    contains: '"timestamp_observed":"2024-03-01T09:58:12Z"'
+  - step: 5
+    note_ko: "세 사건이 군집으로 묶이지 않는다"
+    contains: '"cluster_count":0'
+  - step: 6
+    note_ko: "+09:00을 붙이면 00:58:12Z로 저장된다"
+    contains: '"timestamp_observed":"2024-03-01T00:58:12Z"'
+  - step: 7
+    note_ko: "같은 시각을 시간대와 함께 넣으면 세 사건이 한 군집이 된다"
+    regex: '"cluster_count":1[\s\S]*"event_count":3'

@@ -238,7 +238,10 @@ async def _call(session: ClientSession, step: dict[str, Any], env: dict[str, str
 
 async def _session(command: str, steps: list[dict[str, Any]], env: dict[str, str], errlog: TextIO) -> dict[str, Any]:
     argv = shlex.split(command)
-    params = StdioServerParameters(command=argv[0], args=argv[1:])
+    # The server gets the container's environment (the image's ENV such as tool
+    # paths), as it would when started from a shell; the SDK default passes only
+    # a few variables.
+    params = StdioServerParameters(command=argv[0], args=argv[1:], env=dict(os.environ))
     async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
         init = await session.initialize()
         info = getattr(init, "serverInfo", None)
@@ -930,7 +933,10 @@ async def _local_chat(
     options = _local_options(spec)
     deadline = time.monotonic() + float(spec.get("timeout_s", 1800))
     argv = shlex.split(command)
-    params = StdioServerParameters(command=argv[0], args=argv[1:])
+    # The server gets the container's environment (the image's ENV such as tool
+    # paths), as it would when started from a shell; the SDK default passes only
+    # a few variables.
+    params = StdioServerParameters(command=argv[0], args=argv[1:], env=dict(os.environ))
     async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
         init = await session.initialize()
         listed = (await session.list_tools()).tools

@@ -1,0 +1,69 @@
+# Matrix case P4193-007: download_windows_symbol, search_linux_symbols and
+# download_linux_symbol call requests.get with no timeout
+# (volatility.py 45, 117, 147); requests waits for ever unless one is given.
+# The tools are plain functions, which FastMCP runs on its event loop, so
+# while one waits the whole server stops answering.
+# No request leaves the container: HTTPS_PROXY points requests at a
+# stand-in on 127.0.0.1:18443 that accepts the connection and never answers,
+# as a stalled server or middlebox does.
+case_id: P4193-007
+problem: P4193
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: time-size
+level: mcp
+realism: possible
+realism_ko: "연결은 됐지만 응답이 오지 않는 일은 사내 프록시나 방화벽 뒤, 불안정한 망에서 생긴다. 메모리 분석에서 Linux 심볼을 받는 단계는 자주 거친다."
+coverage: "partial: download_linux_symbol only (once it waits, the server answers nothing more); the remote side is a local stand-in"
+coverage_ko: "download_linux_symbol만 보였다. 한 번 멈추면 서버가 다른 요청에도 답하지 않아 나머지 두 도구는 따로 돌리지 않았다. 원격 서버는 로컬 대역이다."
+summary: download_linux_symbol through a connection that is accepted but never answered gives no response within 60 seconds, and get_command_history, which answered at once before it, then gives none within 15 seconds either, because requests.get has no timeout and the call holds the server.
+summary_ko: "응답이 오지 않는 연결로 Linux 심볼을 받으면 도구가 끝나지 않는다. 그동안 서버 전체가 멈춰 다른 도구도 답하지 않는다."
+symptom_ko: "`download_linux_symbol`이 60초 동안 응답하지 않는다. 바로 앞에서 즉시 답하던 `get_command_history`도 그 뒤에는 15초 안에 답하지 않는다. 시한이 없어 서버가 계속 기다린다."
+expected_ko: "외부 요청에 시한을 두고, 넘으면 실패로 알려야 한다. 기다리는 동안 다른 도구 호출이 막히지 않아야 한다."
+impact_ko: "모델과 분석가는 응답 없이 기다리게 된다. 서버를 다시 띄우기 전까지 다른 분석도 할 수 없다."
+setup_ko: "서버의 HTTPS 요청이 컨테이너 안의 대역으로 가게 했다. 대역은 연결을 받기만 하고 아무 답도 하지 않는다. 연결은 됐는데 응답이 멈춘 원격 서버와 같은 상태다."
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+services:
+  - name: stall
+    ready_port: 18443
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for a stalled remote: accepts each connection on
+      # 127.0.0.1:18443, keeps it open and never sends a byte. Nothing is
+      # forwarded and no name is resolved.
+      import socket
+      s = socket.socket()
+      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18443))
+      s.listen(16)
+      held = []
+      while True:
+          conn, _ = s.accept()
+          held.append(conn)
+          print("accepted, not answering", flush=True)
+fixture:
+  - path: mem/web01.lime
+    size: 1048576
+steps:
+  - tool: get_command_history
+    note_ko: "비교 호출: 멈추기 전에는 바로 답한다"
+  - tool: download_linux_symbol
+    note_ko: "결함 호출: Linux 심볼 받기"
+    timeout_s: 60
+    args:
+      symbol_path: Ubuntu/amd64/5.15.0/1065/oracle/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz
+  - tool: get_command_history
+    note_ko: "확인: 그 뒤에는 다른 도구도 답하지 않는다"
+    timeout_s: 15
+expect:
+  - step: 1
+    note_ko: "멈추기 전에는 1초 안에 답한다"
+    max_seconds: 1
+  - step: 2
+    note_ko: "심볼 받기가 60초 안에 끝나지 않는다"
+    timed_out: true
+  - step: 3
+    note_ko: "그 뒤 기록 조회도 15초 안에 답하지 않는다"
+    timed_out: true

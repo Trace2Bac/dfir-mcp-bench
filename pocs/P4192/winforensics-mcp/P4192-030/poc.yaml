@@ -1,0 +1,66 @@
+# Matrix case P4192-030: yara_scan_file (and yara_scan_directory, and the YARA
+# step of hunt_ioc) report each matched string's bytes with
+# matched_data[:64].decode("utf-8", errors="replace") (yara_scanner.py 255-262).
+# The comment says "Try to decode as string, otherwise hex", but errors="replace"
+# never raises, so the hex branch is dead and a binary match is shown as text with
+# U+FFFD in place of the non-UTF-8 bytes, with no indication. Here a hex-pattern
+# rule (a Metasploit x86 block-API prologue) matches a payload; the matched bytes
+# FC E8 82 00 00 00 60 89 E5 31 C0 are reported as "data" full of U+FFFD.
+case_id: P4192-030
+problem: P4192
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "shellcode나 패커를 찾는 YARA 룰은 보통 hex 바이트 패턴이다. 그 일치 바이트는 UTF-8이 아니다."
+coverage: "partial: shown on yara_scan_file; yara_scan_directory and the YARA step of hunt_ioc report matched bytes the same way, not shown here"
+coverage_ko: "`yara_scan_file`에서 보였다. `yara_scan_directory`와 `hunt_ioc`의 YARA 단계도 같은 방식으로 일치 바이트를 싣지만 여기서는 보이지 않았다."
+summary: >-
+  yara_scan_file with a hex-pattern rule matching an x86 block-API shellcode
+  prologue reports the matched bytes FC E8 82 00 00 00 60 89 E5 31 C0 as a "data"
+  string in which every non-UTF-8 byte is shown as U+FFFD, because the match is
+  decoded with errors="replace" and the "otherwise hex" branch never runs.
+summary_ko: "shellcode 바이트 패턴 YARA 룰로 파일을 스캔하니 일치 바이트가 U+FFFD 섞인 글로 나온다. errors=replace라 hex로 보여 주는 경로는 실행되지 않는다."
+symptom_ko: "응답에서 일치한 `data`가 \"��...`...\"처럼 U+FFFD가 섞여 나온다. 룰이 잡은 바이트는 FC E8 82 00 00 00 60 89 E5 31 C0인데 UTF-8이 아닌 바이트가 그 자리에 들어갔다. hex로 바꿔 보여 주겠다는 주석과 달리 그 경로는 실행되지 않는다."
+expected_ko: "일치 바이트를 그대로 알 수 있게 hex로 실어야 한다. 주석대로라면 이진 일치는 hex로 나와야 한다."
+impact_ko: "모델은 YARA가 잡은 바이트를 그대로 볼 수 없다. 어떤 바이트가 일치했는지 확인하거나 다른 증거와 대조할 수 없다. 원문과 다른 글자를 보고 판단할 수 있다."
+setup_ko: "x86 블록 API 해싱 프롤로그(Metasploit에서 흔한 shellcode 시작 바이트)를 이진 데이터 가운데에 넣은 파일을 만들었다. 그 바이트를 잡는 hex 패턴 YARA 룰도 함께 뒀다."
+fixture:
+  - path: C/Rules/shellcode.yar
+    text: |
+      rule Metasploit_Block_API_x86
+      {
+          meta:
+              description = "x86 block API hashing prologue used by Metasploit shellcode"
+              author = "ir-team"
+          strings:
+              $prologue = { FC E8 82 00 00 00 60 89 E5 31 C0 }
+          condition:
+              $prologue
+      }
+  # A binary payload with the shellcode prologue embedded between two runs of
+  # arbitrary bytes (0x00-0xC7 and 0xC8-0xFF, then NOP padding).
+  - path: C/Samples/payload.bin
+    base64: |
+      AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4
+      OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3Bx
+      cnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmq
+      q6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsf86IIAAABgieUxwMjJysvMzc7P0NHS09TV1tfY
+      2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/kJCQkJCQkJCQkJCQkJCQkJCQ
+      kJCQkJCQkJCQkJCQkJCQkJCQkJCQkA==
+steps:
+  - tool: yara_scan_file
+    note_ko: "결함 호출: hex 패턴 룰로 파일 스캔"
+    args:
+      file_path: ${EVIDENCE}/C/Samples/payload.bin
+      rule_paths:
+        - ${EVIDENCE}/C/Rules/shellcode.yar
+expect:
+  - step: 1
+    note_ko: "룰이 한 번 일치했다"
+    regex: '"rule": "Metasploit_Block_API_x86"'
+  - step: 1
+    note_ko: "일치 바이트가 U+FFFD 섞인 글로 실린다"
+    regex: '"data": "\\ufffd\\ufffd'

@@ -140,6 +140,9 @@ export type PocData = {
   display: string;
   summary: string;
   defect: string; // what is wrong (defect_ko); may be empty
+  symptom: string; // what the server does (symptom_ko); may be empty
+  expected: string; // what it should do instead (expected_ko); may be empty
+  impact: string; // what a model or analyst then gets wrong (impact_ko); may be empty
   setup: string; // the condition prepared (setup_ko); may be empty
   realism: string; // common, possible
   realismNote: string; // realism_ko; may be empty
@@ -520,6 +523,9 @@ function readPoc(root: string, dir: string, locale: string, repos: (server: stri
     display: String(poc.display ?? result.display ?? 'response'),
     summary,
     defect: localized(poc, 'defect', locale),
+    symptom: localized(poc, 'symptom', locale),
+    expected: localized(poc, 'expected', locale),
+    impact: localized(poc, 'impact', locale),
     setup: localized(poc, 'setup', locale),
     realism: String(poc.realism ?? result.realism ?? ''),
     // `realism` is the label itself, so only realism_<locale> / realism_ko hold the note.

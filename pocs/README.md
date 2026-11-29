@@ -32,6 +32,9 @@ within the problem (`P4192-010`).
 | `summary` | one sentence: the condition, what the server returns, why it is the problem |
 | `summary_ko` | the same sentence in Korean, shown on the Korean site |
 | `defect_ko` | in Korean: what is wrong, as normal behaviour against what this server does, and what a model then gets wrong; the page falls back to `summary_ko` |
+| `symptom_ko` | in Korean: what the server does, as the response shows it; with `expected_ko` and `impact_ko` it replaces `defect_ko` |
+| `expected_ko` | in Korean: what the server should do instead |
+| `impact_ko` | in Korean: what a model or analyst then gets wrong, no more than the PoC shows |
 | `setup_ko` | in Korean: the condition the PoC prepares, in plain words |
 | `realism` | how likely the condition is in real use: common, possible, forced; a forced case is a candidate for removal from the matrix |
 | `realism_ko` | in Korean: why the condition is that likely |

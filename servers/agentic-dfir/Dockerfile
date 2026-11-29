@@ -1,12 +1,17 @@
-# One agentic-dfir variant: its source at REF with the listed patches, its
-# requirements and the dfir_audit, dfir_mcp[stdio] and dfir_corr packages
-# installed in its own virtualenv on top of BASE_IMAGE.
+# One agentic-dfir variant: agentic-dfir's source at REF with the listed
+# patches, its MCP server packages (dfir_audit, dfir_mcp[stdio], dfir_corr)
+# installed editable in their own virtualenv on top of BASE_IMAGE, at the
+# versions in constraints.txt since agentic-dfir pins none. dfir_agent, its
+# own agent loop, is not installed: the bench only talks to the MCP server.
+# Installed editable, as its scripts/install.sh does, because dfir_mcp finds
+# its Sigma rule pack (dfir_sigma/) relative to the source tree.
 #
-# BASE_IMAGE is mulder's release image, used only for what every run shares
-# (Python 3.12, uv, the Claude Code binary and the entrypoint), as for
-# findevil and trudi. agentic-dfir pins no versions, so the install takes the
-# packages published before the commit's date (EXCLUDE_NEWER). The SIFT and
-# EZ tools some of its adapters call are not installed.
+# agentic-dfir publishes no image. BASE_IMAGE is mulder's release image, used
+# for what every claude-code run shares (the Claude Code binary bundled with
+# its Claude Agent SDK, Python 3.12, uv and the entrypoint that runs as the
+# mulder user) and for the SIFT tools agentic-dfir's adapters run: Volatility 3
+# (vol), YARA (yara), Plaso, and Eric Zimmerman's tools under
+# /opt/zimmermantools with the .NET runtime. mulder itself is not used.
 #
 # Built by `./bench.sh build <variant>`, which reads the build arguments from
 # servers/agentic-dfir/variants/<variant>.env.
@@ -17,10 +22,23 @@ FROM ${BASE_IMAGE}
 ARG REF
 ARG PATCHES=""
 ARG REPO=https://github.com/Juwon1405/agentic-dfir.git
-# The date of REF (a17e90b, 2026-09-06): packages published later are not installed.
-ARG EXCLUDE_NEWER=2026-09-06T05:10:22Z
+
+# agentic-dfir resolves each SIFT tool by its SIFT Workstation name on PATH
+# (sift_adapters/_common.py: _which). The base image has vol and yara under
+# those names; Plaso is installed as log2timeline and psort, and the EZ Tools
+# as .NET assemblies run with dotnet. These give them the SIFT names
+# (log2timeline.py, psort.py, MFTECmd, ...) and change nothing else.
+RUN set -eux; \
+    ln -sf /usr/local/bin/log2timeline /usr/local/bin/log2timeline.py; \
+    ln -sf /usr/local/bin/psort /usr/local/bin/psort.py; \
+    for t in AmcacheParser MFTECmd PECmd EvtxeCmd/EvtxECmd RECmd/RECmd; do \
+        dll=/opt/zimmermantools/$t.dll; test -f "$dll"; \
+        printf '#!/bin/sh\nexec dotnet %s "$@"\n' "$dll" > "/usr/local/bin/${t##*/}"; \
+        chmod 755 "/usr/local/bin/${t##*/}"; \
+    done
 
 COPY servers/agentic-dfir/patches/ /tmp/bench-patches/
+COPY servers/agentic-dfir/constraints.txt /tmp/agentic-dfir-constraints.txt
 
 RUN set -eux; \
     rm -rf /tmp/src; \
@@ -33,9 +51,9 @@ RUN set -eux; \
     rm -rf /opt/agentic-dfir; \
     mv /tmp/src /opt/agentic-dfir; \
     uv venv -q /opt/agentic-dfir/.venv --python python3; \
-    uv pip install -q --no-cache --python /opt/agentic-dfir/.venv/bin/python --exclude-newer "$EXCLUDE_NEWER" \
-        -r /opt/agentic-dfir/requirements.txt \
-        -e /opt/agentic-dfir/dfir_audit -e "/opt/agentic-dfir/dfir_mcp[stdio]" -e /opt/agentic-dfir/dfir_corr
+    uv pip install -q --no-cache --python /opt/agentic-dfir/.venv/bin/python \
+        -c /tmp/agentic-dfir-constraints.txt --build-constraint /tmp/agentic-dfir-constraints.txt \
+        -e /opt/agentic-dfir/dfir_audit -e '/opt/agentic-dfir/dfir_mcp[stdio]' -e /opt/agentic-dfir/dfir_corr
 
 COPY runner/ /opt/bench-runner/
 ENV PYTHONPATH=/opt/bench-runner

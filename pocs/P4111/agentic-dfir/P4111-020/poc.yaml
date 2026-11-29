@@ -1,0 +1,72 @@
+# Matrix case P4111-020: detect_credential_file_access reports os.stat()
+# atime, mtime and ctime of credential files as bare epoch numbers
+# (_v05_supply_chain.py 457-474) and tells the caller that "sudden access
+# right after a suspicious package install" is an exfiltration signal. On a
+# home folder copied or extracted from the evidence, as this server reads it,
+# ctime is the moment the copy was made on the analysis host and atime is
+# whatever the copy left, not the original system's access time. Here the
+# three credential files were last changed on 2026-02-20; the response gives
+# that as mtime and atime, and the PoC run's own time as ctime, with no unit,
+# time zone or note that these are the copy's times.
+case_id: P4111-020
+problem: P4111
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: possible
+realism_ko: "이 서버는 증거를 폴더로 받는다. 수집한 홈 폴더를 tar로 풀거나 이미지에서 복사하면 ctime은 그때 시각이 되고 atime도 원래 값이 남지 않는 경우가 많다."
+coverage: "partial: detect_credential_file_access was run; the mtime in detect_python_backdoor_persistence was not"
+coverage_ko: "`detect_credential_file_access`만 돌렸다. `detect_python_backdoor_persistence`의 mtime은 돌리지 않았다."
+summary: On a home folder extracted on the analysis host, detect_credential_file_access reports for .ssh/id_ed25519, .aws/credentials and .kube/config the extraction run's own time as ctime and the copy's atime, as bare epoch numbers, while its description presents these times as evidence of access on the original system.
+summary_ko: "복사한 홈 폴더의 자격 증명 파일 시각을 원래 시스템의 접근 시각처럼 낸다. ctime은 분석 호스트에서 복사한 시각이고, 단위나 시간대 없이 epoch 숫자로만 나온다."
+symptom_ko: "세 파일 모두 `mtime`과 `atime`은 1771574400.0(2026-02-20)이고 `ctime`은 PoC를 실행한 순간의 epoch다. 값은 단위나 시간대 없는 숫자다. 이 값이 분석 호스트 사본의 시각이라는 말은 없다. 도구 설명은 이 시각을 패키지 설치 직후 접근의 신호로 쓰라고 한다."
+expected_ko: "사본의 시각인지 원본의 시각인지 밝혀야 한다. 시각은 UTC 문자열로 내야 한다. 원본 시각이 필요하면 이미지의 파일 시스템 기록(MFT, inode)에서 읽어야 한다."
+impact_ko: "모델은 ctime을 자격 증명 파일이 최근에 바뀐 증거로 볼 수 있다. 또 atime에 설치 직후 접근이 없으니 유출이 없었다고 판단할 수 있다. 두 판단 모두 사본의 시각에 기댄 것이다."
+setup_ko: "악성 PyPI 패키지가 설치된 개발자 PC에서 홈 폴더를 수집해 분석 호스트에 풀었다. 수집할 때 파일 수정 시각은 보존되어 세 자격 증명 파일 모두 2026-02-20이다. 접근 시각과 변경 시각은 풀 때 새로 정해졌다."
+fixture:
+  - path: home/dev/.ssh/id_ed25519
+    mtime: "2026-02-20T08:00:00Z"
+    text: |
+      -----BEGIN OPENSSH PRIVATE KEY-----
+      b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+      QyNTUxOQAAACBvPLACEHOLDERKEYNOTREALxxxxxxxxxxxxxxxxxxxxxxxxxxxxAAAAJgAAAA
+      -----END OPENSSH PRIVATE KEY-----
+  - path: home/dev/.aws/credentials
+    mtime: "2026-02-20T08:00:00Z"
+    text: |
+      [default]
+      aws_access_key_id = AKIAIOSFODNN7EXAMPLE
+      aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+  - path: home/dev/.kube/config
+    mtime: "2026-02-20T08:00:00Z"
+    text: |
+      apiVersion: v1
+      kind: Config
+      clusters:
+      - cluster:
+          server: https://10.20.0.5:6443
+        name: dev
+      contexts:
+      - context: {cluster: dev, user: dev}
+        name: dev
+      current-context: dev
+      users:
+      - name: dev
+        user: {token: REDACTED}
+steps:
+  - tool: detect_credential_file_access
+    note_ko: "결함 호출: 자격 증명 파일 접근 시각 조회"
+    args:
+      home_root: home/dev
+expect:
+  - step: 1
+    note_ko: "세 자격 증명 파일을 찾았다"
+    contains: "\"credential_files_present\": 3"
+  - step: 1
+    note_ko: "atime은 사본의 값(수정 시각과 같음)이다"
+    regex: "\"atime\": 1771574400.0,\\s*\"mtime\": 1771574400.0,"
+  - step: 1
+    note_ko: "ctime은 분석 호스트에서 파일을 만든 순간(2026-11 이후)의 epoch다"
+    regex: "\"mtime\": 1771574400.0,\\s*\"ctime\": 1(79|8\\d)\\d{7}"

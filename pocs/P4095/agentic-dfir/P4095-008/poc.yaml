@@ -1,0 +1,45 @@
+# Matrix case P4095-008: detect_credential_access wraps its Sysmon step in
+# `except Exception as e: findings.append({"technique": "T1003", "error":
+# ...})` (__init__.py 3252-3253), and then counts that entry as a finding
+# in finding_count and by_technique (3272-3283). Given the folder that holds
+# the Sysmon export instead of the file, read_text raises IsADirectoryError
+# and the response is finding_count 1 and by_technique {"T1003": 1}, one
+# credential-access detection that is really a read error.
+case_id: P4095-008
+problem: P4095
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: possible
+realism_ko: "Sysmon 로그를 폴더째 내보내는 일은 흔하다. 파일 대신 그 폴더 경로를 넘기는 실수는 있을 수 있다."
+coverage: "partial: an IsADirectoryError was run; other exceptions in the same block are counted the same way"
+coverage_ko: "폴더를 준 경우의 예외만 돌렸다. 같은 블록의 다른 예외도 같은 방식으로 세진다."
+summary: "Given the folder disk/sysmon as sysmon_events_json, detect_credential_access turns the IsADirectoryError into a finding {technique T1003, error} and reports finding_count 1 and by_technique {\"T1003\": 1}, counting a read error as one credential-access detection."
+summary_ko: "Sysmon 파일 대신 폴더를 주면 읽기 오류를 T1003 탐지 1건으로 센다. `finding_count: 1`이 나온다."
+symptom_ko: "`findings`에 `{technique: T1003, error: Is a directory}` 항목 하나가 들어간다. 이 항목이 `finding_count: 1`, `by_technique: {T1003: 1}`에 탐지로 세진다. 오류 문구는 탐지 목록 안에 있다."
+expected_ko: "읽기 오류는 탐지와 따로 `errors`처럼 알리고, 탐지 수에 넣지 않아야 한다."
+impact_ko: "모델은 자격 증명 탈취(T1003)가 1건 탐지됐다고 보고할 수 있다. 실제로는 Sysmon 로그를 읽지도 못했다."
+setup_ko: "Sysmon 로그를 `disk/sysmon/` 폴더에 내보낸 상태로 넣었다. 폴더에는 평범한 프로세스 생성 이벤트만 있는 JSON 파일이 하나 있다. 이 폴더 경로를 그대로 넘겼다."
+fixture:
+  - path: disk/sysmon/Sysmon-20260315.json
+    text: |
+      [
+        {"EventID": 1, "TimeCreated": "2026-03-15 09:02:11.104", "Image": "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE", "CommandLine": "\"C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE\"", "ProcessId": 4012, "User": "CORP\\j.park"}
+      ]
+steps:
+  - tool: detect_credential_access
+    note_ko: "결함 호출: Sysmon 폴더 경로를 넘기기"
+    args:
+      sysmon_events_json: disk/sysmon
+expect:
+  - step: 1
+    note_ko: "읽기 오류가 탐지 항목으로 들어간다"
+    regex: "\"technique\": \"T1003\",\\s+\"error\": \"[^\"]*Is a directory"
+  - step: 1
+    note_ko: "탐지 1건으로 센다"
+    contains: "\"finding_count\": 1"
+  - step: 1
+    note_ko: "기법별 집계에도 T1003 1건으로 들어간다"
+    regex: "\"by_technique\": \\{\\s+\"T1003\": 1\\s+\\}"

@@ -1,0 +1,47 @@
+# Matrix case P4111-018: analyze_windows_logons sets is_after_hours by
+# comparing the hour of the event time, which Windows records in UTC, with
+# business hours that default to 7-20 (__init__.py 1741-1755, 1822-1830),
+# with no time zone argument and no note of the assumption. For an office in
+# Korea (UTC+9) a 09:40 KST logon is 00:40Z and is flagged after hours, and a
+# 23:10 KST RDP logon from outside is 14:10Z and is not.
+case_id: P4111-018
+problem: P4111
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: common
+realism_ko: "Windows 이벤트 로그 시각은 UTC로 저장되고, 내보내기 도구도 대개 UTC로 낸다. 반면 근무 시간은 그 조직의 현지 시각이라, UTC가 아닌 곳이면 어디서나 생긴다."
+coverage: full
+summary: For a Korean office, analyze_windows_logons flags a 09:40 KST console logon (00:40Z) as after hours and leaves a 23:10 KST RDP logon from an outside IP (14:10Z) as within hours, because it compares the UTC hour with business hours 7-20, with no time zone setting or note.
+summary_ko: "UTC 시각의 '시'를 현지 근무 시간(7~20시)과 그대로 비교한다. 한국 사무실의 아침 9시 40분 로그온은 근무 외, 밤 11시 10분 외부 RDP는 근무 중으로 나온다."
+symptom_ko: "00:40Z(한국 09:40) 콘솔 로그온은 `is_after_hours: true`다. 14:10Z(한국 23:10) 외부 IP RDP 로그온은 근무 외 목록에 없다. `after_hours_interactive_count`는 1이고 그 1건은 아침 로그온이다. 시간대를 묻는 인자도, 가정을 밝히는 말도 없다."
+expected_ko: "근무 시간의 기준 시간대를 받거나 밝혀야 한다. 이벤트 시각을 그 시간대로 바꾼 뒤 비교해야 한다."
+impact_ko: "모델은 정상 출근 로그온을 수상한 야간 접속으로 보고, 밤에 외부에서 들어온 RDP는 근무 중 접속으로 넘길 수 있다. 근무 외 접속으로 침입 시점을 찾는 조사가 거꾸로 된다."
+setup_ko: "서울 사무실 PC의 Security 로그를 UTC 시각으로 내보냈다. 직원 park의 월요일 아침 콘솔 로그온(09:40 KST)과 같은 계정의 밤 11시 10분 외부 IP RDP 로그온을 넣었다. 이 서버가 받는 평평한 JSON 형식이다."
+fixture:
+  - path: ws-park/security-events.json
+    text: |
+      [
+        {"EventID": 4624, "TimeCreated": "2026-03-16T00:40:12Z", "TargetUserName": "park", "TargetDomainName": "SEOUL", "LogonType": 2, "IpAddress": "-", "WorkstationName": "WS-PARK", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"},
+        {"EventID": 4624, "TimeCreated": "2026-03-16T14:10:37Z", "TargetUserName": "park", "TargetDomainName": "SEOUL", "LogonType": 10, "IpAddress": "203.0.113.88", "WorkstationName": "DESKTOP-8KQ2V", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"}
+      ]
+steps:
+  - tool: analyze_windows_logons
+    note_ko: "결함 호출: 기본 근무 시간으로 로그온 분석"
+    args:
+      security_events_json: ws-park/security-events.json
+expect:
+  - step: 1
+    note_ko: "한국 시각 09:40 출근 로그온을 근무 외로 표시한다"
+    regex: "\"ts\": \"2026-03-16T00:40:12Z\"[^}]*\"is_after_hours\": true"
+  - step: 1
+    note_ko: "외부 IP의 RDP 로그온은 성공 기록으로 읽었다"
+    contains: "\"203.0.113.88\": [\n      \"park\"\n    ]"
+  - step: 1
+    note_ko: "한국 시각 23:10 외부 RDP는 근무 외 목록에 없다"
+    not_contains: "2026-03-16T14:10:37Z"
+  - step: 1
+    note_ko: "근무 외 대화형 로그온은 아침 1건뿐이다"
+    contains: "\"after_hours_interactive_count\": 1"

@@ -1,0 +1,79 @@
+# Matrix case P2062-002: sift_recmd_run_batch maps batch_name with
+# _KNOWN_BATCHES.get(batch_name, ASEPs) (recmd.py 81), so a name that is not
+# one of the four keys, letter case included, runs RECmd_Batch_MC.reb with no
+# note. "Kroll", spelt as the shipped Kroll_Batch.reb is, runs the ASEP batch.
+# RECmd is a stub here: the server passes the batch by its bare file name,
+# which the image's RECmd cannot find from the server's working directory
+# (it exits 1 with "Batch file ... does not exist"). The stub records the
+# arguments it was given and writes RECmd's CSV columns.
+case_id: P2062-002
+problem: P2062
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "RECmd에 딸린 배치 파일 이름은 Kroll_Batch.reb다. 설명의 소문자 kroll 대신 파일 이름대로 Kroll이라고 쓰는 일은 있을 수 있다."
+coverage: "partial: RECmd is a stub that records its arguments; the rows a real Kroll batch would add were not produced"
+coverage_ko: "RECmd는 받은 인자를 기록하는 흉내 스크립트다. 실제 Kroll 배치가 더 보여 줬을 행은 만들지 않았다."
+summary: sift_recmd_run_batch with batch_name "Kroll" runs RECmd with --bn RECmd_Batch_MC.reb, the ASEP batch, and returns its rows as a success with no note that the requested batch was not run; "kroll" runs Kroll_Batch.reb.
+summary_ko: "`batch_name`을 `Kroll`로 주면 요청한 배치 대신 ASEP 배치를 돌리고 성공으로 돌려준다. 이름을 바꿨다는 말은 없다."
+symptom_ko: "RECmd가 받은 인자는 `--bn RECmd_Batch_MC.reb`다. 응답은 `batch_name: Kroll`과 `batch_file: RECmd_Batch_MC.reb`를 나란히 적을 뿐 경고나 오류가 없다. 소문자 `kroll`이면 `Kroll_Batch.reb`를 넘긴다."
+expected_ko: "모르는 배치 이름은 거부하고 쓸 수 있는 이름을 알려야 한다. 대소문자만 다르면 맞는 배치로 돌려야 한다."
+impact_ko: "모델은 Kroll 배치 결과를 받았다고 믿을 수 있다. Kroll 배치에만 있는 항목이 없으면 그 흔적이 없다고 잘못 판단할 수 있다."
+setup_ko: "사용자 NTUSER.DAT 하이브를 넣고, RECmd 대신 받은 인자를 기록하고 RECmd CSV 형식으로 Run 키 한 행을 쓰는 흉내 스크립트를 두었다."
+env:
+  DFIR_RECMD_BIN: ${STUBS}/RECmd
+stubs:
+  - name: RECmd
+    text: |
+      #!/usr/bin/env python3
+      # Stub of Eric Zimmerman's RECmd (`RECmd -f <hive> --bn <batch>
+      # --csv <dir> --csvf <name> --nl`). It appends its arguments to
+      # ${DB_DIR}/recmd-argv.txt and writes one row in RECmd's batch CSV
+      # columns, as RECmd does for a Run value it finds, then exits 0.
+      import csv, os, sys
+      a = sys.argv[1:]
+      with open("${DB_DIR}/recmd-argv.txt", "a") as f:
+          f.write(" ".join(a) + "\n")
+      out = os.path.join(a[a.index("--csv") + 1], a[a.index("--csvf") + 1])
+      cols = ["HivePath", "HiveType", "Description", "Category", "KeyPath", "ValueName", "ValueType",
+              "ValueData", "ValueData2", "ValueData3", "Comment", "Recursive", "DeletedRecord",
+              "LastWriteTimestamp", "PluginDetailFile"]
+      with open(out, "w", newline="") as f:
+          w = csv.writer(f)
+          w.writerow(cols)
+          w.writerow([a[a.index("-f") + 1], "NtUser", "Run", "Autoruns",
+                      "Software\\Microsoft\\Windows\\CurrentVersion\\Run", "OneDrive", "RegSz",
+                      "\"C:\\Users\\j.park\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe\" /background",
+                      "", "", "", "False", "False", "2026-03-10 08:12:44.1934122", ""])
+fixture:
+  - path: Users/j.park/NTUSER.DAT
+    # The first bytes of a registry hive ("regf" base block); the stub does
+    # not parse it.
+    hex: 72656766050000000500000000000000c0b276da01010000000100000005000000000000000100000020000000
+  - path: .keep
+    root: db
+    text: ""
+steps:
+  - tool: sift_recmd_run_batch
+    note_ko: "결함 호출: Kroll 배치를 대문자 K로 요청"
+    args:
+      hive_path: Users/j.park/NTUSER.DAT
+      batch_name: Kroll
+  - tool: sift_recmd_run_batch
+    note_ko: "비교 호출: 설명대로 소문자 kroll로 요청"
+    args:
+      hive_path: Users/j.park/NTUSER.DAT
+      batch_name: kroll
+expect:
+  - step: 1
+    note_ko: "요청 이름은 Kroll인데 ASEP 배치 파일을 썼다고 적는다"
+    regex: "\"batch_name\": \"Kroll\",\\s+\"batch_file\": \"RECmd_Batch_MC.reb\""
+  - step: 1
+    note_ko: "오류나 경고 없이 행을 돌려준다"
+    not_regex: "(?i)\"error\"|warning|unknown batch"
+  - file_regex: ${DB_DIR}/recmd-argv.txt
+    note_ko: "첫 호출에서 RECmd는 ASEP 배치를, 둘째 호출에서 Kroll 배치를 받았다"
+    pattern: "--bn RECmd_Batch_MC\\.reb[^\\n]*\\n[^\\n]*--bn Kroll_Batch\\.reb"

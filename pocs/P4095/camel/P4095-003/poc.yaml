@@ -1,0 +1,91 @@
+# Matrix case P4095-003: Linux workflows keep a failed sub-step (null) as
+# null or [] and still answer Success with a "nothing found" message. Here
+# ScanForMalwareAsync (LinuxAnalysisWorkflow.Files.cs 94-108): YaraToolkit
+# .ScanAsync returns null when yara exits non-zero (YaraToolkit.cs 43-45),
+# and the workflow turns it into YaraMatches [] (yara ?? []) unless ClamAV
+# failed too, which never happens (see P4093-002). A YARA rule copied from a
+# threat report with typographic quotes (“…”) does not compile, so the
+# webshell it is written for is not reported and the answer is
+# "No ClamAV/YARA detections". The same rule with plain quotes finds it.
+case_id: P4095-003
+problem: P4095
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "위협 보고서나 웹 페이지에서 YARA 규칙을 복사하면 따옴표가 둥근 따옴표로 바뀌는 일이 흔하다. 분석가가 받은 IOC 규칙을 `yaraRulesFile`로 넘기는 것은 이 워크플로의 쓰임새다."
+coverage: partial
+coverage_ko: "`ScanForMalwareAsync`의 YARA 실패만 보였다. `TriageHostAsync`, `AnalyzeUserAccountsAsync`의 sudoers, `HuntPersistenceAsync`의 cron, `AnalyzeInstalledPackagesAsync`의 dpkg 로그, `AnalyzeLoginActivityAsync`의 btmp 실패는 실행하지 않았다."
+summary: >-
+  ScanForMalwareAsync with a YARA rule file copied from a report (typographic
+  quotes, so yara cannot compile it) answers IsSuccess true with "No
+  ClamAV/YARA detections" for a web root holding the PHP webshell the rule
+  was written for; the YARA failure becomes YaraMatches []. With plain quotes
+  the same rule reports the webshell.
+summary_ko: "보고서에서 복사한 YARA 규칙으로 웹 루트를 검사했더니 \"No ClamAV/YARA detections\"가 나왔다. 규칙이 컴파일되지 않은 실패를 탐지 0건으로 바꿨다."
+symptom_ko: "규칙 파일의 따옴표가 둥근 따옴표라 yara가 컴파일 오류로 끝난다. 서버는 이 실패를 `YaraMatches: []`로 바꾸고 `IsSuccess: true`와 \"No ClamAV/YARA detections\"를 낸다. 따옴표만 고친 규칙으로는 같은 웹셸을 찾는다."
+expected_ko: "YARA가 실패하면 결과에 YARA 검사가 실패했다고 적어야 한다. 실패를 탐지 0건과 같게 다루면 안 된다."
+impact_ko: "모델은 IOC 규칙으로 검사했지만 웹셸이 없었다고 보고할 수 있다. 업로드된 웹셸을 놓친다."
+setup_ko: "WordPress 웹 루트에 업로드된 PHP 웹셸 up.php를 두었다. 분석가가 위협 보고서에서 복사한 YARA 규칙과, 따옴표만 바로 고친 같은 규칙을 두었다."
+fixture:
+  - path: web01/var/www/html/index.php
+    text: "<?php require __DIR__ . '/wp-blog-header.php';\n"
+  - path: web01/var/www/html/wp-content/uploads/2024/03/up.php
+    text: "<?php if(isset($_POST['x'])){@eval(base64_decode($_POST['x']));} ?>\n"
+  - path: ioc/report_webshell.yar
+    text: |
+      rule php_eval_post_webshell {
+        meta:
+          description = "PHP webshell evaluating base64 POST data"
+        strings:
+          $a = “eval(base64_decode($_POST”
+        condition:
+          $a
+      }
+  - path: ioc/report_webshell_fixed.yar
+    text: |
+      rule php_eval_post_webshell {
+        meta:
+          description = "PHP webshell evaluating base64 POST data"
+        strings:
+          $a = "eval(base64_decode($_POST"
+        condition:
+          $a
+      }
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: 보고서에서 복사한 규칙으로 웹 루트 검사"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.ScanForMalwareAsync("${EVIDENCE}/web01/var/www/html", "${EVIDENCE}/ioc/report_webshell.yar");
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "비교: 따옴표만 고친 규칙으로 같은 검사"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.ScanForMalwareAsync("${EVIDENCE}/web01/var/www/html", "${EVIDENCE}/ioc/report_webshell_fixed.yar");
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "복사한 규칙으로 `Yara.ScanAsync`를 직접 부름"
+    args:
+      script: |
+        const y = await YaraToolkit.ScanAsync("${EVIDENCE}/ioc/report_webshell.yar", "${EVIDENCE}/web01/var/www/html", {Recurse: true});
+        log("yara=" + JSON.stringify(y));
+expect:
+  - step: 1
+    note_ko: "성공으로 답한다"
+    contains: "{\"IsSuccess\":true"
+  - step: 1
+    note_ko: "YARA 결과가 빈 목록이다"
+    contains: "\"YaraMatches\":[]"
+  - step: 1
+    note_ko: "탐지 없음이라고 답한다"
+    contains: "No ClamAV/YARA detections under"
+  - step: 2
+    note_ko: "고친 규칙은 웹셸을 찾는다"
+    regex: "\"Rule\":\"php_eval_post_webshell\",[^}]*up\\.php"
+  - step: 3
+    note_ko: "yara 실패는 toolkit에서 null이다"
+    contains: "yara=null"

@@ -1,0 +1,69 @@
+# Matrix case P4116-018: analyze_unix_auth (__init__.py 2248-2253) and
+# detect_brute_force_rdp (3039-3049) mark every successful logon from an IP
+# that reached the failure threshold as a brute-force survivor (critical,
+# "successful ... after brute force from same IP"), without checking that the
+# failures came before the success. Here the only successful logon of the day
+# from the office gateway comes hours before the failures from that gateway,
+# and both tools still report it as a logon after brute force.
+case_id: P4116-018
+problem: P4116
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: possible
+realism_ko: "사무실이나 점프 서버처럼 여러 사람이 한 IP로 나가는 곳에서는 아침에 누가 정상 로그인하고 오후에 다른 사람이나 스크립트가 비밀번호를 여러 번 틀리는 일이 흔하다."
+coverage: full
+summary: When an IP's only successful logon comes hours before its failed logons, analyze_unix_auth (SSH) and detect_brute_force_rdp (RDP) both report that logon as a critical "successful ... after brute force from same IP", although no failure came before it.
+summary_ko: "아침에 정상 로그인한 IP가 오후에 비밀번호를 여러 번 틀리면, 아침 로그인을 '무차별 대입 뒤 성공'(critical)으로 낸다. SSH와 RDP 도구가 모두 순서를 보지 않는다."
+symptom_ko: "SSH는 09:02 로그인 성공 뒤 15시대에 실패 6번이 있다. `analyze_unix_auth`는 09:02 로그인을 `brute_force_survivors`에 넣고 \"successful SSH after brute force from same IP\", critical로 낸다. RDP도 같다. 09:05 RDP 로그온 뒤 14시대 실패 6번이 있는데 `detect_brute_force_rdp`가 09:05 로그온을 critical 생존자로 낸다."
+expected_ko: "실패가 성공보다 앞설 때만 무차별 대입 뒤 성공으로 판정해야 한다. 실패가 뒤에 온 성공은 따로 두거나 순서를 함께 보여야 한다."
+impact_ko: "모델은 아침의 정상 로그인을 침입 성공으로 볼 수 있다. 계정 탈취로 오판해 조사 방향이 틀어진다."
+setup_ko: "사무실 게이트웨이 IP에서 관리자 kim이 아침에 SSH와 RDP로 정상 접속했다. 오후에는 같은 IP의 다른 직원이 잘못된 비밀번호를 6번 넣었다. SSH는 auth.log로, RDP는 이 서버가 받는 평평한 Security 로그 JSON으로 넣었다."
+fixture:
+  - path: srv01/var/log/auth.log
+    mtime: "2026-03-14T15:21:40Z"
+    text: |
+      Mar 14 09:02:11 srv01 sshd[1822]: Accepted publickey for kim from 198.51.100.10 port 50114 ssh2: ED25519 SHA256:n3Jk0bq4h3bYq1zv2fWm8m3c9JQe7aQ0Rr1kq2pV5sU
+      Mar 14 09:02:11 srv01 sshd[1822]: pam_unix(sshd:session): session opened for user kim(uid=1000) by (uid=0)
+      Mar 14 11:48:30 srv01 sshd[1822]: pam_unix(sshd:session): session closed for user kim
+      Mar 14 15:20:02 srv01 sshd[2410]: Failed password for lee from 198.51.100.10 port 51002 ssh2
+      Mar 14 15:20:09 srv01 sshd[2410]: Failed password for lee from 198.51.100.10 port 51002 ssh2
+      Mar 14 15:20:15 srv01 sshd[2410]: Failed password for lee from 198.51.100.10 port 51002 ssh2
+      Mar 14 15:21:21 srv01 sshd[2422]: Failed password for lee from 198.51.100.10 port 51040 ssh2
+      Mar 14 15:21:30 srv01 sshd[2422]: Failed password for lee from 198.51.100.10 port 51040 ssh2
+      Mar 14 15:21:40 srv01 sshd[2422]: Failed password for lee from 198.51.100.10 port 51040 ssh2
+  - path: ws01/security-events.json
+    text: |
+      [
+        {"EventID": 4624, "TimeCreated": "2026-03-14 09:05:40", "TargetUserName": "kim", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"},
+        {"EventID": 4625, "TimeCreated": "2026-03-14 14:10:02", "TargetUserName": "lee", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "Status": "0xc000006d", "SubStatus": "0xc000006a"},
+        {"EventID": 4625, "TimeCreated": "2026-03-14 14:10:11", "TargetUserName": "lee", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "Status": "0xc000006d", "SubStatus": "0xc000006a"},
+        {"EventID": 4625, "TimeCreated": "2026-03-14 14:10:19", "TargetUserName": "lee", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "Status": "0xc000006d", "SubStatus": "0xc000006a"},
+        {"EventID": 4625, "TimeCreated": "2026-03-14 14:11:03", "TargetUserName": "lee", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "Status": "0xc000006d", "SubStatus": "0xc000006a"},
+        {"EventID": 4625, "TimeCreated": "2026-03-14 14:11:12", "TargetUserName": "lee", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "Status": "0xc000006d", "SubStatus": "0xc000006a"},
+        {"EventID": 4625, "TimeCreated": "2026-03-14 14:11:20", "TargetUserName": "lee", "TargetDomainName": "CORP", "LogonType": 10, "IpAddress": "198.51.100.10", "WorkstationName": "JUMP01", "Status": "0xc000006d", "SubStatus": "0xc000006a"}
+      ]
+steps:
+  - tool: analyze_unix_auth
+    note_ko: "결함 호출: SSH 로그 분석"
+    args:
+      auth_log_path: srv01/var/log/auth.log
+  - tool: detect_brute_force_rdp
+    note_ko: "결함 호출: RDP 무차별 대입 분석"
+    args:
+      security_events_json: ws01/security-events.json
+expect:
+  - step: 1
+    note_ko: "실패보다 먼저 온 09:02 SSH 로그인을 무차별 대입 뒤 성공으로 낸다"
+    regex: "\"brute_force_survivors\": \\[\\s*\\{\\s*\"ts\": \"2026-03-14T09:02:11\"[^}]*\"severity\": \"critical\",\\s*\"interpretation\": \"successful SSH after brute force from same IP\""
+  - step: 1
+    note_ko: "같은 IP의 실패 6번은 모두 오후다"
+    contains: "\"failure_count\": 6"
+  - step: 2
+    note_ko: "실패보다 먼저 온 09:05 RDP 로그온을 무차별 대입 뒤 성공으로 낸다"
+    regex: "\"ts\": \"2026-03-14 09:05:40\"[^}]*\"severity\": \"critical\",\\s*\"interpretation\": \"successful RDP logon after brute force from same IP\""
+  - step: 2
+    note_ko: "실패 구간은 14시대다"
+    contains: "\"first_ts\": \"2026-03-14 14:10:02\""

@@ -1,0 +1,63 @@
+# Matrix case P4116-022: LinuxAnalysisWorkflow.AnalyzeAuthLogAsync
+# (LinuxAnalysisWorkflow.Logins.cs 118-125) counts, for each IP with failed
+# SSH logins, every accepted login from that IP in the whole log and writes
+# ", then N accepted" on the brute-force finding, without checking that the
+# accepted login came after the failures. The auth.log here is a web
+# server's: at 08:55 deploy logs in with his key from the office's NAT
+# address 198.51.100.20; at 14:10-14:11 six password attempts for "backup"
+# come from the same address and none succeeds. AnalyzeLoginActivityAsync
+# (wtmp/btmp, lines 51-57) has the same check; it is not run, because the
+# wtmp record layout last reads differs between x86-64 and the arm64 image.
+case_id: P4116-022
+problem: P4116
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "회사나 VPN의 NAT 주소 하나를 여러 사람과 기기가 함께 쓴다. 같은 주소에서 아침에 정상 로그인이 있고 오후에 실패가 몰리는 일은 생긴다."
+coverage: partial
+coverage_ko: "auth.log를 읽는 AnalyzeAuthLogAsync만 보였다. wtmp와 btmp를 읽는 AnalyzeLoginActivityAsync는 실행하지 않았다."
+summary: >-
+  AnalyzeAuthLogAsync flags 198.51.100.20 with "6 failed SSH auth(s) from
+  198.51.100.20, then 1 accepted", but the one accepted login (deploy's key
+  at 08:55) came five hours before the six failed attempts for "backup",
+  none of which succeeded.
+summary_ko: "auth.log를 분석했더니 \"실패 6번 뒤 1번 성공\"이라는 무차별 대입 판정이 나왔다. 실제 성공은 실패보다 다섯 시간 앞선 정상 로그인이다."
+symptom_ko: "198.51.100.20에서 08:55에 deploy가 키로 로그인했다. 14:10부터는 같은 주소에서 backup 계정 암호가 6번 틀렸고 성공은 없다. 서버는 그 주소의 성공을 순서와 상관없이 모두 센다. 그래서 \"6 failed SSH auth(s) from 198.51.100.20, then 1 accepted\"로 낸다."
+expected_ko: "실패 뒤에 온 성공만 \"then N accepted\"로 세야 한다. 계정이 다르면 따로 보여 주는 편이 맞다."
+impact_ko: "모델은 무차별 대입이 성공해 계정이 뚫렸다고 보고할 수 있다. 정상 로그인한 deploy 계정을 침해 계정으로 의심하게 된다."
+setup_ko: "웹 서버의 auth.log를 두었다. 아침 08:55에 사무실 NAT 주소에서 deploy가 키로 로그인했다. 오후 14:10에 같은 주소에서 backup 계정 암호가 6번 틀렸고 성공은 없다."
+fixture:
+  - path: web01/var/log/auth.log
+    text: |
+      Mar 14 08:55:12 web01 sshd[5120]: Accepted publickey for deploy from 198.51.100.20 port 52210 ssh2: ED25519 SHA256:mY0cQ2k3d5bXr0wq3d7Lr6V0t8n1p2s4u6w8y0a2c4e
+      Mar 14 08:55:12 web01 sshd[5120]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar 14 09:40:03 web01 sshd[5120]: pam_unix(sshd:session): session closed for user deploy
+      Mar 14 14:10:39 web01 sshd[6200]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.20  user=backup
+      Mar 14 14:10:41 web01 sshd[6200]: Failed password for backup from 198.51.100.20 port 61002 ssh2
+      Mar 14 14:10:45 web01 sshd[6200]: Failed password for backup from 198.51.100.20 port 61002 ssh2
+      Mar 14 14:10:49 web01 sshd[6200]: Failed password for backup from 198.51.100.20 port 61002 ssh2
+      Mar 14 14:10:50 web01 sshd[6200]: Connection closed by authenticating user backup 198.51.100.20 port 61002 [preauth]
+      Mar 14 14:10:50 web01 sshd[6200]: PAM 2 more authentication failures; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.20  user=backup
+      Mar 14 14:10:51 web01 sshd[6206]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.20  user=backup
+      Mar 14 14:10:53 web01 sshd[6206]: Failed password for backup from 198.51.100.20 port 61018 ssh2
+      Mar 14 14:10:57 web01 sshd[6206]: Failed password for backup from 198.51.100.20 port 61018 ssh2
+      Mar 14 14:11:02 web01 sshd[6206]: Failed password for backup from 198.51.100.20 port 61018 ssh2
+      Mar 14 14:11:03 web01 sshd[6206]: Connection closed by authenticating user backup 198.51.100.20 port 61018 [preauth]
+      Mar 14 14:11:03 web01 sshd[6206]: PAM 2 more authentication failures; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.20  user=backup
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: auth.log 분석"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.AnalyzeAuthLogAsync("${EVIDENCE}/web01");
+        log(JSON.stringify(r));
+expect:
+  - step: 1
+    note_ko: "실패보다 앞선 정상 로그인이 실패 뒤 성공으로 붙는다"
+    contains: "\"Raw\":\"6 failed SSH auth(s) from 198.51.100.20, then 1 accepted\""
+  - step: 1
+    note_ko: "성공한 로그인은 08:55의 deploy 하나뿐이다"
+    regex: "\"AcceptedLogins\":1,"

@@ -1,0 +1,67 @@
+# Matrix case P4116-023: LinuxAnalysisWorkflow.ParseAuthLine
+# (LinuxAnalysisWorkflow.Logins.cs 169-170) counts both "Invalid user X from
+# IP" and "Failed password for invalid user X from IP" as sshd-failed, but
+# OpenSSH writes both lines for one password attempt against a name that does
+# not exist. FailedLogins and the per-IP count that the brute-force threshold
+# (5, line 115/118-125) is checked against are then twice the real number of
+# attempts. The auth.log here (Ubuntu 22.04, OpenSSH 8.9 format) has three
+# password attempts for the unknown user "admin" from 198.51.100.7, each with
+# its "Invalid user", pam_unix and "Failed password for invalid user" lines,
+# and one ordinary failed attempt for "deploy" from the office 10.0.5.40.
+case_id: P4116-023
+problem: P4116
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "인터넷에 열린 SSH 서버에는 없는 사용자 이름으로 암호를 넣어 보는 시도가 늘 들어온다. OpenSSH는 이런 시도 하나에 두 줄을 남긴다."
+coverage: full
+summary: >-
+  AnalyzeAuthLogAsync on an auth.log with three password attempts for the
+  unknown user "admin" from 198.51.100.7 reports 7 failed SSH logins
+  instead of 4 and flags 198.51.100.7 as an SSH brute-force source with "6
+  failed SSH auth(s)", because OpenSSH's "Invalid user" and "Failed password
+  for invalid user" lines for the same attempt are both counted.
+summary_ko: "없는 사용자 admin으로 암호를 세 번 넣은 auth.log를 분석했더니 실패가 6번으로 세어져 무차별 대입으로 판정됐다. OpenSSH가 시도 하나에 남기는 두 줄을 모두 세기 때문이다."
+symptom_ko: "OpenSSH는 없는 사용자로 암호를 넣으면 \"Invalid user admin\"과 \"Failed password for invalid user admin\" 두 줄을 남긴다. 서버는 두 줄을 모두 SSH 실패로 센다. 그래서 198.51.100.7의 세 번 시도가 \"6 failed SSH auth(s)\"가 된다. 기준 5회를 넘어 `ssh-bruteforce`로 나온다. 전체 `FailedLogins`도 실제 4번이 아니라 7이다."
+expected_ko: "시도 하나는 한 번만 세야 한다. \"Failed password\" 줄만 세고 \"Invalid user\" 줄은 없는 이름을 썼다는 표시로만 써야 한다."
+impact_ko: "모델은 세 번 시도한 출처를 무차별 대입 공격자로 보고할 수 있다. 실패 건수가 두 배로 부풀어 공격 규모를 크게 잡는다."
+setup_ko: "인터넷에 열린 Ubuntu 22.04 웹 서버의 auth.log를 두었다. 198.51.100.7이 없는 사용자 admin으로 암호를 세 번 넣었다. 사무실 10.0.5.40에서 deploy가 암호를 한 번 틀렸다."
+fixture:
+  - path: web01/var/log/auth.log
+    text: |
+      Mar 14 03:21:07 web01 sshd[4410]: Invalid user admin from 198.51.100.7 port 40112
+      Mar 14 03:21:09 web01 sshd[4410]: pam_unix(sshd:auth): check pass; user unknown
+      Mar 14 03:21:09 web01 sshd[4410]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.7
+      Mar 14 03:21:11 web01 sshd[4410]: Failed password for invalid user admin from 198.51.100.7 port 40112 ssh2
+      Mar 14 03:21:12 web01 sshd[4410]: Connection closed by invalid user admin 198.51.100.7 port 40112 [preauth]
+      Mar 14 03:21:15 web01 sshd[4412]: Invalid user admin from 198.51.100.7 port 40130
+      Mar 14 03:21:17 web01 sshd[4412]: pam_unix(sshd:auth): check pass; user unknown
+      Mar 14 03:21:17 web01 sshd[4412]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.7
+      Mar 14 03:21:19 web01 sshd[4412]: Failed password for invalid user admin from 198.51.100.7 port 40130 ssh2
+      Mar 14 03:21:20 web01 sshd[4412]: Connection closed by invalid user admin 198.51.100.7 port 40130 [preauth]
+      Mar 14 03:21:24 web01 sshd[4415]: Invalid user admin from 198.51.100.7 port 40148
+      Mar 14 03:21:26 web01 sshd[4415]: pam_unix(sshd:auth): check pass; user unknown
+      Mar 14 03:21:26 web01 sshd[4415]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.7
+      Mar 14 03:21:28 web01 sshd[4415]: Failed password for invalid user admin from 198.51.100.7 port 40148 ssh2
+      Mar 14 03:21:29 web01 sshd[4415]: Connection closed by invalid user admin 198.51.100.7 port 40148 [preauth]
+      Mar 14 09:02:41 web01 sshd[5120]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=10.0.5.40  user=deploy
+      Mar 14 09:02:43 web01 sshd[5120]: Failed password for deploy from 10.0.5.40 port 52210 ssh2
+      Mar 14 09:02:49 web01 sshd[5120]: Accepted password for deploy from 10.0.5.40 port 52210 ssh2
+      Mar 14 09:02:49 web01 sshd[5120]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: auth.log 분석"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.AnalyzeAuthLogAsync("${EVIDENCE}/web01");
+        log(JSON.stringify(r));
+expect:
+  - step: 1
+    note_ko: "세 번 시도한 출처가 실패 6번의 무차별 대입으로 판정된다"
+    contains: "\"Type\":\"ssh-bruteforce\",\"User\":null,\"SourceIp\":\"198.51.100.7\",\"Raw\":\"6 failed SSH auth(s) from 198.51.100.7\""
+  - step: 1
+    note_ko: "실제 실패는 4번인데 7번으로 센다"
+    contains: "\"FailedLogins\":7"

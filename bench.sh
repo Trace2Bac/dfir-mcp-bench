@@ -103,7 +103,48 @@ server_cmd() {
     findevil) echo 'env FINDEVIL_EVIDENCE_DIR=${EVIDENCE} FINDEVIL_LOGS_DIR=${DB_DIR} /opt/findevil/.venv/bin/python -m findevil' ;;
     trudi) echo 'env TRUDI_HASH_CACHE=${DB_DIR}/hash_cache.json /opt/trudi/.venv/bin/python /opt/trudi/server.py' ;;
     wireshark-mcp) echo '/opt/wireshark-mcp/.venv/bin/wireshark-mcp --transport stdio' ;;
-    agentic-dfir) echo 'env DFIR_EVIDENCE_ROOT=${EVIDENCE} /opt/agentic-dfir/.venv/bin/python -m dfir_mcp.server_stdio' ;;
+    agentic-dfir) echo 'env DFIR_EVIDENCE_ROOT=${EVIDENCE} DFIR_DERIVED_ROOT=${DB_DIR}/derived /opt/agentic-dfir/.venv/bin/python -m dfir_mcp.server_stdio' ;;
+    # Its output folders are links into /tmp/cirt-db, pointed at ${DB_DIR} here.
+    cyber-incident-triage) echo 'sh -c '"'"'ln -sfn "$0" /tmp/cirt-db && mkdir -p "$0/forensic_output" "$0/temp" && exec /opt/cyber-incident-triage/.venv/bin/python /opt/cirt-bench/launch.py'"'"' ${DB_DIR}' ;;
+    # Run with tsx, as its README does; its ledger and outputs go to ${DB_DIR}.
+    sift-kernel) echo '/opt/node/bin/node /opt/sift-kernel/node_modules/tsx/dist/cli.mjs /opt/sift-kernel/src/index.ts --output ${DB_DIR}' ;;
+    # Its entry point as pyproject.toml declares it; it keeps no state of its own.
+    winforensics-mcp) echo '/opt/winforensics-mcp/.venv/bin/winforensics-mcp' ;;
+    # Run from its source tree as its .mcp.json does, with that file's env; its
+    # state and audit log go to ${DB_DIR}/analysis, its case outputs to /cases.
+    savvydfir-mcp) echo 'env PYTHONPATH=/opt/savvydfir-mcp EVIDENCE_BASE=/evidence MOUNT_BASE=/mnt OUTPUT_BASE=/cases MCP_TOOL_TIMEOUT=1800000 SAVVYDFIR_ANALYSIS_DIR=${DB_DIR}/analysis /opt/savvydfir-mcp/venv/bin/python3 -m sift_mcp.server' ;;
+    # Its CLI's server verb in local mode, as create-case writes it into .mcp.json
+    # (dotnet Camel.CLI.dll server ... --case-dir); its audit log goes to ${DB_DIR}/logs.
+    camel) echo '/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --local --case-dir ${DB_DIR}' ;;
+    # Its two stdio servers (findevil-mcp and findevil-agent-mcp, as its .mcp.json
+    # starts them) behind servers/verdict-dfir/mux.py; the runtime state
+    # scripts/lib/project-env.sh keeps in the repository and the case store go
+    # to ${DB_DIR}.
+    verdict-dfir) echo 'env PROJECT_LOCAL=${DB_DIR}/project-local FINDEVIL_HOME=${DB_DIR}/findevil python3 -I /opt/verdict-bench/mux.py /opt/verdict-dfir' ;;
+    # Its gateway (sift-gateway with its seven local backends, configured as
+    # setup-sift.sh configures it) behind servers/sift-mcp/launch.py, which
+    # relays stdio to the gateway's /mcp endpoint; the install's HOME (~/.vhir,
+    # ~/cases) and the gateway's log go to ${DB_DIR}.
+    sift-mcp) echo '/opt/vhir/venv/bin/python -I /opt/sift-mcp-bench/launch.py ${DB_DIR}' ;;
+    # Its unpackaged server.py run from the source tree, as its README does, with
+    # the evidence folder as its hive directory; it keeps no state of its own.
+    regipy) echo '/opt/regipy/.venv/bin/python /opt/regipy/regipy_mcp_server/server.py --hives-dir ${EVIDENCE}' ;;
+    # Its mcp-dfir script with ${DB_DIR}/case as its case folder, whose evidence/
+    # is a link to ${EVIDENCE}; its forensics container is run by the docker
+    # stand-in (servers/mcp-dfir/docker.py), which keeps its state in ${DB_DIR}/docker.
+    mcp-dfir) echo 'env MCP_DFIR_DOCKER_STATE=${DB_DIR}/docker sh -c '"'"'mkdir -p "$0/case" && ln -sfn "$1" "$0/case/evidence" && exec /opt/mcp-dfir/.venv/bin/mcp-dfir --case-dir "$0/case"'"'"' ${DB_DIR} ${EVIDENCE}' ;;
+    # Its mcp_server.py run from the source tree, as its README does, on the image
+    # VOL_IMAGE_PATH names (${EVIDENCE}/memory.raw unless the PoC sets it), with
+    # ${DB_DIR}/dumps as VOL_DUMP_DIR (an empty VOL_DUMP_DIR leaves it unset).
+    # http(s)_proxy point at a closed port unless the PoC sets them, so
+    # Volatility's PDB download from Microsoft's symbol server fails instead of
+    # reaching the internet.
+    volpilot) echo 'sh -c '"'"'export VOL_IMAGE_PATH="${VOL_IMAGE_PATH:-$0/memory.raw}" VOL_DUMP_DIR="${VOL_DUMP_DIR-$1/dumps}" http_proxy="${http_proxy:-http://127.0.0.1:9}" https_proxy="${https_proxy:-http://127.0.0.1:9}"; [ -n "$VOL_DUMP_DIR" ] || unset VOL_DUMP_DIR; exec /opt/volpilot/.venv/bin/python /opt/volpilot/mcp_server.py'"'"' ${EVIDENCE} ${DB_DIR}' ;;
+    # `mcp run` on its server.py, as its README does, with SAFE_BASE ${EVIDENCE}
+    # unless the PoC sets it. The server reads /var/log/syslog, a link in the
+    # image to /tmp/mcp-forensic-toolkit/syslog, which is linked here to
+    # BENCH_SYSLOG (${DB_DIR}/syslog unless the PoC sets it).
+    mcp-forensic-toolkit) echo 'sh -c '"'"'mkdir -p /tmp/mcp-forensic-toolkit && ln -sfn "${BENCH_SYSLOG:-$1/syslog}" /tmp/mcp-forensic-toolkit/syslog && export SAFE_BASE="${SAFE_BASE-$0}" && exec /opt/mcp-forensic-toolkit/.venv/bin/mcp run /opt/mcp-forensic-toolkit/mcp_forensic_toolkit/server.py'"'"' ${EVIDENCE} ${DB_DIR}' ;;
     *) echo "no server command for $1" >&2; exit 1 ;;
     esac
 }
@@ -125,7 +166,47 @@ server_tools() {
             'import asyncio; from wireshark_mcp.server import _build_server; m = _build_server(host="127.0.0.1", port=0, log_level="WARNING"); print(" ".join(t.name for t in asyncio.run(m.list_tools())))' ;;
     agentic-dfir)
         docker run --rm --entrypoint /opt/agentic-dfir/.venv/bin/python "$(variant_image "$1")" -c \
-            'from dfir_mcp.server import list_tools; print(" ".join(t["name"] for t in list_tools()))' ;;
+            'import asyncio; from dfir_mcp.server_stdio import handle_list_tools; print(" ".join(t.name for t in asyncio.run(handle_list_tools())))' ;;
+    cyber-incident-triage)
+        docker run --rm --entrypoint /opt/cyber-incident-triage/.venv/bin/python -w /opt/cyber-incident-triage "$(variant_image "$1")" -c \
+            'import asyncio, mcp.types as m, server; h = server.create_server().request_handlers[m.ListToolsRequest]; print(" ".join(t.name for t in asyncio.run(h(m.ListToolsRequest(method="tools/list"))).root.tools))' 2>/dev/null ;;
+    # A TypeScript server: its tools are listed over MCP stdio with the SDK's client.
+    sift-kernel)
+        docker run --rm --entrypoint /opt/node/bin/node -w /opt/sift-kernel "$(variant_image "$1")" --input-type=module -e \
+            'import { Client } from "@modelcontextprotocol/sdk/client/index.js"; import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"; const c = new Client({ name: "bench", version: "0" }); await c.connect(new StdioClientTransport({ command: "/opt/node/bin/node", args: ["node_modules/tsx/dist/cli.mjs", "src/index.ts", "--output", "/tmp/sift-kernel-tools"], stderr: "ignore" })); console.log((await c.listTools()).tools.map(t => t.name).join(" ")); await c.close();' ;;
+    winforensics-mcp)
+        docker run --rm --entrypoint /opt/winforensics-mcp/.venv/bin/python "$(variant_image "$1")" -c \
+            'import asyncio; from winforensics_mcp.server import list_tools; print(" ".join(t.name for t in asyncio.run(list_tools())))' 2>/dev/null ;;
+    savvydfir-mcp)
+        docker run --rm --entrypoint /opt/savvydfir-mcp/venv/bin/python -e PYTHONPATH=/opt/savvydfir-mcp -e SAVVYDFIR_ANALYSIS_DIR=/tmp/savvydfir-tools "$(variant_image "$1")" -c \
+            'import asyncio; from sift_mcp.server import mcp; print(" ".join(t.name for t in asyncio.run(mcp.list_tools())))' 2>/dev/null ;;
+    # A C# server: its tools are listed over MCP stdio with the Python SDK's
+    # client. It also prints its banner and log lines on stdout, which the
+    # client reports on stderr and skips.
+    camel)
+        docker run --rm --entrypoint python3 "$(variant_image "$1")" -c $'import asyncio\nfrom mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\nasync def main():\n    p = StdioServerParameters(command="/opt/dotnet9/dotnet", args=["/opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll", "server", "--local", "--case-dir", "/tmp/camel-tools"])\n    async with stdio_client(p, errlog=open("/dev/null", "w")) as (r, w), ClientSession(r, w) as s:\n        await s.initialize()\n        print(" ".join(t.name for t in (await s.list_tools()).tools))\nasyncio.run(main())' 2>/dev/null ;;
+    # Two servers behind one mux: its tools are listed over MCP stdio with the
+    # Python SDK's client, as the bench starts it.
+    verdict-dfir)
+        docker run --rm --entrypoint python3 -e HOME=/tmp "$(variant_image "$1")" -c $'import asyncio, os\nfrom mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\nasync def main():\n    p = StdioServerParameters(command="python3", args=["-I", "/opt/verdict-bench/mux.py", "/opt/verdict-dfir"], env=dict(os.environ, PROJECT_LOCAL="/tmp/verdict-tools", FINDEVIL_HOME="/tmp/verdict-tools/findevil"))\n    async with stdio_client(p, errlog=open("/dev/null", "w")) as (r, w), ClientSession(r, w) as s:\n        await s.initialize()\n        print(" ".join(t.name for t in (await s.list_tools()).tools))\nasyncio.run(main())' 2>/dev/null ;;
+    # A gateway over HTTP behind a stdio relay: its tools are listed over MCP
+    # stdio with the Python SDK's client, as the bench starts it.
+    sift-mcp)
+        docker run --rm --entrypoint python3 "$(variant_image "$1")" -c $'import asyncio\nfrom mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\nasync def main():\n    p = StdioServerParameters(command="/opt/vhir/venv/bin/python", args=["-I", "/opt/sift-mcp-bench/launch.py", "/tmp/sift-mcp-tools"])\n    async with stdio_client(p, errlog=open("/dev/null", "w")) as (r, w), ClientSession(r, w) as s:\n        await s.initialize()\n        print(" ".join(t.name for t in (await s.list_tools()).tools))\nasyncio.run(main())' 2>/dev/null ;;
+    regipy)
+        docker run --rm --entrypoint /opt/regipy/.venv/bin/python -w /opt/regipy/regipy_mcp_server "$(variant_image "$1")" -c \
+            'import asyncio, server; print(" ".join(t.name for t in asyncio.run(server.mcp.list_tools())))' 2>/dev/null ;;
+    # Its tools are registered at import, which needs a loaded case folder.
+    mcp-dfir)
+        docker run --rm --entrypoint /opt/mcp-dfir/.venv/bin/python "$(variant_image "$1")" -c \
+            'import asyncio, pathlib, tempfile; from mcp_dfir.config import config; config.load(pathlib.Path(tempfile.mkdtemp())); from mcp_dfir.server import mcp; print(" ".join(t.name for t in asyncio.run(mcp.list_tools())))' 2>/dev/null ;;
+    # Its tools are registered at import, which needs an existing image file.
+    volpilot)
+        docker run --rm --entrypoint /opt/volpilot/.venv/bin/python -w /opt/volpilot -e VOL_IMAGE_PATH=/opt/volpilot/LICENSE "$(variant_image "$1")" -c \
+            'import asyncio, mcp_server; print(" ".join(t.name for t in asyncio.run(mcp_server.mcp.list_tools())))' 2>/dev/null ;;
+    mcp-forensic-toolkit)
+        docker run --rm --entrypoint /opt/mcp-forensic-toolkit/.venv/bin/python -w /opt/mcp-forensic-toolkit/mcp_forensic_toolkit -e SAFE_BASE=/tmp "$(variant_image "$1")" -c \
+            'import asyncio, server; print(" ".join(t.name for t in asyncio.run(server.mcp.list_tools())))' 2>/dev/null ;;
     *) echo "no tool listing for the server of $1" >&2; exit 1 ;;
     esac
 }
@@ -316,7 +397,12 @@ run_poc() {
     else
         no_model=--no-model
     fi
-    docker run --rm --entrypoint "" --user "$RUN_AS" -e HOME=/tmp \
+    # Without a model run nothing in the container needs the network: stand-in
+    # services listen on the container's loopback, so the server cannot reach
+    # a real host (update checks, symbol servers, lookups) by accident.
+    local net_args=()
+    [ ${#model_args[@]} -eq 0 ] && net_args=(--network none)
+    docker run --rm --entrypoint "" --user "$RUN_AS" -e HOME=/tmp ${net_args[@]+"${net_args[@]}"} \
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \
         -e BENCH_SERVER_CMD="$(server_cmd "$v")" ${model_args[@]+"${model_args[@]}"} \
         -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \

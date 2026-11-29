@@ -1,0 +1,85 @@
+# Matrix case P2049-068: judge_findings says merged_confidence "thresholds to
+# a label: >=0.80 -> CONFIRMED, >=0.50 -> INFERRED, < 0.50 -> HYPOTHESIS", but
+# judge.py 202-227 keeps a solo CONFIRMED or INFERRED finding (raised by one
+# pool only) at its drafted label unless FIND_EVIL_REQUIRE_COUNTER_HYPOTHESIS=1,
+# which is off by default. Here both pools' findings are all approved
+# (credibility 1.2 each). Pool A alone reports a scheduled task that runs
+# C:\Users\Public\upd.exe; its merged_confidence is 1.2 / 2.4 = 0.5, which the
+# description maps to INFERRED, and the record says CONFIRMED. The RDP logon
+# both pools report merges at 1.0, CONFIRMED.
+case_id: P2049-068
+problem: P2049
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: response
+level: mcp
+realism: common
+realism_ko: 두 pool이 서로 다른 발견사항을 내는 것은 흔하다. 한 pool만 낸 발견사항은 항상 이 경로를 탄다.
+coverage: full
+summary: judge_findings returns pool A's solo scheduled-task finding (C:\Users\Public\upd.exe) with merged_confidence 0.5 and confidence CONFIRMED, although its description maps 0.5 to INFERRED and only >= 0.80 to CONFIRMED; the logon both pools report merges at 1.0, also CONFIRMED, so the label no longer tells the two apart.
+summary_ko: 한 pool만 낸 발견사항은 `merged_confidence`가 0.5인데 `CONFIRMED`로 나온다. 설명대로라면 0.5는 INFERRED다.
+symptom_ko: 'pool A만 낸 예약 작업 발견사항이 `merged_confidence: 0.5`, `confidence: CONFIRMED`로 나온다. 두 pool이 함께 낸 RDP 로그온은 1.0, `CONFIRMED`다. 둘의 라벨이 같다. 라벨을 유지했다는 표시는 응답에 없다.'
+expected_ko: 설명대로 0.5는 INFERRED로 라벨을 매겨야 한다. 라벨을 유지하는 규칙이 있다면 도구 설명에 밝혀야 한다.
+impact_ko: 모델은 설명의 기준표를 믿고 `CONFIRMED` 라벨을 0.80 이상으로 읽는다. 한쪽 pool만 본 발견사항을 두 pool이 확인한 것처럼 보고할 수 있다.
+setup_ko: 사건 하나의 두 pool 발견사항을 만들었다. pool A는 예약 작업과 RDP 로그온 두 건을, pool B는 같은 RDP 로그온 한 건을 냈다. 검증 단계는 셋 모두 승인했다.
+steps:
+- tool: judge_findings
+  note_ko: '결함 호출: 두 pool 발견사항 병합'
+  args:
+    pool_a_findings:
+    - case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      finding_id: f-A-schtask-upd
+      tool_call_id: tc-0007
+      artifact_path: C/Windows/System32/Tasks/GoogleUpdateTaskMachineQC
+      confidence: CONFIRMED
+      mitre_technique: T1053.005
+      description: Scheduled task GoogleUpdateTaskMachineQC runs C:\Users\Public\upd.exe at every user sign-in
+      asserted_values:
+      - path: actions[*].command
+        expected: C:\Users\Public\upd.exe
+        match: exact
+    - case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      finding_id: f-A-rdp-logon
+      tool_call_id: tc-0003
+      artifact_path: C/Windows/System32/winevt/Logs/Security.evtx
+      confidence: CONFIRMED
+      mitre_technique: T1021.001
+      description: 4624 LogonType 10 for CORP\jsmith from 185.220.101.47 at 2026-03-14T02:11:09Z
+      asserted_values:
+      - path: events[*].data.IpAddress
+        expected: 185.220.101.47
+        match: exact
+    pool_a_verifier_actions:
+    - case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      action: approved
+      finding_id: f-A-schtask-upd
+      reason: replay output_sha256 matches
+    - case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      action: approved
+      finding_id: f-A-rdp-logon
+      reason: replay output_sha256 matches
+    pool_b_findings:
+    - case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      finding_id: f-B-rdp-logon
+      tool_call_id: tc-0003
+      artifact_path: C/Windows/System32/winevt/Logs/Security.evtx
+      confidence: CONFIRMED
+      mitre_technique: T1021.001
+      description: RDP logon (type 10) by jsmith from 185.220.101.47
+      asserted_values:
+      - path: events[*].data.IpAddress
+        expected: 185.220.101.47
+        match: exact
+    pool_b_verifier_actions:
+    - case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      action: approved
+      finding_id: f-B-rdp-logon
+      reason: replay output_sha256 matches
+expect:
+- step: 1
+  note_ko: 한 pool만 낸 예약 작업이 0.5인데 CONFIRMED다
+  regex: \{"chosen_pool":"A","corroborated":false,[^{]*"finding":\{[^{]*"asserted_values":\[\{[^}]*\}\],"case_id":"[^"]*","confidence":"CONFIRMED"[^}]*"finding_id":"f-A-schtask-upd"[^}]*\},"merged_confidence":0\.5,
+- step: 1
+  note_ko: 두 pool이 함께 낸 RDP 로그온은 1.0, CONFIRMED다
+  regex: '"chosen_pool":"merged",[^{]*"finding":\{[^{]*"asserted_values":\[\{[^}]*\}\],"case_id":"[^"]*","confidence":"CONFIRMED"[^}]*"finding_id":"f-A-rdp-logon"[^}]*\},"merged_confidence":1\.0,'

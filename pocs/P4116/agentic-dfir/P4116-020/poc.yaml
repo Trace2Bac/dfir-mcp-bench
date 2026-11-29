@@ -1,0 +1,43 @@
+# Matrix case P4116-020: parse_unified_log's xprotect_detection rule matches
+# every event whose subsystem contains "com.apple.xprotect" (match: lambda e:
+# True, __init__.py 917-942) and labels it "XProtect malware signature
+# detection", severity high. XProtect logs every routine scan under that
+# subsystem, so a day of clean scans becomes a list of high malware alerts.
+# Here four routine XprotectService messages (scan started, no match,
+# signature version) give four high alerts and no other kind.
+case_id: P4116-020
+problem: P4116
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: common
+realism_ko: "macOS는 앱을 처음 열거나 내려받은 파일을 열 때마다 XProtect 검사를 하고 기록을 남긴다. 통합 로그를 내보내면 이런 정상 검사 기록이 늘 들어 있다."
+coverage: "partial: the XProtect rule was run; the kTCCService deny rule was not, since the exact tccd message wording for a denial was not confirmed"
+coverage_ko: "XProtect 규칙만 돌렸다. TCC 거부 규칙은 tccd 거부 메시지의 실제 문구를 확인하지 못해 돌리지 않았다."
+summary: For four routine XProtect messages (a scan started, two scans with no match, the signature version), parse_unified_log returns four "XProtect malware signature detection" alerts with severity high, because its XProtect rule matches every message from that subsystem.
+summary_ko: "악성코드가 없다는 XProtect 정상 검사 기록 4건을 모두 '악성코드 시그니처 탐지'(high)로 낸다. 규칙이 메시지 내용을 보지 않는다."
+symptom_ko: "\"no matches found\"처럼 아무것도 찾지 못했다는 메시지까지 `xprotect_detection`, `XProtect malware signature detection`, high로 낸다. `alerts_by_severity`는 high 4다."
+expected_ko: "탐지를 뜻하는 메시지만 탐지로 내야 한다. 정상 검사 기록은 경보로 올리지 않거나 낮은 단계의 정보로 남겨야 한다."
+impact_ko: "모델은 이 Mac에서 XProtect가 악성코드를 4번 잡았다고 보고할 수 있다. 내려받은 Zoom 설치 파일 같은 정상 파일을 악성으로 의심하게 된다."
+setup_ko: "Mac에서 `log show --style ndjson`으로 내보낸 통합 로그에 XprotectService의 정상 검사 기록 4줄을 넣었다. 내려받은 Zoom 설치 파일과 Slack 앱을 검사했지만 아무것도 찾지 못한 기록이다."
+fixture:
+  - path: mac/unifiedlog.ndjson
+    text: |
+      {"timestamp":"2026-03-14 09:12:03.418229-0700","messageType":"Default","eventType":"logEvent","subsystem":"com.apple.xprotect","category":"xprotect","processImagePath":"/System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService","processID":812,"eventMessage":"Starting malware scan for: /Users/alice/Downloads/zoomusInstallerFull.pkg"}
+      {"timestamp":"2026-03-14 09:12:04.027715-0700","messageType":"Default","eventType":"logEvent","subsystem":"com.apple.xprotect","category":"xprotect","processImagePath":"/System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService","processID":812,"eventMessage":"Scan complete for /Users/alice/Downloads/zoomusInstallerFull.pkg: no matches found"}
+      {"timestamp":"2026-03-14 09:40:51.330114-0700","messageType":"Default","eventType":"logEvent","subsystem":"com.apple.xprotect","category":"xprotect","processImagePath":"/System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService","processID":812,"eventMessage":"Scan complete for /Applications/Slack.app: no matches found"}
+      {"timestamp":"2026-03-14 09:40:51.331002-0700","messageType":"Info","eventType":"logEvent","subsystem":"com.apple.xprotect","category":"xprotect","processImagePath":"/System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService","processID":812,"eventMessage":"Using XProtect signature version 5287"}
+steps:
+  - tool: parse_unified_log
+    note_ko: "결함 호출: 통합 로그 분석"
+    args:
+      unifiedlog_json: mac/unifiedlog.ndjson
+expect:
+  - step: 1
+    note_ko: "아무것도 찾지 못한 검사를 악성코드 탐지로 낸다"
+    regex: "\"rule_id\": \"xprotect_detection\",\\s*\"severity\": \"high\",\\s*\"description\": \"XProtect malware signature detection\"[^}]*no matches found"
+  - step: 1
+    note_ko: "정상 검사 4건이 모두 high 경보다"
+    regex: "\"alerts_by_severity\": \\{\\s*\"critical\": 0,\\s*\"high\": 4,"

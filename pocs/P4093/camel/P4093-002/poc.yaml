@@ -1,0 +1,70 @@
+# Matrix case P4093-002: LinuxAnalysisToolkit.ClamScanAsync runs
+# "clamscan -r -i --no-summary '<path>'; true" through bash
+# (LinuxAnalysisToolkit.cs 347-363), so clamscan's exit code 2 (no such
+# path, no signature database, any scan error) is always replaced by 0 and
+# the result is an empty match list, never null. ScanForMalwareAsync
+# (LinuxAnalysisWorkflow.Files.cs 81-108) answers Failure only when both
+# ClamAV and YARA return null; with ClamAV never null, a target that does
+# not exist (yara also fails on it) becomes IsSuccess true with
+# "No ClamAV/YARA detections under '<path>'". Here the web root that exists
+# gives 1 ClamAV and 1 YARA detection; the web root /srv/www, which this
+# host does not have, gives a clean bill.
+case_id: P4093-002
+problem: P4093
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "웹 루트는 배포판마다 /var/www/html, /srv/www처럼 다르다. 모델이나 분석가가 흔한 경로를 먼저 넣어 보는 일은 있다. 마운트가 풀린 뒤 같은 경로를 다시 검사해도 같은 일이 생긴다."
+coverage: partial
+coverage_ko: "없는 경로로 clamscan이 끝나는 경우만 보였다. 서명 DB가 없을 때의 종료 코드 2는 이미지에 DB가 있어 실행하지 않았다."
+summary: >-
+  ScanForMalwareAsync on a web root that does not exist on this host
+  (/srv/www) answers IsSuccess true with "No ClamAV/YARA detections":
+  clamscan's exit code 2 is overwritten by "; true", so ClamAV returns an
+  empty list instead of null and the workflow's both-failed check never
+  fires. The real web root gives 1 ClamAV and 1 YARA detection.
+summary_ko: "없는 웹 루트 경로를 악성코드 검사했더니 성공과 \"No ClamAV/YARA detections\"가 나왔다. clamscan 오류(종료 코드 2)를 지워 빈 탐지 목록으로 돌려준다."
+symptom_ko: "/srv/www는 이 증거에 없는 경로다. clamscan은 경로를 찾지 못해 종료 코드 2로 끝난다. 그런데 서버는 `IsSuccess: true`와 \"No ClamAV/YARA detections\"를 낸다. `ClamScanAsync`를 직접 불러도 null이 아니라 빈 목록이 나온다."
+expected_ko: "clamscan이 0이나 1이 아닌 값으로 끝나면 실패로 돌려줘야 한다. 워크플로는 검사할 경로가 없다고 알려야 한다."
+impact_ko: "모델은 이 경로를 검사했고 악성코드가 없었다고 보고할 수 있다. 실제 웹 루트의 탐지 2건을 보지 못하고 넘어갈 수 있다."
+setup_ko: "웹 서버에서 모은 /var/www/html을 두었다. 업로드 폴더에 ClamAV와 YARA가 모두 잡는 EICAR 시험 파일을 넣었다. /srv/www 폴더는 없다."
+fixture:
+  - path: web01/var/www/html/index.php
+    text: "<?php require __DIR__ . '/wp-blog-header.php';\n"
+  - path: web01/var/www/html/wp-content/uploads/2024/03/eicar.com
+    text: "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
+steps:
+  - tool: Execute
+    note_ko: "비교: 실제 웹 루트 검사"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.ScanForMalwareAsync("${EVIDENCE}/web01/var/www/html");
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "결함 호출: 이 호스트에 없는 웹 루트 검사"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.ScanForMalwareAsync("${EVIDENCE}/web01/srv/www");
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "같은 경로로 `ClamScanAsync`를 직접 부름"
+    args:
+      script: |
+        const c = await LinuxAnalysisToolkit.ClamScanAsync("${EVIDENCE}/web01/srv/www");
+        log("clam=" + JSON.stringify(c));
+expect:
+  - step: 1
+    note_ko: "실제 웹 루트에서는 EICAR를 찾는다"
+    contains: "1 ClamAV + 1 YARA detection(s)"
+  - step: 2
+    note_ko: "없는 경로가 성공으로 끝난다"
+    contains: "{\"IsSuccess\":true,\"Result\":{\"Target\":"
+  - step: 2
+    note_ko: "탐지 없음이라고 답한다"
+    contains: "No ClamAV/YARA detections under"
+  - step: 3
+    note_ko: "clamscan 오류가 null이 아니라 빈 목록이 된다"
+    contains: "clam=[]"

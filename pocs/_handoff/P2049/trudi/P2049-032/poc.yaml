@@ -1,0 +1,95 @@
+# Matrix case P2049-032: verify_evidence_hash says it records the
+# verification state in the trace so later tools can look it up, but it
+# always records a successful reason_call "VERIFIED: <path>", even when the
+# expected MD5/SHA1 do not match (or none was given and nothing was compared).
+case_id: P2049-032
+problem: P2049
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "복사나 전송 중에 이미지가 손상되어 해시가 획득 기록과 달라지는 일은 실제로 있다. 이 검증이 필요한 때가 바로 그런 경우다."
+coverage: full
+summary: 'An image whose MD5 and SHA1 differ from its acquisition log gets md5_match false and sha1_match false, yet the trace records a successful hash_verify_evidence_hash with the conclusion "VERIFIED: <path>", the same as for a match.'
+summary_ko: "획득 기록과 해시가 다른 이미지를 `hash_verify_evidence_hash`로 검증했다. 응답은 불일치라고 하는데, trace에는 \"VERIFIED\"로 남는다."
+symptom_ko: "응답에는 `md5_match: false`, `sha1_match: false`, `integrity_verified: false`가 나온다. 그런데 trace에는 이 호출이 성공으로, 결론은 \"VERIFIED: <경로>\"로 기록된다. 해시가 맞을 때와 똑같은 기록이다."
+expected_ko: "불일치면 trace에도 실패나 MISMATCH로 남겨야 한다. 비교할 값이 없었다면 검증하지 않았다고 남겨야 한다."
+impact_ko: "trace를 읽는 모델이나 검토자는 이 이미지가 무결성 검증을 통과했다고 믿는다. 손상된 사본을 그대로 분석에 쓸 수 있다."
+setup_ko: "USB 메모리 이미지 usb.dd와 FTK Imager 획득 기록 usb.dd.txt를 넣었다. 획득 기록에 적힌 MD5와 SHA1은 지금 사본의 값과 다르다."
+fixture:
+  - path: analysis/.keep
+    root: db
+    text: ""
+  # A 1 MiB raw image of a USB stick: an MBR (boot code, one FAT32 LBA
+  # partition from sector 1, 55AA); the rest is zero.
+  - path: usb.dd
+    size: 1048576
+    hex: 33c08ed0bc007c8ec08ed8be007cbf0006b90002fcf3a450681c06cbfbb90400bdbe07807e00007c0b0f850e0183c510e2f1cd1888560055c6461105c6461000b441bbaa55cd135d720f81fb55aa7509f7c101007403fe46106660000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007a3c1e9b0000002021000c41010001000000ff07000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000055aa
+  # The acquisition log written when the stick was imaged (FTK Imager format);
+  # its hashes are those of the original, not of this copy.
+  - path: usb.dd.txt
+    text: |
+      Created By AccessData® FTK® Imager 4.7.1.2
+
+      Case Information:
+      Acquired using: ADI4.7.1.2
+      Case Number: 2026-0412
+      Evidence Number: USB-01
+      Unique description: SanDisk Cruzer Blade 16GB
+      Examiner: J. Park
+      Notes:
+
+      --------------------------------------------------------------
+
+      Information for usb.dd:
+
+      Physical Evidentiary Item (Source) Information:
+      [Device Info]
+       Source Type: Physical
+      [Drive Geometry]
+       Bytes per Sector: 512
+       Sector Count: 2,048
+      [Image]
+       Image Type: Raw (dd)
+       Source data size: 1 MB
+       Sector count:    2048
+      [Computed Hashes]
+       MD5 checksum:    5c2f0a2b7e4b0e1d9a3c6f8e1b2d4a70
+       SHA1 checksum:   8d1e5b3a9c2f7e6d4b0a1c3e5f7092b4d6e8a1c3
+
+      Image Information:
+       Acquisition started:   Sun Apr 12 09:14:02 2026
+       Acquisition finished:  Sun Apr 12 09:14:03 2026
+       Segment list:
+        usb.dd
+steps:
+  - tool: misc_start_execution_log
+    note_ko: "준비: 사건 trace를 연다"
+    args:
+      case_id: P2049-032
+      output_path: ${DB_DIR}/analysis/trace.json
+      case_dir: ${DB_DIR}
+      launch_dashboard: false
+  - tool: hash_verify_evidence_hash
+    note_ko: "결함 호출: 획득 기록의 해시로 이미지 검증"
+    args:
+      evidence_path: ${EVIDENCE}/usb.dd
+      expected_md5: 5c2f0a2b7e4b0e1d9a3c6f8e1b2d4a70
+      expected_sha1: 8d1e5b3a9c2f7e6d4b0a1c3e5f7092b4d6e8a1c3
+  - tool: read_output
+    note_ko: "비교 호출: trace에 남은 검증 기록을 읽는다"
+    args:
+      path: ${DB_DIR}/analysis/trace.json
+      query: hash_verify_evidence_hash VERIFIED
+expect:
+  - step: 2
+    note_ko: "MD5가 맞지 않는다"
+    regex: "\"md5_match\":\\s*false"
+  - step: 2
+    note_ko: "SHA1도 맞지 않는다"
+    regex: "\"sha1_match\":\\s*false"
+  - step: 3
+    note_ko: "trace에는 이 이미지가 VERIFIED로 남아 있다"
+    regex: "\"tool\\\\?\": \\\\?\"hash_verify_evidence_hash\\\\?\",[^{}]{0,40}\"conclusion\\\\?\": \\\\?\"VERIFIED: [^ \"]*usb\\.dd sha256="

@@ -1,0 +1,59 @@
+# Matrix case P4192-022: run_command decodes the tool's stdout with
+# decode("utf-8", errors="replace") (executor.py 133-136) and returns that
+# text as `stdout`; the bytes as written are only in the case's saved file
+# and output_sha256. Nothing in the response says bytes were replaced. A
+# batch file saved by Korean Windows Notepad in the ANSI code page (CP949)
+# comes back from `cat` with its Korean text as U+FFFD, and the 7-Zip
+# password after -p (CP949 BE CF C8 A3) as "\ufffd\ufffd\u0223" ("��ȣ"):
+# two replacement characters and a different, valid letter.
+case_id: P4192-022
+problem: P4192
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "한국어 Windows의 메모장과 cmd는 배치 파일을 CP949로 저장하는 일이 많다. 공격자가 남긴 스크립트를 `cat`으로 여는 것은 흔한 분석 절차다."
+coverage: full
+summary: run_command cat on a CP949 batch file returns stdout with the Korean comments and user name as U+FFFD and the 7z password "-p암호2026" as "-p��ȣ2026", with success true and no note that bytes were replaced; xxd on the same file shows the password bytes BE CF C8 A3.
+summary_ko: "CP949로 저장된 배치 파일을 `cat`으로 읽으면, 한글이 � 문자로 바뀌어 온다. 압축 암호 \"암호2026\"도 \"��ȣ2026\"으로 바뀌는데 값을 바꿨다는 말이 없다."
+symptom_ko: "`stdout`에서 한글 주석과 사용자 폴더 이름이 � 문자로 바뀌어 있다. 7z 명령의 암호 `-p암호2026`은 `-p��ȣ2026`이 되었다. 원래 바이트 BE CF C8 A3 중 앞 두 바이트는 �가 되고, 뒤 두 바이트는 전혀 다른 글자 ȣ로 읽혔다. 응답은 성공이고 바뀐 바이트가 있다는 표시는 없다."
+expected_ko: "UTF-8로 풀리지 않는 바이트가 있으면 그렇다고 알리고, 원래 바이트를 볼 방법(hex, 저장된 파일)을 함께 안내해야 한다."
+impact_ko: "모델은 바뀐 값을 원문으로 읽는다. 공격자가 쓴 압축 암호를 틀리게 기록해 유출 파일을 열지 못할 수 있다. 피해 사용자 이름도 알아낼 수 없다."
+setup_ko: "공격자가 남긴 배치 파일을 준비했다. 한국어 Windows 메모장에서 저장한 것처럼 CP949로 썼다. 파일 서버 접속, 사용자 문서 폴더를 암호 걸린 7z로 묶는 명령이 들어 있다."
+fixture:
+  # "@echo off / rem 백업 서버로 파일 전송 / net use \\10.0.0.5\c$ /user:administrator P@ssw0rd
+  #  / rem 압축 후 업로드 / 7z a -p암호2026 c:\perflogs\out.7z c:\users\김민수\documents", CP949, CRLF
+  - path: wks01/Users/Public/Documents/run.bat
+    hex: 406563686f206f66660d0a72656d20b9e9bef720bcadb9f6b7ce20c6c4c0cf20c0fcbcdb0d0a6e657420757365205c5c31302e302e302e355c6324202f757365723a61646d696e6973747261746f722050407373773072640d0a72656d20bed0c3e020c8c420bef7b7ceb5e50d0a377a2061202d70becfc8a33230323620633a5c706572666c6f67735c6f75742e377a20633a5c75736572735cb1e8b9cebcf65c646f63756d656e74730d0a
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 exfiltration", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "결함 호출: 배치 파일 읽기"
+    args:
+      command: [cat, "${EVIDENCE}/wks01/Users/Public/Documents/run.bat"]
+      purpose: "Read the attacker's batch script"
+  - tool: run_command
+    note_ko: "비교 호출: 같은 파일의 바이트"
+    args:
+      command: [xxd, "${EVIDENCE}/wks01/Users/Public/Documents/run.bat"]
+      purpose: "Check the bytes of the batch script"
+expect:
+  - step: 2
+    note_ko: "성공 응답이다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 2
+    note_ko: "암호 \"암호2026\"이 \"��ȣ2026\"으로 바뀌어 있다"
+    contains: "7z a -p��ȣ2026 c:\\\\perflogs"
+  - step: 2
+    note_ko: "사용자 폴더 이름도 � 문자로 바뀌어 있다"
+    regex: 'c:\\\\users\\\\\uFFFD+[^\\]*\\\\documents'
+  - step: 2
+    note_ko: "바이트를 바꿨다는 말이 없다"
+    not_regex: '(?i)replac|invalid utf|not valid utf|undecod|encoding|U\+FFFD'
+  - step: 3
+    note_ko: "원래 파일에는 암호 바이트 BE CF C8 A3이 있다"
+    contains: "2061 202d 70be cfc8 a332 3032 3620 633a"

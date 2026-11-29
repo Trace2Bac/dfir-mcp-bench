@@ -1,0 +1,53 @@
+# Matrix case P2060-005: add_analyst_note takes the note as the pydantic model
+# AnalystNote (models.py 54-62), which has no extra setting, so fields that
+# are not in the model are dropped without notice; the tool returns nothing
+# (notes.py 16-17), so nothing says they were dropped (data_manager.py 72-96).
+case_id: P2060-005
+problem: P2060
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "서버 안내는 발견마다 메모를 남기라고 한다. 모델이 메모에 IOC나 심각도 같은 칸을 덧붙이는 일은 있을 수 있다. 정의에 없는 칸이지만 서버가 거부하지 않으니 모델은 저장됐다고 여긴다."
+coverage: full
+summary: add_analyst_note with a note that also has iocs ["198.51.100.23", "svc_backup"] and severity "high" answers with an empty result, and show_analyst_note then returns the note with title, status, tags and description only; the two fields were dropped and nothing said so.
+summary_ko: "분석 메모에 IOC와 심각도 칸을 넣어 저장하면 서버가 아무 말 없이 두 칸을 버린다. 다시 읽은 메모에는 IOC가 없다."
+symptom_ko: "`add_analyst_note`에 `iocs`(공격 IP, 계정)와 `severity: high`를 넣어 보냈다. 응답은 빈 값이고 오류도 경고도 없다. `show_analyst_note`로 다시 읽으면 제목, 상태, 태그, 본문만 남아 있다."
+expected_ko: "정의에 없는 칸은 거부하거나, 저장하지 않은 칸이 있다고 알려야 한다."
+impact_ko: "모델은 IOC를 메모에 남겼다고 믿지만 기록에는 없다. 다음 세션이나 다른 분석가가 메모를 읽으면 공격 IP와 계정을 놓칠 수 있다."
+setup_ko: "웹 서버의 auth.log에 svc_backup 계정의 외부 IP 로그인 성공이 있다. 이 발견을 분석 메모로 남기면서 IOC와 심각도 칸을 함께 넣었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+      Mar 14 02:57:08 web01 sshd[3390]: pam_unix(sshd:session): session opened for user svc_backup(uid=1003) by (uid=0)
+steps:
+  - tool: run_grep
+    note_ko: "준비: 로그인 성공 찾기"
+    args:
+      arguments: ["Accepted", "/evidence/var/log/auth.log"]
+  - tool: add_analyst_note
+    note_ko: "결함 호출: IOC와 심각도를 넣어 메모 저장"
+    args:
+      note:
+        title: svc_backup password login from external IP
+        status: malicious
+        tags: [ssh, initial-access]
+        description: "# svc_backup password login from external IP\nauth.log shows `Accepted password for svc_backup from 198.51.100.23` at Mar 14 02:57:08 (command 1). svc_backup normally logs in by key from the backup host only."
+        severity: high
+        iocs: ["198.51.100.23", "svc_backup"]
+  - tool: show_analyst_note
+    note_ko: "확인: 저장된 메모 다시 읽기"
+    args:
+      title: svc_backup password login from external IP
+expect:
+  - step: 2
+    note_ko: "저장 응답은 빈 값이고 경고가 없다"
+    regex: '\A\Z'
+  - step: 2
+    is_error: false
+  - step: 3
+    note_ko: "다시 읽은 메모는 본문에서 끝나고 iocs와 severity 칸이 없다"
+    regex: '\A\{\s*"title": "svc_backup password login from external IP",\s*"status": "malicious",\s*"tags": \[\s*"ssh",\s*"initial-access"\s*\],\s*"description": "[^"]*backup host only\."\s*\}\Z'

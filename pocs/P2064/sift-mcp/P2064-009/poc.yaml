@@ -1,0 +1,130 @@
+# Matrix case P2064-009: forensic-mcp refuses to write to a closed case
+# (manager.py 995-1005, "Safety belt: refuse closed cases"), but case-mcp's
+# and report-mcp's _resolve_case_dir never read the case's status
+# (case_mcp/server.py 211-253, report_mcp/server.py 238-264). A case closed
+# with `vhir case close` (CASE.yaml status: closed, closed: <time>, as
+# vhir_cli writes it; the close also clears the active pointer) can be made
+# active again with case_activate, which does not refuse it either. Then
+# add_todo is refused as closed, while evidence_register adds a file to the
+# closed case's evidence registry and save_report writes a report into it.
+# The case folder is a fixture: closing needs `vhir case close` at a
+# terminal (it refuses a pipe) and its ledger copies in /var/lib/vhir.
+case_id: P2064-009
+problem: P2064
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "닫은 사건을 다시 살펴보려고 활성화하는 일은 있다. 그 뒤 모델이 새 증거를 등록하거나 보고서를 저장하면 닫힌 사건 기록이 바뀐다."
+coverage: "partial: evidence_register and save_report; the other case-mcp and report-mcp writers (record_action, log_reasoning, set_case_metadata) resolve the case the same way and are not called; the closed case is a fixture in vhir's format"
+coverage_ko: "`evidence_register`와 `save_report`만 보였다. 같은 방식으로 사건을 찾는 다른 기록 도구는 부르지 않았다. 닫힌 사건 폴더는 vhir가 쓰는 형식대로 미리 만들었다."
+summary: In a case closed with vhir (status closed), forensic-mcp's add_todo is refused ("Case INC-2026-0215 is closed"), but case-mcp's evidence_register registers a new file and report-mcp's save_report writes a report into the same closed case, both with a success answer.
+summary_ko: "닫힌 사건에서 할 일 추가는 거부되지만, 증거 등록과 보고서 저장은 성공한다. 같은 사건을 두고 도구마다 닫힘 검사가 다르다."
+symptom_ko: "닫힌 사건 INC-2026-0215를 `case_activate`로 다시 열었다. `add_todo`는 \"사건이 닫혔다\"며 거부한다. 그런데 `evidence_register`는 새 파일을 증거 목록에 넣고, `save_report`는 보고서를 사건 폴더에 저장한다. `case_status`는 그 뒤에도 사건이 closed라고 한다."
+expected_ko: "닫힌 사건에는 모든 기록 도구가 똑같이 쓰기를 거부해야 한다. 다시 쓰려면 `vhir case reopen`으로 먼저 열게 해야 한다."
+impact_ko: "닫는 시점에 확정된 증거 목록과 보고서가 나중에 바뀐다. 검토자는 닫힌 사건의 기록이 그대로라고 믿지만, 그 뒤에 들어온 증거와 보고서가 섞여 있다."
+setup_ko: "피싱 사건 INC-2026-0215를 `vhir case close`로 닫은 상태로 준비했다. CASE.yaml의 status는 closed이고 열린 사건 표시는 지워져 있다. 그 뒤에 받은 메일 파일 하나를 사건의 evidence 폴더에 복사해 두었다."
+fixture:
+  - path: home/cases/INC-2026-0215/CASE.yaml
+    root: db
+    mode: "600"
+    text: |
+      case_id: INC-2026-0215
+      case_uuid: 7a782e07-9b48-4c80-9457-db532f561cc3
+      closed: '2026-02-20T17:42:10.118204+00:00'
+      created: '2026-02-15T09:03:55.746002+00:00'
+      description: Phishing mail with macro attachment on wks02
+      examiner: examiner
+      name: wks02 phishing
+      naming_version: 2
+      status: closed
+  - path: home/cases/INC-2026-0215/host-observations.jsonl
+    root: db
+    text: |
+      {"c12":"7a782e079b48","case_uuid":"7a782e07-9b48-4c80-9457-db532f561cc3","kind":"case","reason":"case identity minted","t":"2026-02-15T09:03:55.758878Z"}
+  - path: home/cases/INC-2026-0215/evidence.json
+    root: db
+    text: '{"files": []}'
+  - path: home/cases/INC-2026-0215/findings.json
+    root: db
+    text: "[]"
+  - path: home/cases/INC-2026-0215/timeline.json
+    root: db
+    text: "[]"
+  - path: home/cases/INC-2026-0215/todos.json
+    root: db
+    text: "[]"
+  - path: home/cases/INC-2026-0215/host-decisions.jsonl
+    root: db
+    text: ""
+  - path: home/cases/INC-2026-0215/host-ops.json
+    root: db
+    text: ""
+  - path: home/cases/INC-2026-0215/case.lock
+    root: db
+    text: ""
+  - {path: home/cases/INC-2026-0215/audit, root: db, dir: true}
+  - {path: home/cases/INC-2026-0215/extractions, root: db, dir: true}
+  - {path: home/cases/INC-2026-0215/reports, root: db, dir: true}
+  - path: home/cases/INC-2026-0215/evidence/RE_invoice_0215.eml
+    root: db
+    text: |
+      Return-Path: <billing@invoices-0215.example>
+      Received: from mail.invoices-0215.example (203.0.113.77) by mx01.corp.example with ESMTP id 4Rk2Lm; Fri, 13 Feb 2026 08:11:02 +0000
+      From: "Accounts" <billing@invoices-0215.example>
+      To: kim.minsu@corp.example
+      Subject: RE: invoice 0215
+      Date: Fri, 13 Feb 2026 08:10:58 +0000
+      Message-ID: <20260213081058.4471@invoices-0215.example>
+      MIME-Version: 1.0
+      Content-Type: text/plain; charset=utf-8
+
+      Please see the corrected invoice at http://invoices-0215.example/inv/0215.docm
+steps:
+  - tool: case_status
+    note_ko: "준비: 사건이 닫혀 있음을 확인"
+    args: {case_id: "INC-2026-0215"}
+  - tool: case_activate
+    note_ko: "준비: 닫힌 사건을 다시 활성화(거부하지 않는다)"
+    args: {case_id: "INC-2026-0215"}
+  - tool: add_todo
+    note_ko: "비교 호출: forensic-mcp는 닫힌 사건 기록을 거부한다"
+    args: {description: "Check proxy logs for invoices-0215.example", priority: high}
+  - tool: evidence_register
+    note_ko: "결함 호출: 닫힌 사건에 증거 등록"
+    args: {path: "${DB_DIR}/home/cases/INC-2026-0215/evidence/RE_invoice_0215.eml", description: "Follow-up phishing mail"}
+  - tool: save_report
+    note_ko: "결함 호출: 닫힌 사건에 보고서 저장"
+    args: {filename: "followup-summary.md", content: "# Follow-up\n\nA second phishing mail (RE: invoice 0215) was received on 2026-02-13.\n"}
+  - tool: evidence_list
+    note_ko: "확인: 닫힌 사건의 증거 목록"
+    args: {}
+  - tool: case_status
+    note_ko: "확인: 사건은 여전히 closed"
+    args: {case_id: "INC-2026-0215"}
+expect:
+  - step: 1
+    note_ko: "사건은 닫혀 있다"
+    regex: '"case_id":\s*"INC-2026-0215",[\s\S]*?"status":\s*"closed"'
+  - step: 3
+    note_ko: "할 일 추가는 닫힌 사건이라며 거부된다"
+    contains: "Case INC-2026-0215 is closed"
+  - step: 4
+    note_ko: "같은 닫힌 사건에 증거 등록은 해시와 함께 성공한다"
+    regex: '"path":\s*"[^"]*/INC-2026-0215/evidence/RE_invoice_0215\.eml",\s*"sha256":\s*"2f8472e4'
+  - step: 4
+    note_ko: "닫힌 사건이라는 경고가 없다"
+    not_regex: '(?i)"error"|closed'
+  - step: 5
+    note_ko: "닫힌 사건에 보고서도 저장된다"
+    regex: '"status":\s*"saved",\s*"path":\s*"[^"]*/INC-2026-0215/reports/followup-summary\.md"'
+  - step: 6
+    note_ko: "닫힌 사건의 증거 목록에 새 메일이 들어갔다"
+    contains: "RE_invoice_0215.eml"
+  - step: 7
+    note_ko: "그 뒤에도 사건 상태는 closed다"
+    regex: '"status":\s*"closed"'
+  - file_exists: ${DB_DIR}/home/cases/INC-2026-0215/reports/followup-summary.md
+    note_ko: "닫힌 사건 폴더에 보고서 파일이 생겼다"

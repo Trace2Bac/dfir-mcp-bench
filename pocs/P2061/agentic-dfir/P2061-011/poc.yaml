@@ -1,0 +1,49 @@
+# Matrix case P2061-011: analyze_windows_logons takes
+# business_hours_start_hour and business_hours_end_hour with no range check
+# and no check that start < end, and marks a logon after hours when
+# hour < start or hour >= end (__init__.py 1826-1829). For a night shift
+# (22 to 6) that is true for every hour, so every interactive logon is
+# listed as after hours, the night-shift ones and the afternoon one alike.
+case_id: P2061-011
+problem: P2061
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: possible
+realism_ko: "공장 운영, 관제, 병원처럼 밤에 일하는 조직은 많다. 그런 곳을 조사하면 근무 시간을 22시부터 6시로 주게 된다."
+coverage: "partial: the night-shift range (22, 6) was run; an hour out of range (25) was not"
+coverage_ko: "야간 근무 범위(22, 6)만 돌렸다. 25처럼 범위를 벗어난 값은 돌리지 않았다."
+summary: With business hours 22 to 6 (a night shift), analyze_windows_logons marks all four interactive logons as after hours, the three night-shift logons as well as the one RDP logon at 14:20 that is the only one outside the shift, and gives no warning about the range.
+summary_ko: "근무 시간을 22시부터 6시로 주면 대화형 로그온 4건을 모두 근무 외로 표시한다. 근무 시간에 맞는 야간 로그온 3건과 근무 외인 낮 RDP 1건이 구별되지 않는다."
+symptom_ko: "`business_hours_start_hour: 22`, `business_hours_end_hour: 6`을 주면 `after_hours_interactive_count: 4`가 나온다. 23시, 2시, 5시의 야간 근무 로그온도 모두 `is_after_hours: true`다. 시작이 끝보다 크다는 경고는 없다."
+expected_ko: "자정을 넘는 범위를 그대로 처리해 14시 20분 로그온 1건만 근무 외로 표시해야 한다. 처리할 수 없으면 값을 거부해야 한다."
+impact_ko: "모델은 네 건 모두 근무 외 접속으로 볼 수 있다. 낮에 들어온 수상한 RDP 한 건이 정상 야간 근무 사이에 묻힌다."
+setup_ko: "야간 근무 직원 op.kim의 대화형 로그온 3건(23:05, 02:40, 05:30)과, 오후 14:20에 외부 IP에서 들어온 같은 계정의 RDP 로그온 1건을 Security 로그 JSON으로 넣었다. 이 서버가 받는 평평한 JSON 형식이다."
+fixture:
+  - path: disk/security-events.json
+    text: |
+      [
+        {"EventID": 4624, "TimeCreated": "2026-03-14 23:05:12", "TargetUserName": "op.kim", "TargetDomainName": "PLANT", "LogonType": 2, "IpAddress": "-", "WorkstationName": "HMI-03", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"},
+        {"EventID": 4624, "TimeCreated": "2026-03-15 02:40:47", "TargetUserName": "op.kim", "TargetDomainName": "PLANT", "LogonType": 2, "IpAddress": "-", "WorkstationName": "HMI-03", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"},
+        {"EventID": 4624, "TimeCreated": "2026-03-15 05:30:03", "TargetUserName": "op.kim", "TargetDomainName": "PLANT", "LogonType": 2, "IpAddress": "-", "WorkstationName": "HMI-03", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"},
+        {"EventID": 4624, "TimeCreated": "2026-03-15 14:20:31", "TargetUserName": "op.kim", "TargetDomainName": "PLANT", "LogonType": 10, "IpAddress": "198.51.100.77", "WorkstationName": "DESKTOP-Q7L2M", "AuthenticationPackageName": "Negotiate", "LogonProcessName": "User32"}
+      ]
+steps:
+  - tool: analyze_windows_logons
+    note_ko: "결함 호출: 근무 시간을 22시~6시로 주고 로그온 분석"
+    args:
+      security_events_json: disk/security-events.json
+      business_hours_start_hour: 22
+      business_hours_end_hour: 6
+expect:
+  - step: 1
+    note_ko: "대화형 로그온 4건을 모두 근무 외로 센다"
+    contains: "\"after_hours_interactive_count\": 4"
+  - step: 1
+    note_ko: "근무 시간 안인 02:40 로그온도 근무 외로 표시한다"
+    regex: "\"ts\": \"2026-03-15 02:40:47\"[^}]*\"is_after_hours\": true"
+  - step: 1
+    note_ko: "오류나 경고 없이 결과를 돌려준다"
+    not_regex: "(?i)\"error\"|warning"

@@ -1,0 +1,123 @@
+# Matrix case P4093-018: ProcessExecutor resolves a run as ok with
+# `exitCode: code ?? 0` (process-executor.ts 230-251). When a tool is ended
+# by a signal the server did not send (a crash, an OOM kill), Node's `close`
+# event gives code null, so the run counts as exit code 0 and its partial
+# stdout is returned as the complete result. Here tshark dies with SIGSEGV
+# after printing the first three of six HTTP requests in a capture, and
+# extract_http_traffic returns those three as a successful result; the two
+# requests to update-check.net, including the POST of WS-0417.zip, are gone.
+case_id: P4093-018
+problem: P4093
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "tshark 같은 해석 도구가 손상되거나 조작된 패킷에서 죽는 일은 실제로 있다. Wireshark 해석기 충돌 버그는 해마다 여러 건 고쳐진다. 큰 증거를 다루다 메모리 부족으로 강제 종료되는 일도 흔하다."
+coverage: "partial: tshark is a stand-in that runs the real tshark and then ends with SIGSEGV after its first six output lines; the other tools go through the same executor but are not run"
+coverage_ko: "tshark는 실제 tshark를 돌리고 출력 여섯 줄 뒤 SIGSEGV로 끝나는 대역이다. 다른 도구도 같은 실행 함수를 지나지만 돌리지 않았다"
+summary: >-
+  tshark is killed by SIGSEGV after printing three of the six HTTP requests
+  in a workstation capture; extract_http_traffic returns those three as a
+  successful result with no error, and the two requests to
+  update-check.net (a beacon and a POST of WS-0417.zip) are missing.
+summary_ko: "tshark가 도중에 충돌로 죽었는데 서버는 성공으로 처리한다. HTTP 요청 여섯 개 중 세 개만 결과로 오고, 외부로 파일을 올린 요청은 빠진다."
+symptom_ko: "tshark가 요청 세 개를 출력한 뒤 SIGSEGV로 끝난다. Node는 신호로 끝난 프로세스의 종료 코드를 `null`로 주고, 서버는 이를 0으로 바꿔 성공으로 본다. 응답에는 example.com, jsdelivr 요청 세 개만 있고 오류 표시는 없다."
+expected_ko: "신호로 끝난 실행은 실패로 다뤄야 한다. 부분 출력을 돌려준다면 중간에 끊겼다고 알려야 한다."
+impact_ko: "모델은 캡처의 HTTP 요청을 다 봤다고 믿는다. `update-check.net`으로 `WS-0417.zip`을 올린 유출 정황을 놓칠 수 있다."
+setup_ko: "업무용 PC WS-0417의 패킷 캡처다. 일반 웹 요청 네 개 뒤에 `update-check.net`으로 가는 비콘 요청과 `WS-0417.zip` 업로드(POST)가 있다. tshark는 출력 도중 충돌한다."
+fixture:
+  - path: web.pcap
+    # libpcap capture (Ethernet, 30 frames) from 10.20.4.17 on 2025-11-24:
+    # six HTTP/1.1 requests with their handshakes and 200 responses,
+    # GET / and /favicon.ico (www.example.com), GET jquery.min.js
+    # (cdn.jsdelivr.net), GET /login (github.com), then
+    # GET /v2/ping?id=WS-0417 and POST /v2/upload/WS-0417.zip
+    # (update-check.net, 198.51.100.44).
+    base64: |
+      1MOyoQIABAAAAAAAAAAAAP//AAABAAAAkB4kaQAAAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABvfjChQEEV241w7C
+      lQBQAAAD6AAAAABQAvrwqzgAAJAeJGnoAwAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAb341241w4KFAQRAFDClQAA
+      E4gAAAPpUBL68JefAACQHiRp0AcAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAG9+MKFAQRXbjXDsKVAFAAAAPpAAAT
+      iVAQ+vCXoAAAkB4kabgLAACjAAAAowAAAABQVoobLAAMKaoB8wgARQAAlQABQABABvd2ChQEEV241w7ClQBQAAAD6QAAE4lQGPrw
+      olMAAEdFVCAvIEhUVFAvMS4xDQpIb3N0OiB3d3cuZXhhbXBsZS5jb20NClVzZXItQWdlbnQ6IE1vemlsbGEvNS4wIChXaW5kb3dz
+      IE5UIDEwLjA7IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KDQqQHiRpoA8AAFwAAABcAAAAAFBWihssAAwpqgHzCABFAABOAAFA
+      AEAG971duNcOChQEEQBQwpUAABOJAAAEVlAY+vDoBgAASFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQq1HiRp
+      AAAAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAG9+MKFAQRXbjXDsKWAFAAAYqIAAAAAFAC+vAklgAAtR4kaegDAAA2
+      AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABvfjXbjXDgoUBBEAUMKWAAATiAABiolQEvrwEP0AALUeJGnQBwAANgAAADYA
+      AAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAb34woUBBFduNcOwpYAUAABiokAABOJUBD68BD+AAC1HiRpuAsAAK4AAACuAAAAAFBW
+      ihssAAwpqgHzCABFAACgAAFAAEAG92sKFAQRXbjXDsKWAFAAAYqJAAATiVAY+vAHZwAAR0VUIC9mYXZpY29uLmljbyBIVFRQLzEu
+      MQ0KSG9zdDogd3d3LmV4YW1wbGUuY29tDQpVc2VyLUFnZW50OiBNb3ppbGxhLzUuMCAoV2luZG93cyBOVCAxMC4wOyBXaW42NDsg
+      eDY0KQ0KQWNjZXB0OiAqLyoNCg0KtR4kaaAPAABcAAAAXAAAAABQVoobLAAMKaoB8wgARQAATgABQABABve9XbjXDgoUBBEAUMKW
+      AAATiQABiwFQGPrwYVkAAEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDANCg0K2h4kaQAAAAA2AAAANgAAAABQVoob
+      LAAMKaoB8wgARQAAKAABQABABpQAChQEEZdlAUXClwBQAAMRKAAAAABQAvrwOhAAANoeJGnoAwAANgAAADYAAAAAUFaKGywADCmq
+      AfMIAEUAACgAAUAAQAaUAJdlAUUKFAQRAFDClwAAE4gAAxEpUBL68CZ3AADaHiRp0AcAADYAAAA2AAAAAFBWihssAAwpqgHzCABF
+      AAAoAAFAAEAGlAAKFAQRl2UBRcKXAFAAAxEpAAATiVAQ+vAmeAAA2h4kabgLAADHAAAAxwAAAABQVoobLAAMKaoB8wgARQAAuQAB
+      QABABpNvChQEEZdlAUXClwBQAAMRKQAAE4lQGPrwAVsAAEdFVCAvbnBtL2pxdWVyeUAzLjcuMS9kaXN0L2pxdWVyeS5taW4uanMg
+      SFRUUC8xLjENCkhvc3Q6IGNkbi5qc2RlbGl2ci5uZXQNClVzZXItQWdlbnQ6IE1vemlsbGEvNS4wIChXaW5kb3dzIE5UIDEwLjA7
+      IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KDQraHiRpoA8AAFwAAABcAAAAAFBWihssAAwpqgHzCABFAABOAAFAAEAGk9qXZQFF
+      ChQEEQBQwpcAABOJAAMRulAY+vB2ugAASFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQr/HiRpAAAAADYAAAA2
+      AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGMFUKFAQRjFJwA8KYAFAABJfIAAAAAFAC+vBPwgAA/x4kaegDAAA2AAAANgAAAABQ
+      VoobLAAMKaoB8wgARQAAKAABQABABjBVjFJwAwoUBBEAUMKYAAATiAAEl8lQEvrwPCkAAP8eJGnQBwAANgAAADYAAAAAUFaKGywA
+      DCmqAfMIAEUAACgAAUAAQAYwVQoUBBGMUnADwpgAUAAEl8kAABOJUBD68DwqAAD/HiRpuAsAAKMAAACjAAAAAFBWihssAAwpqgHz
+      CABFAACVAAFAAEAGL+gKFAQRjFJwA8KYAFAABJfJAAATiVAY+vCMegAAR0VUIC9sb2dpbiBIVFRQLzEuMQ0KSG9zdDogZ2l0aHVi
+      LmNvbQ0KVXNlci1BZ2VudDogTW96aWxsYS81LjAgKFdpbmRvd3MgTlQgMTAuMDsgV2luNjQ7IHg2NCkNCkFjY2VwdDogKi8qDQoN
+      Cv8eJGmgDwAAXAAAAFwAAAAAUFaKGywADCmqAfMIAEUAAE4AAUAAQAYwL4xScAMKFAQRAFDCmAAAE4kABJg2UBj68IyQAABIVFRQ
+      LzEuMSAyMDAgT0sNCkNvbnRlbnQtTGVuZ3RoOiAwDQoNCiQfJGkAAAAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAYC
+      SwoUBBHGM2QswpkAUAAGHmgAAAAAUAL68JsVAAAkHyRp6AMAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGAkvGM2Qs
+      ChQEEQBQwpkAABOIAAYeaVAS+vCHfAAAJB8kadAHAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABgJLChQEEcYzZCzC
+      mQBQAAYeaQAAE4lQEPrwh30AACQfJGm4CwAAtgAAALYAAAAAUFaKGywADCmqAfMIAEUAAKgAAUAAQAYBywoUBBHGM2QswpkAUAAG
+      HmkAABOJUBj68JhpAABHRVQgL3YyL3Bpbmc/aWQ9V1MtMDQxNyBIVFRQLzEuMQ0KSG9zdDogdXBkYXRlLWNoZWNrLm5ldA0KVXNl
+      ci1BZ2VudDogTW96aWxsYS81LjAgKFdpbmRvd3MgTlQgMTAuMDsgV2luNjQ7IHg2NCkNCkFjY2VwdDogKi8qDQoNCiQfJGmgDwAA
+      XAAAAFwAAAAAUFaKGywADCmqAfMIAEUAAE4AAUAAQAYCJcYzZCwKFAQRAFDCmQAAE4kABh7pUBj68NfQAABIVFRQLzEuMSAyMDAg
+      T0sNCkNvbnRlbnQtTGVuZ3RoOiAwDQoNCkkfJGkAAAAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAYCSwoUBBHGM2Qs
+      wpoAUAAHpQgAAAAAUAL68BRzAABJHyRp6AMAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGAkvGM2QsChQEEQBQwpoA
+      ABOIAAelCVAS+vAA2gAASR8kadAHAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABgJLChQEEcYzZCzCmgBQAAelCQAA
+      E4lQEPrwANsAAEkfJGm4CwAALQEAAC0BAAAAUFaKGywADCmqAfMIAEUAAR8AAUAAQAYBVAoUBBHGM2QswpoAUAAHpQkAABOJUBj6
+      8KXrAABQT1NUIC92Mi91cGxvYWQvV1MtMDQxNy56aXAgSFRUUC8xLjENCkhvc3Q6IHVwZGF0ZS1jaGVjay5uZXQNClVzZXItQWdl
+      bnQ6IE1vemlsbGEvNS4wIChXaW5kb3dzIE5UIDEwLjA7IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KQ29udGVudC1UeXBlOiBh
+      cHBsaWNhdGlvbi96aXANCkNvbnRlbnQtTGVuZ3RoOiA2NA0KDQpQSwMEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASR8kaaAPAABcAAAAXAAAAABQVoobLAAMKaoB8wgARQAATgABQABABgIlxjNkLAoU
+      BBEAUMKaAAATiQAHpgBQGPrwULcAAEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDANCg0K
+  - path: home/.local/bin/tshark
+    root: stubs
+    symlink: ${STUBS}/tshark
+stubs:
+  - name: tshark
+    text: |
+      #!/bin/sh
+      # Stand-in for a tshark run that crashes part way: the real
+      # /usr/bin/tshark is run with the server's arguments and its first six
+      # output lines are passed on (with -T fields -e http.request.method
+      # -e http.request.uri -e http.host that is three requests, each followed
+      # by the empty line of its response), then the process ends with
+      # SIGSEGV, as a dissector crash does.
+      /usr/bin/tshark "$@" | head -n 6
+      kill -SEGV $$
+env:
+  # The server puts $HOME/.local/bin ahead of /usr/bin on its tools' PATH
+  # (process-executor.ts), so the stand-in is found before /usr/bin/tshark.
+  HOME: ${STUBS}/home
+steps:
+  - tool: mount_evidence
+    note_ko: "패킷 캡처 연결"
+    args:
+      image_path: ${EVIDENCE}/web.pcap
+  - tool: network
+    note_ko: "결함 호출: HTTP 요청 추출(tshark가 도중에 죽음)"
+    args:
+      operation: extract_http_traffic
+      path: ${EVIDENCE}/web.pcap
+expect:
+  - step: 2
+    note_ko: "실패 표시가 없다"
+    is_error: false
+  - step: 2
+    note_ko: "충돌 전 요청 세 개는 결과에 있다"
+    contains: "GET\\t/npm/jquery@3.7.1/dist/jquery.min.js\\tcdn.jsdelivr.net"
+  - step: 2
+    note_ko: "캡처에 있는 `update-check.net` 요청이 결과에 없다"
+    not_contains: "update-check.net"
+  - step: 2
+    note_ko: "끊겼다거나 신호로 끝났다는 말이 없다"
+    not_regex: "(?i)signal|SIGSEGV|crash|truncat|partial|incomplete"

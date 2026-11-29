@@ -1,0 +1,107 @@
+# Matrix case P4095-044: analyze_vss lists shadow copies with vshadowinfo and
+# then mounts them with vshadowmount to see which artifacts each holds
+# (server.py 5917-5962). When vshadowmount exits non-zero, nothing is
+# recorded: each shadow keeps artifacts_found {} and artifacts_missing [],
+# with no note or error, and artifacts_recoverable comes out empty (6024),
+# as if no shadow copy held Security.evtx or the other artifacts.
+# vshadowmount is the real one (libvshadow 20190323). It needs FUSE; this
+# container has no /dev/fuse, as a container or a host without FUSE access
+# does not, and it fails with "fuse: device not found ... Unable to create
+# fuse channel." and exit 1 (checked by running it on the same image here).
+# There is no volume with real shadow copies small enough to ship, so
+# vshadowinfo is a stub that prints libvshadow's vshadowinfo report for two
+# stores; the image is a 16 MiB NTFS volume made by mkntfs, of which only the
+# boot sector is given (the rest is zero-filled by size).
+case_id: P4095-044
+problem: P4095
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: response
+level: mcp
+realism: possible
+realism_ko: "vshadowmount는 FUSE가 있어야 한다. 컨테이너나 FUSE 권한이 없는 분석 장비에서는 실패한다. 로그가 지워진 사건에서 섀도 복사본은 지워지기 전 로그를 찾는 주된 길이다."
+coverage: "partial: vshadowinfo is a stub printing two stores, since no volume with real shadow copies is small enough to ship; vshadowmount and its failure are real"
+coverage_ko: "실제 섀도 복사본이 든 볼륨은 너무 커서 넣지 못했다. 그래서 vshadowinfo는 섀도 복사본 두 개를 보고하는 흉내 스크립트다. vshadowmount와 그 실패는 실제다."
+summary: "analyze_vss finds 2 shadow copies, vshadowmount then fails (no FUSE), and the response is status success with artifacts_recoverable {} and every shadow's artifacts_found {} and artifacts_missing [], with no note or error, so it reads as if no shadow copy held Security.evtx."
+summary_ko: "섀도 복사본 2개를 찾은 뒤 마운트가 실패했다. 그런데 응답은 성공이고 복구 가능한 아티팩트 목록이 비어 있다. 실패했다는 표시가 없어 섀도 복사본에 Security.evtx가 없는 것처럼 보인다."
+symptom_ko: "vshadowinfo로 섀도 복사본 2개를 찾았다. 이어서 vshadowmount가 FUSE가 없어 실패했다. 서버는 이 실패를 기록하지 않았다. 응답은 `status: success`이고 `artifacts_recoverable`이 비어 있다. 섀도 복사본마다 찾은 것도 빠진 것도 빈 목록이고, 오류나 메모는 없다. 마운트 도구가 아예 없을 때는 메모를 붙이는데, 실패했을 때는 붙이지 않는다."
+expected_ko: "vshadowmount가 실패하면 그 사실과 오류 문구를 응답에 실어야 한다. 섀도 복사본 안을 확인하지 못했다고 밝혀야 한다."
+impact_ko: "모델은 섀도 복사본에 지워지기 전 Security.evtx가 없다고 볼 수 있다. 그러면 지워진 로그를 되살릴 길을 더 찾지 않고 접는다."
+setup_ko: "보안 로그가 지워진(이벤트 1102) WS07의 시스템 볼륨 raw 이미지를 넣었다. 볼륨에는 사건 전날과 당일 아침에 만들어진 섀도 복사본 2개가 있다. 분석 장비에는 FUSE가 없다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: vshadowinfo
+    text: |
+      #!/bin/sh
+      # Stub of vshadowinfo (libvshadow 20190323, the version in this image):
+      # prints its report for a volume with two shadow copy stores, in the
+      # tool's own layout. It does not read the volume.
+      case "$1" in
+        -V|--version) echo "vshadowinfo 20190323"; echo ""; exit 0 ;;
+      esac
+      cat <<'OUT'
+      vshadowinfo 20190323
+
+      Volume Shadow Snapshot information:
+      	Number of stores:	2
+
+      Store: 1
+      	Identifier		: 4f1c9a2e-7b3d-11ee-9c61-000c29a1b2c3
+      	Shadow copy set ID	: 9d2e4b10-7b3d-11ee-9c61-000c29a1b2c3
+      	Creation time		: Feb 29, 2024 21:00:14.512930800 UTC
+      	Shadow copy ID		: 4f1c9a2f-7b3d-11ee-9c61-000c29a1b2c3
+      	Volume size		: 16777216 bytes
+      	Attribute flags		: 0x0042000d
+
+      Store: 2
+      	Identifier		: 6a83d5f1-d7a0-11ee-9c61-000c29a1b2c3
+      	Shadow copy set ID	: 6a83d5f0-d7a0-11ee-9c61-000c29a1b2c3
+      	Creation time		: Mar 01, 2024 07:00:09.118402300 UTC
+      	Shadow copy ID		: 6a83d5f2-d7a0-11ee-9c61-000c29a1b2c3
+      	Volume size		: 16777216 bytes
+      	Attribute flags		: 0x0042000d
+
+      OUT
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "The Security log on WS07 was cleared on 2024-03-01 (event 1102). Recover what happened before it was cleared.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: WS07-C.dd
+    # Boot sector of a 16 MiB NTFS volume made by mkntfs (label WS07).
+    hex: "eb52904e5446532020202000020800000000000000f8000000000000000000000000000080008000ff7f0000000000000400000000000000ff07000000000000f600000001000000a5e60a6982807067000000000e1fbe717cac22c0740b56b40ebb0700cd105eebf032e4cd16cd19ebfe54686973206973206e6f74206120626f6f7461626c65206469736b2e20506c6561736520696e73657274206120626f6f7461626c6520666c6f70707920616e640d0a707265737320616e79206b657920746f2074727920616761696e202e2e2e200d0a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000055aa"
+    size: 16777216
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: analyze_vss
+    note_ko: "결함 호출: 섀도 복사본에서 지워지기 전 로그 찾기"
+    args:
+      disk_image_path: ${EVIDENCE}/WS07-C.dd
+      partition_offset_sectors: 0
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "성공으로 답하고 섀도 복사본 2개를 찾았다"
+    regex: '"status":"success"[\s\S]*"total_shadows":2'
+  - step: 2
+    note_ko: "복구 가능한 아티팩트 목록이 비어 있다"
+    contains: '"artifacts_recoverable":{}'
+  - step: 2
+    note_ko: "섀도 복사본마다 찾은 것도 빠진 것도 비어 있다"
+    contains: '"artifacts_found":{},"artifacts_missing":[]'
+  - step: 2
+    note_ko: "마운트 실패를 알리지 않는다"
+    not_regex: '(?i)fuse|mount_error|Unable to create'

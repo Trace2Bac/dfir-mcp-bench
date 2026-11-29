@@ -1,0 +1,70 @@
+# Matrix case P2061-075: hunt_ioc_pack does not check that artifacts_dir is a
+# folder (behavior_hunter.py 216-230). Given one exported log file,
+# Path.rglob("*") on a file yields nothing, so no file is scanned, and the
+# answer is found false, confidence NONE, "No matches from impacket-iocs".
+# The folder holding the same file matches the smbexec rule twice.
+case_id: P2061-075
+problem: P2061
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "로그를 하나만 내보내 받은 경우 그 파일 하나를 검사하려고 파일 경로를 넘기는 일은 있을 수 있다. 도구는 파일이 아니라 폴더를 달라고 거부하지 않는다."
+coverage: full
+summary: >-
+  hunt_ioc_pack with artifacts_dir set to an exported System log
+  (System-7045.txt, a 7045 service install with smbexec's __output_ file and
+  %SYSTEMROOT% batch) scans no file and returns found false, confidence NONE,
+  "No matches from impacket-iocs"; the folder holding it returns the smbexec
+  rule with 2 hits.
+summary_ko: "`hunt_ioc_pack`에 로그 파일 경로를 주면 아무 파일도 검사하지 않고 \"No matches\"로 답한다. 같은 파일이 든 폴더를 주면 smbexec 흔적 2건을 찾는다."
+symptom_ko: "`artifacts_dir`에 System-7045.txt 파일 경로를 주었다. 응답은 `found: false`, `confidence: NONE`, \"No matches from impacket-iocs\"다. 검사한 파일 수는 나오지 않고, 폴더가 아니라는 오류도 없다."
+expected_ko: "폴더가 아니면 오류로 알리거나 그 파일 하나를 검사해야 한다. 검사한 파일 수도 응답에 있어야 한다."
+impact_ko: "모델은 Impacket 흔적이 없다고 결론 낼 수 있다. smbexec로 서비스를 설치한 횡적 이동을 놓친다."
+setup_ko: "System 로그에서 7045 이벤트를 wevtutil 텍스트로 내보낸 파일을 두었다. 서비스 경로에 smbexec가 남기는 `__output_` 파일과 `%SYSTEMROOT%` 배치 파일이 들어 있다."
+fixture:
+  # `wevtutil qe System /q:"*[System[(EventID=7045)]]" /f:text` layout;
+  # the service command is impacket smbexec.py's.
+  - path: exports/System-7045.txt
+    text: |
+      Event[0]:
+        Log Name: System
+        Source: Service Control Manager
+        Date: 2024-03-14T10:21:07.512
+        Event ID: 7045
+        Task: N/A
+        Level: Information
+        Opcode: Info
+        Keyword: Classic
+        User: S-1-5-21-3623811015-3361044348-30300820-500
+        User Name: CORP\Administrator
+        Computer: WS01.corp.local
+        Description: 
+      A service was installed in the system.
+
+      Service Name:  BTOBTO
+      Service File Name:  %COMSPEC% /Q /c echo cd  ^> \\127.0.0.1\C$\__output_KzQwPeLm 2^>^&1 > %SYSTEMROOT%\XLmHnrPv.bat & %COMSPEC% /Q /c %SYSTEMROOT%\XLmHnrPv.bat & del %SYSTEMROOT%\XLmHnrPv.bat
+      Service Type:  user mode service
+      Service Start Type:  demand start
+      Service Account:  LocalSystem
+steps:
+  - tool: hunt_ioc_pack
+    note_ko: "결함 호출: 내보낸 로그 파일 하나를 `artifacts_dir`로 줌"
+    args:
+      artifacts_dir: ${EVIDENCE}/exports/System-7045.txt
+  - tool: hunt_ioc_pack
+    note_ko: "비교: 그 파일이 든 폴더를 줌"
+    args:
+      artifacts_dir: ${EVIDENCE}/exports
+expect:
+  - step: 1
+    note_ko: "일치 없음으로 답한다"
+    regex: '"found":\s*false[\s\S]*No matches from impacket-iocs'
+  - step: 1
+    note_ko: "폴더가 아니라는 오류가 없다"
+    not_regex: '(?i)"error"|not a directory'
+  - step: 2
+    note_ko: "같은 파일에서 smbexec 규칙이 2건 맞는다"
+    regex: '"found":\s*true[\s\S]*impacket\.smbexec\.output_and_batch[\s\S]*"hit_count":\s*2'

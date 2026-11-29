@@ -1,0 +1,80 @@
+# Matrix case P4118-018: LinuxAnalysisWorkflow.AnalyzeShellHistoryAsync
+# (LinuxAnalysisWorkflow.History.cs 30-39, 51-53, 57-67) matches every history
+# line against HistorySignatures, the "attacker tradecraft" categories, and
+# returns each hit as a SuspiciousCommand with no note that the same commands
+# are routine administration. The patterns include bare sudo, hostname, curl,
+# wget and crontab, so an ordinary admin's history is labelled privesc,
+# recon, download and persistence. The root here is a web server with no
+# compromise: the bash histories of the admin (ops) and the deploy account,
+# made of package updates, service restarts, health checks, a crontab edit
+# for certbot renewal and git pulls.
+case_id: P4118-018
+problem: P4118
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: response
+level: mcp
+realism: common
+realism_ko: "서버 관리자의 셸 기록은 sudo apt, systemctl, curl, crontab 같은 일상 명령으로 채워져 있다. 침해가 없는 서버를 먼저 보는 일도 흔하다."
+coverage: full
+summary: >-
+  AnalyzeShellHistoryAsync on a web server with no compromise flags 12 of
+  the 20 history lines of its admin and deploy accounts, among them "sudo
+  apt update" as privesc, "hostname" as recon, a curl health check as
+  download and a certbot crontab edit as persistence, with no note that
+  these are routine administration commands.
+summary_ko: "침해가 없는 웹 서버의 셸 기록을 분석했더니 20줄 중 12줄이 공격자 명령으로 분류됐다. sudo apt update는 권한 상승, curl 상태 확인은 다운로드가 된다. 일상 관리 명령일 수 있다는 안내가 없다."
+symptom_ko: "서버는 셸 기록의 각 줄을 공격 기법 범주의 정규식과 맞춰 본다. sudo, hostname, curl, crontab 같은 단어만 있어도 걸린다. 그래서 관리자 ops의 \"sudo apt update\"는 privesc, \"hostname\"은 recon, \"curl -sI https://localhost/healthz\"는 download, \"crontab -e\"는 persistence가 된다. 응답은 \"flagged 12 command(s)\"이고 `Suspicious`에 범주를 단다. 정상 관리 명령일 수 있다는 문구는 없다."
+expected_ko: "이 범주가 공격자만 쓰는 명령이 아니라고 알려야 한다. 정상 관리 명령과 구분할 근거(실행 계정, 시각, 대상)가 없으면 '검토 후보'로 낮춰 적어야 한다."
+impact_ko: "모델은 관리자 계정이 권한 상승과 지속성 설치를 했다고 보고할 수 있다. 침해가 없는 서버를 침해된 것으로 판단하게 된다."
+setup_ko: "침해가 없는 웹 서버 루트를 두었다. 관리자 ops와 배포 계정 deploy의 bash 기록이 있다. 패키지 갱신, 서비스 재시작, 상태 확인, certbot 갱신용 crontab 수정, git pull 같은 일상 명령뿐이다."
+fixture:
+  - path: web01/home/ops/.bash_history
+    text: |
+      sudo apt update
+      sudo apt upgrade -y
+      df -h
+      hostname
+      sudo systemctl restart nginx
+      sudo systemctl status nginx
+      curl -sI https://localhost/healthz
+      tail -n 50 /var/log/nginx/error.log
+      crontab -l
+      crontab -e
+      sudo certbot renew --dry-run
+      free -m
+      uptime
+      sudo reboot
+  - path: web01/home/deploy/.bash_history
+    text: |
+      cd /srv/shop
+      git pull origin main
+      npm ci
+      npm run build
+      sudo systemctl restart shop
+      curl -s http://127.0.0.1:3000/api/version
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: 셸 기록 분석"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.AnalyzeShellHistoryAsync("${EVIDENCE}/web01");
+        log(r.Message);
+        table(["User", "Command", "Categories"], r.Result.Suspicious.map(c => [c.User, c.Command, c.Categories.join(",")]));
+expect:
+  - step: 1
+    note_ko: "20줄 중 12줄을 의심 명령으로 셌다"
+    contains: "20 history line(s) across 2 user(s); flagged 12 command(s)."
+  - step: 1
+    note_ko: "sudo apt update가 권한 상승으로 분류된다"
+    regex: "\\| ops +\\| sudo apt update +\\| privesc +\\|"
+  - step: 1
+    note_ko: "hostname이 정찰로 분류된다"
+    regex: "\\| ops +\\| hostname +\\| recon +\\|"
+  - step: 1
+    note_ko: "로컬 상태 확인 curl이 다운로드로 분류된다"
+    regex: "\\| ops +\\| curl -sI https://localhost/healthz +\\| download +\\|"
+  - step: 1
+    note_ko: "crontab 편집이 지속성 설치로 분류된다"
+    regex: "\\| ops +\\| crontab -e +\\| persistence +\\|"

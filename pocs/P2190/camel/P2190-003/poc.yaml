@@ -1,0 +1,81 @@
+# Matrix case P2190-003: DiskAnalysisToolkit.GrepLinesAsync builds
+# "...; grep ... ; rc=${PIPESTATUS[0]}; rm -f ...; exit $((rc==1?0:rc))" and
+# runs it as bash -c "<script>" (DiskAnalysisToolkit.cs 319-320), and the
+# local environment runs that line itself with /bin/bash -c
+# (LocalEnvironment.cs 75-83). The outer shell expands ${PIPESTATUS[0]} and
+# $((rc==1?0:rc)) inside the double quotes before the inner script runs, so
+# the script always ends with "exit 0" and a grep error (exit 2) becomes an
+# empty match list instead of null. AnalyzeWebServerLogsAsync greps the
+# access log with its built-in signatures plus extraPatterns in one grep -f
+# (WebServerWorkflow.cs 116-121); one extra pattern grep -E cannot compile,
+# such as "eval(", makes the whole grep fail, and the workflow answers
+# success with "No intrusion signatures matched". Without it the same log
+# gives 3 findings (SQL injection, path traversal, PHP webshell).
+case_id: P2190-003
+problem: P2190
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "SDK 문서는 `extraPatterns`가 정규식이라고 알리지 않는다. 그래서 `eval(` 같은 웹셸 문자열을 그대로 넣는 일이 생길 수 있다."
+coverage: partial
+coverage_ko: "`GrepLinesAsync`의 종료 코드 문제만 보였다. `SqliteQueryAsync`의 `sql`과 `EvtxECmdServerFilteredAsync`의 패턴, 경로에서 `$`가 먼저 펼쳐지는 문제는 실행하지 않았다."
+summary: >-
+  AnalyzeWebServerLogsAsync finds 3 attacks (sqlmap UNION injection, path
+  traversal to /etc/passwd, a PHP webshell) in an Apache access log, but
+  given one extra pattern "eval(" it answers IsSuccess true with "No
+  intrusion signatures matched": grep rejects the pattern with exit 2, and
+  the exit code is lost because the outer shell expands ${PIPESTATUS[0]}
+  first.
+summary_ko: "웹 로그 분석에 추가 패턴 `eval(`를 하나 넣었더니 공격 3건이 모두 사라졌다. grep 오류를 일치 없음으로 바꿔 \"No intrusion signatures matched\"로 답했다."
+symptom_ko: "추가 패턴 없이 돌리면 SQL 주입, 경로 조작, PHP 웹셸 3건을 찾는다. `eval(`를 더하면 grep이 정규식 오류로 끝난다. 그런데 종료 코드가 늘 0이 되어 결과는 빈 목록이다. 응답은 `IsSuccess: true`, `SuspiciousLineCount: 0`이다."
+expected_ko: "grep 오류는 실패로 돌려줘야 한다. 워크플로는 패턴이 잘못됐다고 알려야 한다."
+impact_ko: "모델은 이 웹 로그에 공격 흔적이 없다고 보고할 수 있다. SQL 주입과 웹셸 업로드를 모두 놓친다."
+setup_ko: "WordPress 서버의 Apache access.log를 두었다. sqlmap의 UNION 주입, /etc/passwd 경로 조작, 업로드된 PHP 웹셸 호출, 정상 글 보기가 한 줄씩 있다."
+fixture:
+  - path: web01/var/log/apache2/access.log
+    text: |
+      203.0.113.50 - - [14/Mar/2024:09:12:01 +0000] "GET /index.php?id=1%27%20UNION%20SELECT%20username,password%20FROM%20wp_users--%20- HTTP/1.1" 200 4521 "-" "sqlmap/1.7.2#stable (https://sqlmap.org)"
+      203.0.113.50 - - [14/Mar/2024:09:12:44 +0000] "GET /../../../../etc/passwd HTTP/1.1" 404 196 "-" "Mozilla/5.0"
+      198.51.100.7 - - [14/Mar/2024:09:13:02 +0000] "GET /index.php/2024/03/new-post/ HTTP/1.1" 200 9120 "-" "Mozilla/5.0"
+      203.0.113.50 - - [14/Mar/2024:09:13:30 +0000] "POST /wp-content/uploads/2024/03/up.php?cmd=eval(base64_decode($_POST[x])) HTTP/1.1" 200 37 "-" "python-requests/2.31.0"
+steps:
+  - tool: Execute
+    note_ko: "비교: 추가 패턴 없이 웹 로그 분석"
+    args:
+      script: |
+        const r = await WebServerWorkflow.AnalyzeWebServerLogsAsync("${EVIDENCE}/web01/var/log/apache2/access.log");
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "결함 호출: 추가 패턴 `eval(`를 넣어 분석"
+    args:
+      script: |
+        const r = await WebServerWorkflow.AnalyzeWebServerLogsAsync("${EVIDENCE}/web01/var/log/apache2/access.log", ["eval("]);
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "같은 패턴으로 `GrepLinesAsync`를 직접 부름"
+    args:
+      script: |
+        const g = await DiskAnalysisToolkit.GrepLinesAsync("${EVIDENCE}/web01/var/log/apache2/access.log", ["eval("]);
+        log("grep=" + JSON.stringify(g));
+expect:
+  - step: 1
+    note_ko: "추가 패턴이 없으면 3건을 찾는다"
+    contains: "\"SuspiciousLineCount\":3"
+  - step: 1
+    note_ko: "웹셸 호출도 찾는다"
+    contains: "\"Categories\":[\"webshell-rce\"]"
+  - step: 2
+    note_ko: "같은 로그가 성공, 0건이 된다"
+    contains: "{\"IsSuccess\":true,\"Result\":{\"LogPath\":"
+  - step: 2
+    note_ko: "공격이 없다고 답한다"
+    contains: "\"SuspiciousLineCount\":0"
+  - step: 2
+    note_ko: "메시지도 일치 없음이다"
+    contains: "No intrusion signatures matched in"
+  - step: 3
+    note_ko: "grep 오류가 null이 아니라 빈 목록이 된다"
+    contains: "grep=[]"

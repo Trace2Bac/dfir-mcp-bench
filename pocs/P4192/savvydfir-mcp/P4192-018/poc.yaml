@@ -1,0 +1,155 @@
+# Matrix case P4192-018: extract_srum decodes each SruDbIdMapTable IdBlob and
+# keeps only the part after the last backslash as ProcessName
+# (server.py 6934-6940, 6955, 6981), so two executables with the same file
+# name in different folders come out under one name, with no full path and
+# no note that the path was dropped.
+# esedbexport (libesedb), which the tool runs, is not in the image; the stub
+# below stands for it and writes the two tables the tool reads in
+# esedbexport's export format (as in P2055-066). SRUDB.dat is a placeholder
+# with an ESE header that the stub does not read. The id map has the real
+# svchost.exe in \windows\system32 (AppId 1032) and a second svchost.exe in
+# \users\public\libraries (AppId 1305), which sends 19-25 MB in each of
+# three hours on 2024-03-01.
+case_id: P4192-018
+problem: P4192
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "악성 프로그램이 svchost.exe 같은 시스템 프로그램 이름을 쓰고 다른 폴더에 숨는 위장은 흔하다(T1036.005). SRUM은 실행 파일의 전체 경로를 남기므로 원래는 구별된다."
+coverage: "partial: esedbexport is a stub that writes the SRUM tables in its export format; the SRUM database is not parsed. The hex fallback for a blob that does not decode is not shown"
+coverage_ko: "esedbexport가 이미지에 없어 흉내 스크립트로 바꿨다. 실제 SRUM 데이터베이스를 풀지는 않았다. 풀리지 않는 값을 hex로 바꾸는 경로는 보이지 않았다."
+summary: "extract_srum on a SRUM id map with C:\\Windows\\System32\\svchost.exe and C:\\Users\\Public\\Libraries\\svchost.exe reports both as ProcessName \"svchost.exe\"; the 63 MB sent by the one in Users\\Public becomes \"SRUM: svchost.exe sent 23.5 MB\" findings, with no path and no note that the path was dropped."
+summary_ko: "SRUM에 System32의 svchost.exe와 공용 폴더의 가짜 svchost.exe가 함께 있었다. `extract_srum`은 둘 다 \"svchost.exe\"로만 실었다. 가짜가 보낸 63 MB도 \"svchost.exe가 보냈다\"는 발견 사항이 된다."
+symptom_ko: "SRUM 표에는 두 실행 파일의 전체 경로가 따로 있다. 응답의 `ProcessName`은 둘 다 \"svchost.exe\"다. 경로를 버렸다는 표시는 없다. 공용 폴더 쪽이 세 시간 동안 보낸 송신은 \"SRUM: svchost.exe sent 23.5 MB\" 같은 발견 사항으로 저장된다. 둘을 가를 단서는 숫자 `app_id`뿐이다."
+expected_ko: "SRUM에 있는 전체 경로를 함께 실어야 한다. 이름만 싣는다면 경로를 줄였다고 알려야 한다."
+impact_ko: "모델은 대량 송신을 정상 svchost.exe의 업데이트 통신으로 볼 수 있다. 공용 폴더에 숨은 위장 프로그램을 놓치고 유출 경로를 잘못 짚을 수 있다."
+setup_ko: "WS07의 하루치 SRUM 네트워크 사용 기록을 준비했다. 평소 프로그램과 함께, 공용 문서 라이브러리 폴더에 놓인 가짜 svchost.exe가 오후 세 시간 동안 시간마다 20 MB 남짓 보낸 기록이 있다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM id map and network usage table on 2024-03-01
+      # (hourly, UTC). IdBlob values are UTF-16LE device paths, as Windows stores them.
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db" >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      0	1305	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c006c00690062007200610072006900650073005c0073007600630068006f00730074002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	2858253	18902541
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	149088	968004
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	481277	381263
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	1803819	16778696
+      4025	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	350956	337405
+      4026	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	331726	1502195
+      4027	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	1743265	18262301
+      4028	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	336042	590254
+      4029	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	159658	460244
+      4030	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	3318841	10015764
+      4031	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	106624	644706
+      4032	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	187559	1435629
+      4033	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	3280562	3991709
+      4034	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	366460	399631
+      4035	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	257041	1602518
+      4036	Mar 01, 2024 13:00:00.000000000	1305	1150	1689399632855040	0	0	21843210	364477
+      4037	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	3945266	18899917
+      4038	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	102433	1350272
+      4039	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	446992	1111899
+      4040	Mar 01, 2024 14:00:00.000000000	1305	1150	1689399632855040	0	0	24611987	212999
+      4041	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	2427284	3781527
+      4042	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	361852	419287
+      4043	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	291838	1158998
+      4044	Mar 01, 2024 15:00:00.000000000	1305	1150	1689399632855040	0	0	19730554	237815
+      4045	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	3767800	4976225
+      4046	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	369323	786933
+      4047	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	433736	1991541
+      4048	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	4360526	6032085
+      4049	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	124030	1359703
+      4050	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	439475	1619898
+      4051	Mar 01, 2024 18:00:00.000000000	1187	1150	1689399632855040	0	0	2287988	9247794
+      4052	Mar 01, 2024 18:00:00.000000000	1032	1150	1689399632855040	0	0	121081	1288703
+      4053	Mar 01, 2024 18:00:00.000000000	1199	1150	1689399632855040	0	0	513351	411678
+      4054	Mar 01, 2024 19:00:00.000000000	1187	1150	1689399632855040	0	0	3867132	3999941
+      4055	Mar 01, 2024 19:00:00.000000000	1032	1150	1689399632855040	0	0	177981	1181056
+      4056	Mar 01, 2024 19:00:00.000000000	1199	1150	1689399632855040	0	0	496725	1395098
+      4057	Mar 01, 2024 20:00:00.000000000	1187	1150	1689399632855040	0	0	3293452	16039735
+      4058	Mar 01, 2024 20:00:00.000000000	1032	1150	1689399632855040	0	0	234703	1116437
+      4059	Mar 01, 2024 20:00:00.000000000	1199	1150	1689399632855040	0	0	447003	2216596
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for SRUDB.dat: an ESE database header (checksum, signature
+  # 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does not read it.
+  - path: C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "결함 호출: SRUM 네트워크 사용 분석"
+    args:
+      mount_point: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+  - tool: get_findings
+    note_ko: "등록된 발견 사항을 읽는다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "공용 폴더의 svchost.exe(AppId 1305)가 이름만으로 실린다"
+    regex: '"ProcessName":"svchost.exe","app_id":"1305"'
+  - step: 2
+    note_ko: "System32의 svchost.exe(AppId 1032)도 같은 이름이다"
+    regex: '"ProcessName":"svchost.exe","app_id":"1032"'
+  - step: 2
+    note_ko: "응답에 공용 폴더 경로가 없다"
+    not_regex: '(?i)users\\\\public\\\\libraries'
+  - step: 3
+    note_ko: "대량 송신 발견 사항이 그냥 svchost.exe로 저장된다"
+    regex: 'SRUM: svchost.exe sent 2\d\.\d MB'

@@ -1,0 +1,86 @@
+# Matrix case P4192-032: pcap_search builds payload_preview by decoding the
+# bytes around the match with decode("utf-8", errors="replace")
+# (pcap_parser.py 722-724), so any non-UTF-8 byte in the surrounding payload is
+# replaced with U+FFFD and the preview no longer shows the real bytes, with no
+# indication. (pcap_get_http decodes the request line and headers the same way,
+# pcap_parser.py 547-564.) Here a pcap captures an HTTP download of a Windows
+# executable; searching for "This program cannot be run in DOS mode" returns a
+# preview whose surrounding MZ/DOS-stub bytes (0xBA, 0xB4, 0xCD, 0xB8, 0x4C) are
+# shown as U+FFFD.
+case_id: P4192-032
+problem: P4192
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "pcap에서 실행 파일 전송을 찾을 때 'This program cannot be run in DOS mode' 문구를 흔히 검색한다. 그 둘레는 PE의 이진 바이트라 UTF-8이 아니다."
+coverage: "partial: shown on pcap_search payload_preview; pcap_get_http decodes the request line and headers the same way, not shown here"
+coverage_ko: "`pcap_search`의 payload_preview에서 보였다. `pcap_get_http`의 요청 줄, 헤더도 같은 방식으로 디코딩하지만 여기서는 보이지 않았다."
+summary: >-
+  pcap_search for "This program cannot be run in DOS mode" on a pcap of an HTTP
+  executable download returns a payload_preview in which the surrounding
+  MZ/DOS-stub bytes are replaced with U+FFFD by decode errors="replace", so the
+  preview shows substituted characters instead of the real payload bytes.
+summary_ko: "실행 파일을 내려받는 pcap에서 'This program cannot be run in DOS mode'를 `pcap_search`로 찾으니 payload_preview의 둘레 바이트가 U+FFFD로 바뀌어 나온다."
+symptom_ko: "응답의 `payload_preview`에 U+FFFD(�)가 섞여 있다. 일치한 문구 앞의 MZ, DOS 스텁 바이트(0xBA, 0xB4, 0xCD 등)가 그 자리에 들어간 것이다. 어떤 바이트가 바뀌었는지 표시가 없다."
+expected_ko: "원문 바이트를 그대로 알 수 있게 실어야 한다. 16진수로 보이거나, 바꾼 자리를 표시해야 한다."
+impact_ko: "모델은 미리보기를 실제 전송 바이트로 믿는다. 내려받은 실행 파일의 헤더 바이트가 바뀐 채 보여, 어떤 파일인지 바이트로 대조할 수 없다. 원문과 다른 값을 근거로 삼을 수 있다."
+setup_ko: "클라이언트가 HTTP로 실행 파일을 내려받는 pcap을 만들었다. 서버 응답 뒤 본문이 PE의 MZ 헤더와 DOS 스텁으로 시작한다. 패킷 6개짜리 짧은 캡처다."
+fixture:
+  # A pcap written with scapy for this PoC: a TCP handshake, a GET
+  # /download/tool.exe request, a 200 OK response, and a data segment whose
+  # bytes are a real PE prefix (MZ header, DOS header, the 16-bit stub that
+  # prints the message, "This program cannot be run in DOS mode", the PE
+  # signature and section bytes).
+  - path: C/Captures/http.pcap
+    base64: |
+      1MOyoQIABAAAAAAAAAAAAP//AAABAAAAeiULawccDQA2AAAANgAAAP///////wAAAAAAAAgARQAA
+      KAABAABABo6zwKgBGMYzZCjFUABQAAAD6AAAAABQAiAA2j0AAHolC2udHA0ANgAAADYAAAD/////
+      //8AAAAAAAAIAEUAACgAAQAAQAaOs8YzZCjAqAEYAFDFUAAAE4gAAAPpUBIgAMakAAB6JQtr6BwN
+      ADYAAAA2AAAA////////AAAAAAAACABFAAAoAAEAAEAGjrPAqAEYxjNkKMVQAFAAAAPpAAATiVAQ
+      IADGpQAAeiULazAdDQCJAAAAiQAAAP///////wAAAAAAAAgARQAAewABAABABo5gwKgBGMYzZCjF
+      UABQAAAD6QAAE4lQGCAAQx8AAEdFVCAvZG93bmxvYWQvdG9vbC5leGUgSFRUUC8xLjENCkhvc3Q6
+      IGZpbGVzLmV4YW1wbGUubmV0DQpVc2VyLUFnZW50OiBXZ2V0LzEuMjANCg0KeiULa6UdDQCGAAAA
+      hgAAAP///////wAAAAAAAAgARQAAeAABAABABo5jxjNkKMCoARgAUMVQAAATiQAABEBQGCAAzRkA
+      AEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1UeXBlOiBhcHBsaWNhdGlvbi9vY3RldC1zdHJlYW0N
+      CkNvbnRlbnQtTGVuZ3RoOiAzMDANCg0KeiULaxYeDQCABQAAgAUAAP///////wAAAAAAAAgARQAF
+      cgABAABABolpxjNkKMCoARgAUMVQAAAT2AAABEBQGCAAsCkAAE1akAADAAAABAAAAP//AAC4AAAA
+      AAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAA
+      AP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1a
+      kAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAA
+      AAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4
+      AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAA
+      BAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAA
+      AE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAA
+      AEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//
+      AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAAD
+      AAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAA
+      AAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAA
+      AAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAA
+      AP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1a
+      kAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAA
+      AAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4
+      AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAA
+      BAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAA
+      AE1akAADAAAABAAAAP//AAC4AAAAAAAAAEAAAAAAAAAAAE1akAADAAAABAAAAP//AAC4AAAAAAAA
+      AEAAAAAAAAAAAIAAAAAOH7oOALQJzSG4AUzNIVRoaXMgcHJvZ3JhbSBjYW5ub3QgYmUgcnVuIGlu
+      IERPUyBtb2RlLg0NCiQAAAAAAAAAUEUAAGSGEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywt
+      Li8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVm
+      Z2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6f
+      oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY
+      2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u8=
+steps:
+  - tool: pcap_search
+    note_ko: "결함 호출: 실행 파일 전송을 찾는 흔한 검색"
+    args:
+      pcap_path: ${EVIDENCE}/C/Captures/http.pcap
+      pattern: "This program cannot be run in DOS mode"
+expect:
+  - step: 1
+    note_ko: "한 건 찾았다"
+    regex: '"total_matches": 1'
+  - step: 1
+    note_ko: "미리보기에 U+FFFD가 섞이고 바로 뒤에 일치 문구가 온다"
+    regex: '\\ufffd[^"]*This program cannot be run in DOS mode'

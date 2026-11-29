@@ -1,0 +1,59 @@
+# Matrix case P2049-075: detect_exfiltration says it looks for "large archive
+# files created shortly before network upload activity" and takes
+# min_archive_bytes, but the handler counts every created file with an
+# archive extension whatever its size (__init__.py 1573-1584) and uses
+# min_archive_bytes only as a tenth of the upload size test (1546-1565). Any
+# archive and any traffic to a listed domain within the hour make the
+# critical archive_then_upload_chain (1611-1616). Here a 2,148-byte zip and
+# 18 KB sent to drive.google.com 22 minutes later are reported as a critical,
+# "high-confidence exfil chain", with the 2,148-byte size in the response.
+# No tool in the server produces network_events, and extract_mft_timeline
+# returns no rows for MFTECmd's default 7-digit timestamps, so the inputs are
+# given in the documented item shape ({path, created, size} and
+# {ts, dst_host, bytes_sent, process}), as a model would build them from the
+# MFT and proxy records.
+case_id: P2049-075
+problem: P2049
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: response
+level: mcp
+realism: possible
+realism_ko: "작은 zip 파일을 받거나 만드는 일과 Google Drive 접속은 업무 PC에서 하루에도 여러 번 생긴다. 두 일이 한 시간 안에 겹치는 것도 흔하다."
+coverage: full
+summary: >-
+  detect_exfiltration, given a 2,148-byte zip created at 09:10 (size passed
+  in the item) and 18,432 bytes sent to drive.google.com at 09:32, returns
+  the critical archive_then_upload_chain, a "high-confidence exfil chain",
+  with max_severity critical: it never compares the archive's size with
+  min_archive_bytes (1 MiB by default), though it says it looks for large
+  archives.
+summary_ko: "`detect_exfiltration`은 업로드 직전에 만든 큰 압축 파일을 찾는다고 한다. 실제로는 크기를 보지 않는다. 2KB짜리 zip과 18KB의 Google Drive 전송이 critical 유출 연쇄가 된다."
+symptom_ko: "2,148바이트 zip과 22분 뒤의 Google Drive 전송 18,432바이트를 `archive_then_upload_chain`으로 묶는다. 등급은 critical이고 \"high-confidence exfil chain\"이라고 쓴다. 응답의 `size_hint`에 2,148이 그대로 보인다. `min_archive_bytes` 기본값은 1MiB다."
+expected_ko: "설명대로 `min_archive_bytes`보다 작은 압축 파일은 빼야 한다. 크기를 모르면 크기를 확인하지 못했다고 밝혀야 한다."
+impact_ko: "모델은 평범한 작은 zip과 Google Drive 사용을 높은 확신의 데이터 유출로 보고할 수 있다. 사용자를 유출 용의자로 잘못 지목할 수 있다."
+setup_ko: "업무 PC의 MFT 기록에서 메일로 받은 2,148바이트 zip 하나를 골랐다. 프록시 기록에서 22분 뒤 Chrome이 drive.google.com에 18KB를 보낸 접속 하나를 골랐다. 둘을 도구 설명의 형식대로 넘겼다."
+steps:
+  - tool: detect_exfiltration
+    note_ko: "결함 호출: 작은 zip과 Google Drive 접속으로 유출 분석"
+    args:
+      fsevents_or_mft:
+        - path: "Users\\kim\\Downloads\\invoice_scan_0314.zip"
+          created: "2026-03-14 09:10:02"
+          modified: "2026-03-14 09:10:02"
+          size: 2148
+      network_events:
+        - ts: "2026-03-14 09:32:47"
+          dst_host: "drive.google.com"
+          dst_ip: "142.250.196.110"
+          bytes_sent: 18432
+          bytes_recv: 412877
+          process: "chrome.exe"
+expect:
+  - step: 1
+    note_ko: "2,148바이트 zip과 Google Drive 전송이 critical 유출 연쇄로 묶인다"
+    regex: '"signal": "archive_then_upload_chain",[\s\S]*"size_hint": 2148[\s\S]*"dst_host": "drive\.google\.com",\s*"bytes_sent": 18432[\s\S]*"delta_seconds": 1365,\s*"severity": "critical"'
+  - step: 1
+    note_ko: "연쇄를 높은 확신의 유출이라고 설명한다"
+    contains: "high-confidence exfil chain"

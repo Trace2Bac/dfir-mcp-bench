@@ -1,0 +1,62 @@
+# Matrix case P4111-013: analyze_web_access_log reads the combined-format
+# time "10/Oct/2026:13:55:36 +0900" with only the part before the space
+# (__init__.py 2690-2698), so the +0900 offset is dropped: hits carry
+# "2026-10-10T13:55:36" with no zone, and time_window_start/end are compared
+# against that local wall-clock time, also without saying so.
+#
+# access.log is an nginx combined log written in KST (+0900), the default
+# on a server set to Asia/Seoul. The second call asks for 04:00-05:00 UTC,
+# the hour that contains the attack (13:55 KST = 04:55 UTC).
+case_id: P4111-013
+problem: P4111
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "nginx와 Apache는 서버의 현지 시간대로 접근 로그를 쓴다. 한국에 있는 서버라면 보통 +0900이다. 이벤트 로그처럼 UTC로 된 증거와 함께 보는 일이 흔하다."
+coverage: full
+summary: >-
+  analyze_web_access_log, on an nginx log written in +0900, reports the
+  path-traversal and webshell hits at "2026-10-10T13:55:36" and
+  "2026-10-10T13:57:02" with no zone, and a window of 04:00-05:00 UTC, the
+  hour of the attack, returns attack_count 0: the offset is dropped and the
+  window is compared against local time, with no note of either.
+summary_ko: "+0900 시간대로 쓴 nginx 로그를 분석했다. 공격 시각이 시간대 없이 13:55로 나온다. 공격이 있던 UTC 04~05시를 조회하면 0건이다. 시간대를 버리고 그 사실을 알리지 않는다."
+symptom_ko: "경로 조작 요청과 웹셸 명령 실행 요청의 시각이 `2026-10-10T13:55:36`, `2026-10-10T13:57:02`로 나온다. 로그에 있던 `+0900`은 없다. UTC 04:00~05:00으로 기간을 주면 `attack_count`가 0이다. 이 시간은 공격이 있던 04:55 UTC를 포함한다. 응답 어디에도 시간대 기준이 없다."
+expected_ko: "로그의 오프셋을 반영해 UTC로 바꾸거나, 현지 시각이라면 오프셋을 함께 실어야 한다. 기간 조건도 같은 기준으로 비교해야 한다."
+impact_ko: "모델은 공격 시각을 UTC 13:55로 볼 수 있다. 다른 UTC 증거와 9시간 어긋난 타임라인을 만든다. UTC로 기간을 좁혀 조회하면 실제 공격을 놓친다."
+setup_ko: "한국 시간대(+0900)로 설정된 웹 서버의 nginx 접근 로그를 준비했다. 10월 10일 13:55에 경로 조작 요청이 있고, 13:57에 업로드된 웹셸로 명령을 실행한 요청이 있다. 나머지는 평범한 요청이다."
+fixture:
+  - path: var/log/nginx/access.log
+    text: |
+      198.51.100.24 - - [10/Oct/2026:13:41:12 +0900] "GET / HTTP/1.1" 200 5312 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+      198.51.100.24 - - [10/Oct/2026:13:41:12 +0900] "GET /static/css/main.css HTTP/1.1" 200 18234 "https://shop.example.co.kr/" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+      192.0.2.55 - - [10/Oct/2026:13:48:30 +0900] "GET /product/view.php?id=1042 HTTP/1.1" 200 7781 "https://shop.example.co.kr/" "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+      203.0.113.77 - - [10/Oct/2026:13:55:36 +0900] "GET /index.php?page=../../../../etc/passwd HTTP/1.1" 200 1823 "-" "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
+      203.0.113.77 - - [10/Oct/2026:13:57:02 +0900] "GET /data/upload/thumb_2210.php?c=id;whoami HTTP/1.1" 200 64 "-" "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
+      192.0.2.55 - - [10/Oct/2026:14:02:19 +0900] "GET /cart.php HTTP/1.1" 200 2290 "https://shop.example.co.kr/product/view.php?id=1042" "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+steps:
+  - tool: analyze_web_access_log
+    note_ko: "결함 호출: 접근 로그 전체 분석"
+    args:
+      access_log: var/log/nginx/access.log
+  - tool: analyze_web_access_log
+    note_ko: "결함 호출: 공격이 있던 UTC 04~05시만 조회"
+    args:
+      access_log: var/log/nginx/access.log
+      time_window_start: "2026-10-10T04:00:00Z"
+      time_window_end: "2026-10-10T05:00:00Z"
+expect:
+  - step: 1
+    note_ko: "경로 조작 요청의 시각에 +0900이 없다"
+    regex: '"ts": "2026-10-10T13:55:36",\s*"ip": "203\.0\.113\.77"'
+  - step: 1
+    note_ko: "웹셸 명령 실행 요청도 시간대 없이 나온다"
+    regex: '"ts": "2026-10-10T13:57:02",\s*"ip": "203\.0\.113\.77"'
+  - step: 1
+    not_contains: "+09"
+  - step: 2
+    note_ko: "공격이 있던 UTC 시간대를 조회하면 0건이다"
+    regex: '"attack_hits": \[\],\s*"attack_count": 0'

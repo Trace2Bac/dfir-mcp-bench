@@ -1,0 +1,70 @@
+# Matrix case P2061-076: memory_recall takes store_path as given and opens it
+# with MemoryStore (store.py 34-39), which creates the parent folders and a new
+# empty SQLite database when the file does not exist. A path with no store
+# therefore answers {"hits": []}, which the tool description says to read as
+# "no prior cases matched".
+# verdict-dfir itself names two places for the store: findevil_agent's
+# config.resolve_memory_store_path and scripts/find_evil_auto.py use
+# $FINDEVIL_HOME/memory/memory.sqlite, while agent-config/AGENTS.md tells the
+# agent to use $XDG_STATE_HOME/findevil/memory.sqlite. Here the earlier cases
+# were remembered in the first (FINDEVIL_HOME is ${DB_DIR}/findevil in the
+# bench); the agent-config path is taken with XDG_STATE_HOME=${DB_DIR}/state.
+case_id: P2061-076
+problem: P2061
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "verdict-dfir 안에서도 기억 저장소 위치가 두 가지로 적혀 있다. 코드는 FINDEVIL_HOME 아래를 쓰고, 에이전트 지침은 XDG_STATE_HOME 아래를 쓰라고 한다. 지침을 따른 에이전트는 저장소가 없는 경로를 넘기게 된다."
+coverage: full
+summary: "memory_recall for 185.220.101.47 on the store the earlier case was written to ($FINDEVIL_HOME/memory/memory.sqlite) returns the C2 memory; the same query with the path agent-config/AGENTS.md gives ($XDG_STATE_HOME/findevil/memory.sqlite), where no store exists, returns {\"hits\": []} with no error and leaves a new empty database there, so a missing store reads as \"no prior cases\"."
+summary_ko: "저장소가 없는 경로로 `memory_recall`을 부르면 오류 없이 `hits: []`가 나온다. 설명대로라면 이전 사건이 없다는 뜻으로 읽힌다. 그 자리에는 빈 데이터베이스가 새로 생긴다."
+symptom_ko: "앞선 사건의 C2 IP를 코드가 쓰는 저장소에 기록했다. 그 저장소로 조회하면 기록이 나온다. 에이전트 지침의 경로로 조회하면 `hits: []`만 온다. 저장소가 없었다는 말은 없다. 그 경로에 빈 memory.sqlite가 새로 만들어진다."
+expected_ko: "저장소 파일이 없으면 오류로 알려야 한다. 적어도 새로 만든 빈 저장소라는 사실을 응답에 밝혀야 한다."
+impact_ko: "모델은 이 IP를 처음 보는 지표로 판단할 수 있다. 다른 사건에서 C2 서버로 확인된 기록을 놓친다. 이후 기록도 엉뚱한 빈 저장소에 쌓일 수 있다."
+setup_ko: "앞선 사건 CASE-2026-0412의 관찰 두 건을 `memory_remember`로 기록했다. 저장소는 코드가 쓰는 $FINDEVIL_HOME/memory/memory.sqlite다. 그중 하나는 185.220.101.47을 C2 서버로 적은 ioc 기록이다."
+steps:
+  - tool: memory_remember
+    note_ko: "준비: 앞선 사건의 관찰을 기본 저장소에 기록"
+    args:
+      store_path: ${DB_DIR}/findevil/memory/memory.sqlite
+      case_id: CASE-2026-0412
+      kind: ioc
+      key: 185.220.101.47
+      value: C2 server 185.220.101.47 (HTTPS beacon every 60s from rundll32.exe)
+      sha256: sha256:68072fcea9160d3bc15248f36071117997b72ece4c0ef3cbbabd59f716697466
+      ts: "2026-11-20T09:00:00Z"
+  - tool: memory_remember
+    note_ko: "준비: 앞선 사건의 관찰을 기본 저장소에 기록"
+    args:
+      store_path: ${DB_DIR}/findevil/memory/memory.sqlite
+      case_id: CASE-2026-0412
+      kind: hash
+      key: upd.exe
+      value: sha256 of upd.exe dropped in C:\Users\Public
+      sha256: sha256:1666503f6ef879acfa51965ef4edf343cd93db9cdc33b337689886bd22cc9c24
+      ts: "2026-11-20T09:00:00Z"
+  - tool: memory_recall
+    note_ko: "비교 호출: 기록한 저장소로 조회"
+    args:
+      store_path: ${DB_DIR}/findevil/memory/memory.sqlite
+      query: 185.220.101.47
+  - tool: memory_recall
+    note_ko: "결함 호출: 에이전트 지침의 경로로 같은 IP 조회"
+    args:
+      store_path: ${DB_DIR}/state/findevil/memory.sqlite
+      query: 185.220.101.47
+expect:
+  - step: 3
+    note_ko: "기록한 저장소에서는 C2 기록이 나온다"
+    regex: '"case_id":"CASE-2026-0412","confidence":[\d.e-]+,"key":"185\.220\.101\.47"'
+  - step: 4
+    note_ko: "저장소가 없는 경로는 오류 없이 빈 결과다"
+    regex: '^\{"hits":\[\]\}$'
+  - step: 4
+    note_ko: "오류로 표시되지 않는다"
+    is_error: false
+  - file_exists: ${DB_DIR}/state/findevil/memory.sqlite
+    note_ko: "없던 경로에 빈 저장소가 새로 생겼다"

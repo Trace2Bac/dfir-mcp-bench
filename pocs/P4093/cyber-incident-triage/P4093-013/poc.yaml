@@ -1,0 +1,76 @@
+# Matrix case P4093-013: crack_hash with show_only runs `hashcat --show` and
+# never looks at its exit code (hash_cracking_handler.py 265-288, 341-343).
+# An NTLM hash pasted in the pwdump "LM:NT" form is auto-detected as mode 1000
+# (detect_hash_mode looks only at the part before the colon), but hashcat
+# cannot load that line for mode 1000: it prints "Token length exception" on
+# stdout, "No hashes loaded." on stderr, and exits 255. The server reports the
+# run as completed with a cracked password, and the password the potfile does
+# hold for this NT hash (shown by the same call with the NT part alone) is not
+# returned.
+#
+# On Linux hashcat colours its warning with ANSI codes, so the warning line
+# starts with ESC and passes the server's "hash:password" filter: the response
+# lists "Token length exception" as the password. On Windows, the platform
+# the server is written for, the line starts with "Hashfile" and is skipped,
+# and the response would say "No cracked passwords found in potfile."
+# instead. Either way the failed run is reported as a completed one.
+case_id: P4093-013
+problem: P4093
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "secretsdump나 pwdump로 뽑은 계정 해시는 `LM:NT` 꼴로 나온다. 분석가가 이 두 값을 그대로 붙여 넣는 일은 흔하다. 서버도 콜론 앞부분만 보고 NTLM으로 자동 판정해 받아들인다."
+coverage: "partial: shown on Linux, where the hashcat warning is listed as the cracked password; on Windows the same run would end with 'No cracked passwords found in potfile.'"
+coverage_ko: "리눅스에서 확인했다. 리눅스 hashcat은 경고에 색 코드를 붙여, 경고 줄이 '비밀번호'로 실린다. 서버가 겨냥한 Windows에서는 같은 실패가 'potfile에 크랙된 비밀번호 없음'으로 나올 것이다."
+summary: >-
+  crack_hash show_only with the pwdump pair
+  "aad3b435b51404eeaad3b435b51404ee:8846f7eaee8fb117ad06bdd830b7586c" runs
+  hashcat --show, which exits 255 with "No hashes loaded."; the server says
+  "Completed" and lists "Token length exception" under CRACKED PASSWORDS,
+  while the potfile's password for that NT hash, which the NT part alone
+  returns, is not shown.
+summary_ko: "pwdump의 `LM:NT` 꼴 해시로 potfile을 조회하면 hashcat은 해시를 읽지 못하고 실패한다. 서버는 이를 완료로 적고, hashcat의 경고 문구를 크랙된 비밀번호 자리에 싣는다."
+symptom_ko: "hashcat은 \"Token length exception\"과 \"No hashes loaded.\"를 내고 종료 코드 255로 끝난다. 서버는 종료 코드를 보지 않는다. 응답은 \"✅ Completed\"와 \"CRACKED PASSWORDS\" 아래에 `Password: Token length exception`을 싣는다. \"No hashes loaded.\"는 응답에 없다."
+expected_ko: "종료 코드가 0이 아니면 조회가 실패했다고 알리고 hashcat의 오류를 보여 줘야 한다. 해시 꼴이 모드와 맞지 않는다는 점도 알려야 한다."
+impact_ko: "potfile에는 이 계정의 비밀번호가 있는데 응답에는 나오지 않는다. 모델은 조회가 끝났다고 보고, 비밀번호를 아직 모른다고 판단하거나 엉뚱한 값을 비밀번호로 적을 수 있다."
+setup_ko: "앞선 세션에서 NT 해시 하나를 크랙해 potfile에 `8846f7…:password`가 남아 있다. 같은 계정의 해시를 NT 부분만 넣어 한 번, pwdump의 `LM:NT` 꼴로 한 번 `show_only`로 조회했다."
+fixture:
+  # The potfile of an earlier cracking session, in hashcat's own format
+  # (hash:plain), in the profile folder hashcat 6.2.5 uses for a user
+  # ($XDG_DATA_HOME/hashcat, ~/.local/share/hashcat by default).
+  # 8846f7eaee8fb117ad06bdd830b7586c is the NTLM hash of "password", and
+  # aad3b435b51404eeaad3b435b51404ee the LM hash of an empty password, which
+  # pwdump and secretsdump print when LM hashes are disabled.
+  - root: db
+    path: share/hashcat/hashcat.potfile
+    text: |
+      8846f7eaee8fb117ad06bdd830b7586c:password
+env:
+  XDG_DATA_HOME: ${DB_DIR}/share
+steps:
+  - tool: crack_hash
+    note_ko: "비교 호출: NT 해시만 넣어 potfile 조회"
+    args:
+      hash_value: "8846f7eaee8fb117ad06bdd830b7586c"
+      show_only: true
+  - tool: crack_hash
+    note_ko: "결함 호출: 같은 해시를 pwdump의 LM:NT 꼴로 넣어 조회"
+    args:
+      hash_value: "aad3b435b51404eeaad3b435b51404ee:8846f7eaee8fb117ad06bdd830b7586c"
+      show_only: true
+expect:
+  - step: 1
+    note_ko: "NT 해시만 넣으면 potfile의 비밀번호가 나온다"
+    regex: 'Hash: 8846f7eaee8fb117ad06bdd830b7586c\s+Password: password'
+  - step: 2
+    note_ko: "LM:NT 꼴도 NTLM(1000)으로 자동 판정해 받아들인다"
+    contains: "Auto-detected hash mode: 1000"
+  - step: 2
+    note_ko: "hashcat이 해시를 읽지 못했는데 완료로 적고, 경고 문구를 크랙된 비밀번호로 싣는다"
+    regex: 'Completed in [\d.]+s[\s\S]*CRACKED PASSWORDS[\s\S]*Password:\s+Token length exception'
+  - step: 2
+    note_ko: "potfile에 있는 실제 비밀번호는 나오지 않는다"
+    not_contains: "Password: password"

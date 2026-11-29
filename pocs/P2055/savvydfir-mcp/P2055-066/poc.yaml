@@ -1,0 +1,172 @@
+# Matrix case P2055-066: extract_srum says bytes_sent_threshold_mb flags
+# "processes sending more than this many MB" (server.py 6859-6862), but it
+# compares each SRUM row, one app's bytes in one hourly interval, not a
+# process's total, and the threshold is raised to 3 x the median row when
+# that is larger (6962-6991, 7010-7021).
+# esedbexport (libesedb), which the tool runs, is not in the image; the stub
+# below stands for it and writes the two tables the tool reads in
+# esedbexport's export format. SRUDB.dat is a placeholder with an ESE header
+# that the stub does not read. The network table has 51 hourly rows for
+# 2024-03-01: chrome, OneDrive, svchost and Outlook, and rclone.exe from
+# C:\Users\Public\Documents sending 0.88-0.97 MB in each of 12 hours
+# (11.16 MB in all, the way rclone --bwlimit spreads an upload). The median
+# row is 0.89 MB, so the threshold becomes 2.68 MB, and flagged_processes
+# counts the 9 rows above it (6 chrome, 3 OneDrive).
+case_id: P2055-066
+problem: P2055
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "유출 도구는 대역폭을 제한해 오래 나눠 보내는 일이 많다(rclone --bwlimit 등). SRUM은 한 시간마다 줄을 남기므로 송신이 여러 줄로 나뉜다."
+coverage: "partial: esedbexport is a stub that writes the SRUM tables in its export format; the SRUM database is not parsed"
+coverage_ko: "esedbexport가 이미지에 없어 흉내 스크립트로 바꿨다. 실제 SRUM 데이터베이스를 풀지는 않았다."
+summary: "extract_srum with the default bytes_sent_threshold_mb 1.0 flags chrome and OneDrive but not rclone.exe, which sent 11.16 MB in 12 hourly SRUM rows of 0.88-0.97 MB each; the tool compares single rows, not process totals, against max(1 MB, 3 x the median row) = 2.68 MB, and the description says it flags processes sending more than the threshold."
+summary_ko: "rclone.exe가 12시간에 걸쳐 11 MB를 보냈는데 `extract_srum`이 표시하지 않았다. 설명은 \"이 MB보다 많이 보낸 프로세스\"를 표시한다고 하지만, 실제로는 한 시간짜리 줄 하나씩을 비교한다."
+symptom_ko: "rclone.exe는 시간마다 0.9 MB 남짓, 모두 11.16 MB를 보냈다. 기준은 기본값 1 MB다. 그런데 대량 송신 발견 사항은 chrome과 OneDrive에만 생겼다. `flagged_processes: 9`도 프로세스 수가 아니라 기준을 넘은 줄 수다. 서버는 프로세스 합계가 아니라 시간 구간 한 줄씩을 비교한다. 기준도 \"중앙값의 3배\"인 2.68 MB로 올라가 있다."
+expected_ko: "설명대로 프로세스별 합계를 기준과 비교해야 한다. 아니면 줄 단위 비교와 중앙값 기준을 설명에 밝혀야 한다."
+impact_ko: "모델은 대량 송신 프로세스가 chrome과 OneDrive뿐이라고 볼 수 있다. 나눠 보낸 유출 도구를 놓치고 유출 경로를 잘못 짚는다."
+setup_ko: "WS07의 하루치 SRUM 네트워크 사용 기록을 준비했다. 평소 프로그램 네 개와 함께, 공용 문서 폴더의 rclone.exe가 12시간 동안 시간마다 1 MB 조금 못 되게 보낸 기록이 있다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM network usage table on 2024-03-01 (hourly, UTC).
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db" >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1204	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c006a0073006d006900740068005c0061007000700064006100740061005c006c006f00630061006c005c006d006900630072006f0073006f00660074005c006f006e006500640072006900760065005c006f006e006500640072006900760065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1261	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c0064006f00630075006d0065006e00740073005c00720063006c006f006e0065002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	2616544	10206213
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	131516	718479
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	518859	2471936
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	3988508	19149484
+      4025	Mar 01, 2024 10:00:00.000000000	1204	1150	1689399632855040	0	0	8626277	42706927
+      4026	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	77743	385701
+      4027	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	180811	379937
+      4028	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	4702965	10899137
+      4029	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	333384	1406934
+      4030	Mar 01, 2024 11:00:00.000000000	1261	1150	1689399632855040	0	0	977683	174602
+      4031	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	203559	864038
+      4032	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	2792101	13092620
+      4033	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	357976	2020969
+      4034	Mar 01, 2024 12:00:00.000000000	1261	1150	1689399632855040	0	0	941653	96886
+      4035	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	165673	264368
+      4036	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	3386630	18371809
+      4037	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	164991	483130
+      4038	Mar 01, 2024 13:00:00.000000000	1261	1150	1689399632855040	0	0	993614	87850
+      4039	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	144174	239248
+      4040	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	1618779	6137667
+      4041	Mar 01, 2024 14:00:00.000000000	1204	1150	1689399632855040	0	0	6850031	9660572
+      4042	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	279783	1528503
+      4043	Mar 01, 2024 14:00:00.000000000	1261	1150	1689399632855040	0	0	938185	151759
+      4044	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	543342	2443340
+      4045	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	1551285	7036784
+      4046	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	178604	953413
+      4047	Mar 01, 2024 15:00:00.000000000	1261	1150	1689399632855040	0	0	997576	212244
+      4048	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	199976	881624
+      4049	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	3569550	8854174
+      4050	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	274998	1581793
+      4051	Mar 01, 2024 16:00:00.000000000	1261	1150	1689399632855040	0	0	963179	53090
+      4052	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	166838	720885
+      4053	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	4726360	6845823
+      4054	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	348888	473775
+      4055	Mar 01, 2024 17:00:00.000000000	1261	1150	1689399632855040	0	0	996180	60155
+      4056	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	234672	633567
+      4057	Mar 01, 2024 18:00:00.000000000	1187	1150	1689399632855040	0	0	2194623	6253753
+      4058	Mar 01, 2024 18:00:00.000000000	1204	1150	1689399632855040	0	0	7506165	9524973
+      4059	Mar 01, 2024 18:00:00.000000000	1032	1150	1689399632855040	0	0	383057	2014868
+      4060	Mar 01, 2024 18:00:00.000000000	1261	1150	1689399632855040	0	0	1012137	173223
+      4061	Mar 01, 2024 18:00:00.000000000	1199	1150	1689399632855040	0	0	169724	511867
+      4062	Mar 01, 2024 19:00:00.000000000	1187	1150	1689399632855040	0	0	3678836	18460607
+      4063	Mar 01, 2024 19:00:00.000000000	1032	1150	1689399632855040	0	0	359420	1598751
+      4064	Mar 01, 2024 19:00:00.000000000	1261	1150	1689399632855040	0	0	946434	99523
+      4065	Mar 01, 2024 19:00:00.000000000	1199	1150	1689399632855040	0	0	520806	2698170
+      4066	Mar 01, 2024 20:00:00.000000000	1187	1150	1689399632855040	0	0	1466283	3426244
+      4067	Mar 01, 2024 20:00:00.000000000	1032	1150	1689399632855040	0	0	168338	839732
+      4068	Mar 01, 2024 20:00:00.000000000	1261	1150	1689399632855040	0	0	936253	124922
+      4069	Mar 01, 2024 20:00:00.000000000	1199	1150	1689399632855040	0	0	153702	677752
+      4070	Mar 01, 2024 21:00:00.000000000	1261	1150	1689399632855040	0	0	998977	52152
+      4071	Mar 01, 2024 22:00:00.000000000	1261	1150	1689399632855040	0	0	997614	224537
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for SRUDB.dat: an ESE database header (checksum, signature
+  # 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does not read it.
+  - path: C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "결함 호출: 기본 기준 1 MB로 SRUM 네트워크 사용 분석"
+    args:
+      mount_point: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+  - tool: get_findings
+    note_ko: "등록된 발견 사항을 읽는다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "기준이 1 MB가 아니라 중앙값의 3배인 2.68 MB다"
+    contains: '"median_bytes_sent":938185,"relative_threshold_bytes":2814555'
+  - step: 2
+    note_ko: "\"프로세스\" 9개로 센 것은 chrome 6줄과 OneDrive 3줄이다"
+    contains: '"flagged_processes":9,'
+  - step: 2
+    note_ko: "rclone.exe의 시간별 송신 줄은 결과에 있다"
+    regex: '"ProcessName":"rclone.exe"[^}]*"mb_sent":0.9'
+  - step: 3
+    note_ko: "대량 송신 발견 사항은 chrome과 OneDrive에만 생긴다"
+    regex: 'SRUM: chrome.exe sent[\s\S]*SRUM: onedrive.exe sent|SRUM: onedrive.exe sent[\s\S]*SRUM: chrome.exe sent'
+  - step: 3
+    note_ko: "11 MB를 보낸 rclone.exe에는 발견 사항이 없다"
+    not_contains: "SRUM: rclone.exe sent"

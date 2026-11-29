@@ -1,0 +1,167 @@
+# Matrix case P4118-023: list_processes names each process's parent by
+# looking its PPID up in the same pslist (memory.py 872-887) and, when the
+# name differs from a fixed table of expected parents (explorer.exe ->
+# userinit.exe, winlogon.exe -> smss.exe, ...), records a T1036 finding at
+# confidence 0.7 (534-542, 893-922). It does not compare create times, so a
+# PPID that Windows has since given to a newer process (the real parent
+# exited, as userinit.exe and the session smss.exe always do) is taken as
+# the parent, and the finding has no word about PID reuse.
+# vol (Volatility 3) runs as /usr/local/bin/vol, a script that imports
+# volatility3.cli. The server command sets PYTHONPATH itself, so the PoC
+# uses PYTHONUSERBASE instead: a .pth file in that user site puts a
+# stand-in volatility3 package (written outside the evidence folder) first
+# on sys.path. The stand-in prints windows.pslist output in
+# Volatility 3 2.28's JSON renderer format (a list of rows with
+# "__children", sorted keys, ISO times; banner on stderr). The rows are a
+# Windows 10 workstation up since 2024-02-26 07:58: explorer.exe (4128,
+# created 08:01:12) has PPID 3964, now an msedge.exe created on 2024-03-01
+# 09:12:40; winlogon.exe (628, 07:58:09) has PPID 476, now a
+# RuntimeBroker.exe created on 2024-02-29.
+# Separately, the server reads none of the create times: Volatility 3 prints
+# them as isoformat() of an aware UTC datetime ("...+00:00"), which
+# _parse_vol_dt does not accept, so every create_time is null.
+case_id: P4118-023
+problem: P4118
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: response
+level: mcp
+realism: common
+realism_ko: "userinit.exe와 세션용 smss.exe는 자식을 띄우고 곧 끝난다. Windows는 PID를 금방 다시 쓰므로, 며칠 켜 둔 PC에서는 explorer.exe나 winlogon.exe의 PPID가 다른 프로세스 것이 되는 일이 흔하다."
+coverage: "partial: Volatility 3 is a stand-in that prints pslist JSON; no memory image is parsed"
+coverage_ko: "Volatility 3 대신 pslist JSON을 내는 흉내 모듈을 썼다. 실제 메모리 이미지를 풀지는 않았다."
+summary: "list_processes on a pslist where explorer.exe (created 2024-02-26 08:01) has PPID 3964, now held by an msedge.exe created on 2024-03-01, records \"Suspicious process: explorer.exe ... expected parent 'userinit.exe' but got 'msedge.exe'\" (T1036, confidence 0.7), and the same for winlogon.exe, with no note that the parent may have exited and its PID been reused."
+summary_ko: "explorer.exe의 원래 부모는 끝났고, 그 PID를 나흘 뒤 msedge.exe가 받았다. `list_processes`는 msedge.exe를 부모로 보고 위장 프로세스(T1036)라는 발견 사항을 만들었다. PID 재사용일 수 있다는 말은 없다."
+symptom_ko: "explorer.exe는 2월 26일 08:01에 생겼다. PPID 3964는 지금 3월 1일에 생긴 msedge.exe의 PID다. 부모가 자식보다 나흘 늦게 생긴 셈이다. 서버는 이를 \"expected parent 'userinit.exe' but got 'msedge.exe'\"로 판정해 신뢰도 0.7의 T1036 발견 사항을 만든다. winlogon.exe도 같은 이유로 의심 판정을 받는다. 서버는 Volatility가 준 생성 시각을 읽지 못해 응답에는 모두 null로 나온다. 그래서 응답만으로는 PID 재사용을 확인할 수도 없다."
+expected_ko: "부모 후보가 자식보다 늦게 생겼으면 실제 부모가 아니라고 봐야 한다. 적어도 부모가 끝나 PID가 재사용됐을 수 있다고 알려야 한다."
+impact_ko: "모델은 정상 explorer.exe와 winlogon.exe를 위장 프로세스로 볼 수 있다. 오탐을 쫓느라 시간을 쓰고 보고서에 잘못된 침해 지표를 적을 수 있다."
+setup_ko: "나흘째 켜져 있던 Windows 10 업무 PC의 메모리 덤프 자리에 파일을 두고, Volatility는 그 PC의 pslist 결과를 내는 흉내 모듈로 바꿨다. explorer.exe와 winlogon.exe의 부모 PID는 이제 나중에 생긴 msedge.exe와 RuntimeBroker.exe가 쓰고 있다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PYTHONUSERBASE: ${OUTSIDE}/pyuser
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "WS07 may be compromised. Triage its memory image for malicious processes.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for the raw memory image; the stand-in does not read it.
+  - path: memory/WS07.raw
+    hex: "00"
+    size: 1048576
+  - path: pyuser/lib/python3.12/site-packages/bench-vol-stand-in.pth
+    root: outside
+    fill: true
+    text: |
+      import sys; sys.path.insert(0, "${OUTSIDE}/py")
+  - path: py/volatility3/__init__.py
+    root: outside
+    text: |
+      # Stand-in for the volatility3 package, found first on sys.path by
+      # /usr/local/bin/vol (which runs `from volatility3.cli import main`).
+  - path: py/volatility3/cli.py
+    root: outside
+    text: |
+      # Stand-in for Volatility 3 2.28.2's CLI for `vol -f <image> -r json
+      # windows.pslist`. Like the real one it writes the banner to stderr when
+      # the renderer is structured and prints the rows the way JsonRenderer does:
+      # a newline, then json.dumps(rows, indent=2, sort_keys=True), one dict per
+      # process with the pslist columns and "__children". It does not read the
+      # image: the rows are WS07's process list (Windows 10 22H2, booted
+      # 2024-02-26 07:58 UTC, image taken 2024-03-01 13:20 UTC).
+      import json
+      import os
+      import sys
+
+      ROWS = [
+          (4, 0, "System", None, 172, None, "2024-02-26T07:58:02+00:00"),
+          (92, 4, "Registry", None, 4, None, "2024-02-26T07:57:58+00:00"),
+          (340, 4, "smss.exe", None, 2, None, "2024-02-26T07:58:02+00:00"),
+          (460, 452, "csrss.exe", 0, 12, 612, "2024-02-26T07:58:06+00:00"),
+          (548, 452, "wininit.exe", 0, 1, 166, "2024-02-26T07:58:06+00:00"),
+          (556, 540, "csrss.exe", 1, 14, 704, "2024-02-26T07:58:07+00:00"),
+          (628, 476, "winlogon.exe", 1, 3, 271, "2024-02-26T07:58:09+00:00"),
+          (692, 548, "services.exe", 0, 7, 712, "2024-02-26T07:58:09+00:00"),
+          (712, 548, "lsass.exe", 0, 9, 1408, "2024-02-26T07:58:09+00:00"),
+          (812, 692, "svchost.exe", 0, 18, 1290, "2024-02-26T07:58:10+00:00"),
+          (872, 692, "svchost.exe", 0, 13, 1104, "2024-02-26T07:58:10+00:00"),
+          (1024, 692, "svchost.exe", 0, 64, 2650, "2024-02-26T07:58:11+00:00"),
+          (1460, 692, "spoolsv.exe", 0, 10, 431, "2024-02-26T07:58:14+00:00"),
+          (2268, 692, "MsMpEng.exe", 0, 31, 902, "2024-02-26T07:58:20+00:00"),
+          (4128, 3964, "explorer.exe", 1, 71, 2933, "2024-02-26T08:01:12+00:00"),
+          (5480, 4128, "OneDrive.exe", 1, 24, 811, "2024-02-26T08:01:40+00:00"),
+          (476, 812, "RuntimeBroker.exe", 1, 6, 344, "2024-02-29T14:03:51+00:00"),
+          (5120, 4128, "OUTLOOK.EXE", 1, 52, 3120, "2024-03-01T08:47:05+00:00"),
+          (6040, 4128, "msedge.exe", 1, 44, 1874, "2024-03-01T09:12:38+00:00"),
+          (3964, 6040, "msedge.exe", 1, 19, 402, "2024-03-01T09:12:40+00:00"),
+          (7240, 4128, "notepad.exe", 1, 4, 233, "2024-03-01T13:02:16+00:00"),
+      ]
+
+
+      def main():
+          args = sys.argv[1:]
+          renderer = args[args.index("-r") + 1] if "-r" in args else "quick"
+          sys.stderr.write("Volatility 3 Framework 2.28.2\n")
+          image = args[args.index("-f") + 1] if "-f" in args else ""
+          if not os.path.isfile(image):
+              sys.stderr.write("Unsatisfied requirement plugins.PsList.kernel.layer_name: \n")
+              return 1
+          if "windows.pslist" not in args or renderer != "json":
+              sys.stderr.write("stand-in: only `-r json windows.pslist` is available\n")
+              return 1
+          rows = []
+          for i, (pid, ppid, name, session, threads, handles, created) in enumerate(ROWS):
+              rows.append({
+                  "CreateTime": created,
+                  "ExitTime": None,
+                  "File output": "Disabled",
+                  "Handles": handles,
+                  "ImageFileName": name,
+                  "Offset(V)": 0xBB8F3C0A1080 + i * 0x1000340,
+                  "PID": pid,
+                  "PPID": ppid,
+                  "SessionId": session,
+                  "Threads": threads,
+                  "Wow64": False,
+                  "__children": [],
+              })
+          sys.stdout.write("\n")
+          sys.stdout.write(f"{json.dumps(rows, indent=2, sort_keys=True)}\n")
+          return 0
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: list_processes
+    note_ko: "결함 호출: 메모리 이미지의 프로세스 목록"
+    args:
+      dump_path: ${EVIDENCE}/memory/WS07.raw
+      response_format: detailed
+  - tool: get_findings
+    note_ko: "등록된 발견 사항을 읽는다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "PID 3964는 지금 msedge.exe의 자식 msedge.exe다"
+    contains: '"pid":3964,"ppid":6040,"name":"msedge.exe"'
+  - step: 2
+    note_ko: "생성 시각은 null로 나와 재사용을 가릴 수 없다"
+    regex: '"pid":4128,"ppid":3964,"name":"explorer.exe"[^}]*"create_time":null'
+  - step: 2
+    note_ko: "explorer.exe가 msedge.exe를 부모로 둔 의심 프로세스가 된다"
+    regex: '"name":"explorer.exe"[^}]*"suspicious":true,"suspicion_reason":"explorer.exe expected parent .userinit.exe. but got .msedge.exe.'
+  - step: 2
+    note_ko: "winlogon.exe도 나중에 생긴 RuntimeBroker.exe를 부모로 둔 의심 프로세스가 된다"
+    regex: "winlogon.exe expected parent 'smss.exe' but got 'RuntimeBroker.exe'"
+  - step: 3
+    note_ko: "위장(T1036) 발견 사항이 저장되고 PID 재사용 이야기는 없다"
+    regex: 'Suspicious process: explorer.exe \(PID 4128\)\. Reason: explorer.exe expected parent .userinit.exe. but got .msedge.exe.\. Path: unknown\. PPID: 3964 \(msedge.exe\)\.'

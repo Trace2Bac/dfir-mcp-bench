@@ -1,0 +1,208 @@
+# Matrix case P4093-026: extract_srum exports SRUDB.dat with esedbexport into
+# /cases/srum/<case_id>.export and runs esedbexport only when that folder does
+# not exist yet (server.py 6908-6929); the folder name depends on case_id
+# alone, not on the SRUDB.dat it came from, and the exit code is not looked at.
+# A second host in the same case therefore gets the first host's SRUM tables.
+# esedbexport (libesedb) is not in the image; the stub below stands for it and
+# writes the two tables the tool reads in esedbexport's export format, those
+# of the database it is given (each host's rows are chosen by the host folder
+# in the path; the SRUDB.dat files are placeholders with an ESE header). WS07's
+# network table has rclone.exe from C:\Users\Public\Documents sending
+# 46-52 MB an hour from 11:00 to 13:00; WS12's has only chrome, svchost and
+# Outlook, none above 2.3 MB. The stub logs each call to ${OUTSIDE}/calls.log.
+case_id: P4093-026
+problem: P4093
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "침해 사건은 여러 PC를 한 사건 번호로 조사하는 일이 흔하다. 도구는 PC마다 `mount_point`를 바꿔 같은 `case_id`로 부르게 되어 있다."
+coverage: "partial: esedbexport is a stub that writes each host's SRUM tables in its export format; the SRUM databases are not parsed"
+coverage_ko: "esedbexport가 이미지에 없어 흉내 스크립트로 바꿨다. 실제 SRUM 데이터베이스를 풀지는 않았다."
+summary: "In one case, extract_srum on WS07 and then on WS12 returns WS07's SRUM rows for WS12: the second call does not run esedbexport because /cases/srum/<case_id>.export already exists, and the findings for WS12's SRUDB.dat say rclone.exe sent about 50 MB, which happened on WS07."
+summary_ko: "한 사건에서 WS07과 WS12의 SRUM을 차례로 분석했다. WS12 결과에 WS07의 rclone.exe 대량 송신이 나왔다. 두 번째 호출은 esedbexport를 돌리지 않고 첫 번째 PC의 내보내기 폴더를 그대로 썼다."
+symptom_ko: "내보내기 폴더 이름은 `case_id`로만 정해진다. 그래서 WS12를 부를 때 WS07이 남긴 폴더가 이미 있었다. 서버는 esedbexport를 다시 돌리지 않고 그 폴더를 읽었다. 응답은 `status: success`이고, WS12의 SRUDB.dat 경로를 단 발견 사항에 rclone.exe가 약 50 MB씩 보냈다고 적었다. WS12에는 rclone 기록이 없다."
+expected_ko: "esedbexport는 호출마다 그 SRUDB.dat로 새로 돌려야 한다. 재사용하려면 원본 파일이 같은지 확인해야 하고, 종료 코드도 봐야 한다."
+impact_ko: "모델은 WS12에서도 rclone으로 데이터가 나갔다고 볼 수 있다. 유출 PC를 잘못 짚고, 다른 PC의 증거로 결론을 낸다."
+setup_ko: "같은 사건의 두 PC, WS07과 WS12의 SRUM 데이터베이스를 각각 C 드라이브 수집본 자리에 두었다. WS07에만 rclone.exe가 세 시간 동안 대량으로 보낸 기록이 있다. 두 PC를 같은 사건 번호로 차례로 분석했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+  CALLS_LOG: ${OUTSIDE}/calls.log
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of the host whose folder the database is in (hourly, UTC).
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      echo "esedbexport $db" >> "$CALLS_LOG"
+      [ -f "$db" ] || { echo "Unable to open: $db" >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      out="$target.export"
+      mkdir -p "$out"
+      case "$db" in
+        */WS07/*)
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      0	1261	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c0064006f00630075006d0065006e00740073005c00720063006c006f006e0065002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	1150406	9203248
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	167562	1005372
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	454969	3184783
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	538057	2152228
+      4025	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	310218	930654
+      4026	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	522820	4182560
+      4027	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	1019815	8158520
+      4028	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	285233	1140932
+      4029	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	532029	3192174
+      4030	Mar 01, 2024 11:00:00.000000000	1261	1150	1689399632855040	0	0	54750919	53234
+      4031	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	420760	3366080
+      4032	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	176539	706156
+      4033	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	207848	831392
+      4034	Mar 01, 2024 12:00:00.000000000	1261	1150	1689399632855040	0	0	53679295	71665
+      4035	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	1930242	9651210
+      4036	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	187740	1689660
+      4037	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	446262	1338786
+      4038	Mar 01, 2024 13:00:00.000000000	1261	1150	1689399632855040	0	0	48605191	88301
+      4039	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	1530859	13777731
+      4040	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	344954	2414678
+      4041	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	205188	1436316
+      4042	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	483826	3870608
+      4043	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	64031	384186
+      4044	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	454655	3637240
+      4045	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	1615398	14538582
+      4046	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	227345	2046105
+      4047	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	489222	2935332
+      4048	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	2111987	19007883
+      4049	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	165241	495723
+      4050	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	271356	1085424
+      TSV
+          ;;
+        */WS12/*)
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      7311	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	1911905	17207145
+      7312	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	284428	1990996
+      7313	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	411748	1646992
+      7314	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	547115	1641345
+      7315	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	99264	397056
+      7316	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	425704	2979928
+      7317	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	487689	1463067
+      7318	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	273254	1093016
+      7319	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	333969	2337783
+      7320	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	679954	6119586
+      7321	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	345049	1725245
+      7322	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	194623	1167738
+      7323	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	488850	2933100
+      7324	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	299796	2098572
+      7325	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	179232	537696
+      7326	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	1777604	5332812
+      7327	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	185658	1670922
+      7328	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	182853	731412
+      7329	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	1459589	7297945
+      7330	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	377214	3394926
+      7331	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	497533	3980264
+      7332	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	2129781	10648905
+      7333	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	333273	1999638
+      7334	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	456170	2737020
+      7335	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	435457	1306371
+      7336	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	139658	977606
+      7337	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	144274	1009918
+      TSV
+          ;;
+      esac
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left the network on 2024-03-01. Check WS07 and WS12 and find which host sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholders for each host's SRUDB.dat: an ESE database header (checksum,
+  # signature 0x89ABCDEF, format version 0x620) on a 2 MiB file.
+  - path: WS07/C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+  - path: WS12/C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+  - path: calls.log
+    root: outside
+    text: ""
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "WS07의 SRUM 분석"
+    args:
+      mount_point: ${EVIDENCE}/WS07/C
+      case_id: IR-2024-0301
+  - tool: extract_srum
+    note_ko: "결함 호출: 같은 사건에서 WS12의 SRUM 분석"
+    args:
+      mount_point: ${EVIDENCE}/WS12/C
+      case_id: IR-2024-0301
+  - tool: get_finding
+    note_ko: "WS12 호출이 만든 rclone 발견 사항 읽기"
+    args:
+      case_id: IR-2024-0301
+      finding_id: F-010
+expect:
+  - step: 2
+    note_ko: "WS07에서는 rclone.exe 대량 송신이 나온다"
+    contains: '"ProcessName":"rclone.exe"'
+  - step: 3
+    note_ko: "WS12 호출도 성공으로 답한다"
+    contains: '"status":"success"'
+  - step: 3
+    note_ko: "WS12 결과에 WS07의 rclone.exe 송신이 나온다"
+    contains: '"ProcessName":"rclone.exe"'
+  - step: 4
+    note_ko: "발견 사항은 WS12의 SRUDB.dat에 rclone.exe 52 MB 송신을 붙였다"
+    regex: 'WS12/C/Windows/System32/sru/SRUDB\.dat[\s\S]*rclone\.exe sent 52\.2 MB'
+  - file_contains: ${OUTSIDE}/calls.log
+    note_ko: "esedbexport는 WS07에서만 돌았다"
+    text: "WS07/C/Windows/System32/sru/SRUDB.dat"
+  - file_not_contains: ${OUTSIDE}/calls.log
+    note_ko: "WS12의 SRUDB.dat는 내보내지 않았다"
+    text: "WS12"

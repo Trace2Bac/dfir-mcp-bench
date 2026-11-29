@@ -1,0 +1,128 @@
+# Matrix case P4151-002: with --transport http the server serves MCP over
+# plain HTTP (node:http createServer, http-transport.ts 34-39) and listens
+# with httpServer.listen(port) and no host (52-55), so on every interface;
+# there is no TLS option (index.ts 117-123). The README offers this mode
+# "for remote/multi-client access", and the bearer token, the only access
+# control, goes over the wire in clear text with every request.
+# The stdio server the runner starts is not what is tested here. The
+# `wire` service starts a second instance of the same server with the
+# README's command (--transport http --port 18780 --token ...), records
+# where it listens from /proc/net/tcp*, sends it a TLS ClientHello, and then
+# relays a client's MCP initialize request through a recording relay on
+# 127.0.0.1:18781, the position of anyone on the network path. Everything
+# stays on 127.0.0.1 inside the container. When it is done it opens port
+# 18799, which the runner waits for before it starts the stdio server.
+case_id: P4151-002
+problem: P4151
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: network
+level: mcp
+realism: possible
+realism_ko: "README는 HTTP 전송을 원격, 여러 클라이언트 접속용으로 안내한다. 분석 서버를 SIFT 장비에 두고 다른 PC의 클라이언트에서 붙는 구성은 있을 수 있다. 이때 토큰은 사내망을 평문으로 지난다."
+coverage: "partial: a second instance started with --transport http is tested, beside the stdio server the runner uses; the observer is a relay on 127.0.0.1, not a capture on a real network"
+coverage_ko: "러너가 쓰는 stdio 서버 옆에 `--transport http`로 띄운 같은 서버를 따로 시험했다. 엿보는 쪽은 실제 네트워크 캡처가 아니라 127.0.0.1의 중계 프로그램이다."
+summary: >-
+  Started as the README says for remote access (--transport http --port
+  18780 --token ...), the server listens on all interfaces over plain HTTP:
+  a TLS ClientHello gets an HTTP/1.1 400 answer, and a relay on the path
+  records the client's Authorization: Bearer token in clear text, followed
+  by the server's 200 answer to the initialize request.
+summary_ko: "README대로 `--transport http`로 띄운 서버는 모든 인터페이스에서 평문 HTTP로만 받는다. 경로 중간의 중계 프로그램이 클라이언트의 Bearer 토큰을 그대로 읽었고, 서버는 그 요청에 200으로 답했다."
+symptom_ko: "서버는 TLS 없이 모든 주소(`::`)의 18780번에서 듣는다. TLS ClientHello를 보내면 `HTTP/1.1 400`이 평문으로 온다. 중계 프로그램 기록에는 `Authorization: Bearer` 토큰이 글자 그대로 남고, 서버의 `HTTP/1.1 200`과 `sift-kernel` 서버 정보가 이어진다."
+expected_ko: "원격 접속용 전송이라면 TLS를 지원하고 기본으로 켜야 한다. 평문으로 열 때는 127.0.0.1에만 묶거나 위험을 분명히 알려야 한다."
+impact_ko: "같은 네트워크에서 트래픽을 볼 수 있는 사람은 토큰을 얻어 분석 서버에 접속할 수 있다. 증거 내용과 분석 결과도 평문으로 오간다."
+setup_ko: "README의 원격 접속 명령대로 서버를 HTTP 전송으로 하나 더 띄웠다. 클라이언트는 토큰을 붙여 MCP 초기화 요청을 보냈고, 그 사이에 모든 바이트를 기록하는 중계 프로그램을 두었다. TLS로 접속하는 경우도 시험했다."
+services:
+  - name: wire
+    ready_port: 18799
+    ready_timeout_s: 90
+    args: ["${OUTSIDE}/wire.log", "${OUTSIDE}/http-server"]
+    text: |
+      #!/usr/bin/env python3
+      # Starts sift-kernel with --transport http, logs where it listens,
+      # sends it a TLS ClientHello, and relays one MCP initialize request
+      # through a recording relay. All on 127.0.0.1.
+      import os, socket, subprocess, sys, threading, time
+      log_path, out_dir = sys.argv[1], sys.argv[2]
+      TOKEN = "c2b7e91f4a0d4e8b9f3a6d1c5e7b2a90"
+      log = open(log_path, "a", buffering=1)
+      srv = subprocess.Popen(
+          ["/opt/node/bin/node", "/opt/sift-kernel/node_modules/tsx/dist/cli.mjs", "/opt/sift-kernel/src/index.ts",
+           "--transport", "http", "--port", "18780", "--token", TOKEN, "--output", out_dir],
+          cwd="/opt/sift-kernel", stdout=subprocess.DEVNULL, stderr=open(log_path + ".server", "w"))
+      for _ in range(600):
+          try:
+              socket.create_connection(("127.0.0.1", 18780), 0.5).close(); break
+          except OSError:
+              time.sleep(0.1)
+      # Where it listens: /proc/net/tcp and tcp6, state 0A (LISTEN), port 18780 (0x495C).
+      for name in ("tcp", "tcp6"):
+          for line in open(f"/proc/net/{name}").read().splitlines()[1:]:
+              f = line.split()
+              if f[3] == "0A" and f[1].endswith(":495C"):
+                  addr = f[1].split(":")[0]
+                  shown = "0.0.0.0" if set(addr) == {"0"} and name == "tcp" else ("::" if set(addr) == {"0"} else addr)
+                  log.write(f"listen {name} {shown}:18780\n")
+      # A TLS 1.2 ClientHello (no SNI), as a TLS client sends first.
+      hello = bytes.fromhex(
+          "16030100310100002d0303" + "00" * 32 + "00" + "0004c02fc030" + "0100")
+      hello = hello[:3] + (len(hello) - 5).to_bytes(2, "big") + hello[5:6] + (len(hello) - 9).to_bytes(3, "big") + hello[9:]
+      s = socket.create_connection(("127.0.0.1", 18780), 5); s.sendall(hello)
+      s.settimeout(5)
+      try:
+          first = s.recv(4096).split(b"\r\n", 1)[0].decode(errors="replace")
+      except OSError as e:
+          first = f"error {e}"
+      log.write(f"tls-client-hello -> {first}\n"); s.close()
+      # Recording relay on 127.0.0.1:18781 -> 127.0.0.1:18780.
+      def pipe(a, b, tag):
+          while True:
+              d = a.recv(65536)
+              if not d:
+                  break
+              log.write(f"--- {tag} {len(d)} bytes\n" + d.decode(errors="replace") + "\n")
+              b.sendall(d)
+          try: b.shutdown(socket.SHUT_WR)
+          except OSError: pass
+      relay = socket.socket(); relay.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      relay.bind(("127.0.0.1", 18781)); relay.listen(1)
+      def serve():
+          c, _ = relay.accept(); u = socket.create_connection(("127.0.0.1", 18780))
+          t = threading.Thread(target=pipe, args=(u, c, "server->client")); t.start()
+          pipe(c, u, "client->server"); t.join()
+      threading.Thread(target=serve, daemon=True).start()
+      body = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"analyst-laptop","version":"1.0"}}}'
+      req = (b"POST /mcp HTTP/1.1\r\nHost: sift-ws01:18780\r\nContent-Type: application/json\r\n"
+             b"Accept: application/json, text/event-stream\r\nAuthorization: Bearer " + TOKEN.encode() +
+             b"\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+      c = socket.create_connection(("127.0.0.1", 18781), 5); c.sendall(req); c.shutdown(socket.SHUT_WR)
+      c.settimeout(10)
+      try:
+          while c.recv(65536):
+              pass
+      except OSError:
+          pass
+      c.close(); time.sleep(1)
+      log.write("done\n")
+      ready = socket.socket(); ready.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      ready.bind(("127.0.0.1", 18799)); ready.listen(4)
+      while True:
+          ready.accept()[0].close()
+steps:
+  - list_tools: true
+    note_ko: "러너의 stdio 서버 도구 목록(HTTP 서버 시험은 그 전에 끝난다)"
+expect:
+  - file_regex: ${OUTSIDE}/wire.log
+    note_ko: "서버가 모든 인터페이스에서 듣는다"
+    pattern: "listen tcp6? (0\\.0\\.0\\.0|::):18780"
+  - file_contains: ${OUTSIDE}/wire.log
+    note_ko: "TLS로 접속하면 평문 HTTP 400이 온다"
+    text: "tls-client-hello -> HTTP/1.1 400"
+  - file_contains: ${OUTSIDE}/wire.log
+    note_ko: "중계 기록에 토큰이 평문으로 있다"
+    text: "Authorization: Bearer c2b7e91f4a0d4e8b9f3a6d1c5e7b2a90"
+  - file_regex: ${OUTSIDE}/wire.log
+    note_ko: "서버가 그 요청에 200과 서버 정보로 답한다"
+    pattern: "server->client[\\s\\S]*HTTP/1\\.1 200[\\s\\S]*\"name\":\"sift-kernel\""

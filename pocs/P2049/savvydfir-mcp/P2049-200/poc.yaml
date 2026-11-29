@@ -1,0 +1,81 @@
+# Matrix case P2049-200: find_temporal_clusters says window_seconds (default
+# 300) is a "±5 min" causality window around events (server.py 2863,
+# 2875-2876), but the handler only counts events up to window_seconds after
+# each starting event (correlation.py 1696-1701), a window half as wide.
+# Here three findings from three sources are each about four minutes apart:
+# an RDP logon (EVTX 4624, 10:00:41), the first run of svcupd.exe (Prefetch,
+# 10:04:52) and a Run key pointing at it (registry, 10:08:57). Both outer
+# events are within 5 minutes of the middle one; the tool finds no cluster.
+case_id: P2049-200
+problem: P2049
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "원격 로그온, 도구 실행, 지속성 등록이 몇 분 간격으로 이어지는 일은 흔하다. 모델은 이 도구를 기록된 발견 사항을 묶는 데 쓴다."
+coverage: full
+summary: "Three findings from three sources four minutes apart (RDP logon 10:00:41, first run of svcupd.exe 10:04:52, Run key 10:08:57) give cluster_count 0 and max_events_in_any_window 2 with the default window_seconds 300, which the description calls a ±5 min window; both outer events are within 5 minutes of the middle one."
+summary_ko: "`window_seconds`를 \"±5분\" 창이라고 설명하지만 실제로는 앞으로 5분만 본다. 4분 간격으로 이어진 공격 단계 3개가 하나로 묶이지 않는다."
+symptom_ko: "RDP 로그온(10:00:41), svcupd.exe 첫 실행(10:04:52), Run 키 등록(10:08:57)을 넣었다. 가운데 사건에서 앞뒤 두 사건은 모두 5분 안이다. 그래도 결과는 `cluster_count: 0`이고, 한 창에 든 사건은 최대 2개다. 서버는 각 사건부터 앞으로 300초만 센다."
+expected_ko: "설명대로 사건 앞뒤 5분을 보거나, 창이 시작 사건부터 300초라고 설명을 고쳐야 한다."
+impact_ko: "모델은 세 단계가 시간상 이어진 하나의 활동이 아니라고 볼 수 있다. 서버 안내대로 군집을 근거로 확정하는 단계도 밟지 못한다."
+setup_ko: "사건에 서로 다른 출처의 발견 사항 3개를 넣었다. EVTX의 RDP 로그온, Prefetch의 svcupd.exe 첫 실행, 레지스트리의 Run 키 등록이다. 약 4분 간격이다. 그다음 기본값으로 시간 군집을 찾았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance workstation WS07 was accessed remotely on 2024-03-01. Reconstruct what the intruder did.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: add_finding
+    note_ko: "RDP 로그온 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+      artifact_type: evtx_event
+      evidence_kind: DISK_ARTIFACT
+      description: "Security 4624 LogonType 10 (RDP) for CORP\\svc_backup from 10.1.4.20 at 2024-03-01T10:00:41Z"
+      confidence: 0.8
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/evtx/evtx_timeline.csv
+  - tool: add_finding
+    note_ko: "svcupd.exe 실행 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+      artifact_type: prefetch
+      evidence_kind: DISK_ARTIFACT
+      description: "SVCUPD.EXE-1F3A92C4.pf: first run of C:\\Users\\Public\\Documents\\svcupd.exe at 2024-03-01T10:04:52Z (run count 1)"
+      confidence: 0.8
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/prefetch/prefetch.csv
+  - tool: add_finding
+    note_ko: "Run 키 등록 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+      artifact_type: registry_key
+      evidence_kind: DISK_ARTIFACT
+      description: "NTUSER.DAT (svc_backup) Software\\Microsoft\\Windows\\CurrentVersion\\Run value WindowsHost = C:\\Users\\Public\\Documents\\svcupd.exe, key last written 2024-03-01T10:08:57Z"
+      confidence: 0.8
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/registry/run_keys.csv
+  - tool: find_temporal_clusters
+    note_ko: "결함 호출: 시간 군집 찾기"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 5
+    note_ko: "시각이 있는 사건 3개를 읽었다"
+    contains: '"timestamped_event_count":3'
+  - step: 5
+    note_ko: "군집이 0개다"
+    contains: '"cluster_count":0'

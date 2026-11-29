@@ -1,0 +1,59 @@
+# Matrix case P4192-004: LocalEnvironment.ExecuteAsync
+# (LocalEnvironment.cs 195-201, 240), which every SDK command goes
+# through, appends a line of the tool's output only when it is not empty
+# (String.IsNullOrEmpty(e.Data)) and trims the whole output, so every
+# blank line of a tool's text output is lost without a note. Shown here
+# through PacketAnalysisWorkflow.FollowStreamAsync, whose own code
+# (PacketAnalysisToolkit.cs 235-240) keeps blank lines: the capture (a
+# pcap written here in the standard format, checked with tshark) is a web
+# server's HTTP session in which an attacker posts "cat /etc/hosts" to a
+# web shell. In tshark's output the request and the response each have
+# an empty line (CRLF) between headers and body, and the returned
+# /etc/hosts has one more; none is in Content. The other text methods
+# the case lists (LinuxAnalysisToolkit.ReadFilesAsync, TSK text, timeline
+# text) go through the same function and are not run here.
+case_id: P4192-004
+problem: P4192
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "HTTP 요청과 응답에는 헤더와 본문 사이에 항상 빈 줄이 있다. 파일 내용, 메일, 명령 출력에도 빈 줄은 흔하다."
+coverage: partial
+coverage_ko: "모든 SDK 명령이 거치는 실행 함수의 결함을 TCP 스트림 재조립 하나로 보였다. ReadFilesAsync, TSK 텍스트, 타임라인 텍스트 메서드는 실행하지 않았다."
+summary: >-
+  PacketAnalysisWorkflow.FollowStreamAsync on an HTTP session in which an
+  attacker runs "cat /etc/hosts" through a web shell returns the stream
+  with all three blank lines removed: the ones ending the request and
+  response headers and the one inside the returned file. The command
+  runner drops every empty output line and says nothing about it.
+summary_ko: "웹셸 HTTP 세션을 재조립했더니 빈 줄 3개가 모두 빠졌다. 요청과 응답의 헤더 끝 빈 줄, 공격자가 받아 간 /etc/hosts 안의 빈 줄이다."
+symptom_ko: "tshark 출력에는 요청과 응답 모두 헤더 뒤에 빈 줄이 있고, 응답 본문 /etc/hosts에도 빈 줄이 하나 있다. 서버의 명령 실행 함수는 빈 줄을 버리고 전체를 `Trim()`한다. 그래서 `Content`에서 `Content-Length: 22` 바로 뒤에 본문 `c=cat%20%2Fetc%2Fhosts`가 붙고, 응답 헤더 뒤에도 바로 파일 내용이 온다. 빈 줄을 지웠다는 표시는 없다."
+expected_ko: "도구 출력은 빈 줄까지 그대로 돌려줘야 한다. 줄을 정리해야 한다면 그 사실과 지운 줄 수를 알려야 한다."
+impact_ko: "모델은 어디까지가 헤더이고 어디부터가 공격자가 보낸 본문인지 원문으로 가를 수 없다. 받아 간 파일 내용도 원래와 달라, 그대로 인용하면 증거와 다른 내용이 보고서에 실린다."
+setup_ko: "웹 서버 10.0.0.15의 HTTP 세션 하나를 두었다. 공격자 198.51.100.77이 업로드한 웹셸에 \"cat /etc/hosts\"를 POST로 보냈고, 서버는 /etc/hosts 내용을 돌려주었다."
+fixture:
+  - path: pcap/web01-http.pcap
+    base64: 1MOyoQIABAAAAAAAAAAAAP//AAABAAAA//LTZwAAAAA2AAAANgAAAAIAAAAAAgIAAAAAAQgARQAAKAABQABABgZAxjNkTQoAAA/E7ABQAAAD6AAAAABQAvrwtz0AAP/y02foAwAANgAAADYAAAACAAAAAAICAAAAAAEIAEUAACgAAUAAQAYGQAoAAA/GM2RNAFDE7AAAE4gAAAPpUBL68KOkAAD/8tNn0AcAADYAAAA2AAAAAgAAAAACAgAAAAABCABFAAAoAAFAAEAGBkDGM2RNCgAAD8TsAFAAAAPpAAATiVAQ+vCjpQAA//LTZ3COAQAHAQAABwEAAAIAAAAAAgIAAAAAAQgARQAA+QABQABABgVvxjNkTQoAAA/E7ABQAAAD6QAAE4lQGPrwxOMAAFBPU1QgL3VwbG9hZHMvaW1nXzAzMTIucGhwIEhUVFAvMS4xDQpIb3N0OiBzaG9wLmV4YW1wbGUuY29tDQpVc2VyLUFnZW50OiBNb3ppbGxhLzUuMCAoV2luZG93cyBOVCAxMC4wOyBXaW42NDsgeDY0KQ0KQ29udGVudC1UeXBlOiBhcHBsaWNhdGlvbi94LXd3dy1mb3JtLXVybGVuY29kZWQNCkNvbnRlbnQtTGVuZ3RoOiAyMg0KDQpjPWNhdCUyMCUyRmV0YyUyRmhvc3Rz//LTZ1iSAQA2AAAANgAAAAIAAAAAAgIAAAAAAQgARQAAKAABQABABgZACgAAD8YzZE0AUMTsAAATiQAABLpQEPrwotQAAP/y02d44AEAiQEAAIkBAAACAAAAAAICAAAAAAEIAEUAAXsAAUAAQAYE7QoAAA/GM2RNAFDE7AAAE4kAAAS6UBj68Ko5AABIVFRQLzEuMSAyMDAgT0sNCkRhdGU6IEZyaSwgMTQgTWFyIDIwMjUgMDk6MTI6MzEgR01UDQpTZXJ2ZXI6IEFwYWNoZS8yLjQuNTIgKFVidW50dSkNCkNvbnRlbnQtTGVuZ3RoOiAxOTANCkNvbnRlbnQtVHlwZTogdGV4dC9odG1sOyBjaGFyc2V0PVVURi04DQoNCjEyNy4wLjAuMSBsb2NhbGhvc3QKMTI3LjAuMS4xIHdlYjAxCjEwLjAuMC4yMSBkYjAxCgojIFRoZSBmb2xsb3dpbmcgbGluZXMgYXJlIGRlc2lyYWJsZSBmb3IgSVB2NiBjYXBhYmxlIGhvc3RzCjo6MSAgICAgaXA2LWxvY2FsaG9zdCBpcDYtbG9vcGJhY2sKZmYwMjo6MSBpcDYtYWxsbm9kZXMKZmYwMjo6MiBpcDYtYWxscm91dGVycwr/8tNnYOQBADYAAAA2AAAAAgAAAAACAgAAAAABCABFAAAoAAFAAEAGBkDGM2RNCgAAD8TsAFAAAAS6AAAU3FAQ+vChgQAA//LTZ3ALAgA2AAAANgAAAAIAAAAAAgIAAAAAAQgARQAAKAABQABABgZAxjNkTQoAAA/E7ABQAAAEugAAFNxQEfrwoYAAAP/y02dYDwIANgAAADYAAAACAAAAAAICAAAAAAEIAEUAACgAAUAAQAYGQAoAAA/GM2RNAFDE7AAAFNwAAAS7UBH68KF/AAD/8tNnPxMCADYAAAA2AAAAAgAAAAACAgAAAAABCABFAAAoAAFAAEAGBkDGM2RNCgAAD8TsAFAAAAS7AAAU3VAQ+vChfwAA
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: TCP 스트림 0 재조립"
+    args:
+      script: |
+        const r = await PacketAnalysisWorkflow.FollowStreamAsync("${EVIDENCE}/pcap/web01-http.pcap", "tcp", 0);
+        log(JSON.stringify(r));
+expect:
+  - step: 1
+    note_ko: "웹셸 요청과 응답은 실려 있다"
+    contains: "POST /uploads/img_0312.php HTTP/1.1"
+  - step: 1
+    note_ko: "요청 헤더 끝 빈 줄이 빠져 헤더 바로 뒤에 POST 본문이 붙는다"
+    contains: "Content-Length: 22\\nc=cat%20%2Fetc%2Fhosts"
+  - step: 1
+    note_ko: "응답 헤더 끝 빈 줄도 빠져 헤더 바로 뒤에 파일 내용이 붙는다"
+    contains: "charset=UTF-8\\n127.0.0.1 localhost"
+  - step: 1
+    note_ko: "받아 간 /etc/hosts 안의 빈 줄도 빠진다"
+    contains: "10.0.0.21 db01\\n# The following lines"

@@ -1,0 +1,80 @@
+# Matrix case P4116-024: LinuxAnalysisWorkflow.ScoreContent
+# (LinuxAnalysisWorkflow.Persistence.cs 139-149, signature at 124-125)
+# gives "runs from a world-writable dir" (2 points) to any command whose text
+# contains "/tmp/", "/var/tmp/" or "/dev/shm/" anywhere, and a cron entry
+# starts at 1 point (37-44), so a job that only deletes old files there
+# reaches the suspicious threshold of 3. The root here is a shop web server's
+# (Ubuntu 22.04): Ubuntu's stock /etc/crontab and /etc/cron.d/e2scrub_all,
+# and an admin's /etc/cron.d/shop-cleanup that removes day-old cache files
+# under /var/www/shop/var/tmp/ and old uploads in /tmp/.
+case_id: P4116-024
+problem: P4116
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: response
+level: mcp
+realism: common
+realism_ko: "임시 폴더의 오래된 파일을 지우는 cron은 웹 서버에 흔하다. 웹 애플리케이션도 자기 캐시를 var/tmp 같은 폴더에 둔다."
+coverage: full
+summary: >-
+  HuntPersistenceAsync on a web server's root scores the admin's cleanup
+  cron jobs ("find /var/www/shop/var/tmp/ ... -delete", "find /tmp/ -name
+  'upload_*' ... -delete") 3 and lists them as suspicious with "runs from a
+  world-writable dir": the jobs only delete files there and run nothing
+  from it, but "/tmp/" appears in their text.
+summary_ko: "웹 서버에서 지속성 항목을 찾았더니 임시 파일을 지우는 정리 cron 두 줄이 의심 항목으로 나왔다. 명령에 \"/tmp/\"라는 글자가 있다는 이유만으로 점수를 준다."
+symptom_ko: "관리자가 만든 /etc/cron.d/shop-cleanup에는 오래된 캐시와 업로드 임시 파일을 지우는 `find ... -delete` 두 줄이 있다. 서버는 명령 어디든 \"/tmp/\"가 있으면 \"runs from a world-writable dir\" 2점을 준다. cron 기본 1점과 합쳐 3점이 되어 `Suspicious`에 들어간다. 요약 메시지도 이 두 줄을 맨 앞에 보여 준다."
+expected_ko: "임시 폴더에 있는 프로그램을 실행하는 경우에만 점수를 줘야 한다. 그 폴더의 파일을 지우거나 검사하는 명령은 의심 근거가 아니다."
+impact_ko: "모델은 정상 정리 작업을 공격자의 지속성 장치로 보고할 수 있다. 실제 심어진 항목이 있으면 이런 오탐 사이에 묻힌다."
+setup_ko: "Ubuntu 22.04 쇼핑몰 웹 서버의 루트를 두었다. 기본 /etc/crontab과 e2scrub_all이 있다. 관리자가 넣은 /etc/cron.d/shop-cleanup은 하루 지난 캐시 파일과 업로드 임시 파일을 지운다."
+fixture:
+  - path: web01/etc/crontab
+    text: |
+      # /etc/crontab: system-wide crontab
+      # Unlike any other crontab you don't have to run the `crontab'
+      # command to install the new version when you edit this file
+      # and files in /etc/cron.d. These files also have username fields,
+      # that none of the other crontabs do.
+
+      SHELL=/bin/sh
+      # You can also override PATH, but by default, newer versions inherit it from the environment
+      #PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+      # Example of job definition:
+      # .---------------- minute (0 - 59)
+      # |  .------------- hour (0 - 23)
+      # |  |  .---------- day of month (1 - 31)
+      # |  |  |  .------- month (1 - 12) OR jan,feb,mar,apr ...
+      # |  |  |  |  .---- day of week (0 - 6) (Sunday=0 or 7) OR sun,mon,tue,wed,thu,fri,sat
+      # |  |  |  |  |
+      # *  *  *  *  * user-name command to be executed
+      17 *	* * *	root	cd / && run-parts --report /etc/cron.hourly
+      25 6	* * *	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }
+      47 6	* * 7	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }
+      52 6	1 * *	root	test -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }
+      #
+  - path: web01/etc/cron.d/e2scrub_all
+    text: |
+      30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron
+      10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r
+  - path: web01/etc/cron.d/shop-cleanup
+    text: |
+      # shop: purge stale cache and abandoned upload chunks (ops ticket OPS-412)
+      MAILTO=ops@shop.example
+      15 4 * * * www-data find /var/www/shop/var/tmp/ -type f -mtime +1 -delete
+      45 4 * * * root find /tmp/ -maxdepth 1 -name 'upload_*' -mmin +720 -delete
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: 지속성 항목 찾기"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.HuntPersistenceAsync("${EVIDENCE}/web01");
+        log(JSON.stringify(r));
+expect:
+  - step: 1
+    note_ko: "캐시를 지우는 cron이 3점 의심 항목이 된다"
+    regex: "\"Suspicious\":\\[.*\"Detail\":\"15 4 \\* \\* \\* www-data find /var/www/shop/var/tmp/ -type f -mtime \\+1 -delete\",\"Score\":3,\"Reasons\":\\[\"runs from a world-writable dir\"\\]"
+  - step: 1
+    note_ko: "업로드 임시 파일을 지우는 cron도 같다"
+    regex: "\"Suspicious\":\\[.*\"Detail\":\"45 4 \\* \\* \\* root find /tmp/ -maxdepth 1 -name 'upload_\\*' -mmin \\+720 -delete\",\"Score\":3"

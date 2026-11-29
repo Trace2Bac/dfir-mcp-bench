@@ -1,0 +1,57 @@
+# Matrix case P2060-021: sift-mcp's FastMCP backends drop arguments that are
+# not in a tool's input schema with no error (the MCP SDK's argument model
+# ignores extra keys). forensic-mcp's case tools take no case_id: they read
+# the active case. case-mcp's and report-mcp's tools do take case_id, so a
+# client that passes case_id to list_todos (or get_findings) to read another
+# case gets the active case's records back as that case's. Shown here with
+# the TODO list, which needs no case lock (record_finding needs
+# /var/lib/vhir/ledger, which the image lacks).
+case_id: P2060-021
+problem: P2060
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "사건을 둘 이상 열어 두고 오가며 보는 일은 흔하다. case-mcp와 report-mcp 도구는 `case_id`를 받으므로, 모델이 같은 인자를 forensic-mcp 도구에도 넣을 수 있다."
+coverage: "partial: list_todos only; get_findings and get_timeline drop case_id the same way but need recorded findings, which need the case lock folder the image lacks; the low-level forensic-rag server is not shown"
+coverage_ko: "`list_todos`로만 보였다. `get_findings`와 `get_timeline`도 같은 방식으로 `case_id`를 버리지만, 발견사항 기록에 필요한 잠금 폴더가 이미지에 없어 보이지 못했다. forensic-rag 서버도 보이지 않았다."
+summary: With case INC-2026-0302 active, list_todos(case_id="INC-2026-0215") returns the active case's TODO ("Pull Amcache from wks01") with no error, while case_status for INC-2026-0215 says it has no TODOs.
+summary_ko: "다른 사건 번호를 `case_id`로 넣어 할 일 목록을 불렀더니, 지금 열린 사건의 할 일이 그 사건의 것처럼 왔다. 인자를 버렸다는 말은 없다."
+symptom_ko: "INC-2026-0302가 열린 상태에서 `list_todos(case_id=\"INC-2026-0215\")`를 불렀다. 서버는 `case_id`를 말없이 버리고 열린 사건의 할 일 \"Pull Amcache from wks01\"을 돌려준다. 같은 사건 번호로 `case_status`를 부르면 그 사건의 할 일은 0개다."
+expected_ko: "정의에 없는 인자는 오류로 거부해야 한다. 그래야 모델이 다른 사건을 읽으려면 사건을 바꿔야 한다는 것을 안다."
+impact_ko: "모델은 INC-2026-0215의 할 일을 받았다고 믿는다. 다른 사건의 작업 내용을 이 사건 것으로 보고할 수 있다."
+setup_ko: "사건 INC-2026-0215(wks02)를 먼저 만들고, 이어서 INC-2026-0302(wks01)를 만들었다. 나중 사건이 열린 사건이 된다. 열린 사건에 할 일 하나를 넣었다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 INC-2026-0215(wks02) 만들기"
+    args: {name: "wks02 phishing", case_id: "INC-2026-0215"}
+  - tool: case_init
+    note_ko: "준비: 사건 INC-2026-0302(wks01) 만들기, 이 사건이 열린다"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: add_todo
+    note_ko: "준비: 열린 사건에 할 일 넣기"
+    args: {description: "Pull Amcache from wks01", priority: high}
+  - tool: list_todos
+    note_ko: "결함 호출: 다른 사건 번호를 case_id로 넣어 할 일 읽기"
+    args: {status: all, case_id: "INC-2026-0215"}
+  - tool: case_status
+    note_ko: "비교 호출: 그 사건의 실제 상태"
+    args: {case_id: "INC-2026-0215"}
+expect:
+  - step: 2
+    note_ko: "나중에 만든 INC-2026-0302가 열린 사건이다"
+    regex: '"active":\s*"INC-2026-0302"'
+  - step: 4
+    note_ko: "INC-2026-0215를 물었는데 열린 사건의 할 일이 오류 없이 온다"
+    regex: '"todo_id":\s*"TODO-examiner-001",\s*"description":\s*"Pull Amcache from wks01"'
+  - step: 4
+    note_ko: "case_id를 거부하거나 버렸다는 말이 없다"
+    not_regex: '(?i)error|unexpected|unknown (argument|param)|case_id'
+  - step: 5
+    note_ko: "INC-2026-0215에는 할 일이 하나도 없다"
+    regex: '"case_id":\s*"INC-2026-0215"[\s\S]*"todo_total":\s*0'

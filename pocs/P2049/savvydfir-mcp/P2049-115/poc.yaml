@@ -1,0 +1,86 @@
+# Matrix case P2049-115: sigma_scan says it runs five detectors
+# (process_anomaly with svchost parentage, network_anomaly with system-process
+# C2 ports, mft_timestomp, evtx_anomaly, persistence_anomaly with Run keys),
+# but run_two_phase_scan (detectors.py 69-82) runs seven other detectors and
+# three correlations. Here the case holds a svchost.exe started by
+# explorer.exe from C:\Users\Public with a connection to port 4444, and a Run
+# key pointing at it; sigma_scan answers with no hit and lists the detectors
+# it ran, none of the five it names.
+case_id: P2049-115
+problem: P2049
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: definition
+level: mcp
+realism: common
+realism_ko: "`sigma_scan`은 사건 상태 전체를 훑는 탐지 도구라 조사 중에 늘 부른다. svchost 위장과 Run 키 등록은 흔한 침입 흔적이다."
+coverage: full
+summary: "With findings for a svchost.exe started by explorer.exe from C:\\Users\\Public with a connection to port 4444 and a Run key pointing at it, sigma_scan answers total_hits 0 and \"No anomalies detected.\"; its detectors_run lists ten other detectors and none of the five (process, network, mft_timestomp, evtx, persistence) its description names."
+summary_ko: "`sigma_scan`은 탐지기 5개를 돌린다고 설명하지만 실제로는 다른 탐지기 10개를 돌린다. 위장 svchost와 Run 키가 있어도 \"이상 없음\"으로 답한다."
+symptom_ko: "설명은 svchost 부모 검사, C2 포트 검사, Run 키 검사 등 5개 탐지기를 적는다. 응답의 `detectors_run`에는 이 5개가 하나도 없다. 대신 타임스탬프와 로그 삭제 같은 다른 탐지기 10개가 있다. 결과는 `total_hits: 0`, \"No anomalies detected.\"다."
+expected_ko: "설명에 적은 탐지기를 실제로 돌리거나, 실제로 돌리는 탐지기로 설명을 고쳐야 한다."
+impact_ko: "모델은 svchost 부모와 Run 키 검사를 마쳤다고 믿을 수 있다. 그래서 위장 svchost와 자동 실행 등록을 문제없다고 넘길 수 있다."
+setup_ko: "사건에 발견 사항 2개를 넣었다. 하나는 explorer.exe가 C:\\Users\\Public에서 띄운 svchost.exe이고, 4444 포트로 연결돼 있다. 다른 하나는 이 파일을 가리키는 Run 키다. 그다음 `sigma_scan`을 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Determine whether WS07 was compromised on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - list_tools: true
+    note_ko: "도구 목록의 설명 확인"
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: add_finding
+    note_ko: "위장 svchost 발견 사항 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+      artifact_type: process
+      evidence_kind: MEMORY_ARTIFACT
+      description: "svchost.exe PID 4012 started by explorer.exe (PID 3120) from C:\\Users\\Public\\svchost.exe, not C:\\Windows\\System32; ESTABLISHED TCP 10.1.4.37:49822 -> 185.220.101.4:4444"
+      confidence: 0.8
+      artifact_path: /cases/IR-2024-0301-WS07/memory/ws07-memory.raw
+  - tool: add_finding
+    note_ko: "Run 키 발견 사항 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+      artifact_type: registry_key
+      evidence_kind: DISK_ARTIFACT
+      description: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run value WindowsHost = C:\\Users\\Public\\svchost.exe"
+      confidence: 0.8
+      artifact_path: /cases/IR-2024-0301-WS07/registry/jsmith/NTUSER.DAT
+  - tool: sigma_scan
+    note_ko: "결함 호출: 이상 탐지 실행"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 1
+    note_ko: "설명에 `process_anomaly` 탐지기가 있다"
+    regex: '"name": "sigma_scan".{0,400}process_anomaly'
+  - step: 3
+    note_ko: "첫 발견 사항이 기록됐다"
+    contains: '"finding_id"'
+  - step: 4
+    note_ko: "둘째 발견 사항이 기록됐다"
+    contains: '"finding_id"'
+  - step: 5
+    note_ko: "탐지 결과는 0건이다"
+    contains: '"total_hits":0'
+  - step: 5
+    note_ko: "실행한 탐지기 목록이 있다"
+    contains: "detectors_run"
+  - step: 5
+    note_ko: "그 목록에 `process_anomaly`가 없다"
+    not_contains: "process_anomaly"

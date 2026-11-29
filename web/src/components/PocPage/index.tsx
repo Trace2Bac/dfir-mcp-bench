@@ -1018,6 +1018,34 @@ function Details({data, transcript, repoTree}: {data: PocData; transcript: strin
 }
 
 // The case as one block: on its own page and in the right column of /pocs.
+// What is wrong, split into what the server does, what it should do, and the
+// harm; a PoC without the split fields shows its one defect paragraph.
+function Problem({data}: {data: PocData}) {
+  const rows: [string, string][] = [
+    [translate({id: 'poc.problem.symptom', message: 'What happens'}), data.symptom],
+    [translate({id: 'poc.problem.expected', message: 'What should happen'}), data.expected],
+    [translate({id: 'poc.problem.impact', message: 'Impact'}), data.impact],
+  ];
+  const split = rows.filter(([, v]) => v);
+  if (!split.length && (!data.defect || data.defect === data.summary)) return null;
+  return (
+    <Section title={translate({id: 'poc.defect', message: 'Problem'})}>
+      {split.length ? (
+        <dl className={poc.problem}>
+          {split.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{inline(v)}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p>{inline(data.defect)}</p>
+      )}
+    </Section>
+  );
+}
+
 // `as` is the title's heading; the list page has its own h1.
 export function PocDetail({data, as: Title = 'h1'}: {data: PocData; as?: 'h1' | 'h2'}) {
   const repoTree = useRepoTree();
@@ -1030,11 +1058,7 @@ export function PocDetail({data, as: Title = 'h1'}: {data: PocData; as?: 'h1' | 
           <p>{inline(data.summary)}</p>
         </Section>
       )}
-      {data.defect && data.defect !== data.summary && (
-        <Section title={translate({id: 'poc.defect', message: 'Problem'})}>
-          <p>{inline(data.defect)}</p>
-        </Section>
-      )}
+      <Problem data={data} />
       <Setup data={data} />
       <StepsToReproduce data={data} />
       <WhatCameBack data={data} transcript={transcript} />

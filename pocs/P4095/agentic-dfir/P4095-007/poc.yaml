@@ -1,0 +1,58 @@
+# Matrix case P4095-007: detect_credential_access runs its Sysmon Event 10
+# step only `if p.exists()` (__init__.py 3187-3192) and says nothing when the
+# given sysmon_events_json is not there. A path that differs from the file
+# only in letter case (the evidence was copied from Windows, the server runs
+# on a case-sensitive file system) is skipped, and the response is
+# finding_count 0 and max_severity info, as if the Sysmon log had no LSASS
+# access. detect_defense_evasion does the same for events_json and mft_csv
+# (3532-3534, 3595-3620) and was not run.
+case_id: P4095-007
+problem: P4095
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "Windows에서 가져온 증거는 파일 이름 대소문자가 섞여 있다. 리눅스에서 경로를 소문자로 잘못 쓰는 일은 있을 수 있다."
+coverage: "partial: the missing sysmon_events_json of detect_credential_access was run; detect_defense_evasion's events_json and mft_csv were not"
+coverage_ko: "detect_credential_access에 없는 Sysmon 경로를 준 경우만 돌렸다. detect_defense_evasion의 events_json, mft_csv는 돌리지 않았다."
+summary: Given sysmon_events_json "disk/sysmon.json" where the file is disk/Sysmon.json, detect_credential_access skips the Sysmon step and returns finding_count 0 and max_severity info with no note that the file was not found; with the right name it reports the LSASS access with 0x1010 as critical, and analyze_windows_logons answers file_not_found for a missing path.
+summary_ko: "Sysmon 파일 경로를 대소문자만 틀리게 주면 그 단계를 건너뛰고 탐지 0건을 돌려준다. 파일이 없다는 말은 없다."
+symptom_ko: "`sysmon_events_json`에 없는 경로를 주면 `finding_count: 0`, `max_severity: info`가 나온다. 파일을 찾지 못했다는 오류는 없다. 경로를 바로 주면 LSASS 접근이 critical로 잡힌다."
+expected_ko: "준 파일이 없으면 다른 도구처럼 `file_not_found`로 알려야 한다. 적어도 어떤 입력을 읽지 못했는지 응답에 적어야 한다."
+impact_ko: "모델은 LSASS 덤프 흔적이 없다고 판단할 수 있다. 실제 로그에는 rundll32가 LSASS를 0x1010 권한으로 연 기록이 있다."
+setup_ko: "Windows에서 내보낸 Sysmon 로그 `disk/Sysmon.json`을 넣었다. rundll32.exe가 lsass.exe를 0x1010 권한으로 연 Event 10이 한 건 있다. 이 서버가 받는 평평한 JSON 형식이다."
+fixture:
+  - path: disk/Sysmon.json
+    text: |
+      [
+        {"EventID": 1, "TimeCreated": "2026-03-15 14:24:09.512", "Image": "C:\\Windows\\System32\\rundll32.exe", "CommandLine": "rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump 672 C:\\Users\\Public\\d.bin full", "ProcessId": 5120, "User": "CORP\\analyst"},
+        {"EventID": 10, "TimeCreated": "2026-03-15 14:24:09.733", "SourceImage": "C:\\Windows\\System32\\rundll32.exe", "SourceProcessId": 5120, "TargetImage": "C:\\Windows\\system32\\lsass.exe", "TargetProcessId": 672, "GrantedAccess": "0x1010", "CallTrace": "C:\\Windows\\SYSTEM32\\ntdll.dll+9d204|C:\\Windows\\System32\\KERNELBASE.dll+2c13e|C:\\Windows\\System32\\comsvcs.dll+d1a3"}
+      ]
+steps:
+  - tool: detect_credential_access
+    note_ko: "결함 호출: Sysmon 경로를 소문자로 잘못 주기"
+    args:
+      sysmon_events_json: disk/sysmon.json
+  - tool: detect_credential_access
+    note_ko: "비교 호출: 바른 경로로 주기"
+    args:
+      sysmon_events_json: disk/Sysmon.json
+  - tool: analyze_windows_logons
+    note_ko: "비교 호출: 다른 도구에 같은 잘못된 경로 주기"
+    args:
+      security_events_json: disk/sysmon.json
+expect:
+  - step: 1
+    note_ko: "탐지 0건을 돌려준다"
+    regex: "\"finding_count\": 0,[\\s\\S]*\"max_severity\": \"info\""
+  - step: 1
+    note_ko: "파일을 찾지 못했다는 오류가 없다"
+    not_regex: "(?i)\"error\"|not.found|missing"
+  - step: 2
+    note_ko: "바른 경로면 LSASS 접근이 critical로 잡힌다"
+    contains: "lsass_access_highpriv_mask"
+  - step: 3
+    note_ko: "다른 도구는 같은 경로에 file_not_found를 돌려준다"
+    contains: "file_not_found"

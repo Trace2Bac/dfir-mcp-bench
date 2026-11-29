@@ -1,0 +1,48 @@
+# Matrix case P4111-015: correlate_timeline parses each event's ts with
+# strptime; a ts with an offset becomes an aware datetime, one with "Z" has
+# the Z stripped and becomes naive (dfir_corr/__init__.py 52-66). Both go into
+# a DuckDB TIMESTAMP column (190-227), where an aware value is turned into the
+# server's local time. So a web-app event at 09:32:10+09:00 and a Security log
+# logon at 00:31:07Z (63 seconds apart) are correlated when the server runs
+# in UTC and are nine hours apart when it runs in Asia/Seoul, and the times in
+# the response carry no zone either way.
+case_id: P4111-015
+problem: P4111
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "Windows 이벤트 로그는 UTC(Z)로, 국내 웹 서비스 로그는 +09:00으로 적히는 일이 흔해 두 형식이 섞이는 것은 자연스럽다. 다만 서버를 UTC가 아닌 시간대로 돌리는 환경은 드물다."
+coverage: full
+summary: For a logon at 00:31:07Z and a web-app action at 09:32:10+09:00 by the same user (63 seconds apart), correlate_timeline returns one cross-source correlation when the server runs in UTC and none when it runs in Asia/Seoul, and the times it returns carry no zone.
+summary_ko: "63초 차이인 두 기록을 서버 시간대에 따라 다르게 묶는다. UTC 서버에서는 상관 1건, 서울 서버에서는 0건이다. 응답 시각에는 시간대가 없다."
+symptom_ko: "같은 사용자의 로그온(00:31:07Z)과 웹 앱 조작(09:32:10+09:00)을 넣었다. UTC 서버는 `cross_source_total: 1`, `delta_s: 63`을 낸다. 서울 서버는 같은 입력에 `cross_source_total: 0`을 낸다. 어느 응답에도 시간대를 어떻게 다뤘는지는 없다."
+expected_ko: "오프셋이 있는 시각은 UTC로 바꾸고 Z가 붙은 시각도 UTC로 다뤄야 한다. 결과는 서버 시간대와 상관없이 같아야 하고, 응답 시각에 기준을 붙여야 한다."
+impact_ko: "서울 시간대로 도는 서버에서는 로그온 직후의 관리자 페이지 조작이 연결되지 않는다. 모델은 두 기록이 무관하다고 보고 계정 탈취 뒤의 행동을 놓칠 수 있다."
+setup_ko: "EvtxECmd 등으로 뽑은 Security 로그의 로그온 1건(UTC, Z)과 국내 웹 서비스의 관리자 조작 로그 1건(+09:00)을 같은 사용자 kim으로 넣었다. 같은 입력으로 서버를 `TZ=UTC`와 `TZ=Asia/Seoul`로 각각 띄웠다."
+conditions:
+  - name: utc
+    env: {TZ: UTC}
+  - name: seoul
+    env: {TZ: Asia/Seoul}
+steps:
+  - tool: correlate_timeline
+    note_ko: "결함 호출: 두 출처의 기록 상관"
+    args:
+      events:
+        - {ts: "2026-03-14T00:31:07Z", source: "evtx_security", user: "kim", type: "logon", target: "WS-ADM01"}
+        - {ts: "2026-03-14T09:32:10+09:00", source: "webapp_audit", user: "kim", type: "admin_export", target: "/admin/users/export"}
+      window_seconds: 300
+expect:
+  - step: 1
+    note_ko: "UTC 서버에서는 63초 차이로 묶인다"
+    condition: utc
+    regex: "\"cross_source_total\": 1"
+  - step: 1
+    note_ko: "서울 서버에서는 같은 입력이 묶이지 않는다"
+    condition: seoul
+    contains: "\"cross_source_total\": 0"
+  - differs: {step: 1, conditions: [utc, seoul]}
+    note_ko: "같은 입력인데 서버 시간대에 따라 응답이 다르다"

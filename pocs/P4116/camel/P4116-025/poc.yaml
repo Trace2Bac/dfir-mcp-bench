@@ -1,0 +1,67 @@
+# Matrix case P4116-025: LinuxAnalysisWorkflow.HuntAnomalousFilesAsync
+# (LinuxAnalysisWorkflow.Files.cs 31-34) leaves out of SuspiciousSetuid every
+# SUID/SGID file whose basename is in SetuidBaseline
+# (LinuxAnalysisWorkflow.cs 108-117), wherever it is. An attacker who leaves
+# a SUID root shell behind under a stock name is then not reported. The root
+# here is a web server's, with Ubuntu's stock SUID binaries in usr/bin and a
+# SUID copy of a shell (an ELF stand-in here) at
+# usr/lib/x86_64-linux-gnu/.cache/sudo; it is outside the temp dirs, so the
+# temp-dir check does not see it either. The same root with the copy named
+# "dbus-helper" shows the file is reported when its name is not stock.
+case_id: P4116-025
+problem: P4116
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "공격자는 SUID 셸을 남길 때 눈에 띄지 않게 시스템 프로그램 이름을 붙이곤 한다. 숨김 폴더에 sudo라는 이름으로 두는 정도는 흔한 위장이다."
+coverage: full
+summary: >-
+  HuntAnomalousFilesAsync on a web server's root reports 4 SUID files and
+  0 off-baseline, although one is a SUID shell at
+  usr/lib/x86_64-linux-gnu/.cache/sudo; it is skipped because its basename
+  "sudo" is on the stock list. The same file named "dbus-helper" is
+  reported off-baseline.
+summary_ko: "웹 서버 루트에서 이상 파일을 찾았더니 숨김 폴더에 둔 SUID 셸이 빠졌다. 이름이 sudo라서 정상 목록과 맞는다고 보기 때문이다."
+symptom_ko: "서버는 SUID 파일을 이름만으로 정상 목록과 비교한다. 위치는 보지 않는다. 그래서 usr/lib/x86_64-linux-gnu/.cache/sudo가 /usr/bin/sudo와 같은 것으로 취급된다. 응답은 \"4 SUID/SGID file(s) (0 off-baseline)\"과 \"Nothing obviously anomalous.\"다. 같은 파일 이름이 dbus-helper이면 off-baseline으로 바로 나온다."
+expected_ko: "정상 목록은 전체 경로로 비교해야 한다. 이름이 같아도 /usr/bin 같은 정상 위치가 아니면 따로 보여 줘야 한다."
+impact_ko: "모델은 SUID 백도어가 없다고 보고할 수 있다. 공격자가 root를 다시 얻는 통로를 놓친다."
+setup_ko: "침해된 웹 서버의 루트를 두었다. usr/bin에는 Ubuntu 기본 SUID 프로그램이 있다. 공격자가 숨김 폴더 usr/lib/x86_64-linux-gnu/.cache에 sudo라는 이름의 SUID 셸을 남겼다. 비교용으로 같은 파일을 dbus-helper라는 이름으로 둔 루트도 두었다."
+fixture:
+  - {path: web01/usr/bin/sudo, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: web01/usr/bin/passwd, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: web01/usr/bin/su, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: web01/usr/bin/bash, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "0755"}
+  - {path: web01/usr/lib/x86_64-linux-gnu/.cache/sudo, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: web01/tmp/.keep, text: ""}
+  - {path: compare/usr/bin/sudo, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: compare/usr/bin/passwd, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: compare/usr/bin/su, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: compare/usr/bin/bash, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "0755"}
+  - {path: compare/usr/lib/x86_64-linux-gnu/.cache/dbus-helper, hex: "7f454c4602010100000000000000000003003e0001000000", mode: "4755"}
+  - {path: compare/tmp/.keep, text: ""}
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: 이상 파일 찾기"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.HuntAnomalousFilesAsync("${EVIDENCE}/web01");
+        log(JSON.stringify(r));
+  - tool: Execute
+    note_ko: "비교: 같은 파일을 다른 이름으로 둔 루트"
+    args:
+      script: |
+        const r = await LinuxAnalysisWorkflow.HuntAnomalousFilesAsync("${EVIDENCE}/compare");
+        log(JSON.stringify(r));
+expect:
+  - step: 1
+    note_ko: "숨김 폴더의 SUID 셸을 세고도 off-baseline은 0이다"
+    contains: "4 SUID/SGID file(s) (0 off-baseline)"
+  - step: 1
+    note_ko: "응답 어디에도 이상 SUID로 나오지 않는다"
+    contains: "\"SuspiciousSetuid\":[]"
+  - step: 2
+    note_ko: "이름만 다르면 off-baseline으로 나온다"
+    regex: "\"SuspiciousSetuid\":\\[\\{\"Path\":\"[^\"]*/compare/usr/lib/x86_64-linux-gnu/\\.cache/dbus-helper\""

@@ -1,0 +1,71 @@
+# Matrix case P2066-029: CaseOpenInput.image_path says the tool "does not
+# follow symlinks outside the caller's cwd tree", and case_open (case_open.rs
+# 140-150) checks only the last path element with symlink_metadata (lstat).
+# A symbolic link to a folder earlier in the path is followed, and the file it
+# reaches is hashed and registered as the evidence; nothing compares the
+# resolved path with the evidence folder.
+# The evidence is a Linux live-response collection kept as tar keeps it (UAC,
+# tar of /): run/utmp is web01's own login record, and var/run is the symbolic
+# link every Ubuntu has, var/run -> /run. Extracted on the analysis host, that
+# absolute link points at the host's /run. Here it points at ${OUTSIDE}/run,
+# which stands in for the analysis host's /run (its utmp has the analyst's
+# own login, sansforensics from 10.20.0.15).
+case_id: P2066-029
+problem: P2066
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "우분투에는 var/run -> /run 절대 링크가 늘 있다. tar로 받은 수집본을 풀면 이 링크가 분석 PC의 /run을 가리킨다. utmp는 흔히 /var/run/utmp 경로로 불린다."
+coverage: "partial: the link's target is ${OUTSIDE}/run, a stand-in for the analysis host's /run (the bench container has no /run/utmp)"
+coverage_ko: "링크 대상은 분석 PC의 /run 대신 ${OUTSIDE}/run이다(벤치 컨테이너에는 /run/utmp가 없다)."
+summary: "case_open refuses etc/mtab, a symbolic link, as not a regular file, but opens var/run/utmp of the collection, where var/run is a link to the analysis host's /run, and registers the host's utmp (hash acd789...) as web01's evidence; the collection's own run/utmp has another hash (b4fb8f...)."
+summary_ko: "수집본의 var/run/utmp로 사건을 열면 분석 PC의 utmp가 증거로 등록된다. var/run이 분석 PC의 /run을 가리키는 링크이기 때문이다. 도구 설명은 링크를 따라가지 않는다고 한다."
+symptom_ko: "링크 파일인 etc/mtab은 정규 파일이 아니라며 거부한다. var/run/utmp는 성공으로 열고 분석 PC utmp의 해시 acd789…를 `image_hash`로 낸다. 수집본 안의 진짜 run/utmp는 해시가 b4fb8f…로 다르다. 응답에는 경로가 증거 폴더 밖으로 나갔다는 말이 없다."
+expected_ko: "경로 중간의 링크까지 풀어 실제 위치를 확인해야 한다. 증거 폴더 밖이면 거부해야 한다."
+impact_ko: "모델은 분석가 자신의 로그인 기록을 web01의 로그인 기록으로 볼 수 있다. 공격자 alice의 접속 기록 대신 엉뚱한 파일이 해시까지 붙어 증거로 남는다."
+setup_ko: "web01에서 tar로 받은 라이브 수집본을 풀어 두었다. run/utmp에는 alice가 203.0.113.9에서 들어온 기록이 있다. var/run은 우분투 그대로 /run을 가리키는 링크다. 분석 PC의 /run/utmp에는 분석가 sansforensics의 로그인이 있다."
+fixture:
+  # utmp records (struct utmp, 384 bytes each, glibc x86-64): BOOT_TIME and
+  # USER_PROCESS. web01: reboot 2026-11-18 07:12:03, alice pts/0 from
+  # 203.0.113.9 at 2026-11-20 10:00:01 (SHA-256 b4fb8f52...29a0).
+  - path: web01/run/utmp
+    base64: AgAAAAAAAAB+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH5+AAByZWJvb3QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADYuOC4wLTQ1LWdlbmVyaWMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMNP/WoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAAACsDAABwdHMvMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHRzLzBhbGljZQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADIwMy4wLjExMy45AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACEaAGsAAAAAywBxCQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+  - path: web01/var/run
+    symlink: ${OUTSIDE}/run
+  - path: web01/etc/mtab
+    symlink: ../proc/self/mounts
+  # The analysis host's /run/utmp: reboot 2026-11-27 08:30:11, sansforensics
+  # pts/1 from 10.20.0.15 at 2026-11-29 09:05:40 (SHA-256 acd789ee...e31b).
+  - path: run/utmp
+    root: outside
+    base64: AgAAAAAAAAB+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH5+AAByZWJvb3QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADYuOC4wLTQ5LWdlbmVyaWMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJM/CWsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAAAKIIAABwdHMvMQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHRzLzFzYW5zZm9yZW5zaWNzAAAAAAAAAAAAAAAAAAAAAAAAADEwLjIwLjAuMTUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOTqC2sAAAAAChQADwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+steps:
+  - tool: case_open
+    note_ko: "비교 호출: 마지막 요소가 링크면 거부한다"
+    args:
+      image_path: ${EVIDENCE}/web01/etc/mtab
+  - tool: case_open
+    note_ko: "결함 호출: 흔히 쓰는 /var/run/utmp 경로로 사건을 연다"
+    args:
+      image_path: ${EVIDENCE}/web01/var/run/utmp
+      label: web01 utmp
+  - tool: case_open
+    note_ko: "비교 호출: 수집본 안의 진짜 utmp"
+    args:
+      image_path: ${EVIDENCE}/web01/run/utmp
+      label: web01 utmp
+expect:
+  - step: 1
+    note_ko: "링크 파일 자체는 거부된다"
+    contains: "evidence image is not a regular file"
+  - step: 2
+    note_ko: "분석 PC의 utmp 해시로 사건이 열린다"
+    regex: '"image_hash":"acd789ee7a08f0e1aad5c2a46429c47413032ee7205bc184caa70e4f26d9e31b"'
+  - step: 2
+    is_error: false
+  - step: 3
+    note_ko: "수집본의 utmp는 해시가 다르다"
+    regex: '"image_hash":"b4fb8f52d77092b4821467384cff01df8bcc024c28e5b256ccb243923e3229a0"'
