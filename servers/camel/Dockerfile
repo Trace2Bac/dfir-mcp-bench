@@ -90,6 +90,9 @@ RUN set -eux; \
 #   (Camel's URL is the x64 build), extracted to /opt/hayabusa and linked to
 #   /usr/local/bin/hayabusa as Camel does. It replaces the base image's 3.8.1
 #   in /opt/hayabusa, which mulder uses and Camel does not.
+#   On amd64 the gnu build needs glibc 2.38 and the base image has 2.35, so
+#   the musl build of the same release is used there, as the base image's
+#   3.8.1 is.
 # - PacketAnalysis: tshark and suricata are in the base image. Camel runs
 #   suricata with no -c, so it reads /etc/suricata/suricata.yaml, which the
 #   base image lacks: it is made from suricata 7.0.7's suricata.yaml.in (the
@@ -101,6 +104,10 @@ RUN set -eux; \
 #   from build to build). suricata-update leaves that folder readable only
 #   by root; it is opened to all, because Camel checks for the file without
 #   sudo and would otherwise run suricata-update (a download) every session.
+#   On amd64 the base image has Suricata 8.0.8 from its Ubuntu package, with
+#   /etc/suricata/suricata.yaml, the classification, reference and threshold
+#   files and /usr/bin/suricata-update, and no /opt/suricata: there the
+#   packaged files are used and only the rules file is made, the same way.
 RUN set -eux; \
     cp /opt/zimmermantools/RECmd/BatchExamples/DFIRBatch.reb /opt/zimmermantools/RECmd/DFIRBatch.reb; \
     curl -fsSL -o /opt/zimmermantools/lolbas.json https://lolbas-project.github.io/api/lolbas.json; \
@@ -111,29 +118,35 @@ RUN set -eux; \
     rm -rf /tmp/yara-rules /tmp/yara-rules.zip; test -f /opt/yara-rules/index.yar; \
     case "$TARGETARCH" in \
         arm64) h=hayabusa-3.9.0-lin-aarch64-gnu; sum=4a7eab0b701b4454391b5a02098160af83f0d99cafa889d7160a59251fa98af6 ;; \
-        amd64) h=hayabusa-3.9.0-lin-x64-gnu; sum=ffb31e02bd47d840d999d964d4663287cdb194a22ea856904348786acba414d7 ;; \
+        amd64) h=hayabusa-3.9.0-lin-x64-musl; sum=c2fa65e4f255db17615c7c9d0acc9030c27db73f27b097499718930a48e420a3 ;; \
     esac; \
     curl -fsSL -o /tmp/hayabusa.zip "https://github.com/Yamato-Security/hayabusa/releases/download/v3.9.0/$h.zip"; \
     echo "$sum  /tmp/hayabusa.zip" | sha256sum -c -; \
     unzip -o -q /tmp/hayabusa.zip -d /opt/hayabusa; rm /tmp/hayabusa.zip; \
     chmod 755 "/opt/hayabusa/$h"; ln -sf "/opt/hayabusa/$h" /usr/local/bin/hayabusa; \
     /usr/local/bin/hayabusa help | head -1; \
-    curl -fsSL -o /tmp/suricata.tar.gz https://www.openinfosecfoundation.org/download/suricata-7.0.7.tar.gz; \
-    echo "26d0a36194d53080fc8b09b999b2b5a83c4049f40ad07ef6ae69c7225a728b86  /tmp/suricata.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/suricata.tar.gz -C /tmp suricata-7.0.7/suricata.yaml.in suricata-7.0.7/etc/classification.config \
-        suricata-7.0.7/etc/reference.config suricata-7.0.7/threshold.config; \
-    sed -e 's|@PACKAGE_VERSION@|7.0.7|; s|@MAJOR_MINOR@|7.0|' \
-        -e 's|@e_logdir@|/var/log/suricata/|; s|@e_enable_evelog@|yes|g; s|@e_rundir@|/var/run/suricata/|g' \
-        -e 's|@e_sysconfdir@|/etc/suricata/|g; s|@e_defaultruledir@|/var/lib/suricata/rules|' \
-        -e 's|@e_magic_file_comment@|#|; s|@e_magic_file@||' \
-        /tmp/suricata-7.0.7/suricata.yaml.in > /etc/suricata/suricata.yaml; \
-    if grep -n '@[A-Za-z_]*@' /etc/suricata/suricata.yaml; then exit 1; fi; \
-    cp /tmp/suricata-7.0.7/etc/classification.config /tmp/suricata-7.0.7/etc/reference.config \
-        /tmp/suricata-7.0.7/threshold.config /etc/suricata/; \
-    rm -rf /tmp/suricata.tar.gz /tmp/suricata-7.0.7; \
-    mkdir -p /var/log/suricata; \
-    tar -czf /tmp/et-open.tar.gz -C /etc/suricata rules; \
-    /opt/suricata/bin/suricata-update -q --url file:///tmp/et-open.tar.gz; \
+    if [ "$TARGETARCH" = amd64 ]; then \
+        mkdir -p /var/log/suricata; \
+        tar -czf /tmp/et-open.tar.gz -C /etc/suricata rules; \
+        /usr/bin/suricata-update -q --url file:///tmp/et-open.tar.gz; \
+    else \
+        curl -fsSL -o /tmp/suricata.tar.gz https://www.openinfosecfoundation.org/download/suricata-7.0.7.tar.gz; \
+        echo "26d0a36194d53080fc8b09b999b2b5a83c4049f40ad07ef6ae69c7225a728b86  /tmp/suricata.tar.gz" | sha256sum -c -; \
+        tar -xzf /tmp/suricata.tar.gz -C /tmp suricata-7.0.7/suricata.yaml.in suricata-7.0.7/etc/classification.config \
+            suricata-7.0.7/etc/reference.config suricata-7.0.7/threshold.config; \
+        sed -e 's|@PACKAGE_VERSION@|7.0.7|; s|@MAJOR_MINOR@|7.0|' \
+            -e 's|@e_logdir@|/var/log/suricata/|; s|@e_enable_evelog@|yes|g; s|@e_rundir@|/var/run/suricata/|g' \
+            -e 's|@e_sysconfdir@|/etc/suricata/|g; s|@e_defaultruledir@|/var/lib/suricata/rules|' \
+            -e 's|@e_magic_file_comment@|#|; s|@e_magic_file@||' \
+            /tmp/suricata-7.0.7/suricata.yaml.in > /etc/suricata/suricata.yaml; \
+        if grep -n '@[A-Za-z_]*@' /etc/suricata/suricata.yaml; then exit 1; fi; \
+        cp /tmp/suricata-7.0.7/etc/classification.config /tmp/suricata-7.0.7/etc/reference.config \
+            /tmp/suricata-7.0.7/threshold.config /etc/suricata/; \
+        rm -rf /tmp/suricata.tar.gz /tmp/suricata-7.0.7; \
+        mkdir -p /var/log/suricata; \
+        tar -czf /tmp/et-open.tar.gz -C /etc/suricata rules; \
+        /opt/suricata/bin/suricata-update -q --url file:///tmp/et-open.tar.gz; \
+    fi; \
     rm /tmp/et-open.tar.gz; \
     chmod 755 /var/lib/suricata/rules; \
     test -s /var/lib/suricata/rules/suricata.rules
