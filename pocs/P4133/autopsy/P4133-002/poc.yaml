@@ -1,0 +1,89 @@
+# Matrix case P4133-002: get_file_content (and get_report_content) reads
+# offset..offset+maxBytes bytes and decodes that piece on its own as UTF-8
+# with REPLACE (TskQueryService.java 944-972, 1363-1393). A character that
+# straddles the page boundary turns into U+FFFD at the end of one page and at
+# the start of the next. Default paging of a 72 KB Korean chat export splits
+# a Hangul character at byte 65,536.
+case_id: P4133-002
+problem: P4133
+server: autopsy
+variant: autopsy-cb3dacd
+commit: cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "64KB가 넘는 한글, 일본어, 중국어 텍스트를 쪽으로 나눠 읽는 일은 흔하다. 쪽 경계는 바이트 단위라 글자 중간에 걸리기 쉽다."
+coverage: "partial: get_file_content only; get_report_content, which pages the same way, is not run"
+coverage_ko: "`get_file_content`만 보였다. 같은 방식으로 나눠 읽는 `get_report_content`는 돌리지 않았다."
+summary: "Reading a 72 KB KakaoTalk chat export with get_file_content in two pages (default maxBytes, then offset 65536) cuts the Hangul character 어 at byte 65,536; the first page ends with one U+FFFD and the second starts with two, and the character is in neither."
+summary_ko: "72KB 한글 대화 기록을 두 쪽으로 나눠 읽었더니 쪽 경계의 한 글자가 양쪽에서 � 문자로 바뀌었다."
+symptom_ko: "기본값으로 읽은 첫 쪽은 65,536바이트에서 끝난다. 그 끝이 \"확인했어?\"의 \"어\" 자리인데 `�`로 나온다. `offset: 65536`으로 읽은 둘째 쪽은 `��?`로 시작한다. 경계에 걸린 \"어\"는 두 쪽 어디에도 남지 않는다."
+expected_ko: "쪽 경계를 글자 경계에 맞추거나, 남은 바이트를 다음 쪽에 넘겨 함께 디코드해야 한다. 아니면 경계에서 글자가 깨졌다고 알려야 한다."
+impact_ko: "모델은 대화 원문의 한 글자를 잃는다. 경계가 이름이나 금액에 걸리면 그 값을 잘못 읽거나 인용할 수 있다."
+setup_ko: "alice의 문서 폴더에 72KB짜리 카카오톡 대화 내보내기 파일(UTF-8)을 둔 FAT 디스크 이미지로 사건을 만들었다. 대화에는 계좌 변경과 송금 이야기가 반복된다."
+fixture:
+  - path: files/Users/alice/Documents/.keep
+    text: ""
+services:
+  # The case, made as Autopsy's add-image task makes it: the files under
+  # ${EVIDENCE}/files are copied (with their modification times) into a FAT
+  # image, and make-case.sh adds that image to a new case database
+  # ${EVIDENCE}/autopsy.db, which the server opens. No ingest modules run.
+  # The service then only holds port 18990, so the server starts after the
+  # case is made.
+  - name: make-case.sh
+    args: ["${EVIDENCE}"]
+    ready_port: 18990
+    ready_timeout_s: 240
+    text: |
+      #!/bin/sh
+      set -eu
+      ev=$1
+      # The chat export: a KakaoTalk text export of the same short exchange,
+      # repeated to 72 KB (UTF-8, Hangul is 3 bytes a character).
+      python3 - "$ev/files/Users/alice/Documents/KakaoTalk_Chat_vendor.txt" <<'PY'
+      import sys
+      head = "거래처 님과 카카오톡 대화\n저장한 날짜 : 2023-03-15 오전 10:02\n\n"
+      day = ("--------------- 2023년 3월 14일 화요일 ---------------\n"
+             "[김민수] [오전 9:12] 내일 송금 건 확인했어?\n"
+             "[거래처] [오전 9:13] 네 계좌 바뀐 거 다시 보내 드릴게요\n"
+             "[김민수] [오전 9:15] 새 계좌로 3천만 원 보내면 되는 거지\n")
+      body = head
+      while len(body.encode()) < 72000:
+          body += day
+      open(sys.argv[1], "w", encoding="utf-8").write(body)
+      PY
+      mkfs.fat -C -n EVIDENCE "$ev/disk.img" 32768 >/dev/null
+      # one entry at a time in name order, so the directory order is the same on every run
+      cd "$ev/files"
+      find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+          if [ -d "$p" ]; then mmd -i "$ev/disk.img" "::/${p#./}"; else mcopy -m -i "$ev/disk.img" "$p" "::/${p#./}"; fi
+      done
+      cd /
+      /opt/autopsy-bench/make-case.sh "$ev/autopsy.db" "$ev/disk.img" UTC >&2
+      exec python3 -c 'import socket
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18990)); s.listen()
+      while True: s.accept()[0].close()'
+steps:
+  - tool: query_files
+    note_ko: "대화 파일의 objectId 확인"
+    args: {nameContains: "KakaoTalk"}
+  - tool: get_file_content
+    note_ko: "결함 호출: 첫 쪽 (기본 65,536바이트)"
+    args: {objectId: 16}
+  - tool: get_file_content
+    note_ko: "결함 호출: 둘째 쪽 (offset 65536)"
+    args: {objectId: 16, offset: 65536}
+expect:
+  - step: 1
+    contains: "\"objectId\": 16,"
+  - step: 2
+    note_ko: "첫 쪽은 잘렸다고 표시된다"
+    contains: "\"truncated\": true"
+  - step: 2
+    note_ko: "첫 쪽이 대체 문자로 끝난다"
+    regex: "�\"\\s*\\}\\s*\\}\\s*$"
+  - step: 3
+    note_ko: "둘째 쪽이 대체 문자로 시작한다"
+    contains: "\"content\": \"�"

@@ -1,0 +1,78 @@
+# Matrix case P2062-008: query_files maps orderBy through a switch whose
+# default is "" (TskQueryService.java 475-487), so a value outside the list
+# is dropped without a word and the files come back in database order. The
+# same holds for knownState (parseKnownState returns null) and for
+# get_communications_accounts' accountType; those are not run here.
+case_id: P2062-008
+problem: P2062
+server: autopsy
+variant: autopsy-cb3dacd
+commit: cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "응답의 시간 필드 이름이 `modifiedTime`이라 `mtime_desc`나 `modifiedTime_desc`처럼 보내는 일은 있을 수 있다. 목록 밖 값이라는 말이 없으니 모델은 정렬됐다고 믿는다."
+coverage: "partial: orderBy only; knownState and get_communications_accounts' accountType (which needs communications accounts in the case) are not run"
+coverage_ko: "`orderBy`만 보였다. `knownState`와 통신 계정이 있어야 하는 `get_communications_accounts`의 `accountType`은 돌리지 않았다."
+summary: "query_files with orderBy \"mtime_desc\" (not in the list) returns the four quarterly reports in database order, Q1 to Q4, with no error; orderBy \"modified_desc\" returns them newest first, Q4 to Q1."
+summary_ko: "목록에 없는 정렬 값 `mtime_desc`를 주었더니 오류 없이 정렬하지 않은 목록이 왔다. 모델은 최신순으로 받았다고 믿게 된다."
+symptom_ko: "`orderBy: mtime_desc`로 부르면 분기 보고서 네 개가 1분기부터 4분기 순으로 온다. 이것은 데이터베이스에 들어간 순서다. 같은 요청을 `modified_desc`로 하면 4분기부터 온다. 값을 버렸다는 말은 없다."
+expected_ko: "목록 밖 값은 오류로 알리고 받을 수 있는 값을 보여 줘야 한다. 스키마에 `enum`으로 값을 적어 두는 방법도 있다."
+impact_ko: "모델은 첫 항목을 가장 최근에 수정된 파일로 볼 수 있다. 사건과 가장 가까운 파일을 잘못 고를 수 있다."
+setup_ko: "1월, 4월, 7월, 10월에 수정된 분기 보고서 네 개를 담은 FAT 디스크 이미지로 사건을 만들었다."
+fixture:
+  - path: files/Users/alice/Documents/report_q1.txt
+    mtime: "2023-01-10T09:00:00Z"
+    text: "Q1 sales report\n"
+  - path: files/Users/alice/Documents/report_q2.txt
+    mtime: "2023-04-10T09:00:00Z"
+    text: "Q2 sales report\n"
+  - path: files/Users/alice/Documents/report_q3.txt
+    mtime: "2023-07-10T09:00:00Z"
+    text: "Q3 sales report\n"
+  - path: files/Users/alice/Documents/report_q4.txt
+    mtime: "2023-10-10T09:00:00Z"
+    text: "Q4 sales report - final figures sent to external address\n"
+services:
+  # The case, made as Autopsy's add-image task makes it: the files under
+  # ${EVIDENCE}/files are copied (with their modification times) into a FAT
+  # image, and make-case.sh adds that image to a new case database
+  # ${EVIDENCE}/autopsy.db, which the server opens. No ingest modules run.
+  # The service then only holds port 18990, so the server starts after the
+  # case is made.
+  - name: make-case.sh
+    args: ["${EVIDENCE}"]
+    ready_port: 18990
+    ready_timeout_s: 240
+    text: |
+      #!/bin/sh
+      set -eu
+      ev=$1
+      mkfs.fat -C -n EVIDENCE "$ev/disk.img" 32768 >/dev/null
+      # one entry at a time in name order, so the directory order is the same on every run
+      cd "$ev/files"
+      find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+          if [ -d "$p" ]; then mmd -i "$ev/disk.img" "::/${p#./}"; else mcopy -m -i "$ev/disk.img" "$p" "::/${p#./}"; fi
+      done
+      cd /
+      /opt/autopsy-bench/make-case.sh "$ev/autopsy.db" "$ev/disk.img" UTC >&2
+      exec python3 -c 'import socket
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18990)); s.listen()
+      while True: s.accept()[0].close()'
+steps:
+  - tool: query_files
+    note_ko: "결함 호출: 목록 밖 정렬 값"
+    args: {extension: "txt", orderBy: "mtime_desc"}
+  - tool: query_files
+    note_ko: "비교: 목록 안의 정렬 값"
+    args: {extension: "txt", orderBy: "modified_desc"}
+expect:
+  - step: 1
+    is_error: false
+  - step: 1
+    note_ko: "첫 항목이 가장 최근 파일(4분기)이 아니다"
+    regex: "\"result\": \\[\\s*\\{\\s*\"objectId\": \\d+,\\s*\"name\": \"report_q[123]\\.txt\""
+  - step: 2
+    note_ko: "목록 안의 값이면 4분기부터 온다"
+    regex: "report_q4\\.txt\"[\\s\\S]*report_q3\\.txt\"[\\s\\S]*report_q2\\.txt\"[\\s\\S]*report_q1\\.txt\""

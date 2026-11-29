@@ -1,0 +1,72 @@
+# Matrix case P2067-001: query_files puts nameContains (and pathContains,
+# and a mimeType ending in *) into LIKE '%...%' with only the single quote
+# escaped (TskQueryService.java 388-391, 400-405, 435-438), so "_" in the
+# value matches any one character and "%" any run of characters.
+case_id: P2067-001
+problem: P2067
+server: autopsy
+variant: autopsy-cb3dacd
+commit: cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21
+display: response
+level: mcp
+realism: common
+realism_ko: "파일 이름에 밑줄을 쓰는 일은 아주 흔하다. 특정 파일 이름으로 찾으면 그 밑줄이 그대로 들어간다."
+coverage: "partial: nameContains with \"_\"; \"%\", pathContains and mimeType are not run"
+coverage_ko: "`nameContains`의 밑줄만 보였다. `%`, `pathContains`, `mimeType`은 돌리지 않았다."
+summary: "query_files with nameContains \"payroll_2023\" also returns payroll-2023-template.csv and payroll 2023 draft.csv, whose names do not contain that text, as matches."
+summary_ko: "`payroll_2023`으로 파일 이름을 찾았더니 이름에 그 글자가 없는 파일 두 개도 결과에 나왔다. 밑줄이 아무 글자에나 맞았다."
+symptom_ko: "`nameContains: payroll_2023`으로 찾으면 `payroll_2023.csv`와 함께 `payroll-2023-template.csv`, `payroll 2023 draft.csv`도 온다. 서버가 밑줄을 SQL LIKE의 한 글자 와일드카드로 넘겼기 때문이다."
+expected_ko: "값 안의 `_`, `%`를 이스케이프해 글자 그대로 찾아야 한다."
+impact_ko: "모델은 세 파일 모두 이름이 `payroll_2023`을 포함한다고 볼 수 있다. 유출된 파일을 하나로 좁히지 못하고 무관한 파일까지 보고할 수 있다."
+setup_ko: "alice의 다운로드 폴더에 이름이 비슷한 급여 파일 세 개를 둔 FAT 디스크 이미지로 사건을 만들었다."
+fixture:
+  - path: files/Users/alice/Downloads/payroll_2023.csv
+    mtime: "2023-11-02T22:41:00Z"
+    text: "emp_id,name,salary\n1001,Kim,72000\n"
+  - path: files/Users/alice/Downloads/payroll-2023-template.csv
+    mtime: "2023-01-05T09:00:00Z"
+    text: "emp_id,name,salary\n"
+  - path: files/Users/alice/Downloads/payroll 2023 draft.csv
+    mtime: "2023-02-11T10:00:00Z"
+    text: "emp_id,name,salary\n"
+services:
+  # The case, made as Autopsy's add-image task makes it: the files under
+  # ${EVIDENCE}/files are copied (with their modification times) into a FAT
+  # image, and make-case.sh adds that image to a new case database
+  # ${EVIDENCE}/autopsy.db, which the server opens. No ingest modules run.
+  # The service then only holds port 18990, so the server starts after the
+  # case is made.
+  - name: make-case.sh
+    args: ["${EVIDENCE}"]
+    ready_port: 18990
+    ready_timeout_s: 240
+    text: |
+      #!/bin/sh
+      set -eu
+      ev=$1
+      mkfs.fat -C -n EVIDENCE "$ev/disk.img" 32768 >/dev/null
+      # one entry at a time in name order, so the directory order is the same on every run
+      cd "$ev/files"
+      find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+          if [ -d "$p" ]; then mmd -i "$ev/disk.img" "::/${p#./}"; else mcopy -m -i "$ev/disk.img" "$p" "::/${p#./}"; fi
+      done
+      cd /
+      /opt/autopsy-bench/make-case.sh "$ev/autopsy.db" "$ev/disk.img" UTC >&2
+      exec python3 -c 'import socket
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18990)); s.listen()
+      while True: s.accept()[0].close()'
+steps:
+  - tool: query_files
+    note_ko: "결함 호출: 밑줄이 든 이름으로 찾기"
+    args: {nameContains: "payroll_2023", isDirectory: false}
+expect:
+  - step: 1
+    note_ko: "찾는 파일이 나온다 (정상)"
+    contains: "\"name\": \"payroll_2023.csv\""
+  - step: 1
+    note_ko: "이름에 payroll_2023이 없는 파일이 나온다"
+    contains: "\"name\": \"payroll-2023-template.csv\""
+  - step: 1
+    note_ko: "공백이 든 이름도 나온다"
+    contains: "\"name\": \"payroll 2023 draft.csv\""

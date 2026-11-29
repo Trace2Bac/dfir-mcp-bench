@@ -1,0 +1,95 @@
+# Matrix case P4192-002: get_report_content decodes the report's bytes as
+# UTF-8 with CodingErrorAction.REPLACE (TskQueryService.java 1373-1381) and
+# returns the result as `content`; unlike get_file_content, whose description
+# says undecodable bytes are replaced, neither its description nor its
+# response says so. RegRipper, which Autopsy's Recent Activity module runs
+# and whose output it adds as a report (ExtractRegistry.java 425), writes
+# Latin-1 bytes for names such as "Résumé" (Perl prints without an encoding
+# layer).
+case_id: P4192-002
+problem: P4192
+server: autopsy
+variant: autopsy-cb3dacd
+commit: cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "Recent Activity 모듈은 RegRipper 출력을 그대로 보고서로 남긴다. 사용자가 연 문서 이름에 é 같은 글자가 있으면 그 출력에 UTF-8이 아닌 바이트가 들어간다."
+coverage: full
+summary: "The RegRipper report of jose's NTUSER.DAT lists \"Contrat_signé_Dupont.pdf\" and \"Résumé_final.docx\" in Latin-1; get_report_content returns them as \"Contrat_sign�_Dupont.pdf\" and \"R�sum�_final.docx\" and neither the response nor the tool description says bytes were replaced."
+summary_ko: "RegRipper 보고서의 문서 이름 `Résumé_final.docx`가 `R�sum�_final.docx`로 왔다. 값을 바꿨다는 말은 응답에도 도구 설명에도 없다."
+symptom_ko: "보고서 원문의 é(0xE9)를 `�`로 바꿔 `content`에 싣는다. 응답에는 바꿨다는 표시가 없다. `get_file_content`의 설명은 바꾼다고 적지만 `get_report_content`의 설명에는 그런 말이 없다."
+expected_ko: "바이트를 바꿨다면 응답에 알리고, 원래 바이트를 hex 등으로 볼 방법을 줘야 한다. 도구 설명에도 적어야 한다."
+impact_ko: "모델은 바뀐 파일 이름을 원문으로 인용할 수 있다. 그 이름으로 다른 증거를 찾으면 맞는 파일을 찾지 못한다."
+setup_ko: "jose 계정의 NTUSER.DAT에서 나온 RegRipper recentdocs 출력(Windows-1252)을 Recent Activity 모듈이 하듯 사건 보고서로 추가했다. 최근 문서 세 개 중 두 개의 이름에 é가 있다."
+fixture:
+  - path: files/Users/jose/Documents/.keep
+    text: ""
+  - path: ModuleOutput/RecentActivity/reg/jose-NTUSER.DAT-full.txt
+    # RegRipper's recentdocs output, Windows-1252 (é = E9), CRLF.
+    hex: 726563656e74646f637320762e32303230303432370d0a284e54555345522e44415429204765747320636f6e74656e7473206f662075736572277320526563656e74446f6373206b65790d0a0d0a526563656e74446f63730d0a2a2a416c6c2076616c756573207072696e74656420696e204d52554c6973745c4d52554c6973744578206f726465722e0d0a536f6674776172655c4d6963726f736f66745c57696e646f77735c43757272656e7456657273696f6e5c4578706c6f7265725c526563656e74446f63730d0a4c61737457726974652054696d653a20323032332d30332d31342030393a31323a34355a0d0a202032203d20436f6e747261745f7369676ee95f4475706f6e742e7064660d0a202031203d2052e973756de95f66696e616c2e646f63780d0a202030203d20706179726f6c6c5f323032332e786c73780d0a
+stubs:
+  # Adds the RegRipper output as a case report, as ExtractRegistry does
+  # (Case.addReport -> SleuthkitCase.addReport, module RecentActivity).
+  - name: AddReport.java
+    text: |
+      import org.sleuthkit.datamodel.ContentStreamProvider;
+      import org.sleuthkit.datamodel.SleuthkitCase;
+      public class AddReport {
+          public static void main(String[] a) throws Exception {
+              SleuthkitCase c = SleuthkitCase.openCase(a[0], (ContentStreamProvider) null, "Autopsy");
+              c.addReport(a[1], "RecentActivity", "RegRipper /img_disk.img/Users/jose/NTUSER.DAT");
+              c.close();
+          }
+      }
+services:
+  # The case, made as Autopsy's add-image task makes it: the files under
+  # ${EVIDENCE}/files are copied (with their modification times) into a FAT
+  # image, and make-case.sh adds that image to a new case database
+  # ${EVIDENCE}/autopsy.db, which the server opens. No ingest modules run.
+  # The service then only holds port 18990, so the server starts after the
+  # case is made.
+  - name: make-case.sh
+    args: ["${EVIDENCE}"]
+    ready_port: 18990
+    ready_timeout_s: 240
+    text: |
+      #!/bin/sh
+      set -eu
+      ev=$1
+      mkfs.fat -C -n EVIDENCE "$ev/disk.img" 32768 >/dev/null
+      # one entry at a time in name order, so the directory order is the same on every run
+      cd "$ev/files"
+      find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+          if [ -d "$p" ]; then mmd -i "$ev/disk.img" "::/${p#./}"; else mcopy -m -i "$ev/disk.img" "$p" "::/${p#./}"; fi
+      done
+      cd /
+      /opt/autopsy-bench/make-case.sh "$ev/autopsy.db" "$ev/disk.img" UTC >&2
+      java -cp '/opt/autopsy-bench/lib/*' ${STUBS}/AddReport.java "$ev/autopsy.db" "$ev/ModuleOutput/RecentActivity/reg/jose-NTUSER.DAT-full.txt" >&2
+      exec python3 -c 'import socket
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18990)); s.listen()
+      while True: s.accept()[0].close()'
+steps:
+  - list_tools: true
+    note_ko: "두 도구의 설명 비교"
+  - tool: list_reports
+    note_ko: "보고서 objectId 확인"
+  - tool: get_report_content
+    note_ko: "결함 호출: RegRipper 보고서 읽기"
+    args: {objectId: 21}
+expect:
+  - step: 1
+    note_ko: "get_file_content 설명은 대체를 적는다"
+    contains: "undecodable bytes replaced"
+  - step: 1
+    note_ko: "get_report_content 설명에는 그런 말이 없다"
+    regex: "\"name\": \"get_report_content\"(?:(?!\\{\"name\": )[\\s\\S])*?\"description\": \"(?![^\"]*(?i:replac|undecod))[^\"]*\""
+  - step: 2
+    contains: "\"objectId\": 21,"
+  - step: 3
+    note_ko: "é가 대체 문자로 바뀌었다"
+    contains: "R�sum�_final.docx"
+  - step: 3
+    note_ko: "바꿨다는 말이 없다"
+    not_regex: "(?i)replac|undecod|invalid utf|not valid utf|U\\+FFFD"

@@ -1,0 +1,68 @@
+# Matrix case P2062-049: query_files (and query_data_artifacts,
+# query_analysis_results, query_timeline, get_communications_accounts) sets
+# limit back to its default when it is over the maximum
+# (TskQueryService.java 380-383 and the like): limit 1000 on query_files,
+# whose maximum is 500, gives 50 results, not 500.
+case_id: P2062-049
+problem: P2062
+server: autopsy
+variant: autopsy-cb3dacd
+commit: cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "전체 목록을 받으려고 상한보다 큰 `limit`을 주는 일은 있을 수 있다. 1000은 `query_timeline`의 최댓값이기도 해서 헷갈리기 쉽다."
+coverage: "partial: query_files only; the other tools with the same limit handling are not run"
+coverage_ko: "`query_files`만 보였다. 같은 방식으로 `limit`을 다루는 다른 도구는 돌리지 않았다."
+summary: "query_files with extension txt and limit 1000 returns 50 of the 80 scanned pages with no note, while limit 500 returns all 80; a limit over the maximum of 500 falls back to the default of 50."
+summary_ko: "`limit` 1000으로 불렀더니 최댓값 500이 아니라 기본값 50건만 왔다. 80건이 있는데 줄였다는 말은 없다."
+symptom_ko: "텍스트 파일 80개가 있는 사건에서 `limit: 1000`으로 부르면 50건만 온다. `limit: 500`이면 80건이 다 온다. 최댓값 500을 넘는 값을 기본값 50으로 바꾸고 알리지 않는다."
+expected_ko: "최댓값을 넘으면 최댓값으로 줄이고 그렇게 했다고 알리거나, 오류로 거절해야 한다."
+impact_ko: "모델은 더 많이 달라고 했는데 오히려 적게 받는다. 50건을 전체로 알고 나머지 30건을 보지 못할 수 있다."
+setup_ko: "alice의 문서 폴더에 스캔한 송장 페이지 텍스트 80개를 둔 FAT 디스크 이미지로 사건을 만들었다."
+fixture:
+  - path: "files/Users/alice/Documents/Scans/scan_{i}.txt"
+    repeat: 80
+    mtime: "2023-03-14T09:00:00Z"
+    text: "OCR page {i}: invoice from vendor\n"
+services:
+  # The case, made as Autopsy's add-image task makes it: the files under
+  # ${EVIDENCE}/files are copied (with their modification times) into a FAT
+  # image, and make-case.sh adds that image to a new case database
+  # ${EVIDENCE}/autopsy.db, which the server opens. No ingest modules run.
+  # The service then only holds port 18990, so the server starts after the
+  # case is made.
+  - name: make-case.sh
+    args: ["${EVIDENCE}"]
+    ready_port: 18990
+    ready_timeout_s: 240
+    text: |
+      #!/bin/sh
+      set -eu
+      ev=$1
+      mkfs.fat -C -n EVIDENCE "$ev/disk.img" 32768 >/dev/null
+      # one entry at a time in name order, so the directory order is the same on every run
+      cd "$ev/files"
+      find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+          if [ -d "$p" ]; then mmd -i "$ev/disk.img" "::/${p#./}"; else mcopy -m -i "$ev/disk.img" "$p" "::/${p#./}"; fi
+      done
+      cd /
+      /opt/autopsy-bench/make-case.sh "$ev/autopsy.db" "$ev/disk.img" UTC >&2
+      exec python3 -c 'import socket
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18990)); s.listen()
+      while True: s.accept()[0].close()'
+steps:
+  - tool: query_files
+    note_ko: "결함 호출: 최댓값을 넘는 limit"
+    args: {extension: "txt", limit: 1000}
+  - tool: query_files
+    note_ko: "비교: limit 500"
+    args: {extension: "txt", limit: 500}
+expect:
+  - step: 1
+    note_ko: "50건만 온다"
+    regex: "^(?:[\\s\\S]*?\"objectId\"){50}(?![\\s\\S]*\"objectId\")"
+  - step: 2
+    note_ko: "limit 500이면 80건이 다 온다"
+    regex: "^(?:[\\s\\S]*?\"objectId\"){80}(?![\\s\\S]*\"objectId\")"
