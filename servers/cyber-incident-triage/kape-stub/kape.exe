@@ -1,0 +1,135 @@
+#!/opt/cyber-incident-triage/.venv/bin/python
+"""A Linux stand-in for KAPE (kape.exe), which is Windows-only.
+
+It is installed only in the cyber-incident-triage-39e8509-kape-stub variant,
+at the path the server's config names (Tools/kape_binaries/kape.exe), so the
+server's KAPE code paths (analyze_registry, kape_parse_artifact, ...) run as
+they would on Windows. It imitates what those paths depend on and nothing
+more:
+
+- `--mlist <dir>`: lists the module files (*.mkape) under Modules/, as
+  KAPE's module listing does.
+- `--msource <dir> --mdest <dir> --module RECmd_<batch> [--mef csv]`: runs
+  the module as KAPE runs RECmd's batch mode (RECmd -d <msource> --bn
+  <batch> --csv <mdest>/Registry). Like RECmd -d, it walks msource
+  recursively and opens every file to look for the "regf" signature, so a
+  file it cannot read stops it there, as a blocked read stops RECmd. Each hive
+  that opens becomes rows of
+  <mdest>/Registry/<yyyyMMddHHmmss>_RECmd_Batch_<batch>_Output.csv with
+  RECmd's batch CSV columns, one row per value (RECmd writes only the keys
+  its batch file names; the stand-in writes every value). A hive that does
+  not open is reported in the console output and skipped; the run still
+  exits 0, as RECmd and KAPE do. KAPE's console log is written to
+  <mdest>/<yyyyMMddHHmmss>_ConsoleLog.txt.
+- Any other module: an error on stderr and exit code 1 (not stood in).
+"""
+
+import csv
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from Registry import Registry
+
+COLUMNS = [
+    "HivePath", "HiveType", "Description", "Category", "KeyPath", "ValueName",
+    "ValueType", "ValueData", "ValueData2", "ValueData3", "Comment", "Recursive",
+    "Deleted", "LastWriteTimestamp", "PluginDetailFile",
+]
+
+
+def _args(argv):
+    opts = {}
+    i = 0
+    while i < len(argv):
+        if argv[i].startswith("--") and i + 1 < len(argv):
+            opts[argv[i][2:].lower()] = argv[i + 1]
+            i += 2
+        else:
+            i += 1
+    return opts
+
+
+def _walk_values(key, base):
+    path = base + "\\" + key.name() if base else key.name()
+    for value in key.values():
+        yield path, key.timestamp(), value
+    for sub in key.subkeys():
+        yield from _walk_values(sub, path)
+
+
+def _recmd(source, dest, batch, log):
+    out_dir = Path(dest, "Registry")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for root, dirs, files in os.walk(source):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            # RECmd -d reads each file's header to find the hives in a folder.
+            with open(path, "rb") as fh:
+                magic = fh.read(4)
+            if magic != b"regf":
+                continue
+            log(f"Processing hive '{path}'")
+            try:
+                hive = Registry.Registry(path)
+                found = list(_walk_values(hive.root(), ""))
+            except Exception as exc:  # noqa: BLE001 - reported like RECmd's per-hive error
+                log(f"Error processing hive '{path}': {type(exc).__name__}: {exc}")
+                continue
+            hive_type = hive.hive_type().value if hasattr(hive.hive_type(), "value") else str(hive.hive_type())
+            for key_path, written, value in found:
+                rows.append({
+                    "HivePath": path, "HiveType": hive_type, "Description": batch,
+                    "Category": batch, "KeyPath": key_path, "ValueName": value.name(),
+                    "ValueType": value.value_type_str(), "ValueData": str(value.value()),
+                    "ValueData2": "", "ValueData3": "", "Comment": "", "Recursive": "False",
+                    "Deleted": "False", "LastWriteTimestamp": written.strftime("%Y-%m-%d %H:%M:%S.%f"),
+                    "PluginDetailFile": "",
+                })
+            log(f"Found {len(found)} values in '{path}'")
+    if rows:
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        out = out_dir / f"{stamp}_RECmd_Batch_{batch}_Output.csv"
+        with open(out, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+        log(f"Saved {len(rows)} rows to '{out}'")
+
+
+def main():
+    opts = _args(sys.argv[1:])
+    here = Path(__file__).resolve().parent
+    if "mlist" in opts:
+        modules = sorted(p.stem for p in (here / "Modules").rglob("*.mkape"))
+        print(f"Found {len(modules)} modules")
+        for m in modules:
+            print(m)
+        return 0
+    source, dest, module = opts.get("msource"), opts.get("mdest"), opts.get("module", "")
+    if not source or not dest or not module:
+        print("KAPE: --msource, --mdest and --module are required", file=sys.stderr)
+        return 1
+    if not module.startswith("RECmd_"):
+        print(f"KAPE stand-in: module '{module}' is not stood in", file=sys.stderr)
+        return 1
+    Path(dest).mkdir(parents=True, exist_ok=True)
+    lines = []
+
+    def log(line):
+        print(line, flush=True)
+        lines.append(line)
+
+    log(f"KAPE stand-in: module {module}, msource '{source}', mdest '{dest}'")
+    _recmd(source, dest, module[len("RECmd_"):], log)
+    log("Executed 1 processor in module")
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    Path(dest, f"{stamp}_ConsoleLog.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

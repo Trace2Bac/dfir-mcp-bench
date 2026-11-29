@@ -42,13 +42,36 @@ within the problem (`P4192-010`).
 | `coverage_ko` | what a partial PoC leaves out (the text after `partial:`), in Korean |
 | `fixture` | files written before the server starts (text, bytes, size, mode, modification time, symbolic link, many generated files) and folders (`dir: true`), in the evidence folder, the server's data folder or a folder next to the evidence that the server is not given; a folder's mode and modification time are set after every fixture is written, so a read-only folder can still hold fixture files |
 | `stubs`, `env` | stand-in programs and server environment variables, for an external tool whose output the case depends on; a stub imitates the tool's real output format and says which in a comment |
+| `setup` | optional: shell commands run once the fixtures are written, before the services and the server (for example a CLI step of the server the analyst runs first, or making a user and host keys for a stand-in); `${...}` names are filled in, the PoC's `env` is set, the working folder is `${TMP}` (the run's temporary folder); each command's exit code and output are kept under `setup`, and a command that fails stops the PoC |
+| `server_command` | optional: the command the server is started with for this PoC, instead of its variant's (`server_cmd` in bench.sh), with the same `${...}` names; for a mode of the server the variant's command does not start (Camel's SSH mode) |
+| `run_as` | optional: `root` runs the runner and the server as root instead of the image's user (a server run as root, as on SIFT, or a stand-in such as sshd that needs root) |
 | `services` | optional: programs that run beside the server, such as a local HTTP(S) stand-in for a remote service or a recorder of what the server sends (below) |
 | `anthropic_stub` | optional: a stand-in for the Anthropic Messages API, for a server that calls a model itself (below) |
 | `conditions`, `repeat` | the same calls under different settings (for example two time zones) or several times |
-| `steps` | MCP calls in order: tools, prompts, resources, the tool list; `note_ko` on a step says in Korean why the call is made |
+| `steps` | MCP calls in order: tools, prompts, resources, the tool list, and commands (below); `note_ko` on a step says in Korean why the call is made |
 | `expect` | checks on the responses, and on files after the last call (below); the case is reproduced only if every check holds; `note_ko` on a check says in Korean what it confirms (without it, the page writes a sentence from the rule) |
 | `level` | `mcp` when the PoC checks the server's responses only, `model` when it also has a `model` block |
 | `model` | optional: one question a model is asked about the same evidence (below) |
+
+## Steps beyond one call
+
+`save: {NAME: path}` on a step reads its response as JSON and keeps the value
+at `path` (keys and list indexes joined by dots, such as `job_id` or
+`results.0.id`) as `${NAME}` for the later steps, for a value the server makes
+up, such as a job ID. The step's record has the value under `saved`, or why it
+could not be read under `save_errors`.
+
+`poll: {until: <regex>, timeout_s: 60, interval_s: 1}` repeats the call until
+its response matches `until` or `timeout_s` has passed, for a job that is
+polled until it ends; the record keeps the last response, the number of
+`tries` and the total time.
+
+`run: <shell command>` is a step the runner runs itself between the calls,
+not an MCP request: to change what the server talks to while it runs (stop a
+stand-in and start another), or to show a file or a command's output next to
+the responses. `${...}` names are filled in, the working folder is `${TMP}`,
+and its stdout and stderr are the step's response (an exit code other than 0
+sets `is_error`), so the usual checks apply to it.
 
 ## Checks on files
 

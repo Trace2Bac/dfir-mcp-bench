@@ -56,6 +56,26 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
     && rm -rf /var/lib/apt/lists/* \
     && { command -v rip.pl >/dev/null || ln -s "$(command -v regripper)" /usr/local/bin/rip.pl; }
 
+# evtx_dump, which parse_event_log, search_events and parse_powershell_logs
+# run as `evtx_dump -o jsonl <file>`: the Rust tool (omerbenamram/evtx) the
+# server expects (process-executor.ts: "evtx_dump from cargo install evtx").
+# The base image's /usr/local/bin/evtx_dump is a python-evtx entry script
+# that fails on import (no module "scripts"), and /usr/local/bin comes first
+# on the PATH the server builds, so the Rust binary replaces it there.
+# v0.12.2 is the last release before the analysed commit's day (ea51bec,
+# 2026-06-16); the official release assets, checked by their sha256.
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        arm64) a=aarch64; sum=50fcb8d316351c7a2c9f6d610ae3f9932b8f6c0ecf87f1e3756630963e263a96 ;; \
+        amd64) a=x86_64; sum=c33c111c9832cff5b91dfca6fece51d603181a42dfb56f0ed0a25669f2600df9 ;; \
+        *) echo "unsupported arch $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/evtx_dump "https://github.com/omerbenamram/evtx/releases/download/v0.12.2/evtx_dump-v0.12.2-$a-unknown-linux-gnu"; \
+    echo "$sum  /tmp/evtx_dump" | sha256sum -c -; \
+    install -m 755 /tmp/evtx_dump /usr/local/bin/evtx_dump; \
+    rm /tmp/evtx_dump; \
+    evtx_dump --version
+
 # regipy-plugins-run, which the registry and execution_artifacts operations
 # run: regipy[cli] in its own virtualenv at the versions in constraints.txt,
 # linked onto PATH.

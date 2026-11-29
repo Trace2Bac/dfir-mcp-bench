@@ -28,7 +28,7 @@
 # servers/camel/variants/<variant>.env.
 
 ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS camel
 
 ARG REF
 ARG PATCHES=""
@@ -193,3 +193,15 @@ COPY runner/ /opt/bench-runner/
 ENV PYTHONPATH=/opt/bench-runner
 # Back to the base image's working directory.
 WORKDIR /mulder-investigation
+
+# TARGET=ssh: the same image with OpenSSH's server, for PoCs of Camel's SSH
+# mode (camel server --ssh), where every tool runs on a remote SIFT host. A
+# PoC starts sshd in the container as that host, on 127.0.0.1, with its own
+# host keys, user and made-up password; nothing is configured here.
+FROM camel AS ssh
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        openssh-server >/dev/null \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
+
+# The default image: the camel stage as it is.
+FROM camel

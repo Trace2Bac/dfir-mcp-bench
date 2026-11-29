@@ -29,7 +29,7 @@
 # servers/cyber-incident-triage/variants/<variant>.env.
 
 ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS cirt
 
 ARG REF
 ARG PATCHES=""
@@ -143,3 +143,17 @@ COPY runner/ /opt/bench-runner/
 ENV PYTHONPATH=/opt/bench-runner
 # Back to the base image's working directory.
 WORKDIR /mulder-investigation
+
+# TARGET=kape-stub (variant cyber-incident-triage-39e8509-kape-stub): the
+# server as above with a Linux stand-in for kape.exe at the path its config
+# names (Tools/kape_binaries/kape.exe). KAPE is a Windows-only binary that
+# the bench cannot ship or run; the stand-in (kape-stub/kape.exe, a Python
+# script run with the server's virtualenv and its python-registry) imitates
+# KAPE running RECmd's batch mode, which is what the server's registry and
+# kape_parse_artifact paths depend on (see its docstring). No server code
+# changes.
+FROM cirt AS kape-stub
+COPY --chmod=755 servers/cyber-incident-triage/kape-stub/kape.exe /opt/cyber-incident-triage/Tools/kape_binaries/kape.exe
+
+# The default image: the cirt stage as it is.
+FROM cirt

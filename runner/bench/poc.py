@@ -5,8 +5,11 @@ reproduced.
 A PoC is pocs/<problem>/<server>/<case-id>/poc.yaml. In fixture paths, tool
 arguments and env values, ${EVIDENCE}, ${DB_DIR}, ${OUTSIDE} (a folder next to
 the evidence that the server is not given), ${STUBS} (stub programs) and
-${PATH} (the runner's PATH) are filled in, and ${ANTHROPIC_STUB_URL} with an
-`anthropic_stub`. A PoC's `services` run beside the server and its
+${PATH} (the runner's PATH) and ${TMP} (the run's temporary folder) are
+filled in, and ${ANTHROPIC_STUB_URL} with an `anthropic_stub`. `setup` commands
+run before the server, `server_command` replaces the variant's command, and a
+step can `run` a command, `save` a value of its response for later steps and
+`poll` until its response matches. A PoC's `services` run beside the server and its
 `anthropic_stub` answers the server's own model calls (see _prepared).
 
 Besides the tool calls, the transcript keeps what the model would be given:
@@ -207,9 +210,75 @@ def _response(result: Any) -> dict[str, Any]:
     return {"text": "\n".join(parts), "is_error": is_error, "timed_out": False}
 
 
+def _shell(command: str, env: dict[str, str], cwd: str, timeout: float) -> dict[str, Any]:
+    """Run a PoC's shell command (`setup`, a `run` step) with the runner's environment and the PoC's env."""
+    try:
+        p = subprocess.run(
+            ["sh", "-c", command],
+            check=False,
+            cwd=cwd,
+            env={**os.environ, **env},
+            capture_output=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        out, err, code = p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"), p.returncode
+    except subprocess.TimeoutExpired as exc:
+        out = (exc.stdout or b"").decode(errors="replace")
+        err, code = (exc.stderr or b"").decode(errors="replace") + f"\ntimed out after {timeout}s", None
+    return {
+        "command": command,
+        "returncode": code,
+        "stdout": out[-_SERVICE_LOG_CHARS:],
+        "stderr": err[-_SERVICE_LOG_CHARS:],
+    }
+
+
+def _json_path(text: str, path: str) -> Any:
+    """The value at a dotted *path* (keys, or list indexes) in a JSON response text."""
+    value: Any = json.loads(text)
+    for part in str(path).split("."):
+        value = value[int(part)] if isinstance(value, list) else value[part]
+    return value
+
+
 async def _call(session: ClientSession, step: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    """One step; with `poll`, repeated until its response matches `poll.until` (or `poll.timeout_s` passes)."""
+    poll = step.get("poll")
+    started = time.monotonic()
+    tries = 0
+    while True:
+        record = await _call_once(session, step, env)
+        tries += 1
+        if not poll or re.search(poll["until"], record["response"]["text"]):
+            break
+        if time.monotonic() - started >= float(poll.get("timeout_s", 60)):
+            break
+        await asyncio.sleep(float(poll.get("interval_s", 1)))
+    if poll:
+        record["tries"] = tries
+        record["seconds"] = round(time.monotonic() - started, 3)
+    return record
+
+
+async def _call_once(session: ClientSession, step: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
     args = _fill(step.get("args", {}), env)
     started = time.monotonic()
+    if "run" in step:
+        # A command run by the runner between calls (not an MCP request); its output is the response.
+        command = _fill(step["run"], env)
+        done = await asyncio.to_thread(_shell, command, {}, env["TMP"], float(step.get("timeout_s", 120)))
+        response = {
+            "text": done["stdout"] + done["stderr"],
+            "is_error": done["returncode"] != 0,
+            "timed_out": done["returncode"] is None,
+        }
+        return {
+            "call": "run",
+            "args": {"run": command},
+            "response": response,
+            "seconds": round(time.monotonic() - started, 3),
+        }
     try:
         if "prompt" in step:
             coro = session.get_prompt(step["prompt"], {k: str(v) for k, v in args.items()})
@@ -251,7 +320,18 @@ async def _session(command: str, steps: list[dict[str, Any]], env: dict[str, str
             "instructions": getattr(init, "instructions", None) or "",
             "tools": [t.model_dump(mode="json", exclude_none=True) for t in tools],
         }
-        calls = [await _call(session, s, env) for s in steps]
+        env = dict(env)
+        calls = []
+        for s in steps:
+            record = await _call(session, s, env)
+            for name, path in (s.get("save") or {}).items():
+                # A value of this response, as ${name} in the later steps.
+                try:
+                    env[name] = str(_json_path(record["response"]["text"], path))
+                    record.setdefault("saved", {})[name] = env[name]
+                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    record.setdefault("save_errors", {})[name] = f"{path}: {type(exc).__name__}: {exc}"
+            calls.append(record)
     return {"model_given": given, "steps": calls}
 
 
@@ -489,6 +569,8 @@ def _prepare(
         # the user the server runs as, for fixtures that record file owners (a baseline)
         "UID": str(os.getuid()),
         "GID": str(os.getgid()),
+        # the run's temporary folder (the working folder of `setup` and `run` commands)
+        "TMP": tmp,
     }
     base: dict[str, str] = {}
     if stub:
@@ -504,8 +586,16 @@ def _prepare(
     fixtures = [_write_fixture(f, env, roots, later) for f in poc.get("fixture", []) + cond.get("fixture", [])]
     _finish_dirs(later)
     extra = {**base, **_fill({**poc.get("env", {}), **cond.get("env", {})}, env)}
-    command = _server_command(_fill(server_cmd, env), extra)
-    return {"roots": roots, "env": env, "fixtures": fixtures, "extra": extra, "command": command}
+    # `server_command` replaces the variant's command (bench.sh server_cmd) for this PoC.
+    command = _server_command(_fill(poc.get("server_command") or server_cmd, env), extra)
+    # `setup`: shell commands run once the fixtures are written, before the services and the server.
+    setup = []
+    for c in poc.get("setup", []) + cond.get("setup", []):
+        done = _shell(_fill(c, env), extra, tmp, 300)
+        setup.append(done)
+        if done["returncode"] != 0:
+            raise SystemExit(f"setup command failed: {json.dumps(done)}")
+    return {"roots": roots, "env": env, "fixtures": fixtures, "extra": extra, "command": command, "setup": setup}
 
 
 _FILE_TEXT_RULES = ("file_contains", "file_not_contains", "file_regex")
@@ -540,6 +630,7 @@ def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -
         "condition": cond.get("name", "default"),
         "env": prep["extra"],
         "fixtures": prep["fixtures"],
+        **({"setup": prep["setup"]} if prep["setup"] else {}),
         **record,
         "files_after": files,
         "server_log": log[-4000:],

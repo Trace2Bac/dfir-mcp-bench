@@ -451,7 +451,16 @@ run_poc() {
     # a real host (update checks, symbol servers, lookups) by accident.
     local net_args=()
     [ ${#model_args[@]} -eq 0 ] && net_args=(--network none)
-    docker run --rm --entrypoint "" --user "$RUN_AS" -e HOME=/tmp ${net_args[@]+"${net_args[@]}"} \
+    # `run_as: root` in poc.yaml runs the runner and the server as root (a server
+    # that is run as root, as on SIFT, or a PoC's sshd stand-in); otherwise as
+    # the user every container runs as.
+    local user=$RUN_AS
+    case "$(yaml_field "$f" run_as)" in
+    '') ;;
+    root) user=0:0 ;;
+    *) echo "$f: run_as must be root" >&2; return 1 ;;
+    esac
+    docker run --rm --entrypoint "" --user "$user" -e HOME=/tmp ${net_args[@]+"${net_args[@]}"} \
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \
         -e BENCH_SERVER_CMD="$(server_cmd "$v")" ${model_args[@]+"${model_args[@]}"} \
         -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \

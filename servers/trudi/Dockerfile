@@ -28,6 +28,27 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
 # image has it under /usr/lib/regripper.
 RUN ln -sf /usr/lib/regripper/rip.pl /usr/local/bin/rip.pl
 
+# The velociraptor binary the velo.* and respond.* tools run
+# (`velociraptor --api_config <file> query ...`, TRUDI_VELO_BIN, default
+# `velociraptor` on PATH). trudi's live-monitoring demo runs the server in
+# its own container (demo/live-monitoring, v0.76.1 linux-amd64-musl only);
+# here it is the same Velociraptor release as servers/mcp-velociraptor,
+# 0.77.1 (linux-amd64 or linux-arm64 by TARGETARCH, sha256 pinned), so that
+# a PoC can start a server in the container and point TRUDI_VELO_API_CONFIG
+# at its API client config.
+ARG TARGETARCH
+RUN set -eux; \
+    case "$TARGETARCH" in \
+        amd64) sum=6636020f3ce03ea4eff5d5b96d635c400e51d2636c823a8f0bd458ddc7c4d28a ;; \
+        arm64) sum=a0377f261f85314b692b2fbba980af58fc562e3ab085a293dd2ef3e6f8175669 ;; \
+        *) echo "no Velociraptor release for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /usr/local/bin/velociraptor \
+        "https://github.com/Velocidex/velociraptor/releases/download/v0.77.1/velociraptor-v0.77.1-linux-$TARGETARCH"; \
+    echo "$sum  /usr/local/bin/velociraptor" | sha256sum -c -; \
+    chmod 755 /usr/local/bin/velociraptor; \
+    velociraptor version | grep -q '^version: 0.77.1$'
+
 COPY servers/trudi/patches/ /tmp/bench-patches/
 COPY servers/trudi/constraints.txt /tmp/trudi-constraints.txt
 

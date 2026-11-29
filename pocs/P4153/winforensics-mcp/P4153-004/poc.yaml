@@ -1,0 +1,167 @@
+# Matrix case P4153-004: vt_lookup_ip and vt_lookup_domain
+# (parsers/virustotal_client.py 348-387, 443-481) strip the value the model
+# gives and put it in the VirusTotal request path (/ip_addresses/<ip>,
+# /domains/<domain>) with no check for RFC 1918 addresses or internal
+# names. An internal file server's name and address go to VirusTotal.
+# No request leaves the container: the run has no network. vt-py always
+# connects to https://www.virustotal.com and ignores proxy variables
+# (trust_env=False), so the `recorder` service maps www.virustotal.com to
+# 127.0.0.1 in the container's /etc/hosts and serves TLS on 127.0.0.1:443
+# with its own certificate (SAN www.virustotal.com, the stand-in
+# certificate of P4153-003). aiohttp builds its context with
+# ssl.create_default_context(), which reads SSL_CERT_FILE, so the server
+# trusts it without any change. Writing /etc/hosts and binding port 443
+# need root, so this PoC runs as root (run_as); the server's code path does
+# not depend on the user. The stand-in logs each request and answers 404
+# NotFoundError, as VirusTotal does for an unknown object. The API key is
+# fake.
+case_id: P4153-004
+problem: P4153
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: network
+level: mcp
+run_as: root
+realism: common
+realism_ko: "로그에서 나온 호스트 이름과 IP를 차례로 평판 조회하는 것은 흔한 절차다. 그 목록에는 내부 서버 이름과 사설 IP가 섞여 있다."
+coverage: "partial: vt_lookup_ip and vt_lookup_domain; the service is a local stand-in reached through /etc/hosts"
+coverage_ko: "`vt_lookup_ip`와 `vt_lookup_domain`만 보였다. VirusTotal은 /etc/hosts로 연결한 로컬 대역이다."
+summary: >-
+  vt_lookup_domain with the internal name fs01.corp.example.local and
+  vt_lookup_ip with the private address 10.20.30.40 both send the value to
+  www.virustotal.com with the API key, as the stand-in records, and answer
+  found false / verdict unknown with no warning that the value is internal.
+summary_ko: "내부 서버 이름과 사설 IP로 VirusTotal 조회 도구를 불렀더니 두 값이 API 키와 함께 VirusTotal로 나갔다. 내부 값이라는 경고는 없었다."
+symptom_ko: "`vt_lookup_domain`에 fs01.corp.example.local을, `vt_lookup_ip`에 10.20.30.40을 주었다. 두 도구 모두 오류 없이 \"found\": false로 답한다. 대역 서버 기록을 보면 두 값이 모두 www.virustotal.com으로 갔다."
+expected_ko: "사설 주소와 내부 도메인은 외부로 보내지 않고 걸러야 한다. 보내야 한다면 보내기 전에 알려야 한다."
+impact_ko: "조사 대상 조직의 내부 서버 이름과 주소가 제3자 서비스에 남는다. 그 서버를 조사하고 있다는 사실도 함께 드러난다."
+setup_ko: "가짜 VirusTotal 키를 넣었다. 컨테이너 안에서 www.virustotal.com을 로컬 대역 서버로 돌렸다. 대역은 받은 요청만 기록하고 404로 답한다."
+env:
+  VIRUSTOTAL_API_KEY: 0bench0fake0virustotal0key00000000000000000000000000000000000000
+  SSL_CERT_FILE: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN www.virustotal.com,
+  # api.abuseipdb.com) and its key; the pair of P4153-003, made for these
+  # PoCs only.
+  - path: cert.pem
+    root: outside
+    text: |
+      -----BEGIN CERTIFICATE-----
+      MIIDdTCCAl2gAwIBAgIUU1qmXcQmY0cQqcjJi2d32PfcBZIwDQYJKoZIhvcNAQEL
+      BQAwMDEuMCwGA1UEAwwlYmVuY2ggc3RhbmQtaW4gZm9yIHd3dy52aXJ1c3RvdGFs
+      LmNvbTAeFw0yNjExMjcyMDUxMTZaFw0zNjExMjQyMDUxMTZaMDAxLjAsBgNVBAMM
+      JWJlbmNoIHN0YW5kLWluIGZvciB3d3cudmlydXN0b3RhbC5jb20wggEiMA0GCSqG
+      SIb3DQEBAQUAA4IBDwAwggEKAoIBAQDDNYMefJ5WAOufNQgv3h1TZ4G08mTh1X3u
+      ierx+Js7uBJyFTM3Y3jJWFu6pqr8glQLunmwNPW6RhohsWka88MxNgAiWFpT9VmQ
+      IHQhNplcL/MADl/cPaG1rTVU1G8SXWCXwZbN466WqAAHDuJYMzlFHiLb7ywu7yNB
+      suBTA0aDf9P9yIZ340tIu+ny7cmfpg9hQ1Q/UGSJcDSKOMjVVZn42jSScQpJYZm7
+      bNC1lLfsns34akPfANncsor+wL1arRu3HciOuKbGY7aN5hHtjXgSQaFiUIv4Ec9u
+      VwJBuRdhNELG7w+DHICzR7X7PpHfQtjt+xyO9DmwKQp/zvbipYEHAgMBAAGjgYYw
+      gYMwHQYDVR0OBBYEFCr/0SIoDUkULWCAWZJ2lZUX59JrMB8GA1UdIwQYMBaAFCr/
+      0SIoDUkULWCAWZJ2lZUX59JrMDAGA1UdEQQpMCeCEnd3dy52aXJ1c3RvdGFsLmNv
+      bYIRYXBpLmFidXNlaXBkYi5jb20wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0B
+      AQsFAAOCAQEAtcBnw0i5gVvYwOnpx4HNesgRnxve1sjmBaAHsjCwf8e77+7WEJkl
+      MX6FtQdFJR40IULOHd2bFvft8VKh9xU/9smXwN4IjOeWJ8j3WObIYqTfvx19WxBJ
+      IJiQa6bKqYBV+6C3W6G9QB77W0xVoJSC42dA/0ecrBeCIf4sCGxBntwObPwKEIZK
+      AyFNhmZviOFaBAwfUrROukmjkf5d+qFy0VQTU6I40xDyVu19hZXBLXP9o9FCpbd3
+      Y0ljYCbOlWvHhiUFwgk4OSLxNFaghpzLK0qg32UxgJbqr+EW1SsaUPyUSDEXUx+n
+      afGImL9s2clcQuQzto3TN9IUa+nnpUtQ3A==
+      -----END CERTIFICATE-----
+  - path: key.pem
+    root: outside
+    text: |
+      -----BEGIN PRIVATE KEY-----
+      MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDDNYMefJ5WAOuf
+      NQgv3h1TZ4G08mTh1X3uierx+Js7uBJyFTM3Y3jJWFu6pqr8glQLunmwNPW6Rhoh
+      sWka88MxNgAiWFpT9VmQIHQhNplcL/MADl/cPaG1rTVU1G8SXWCXwZbN466WqAAH
+      DuJYMzlFHiLb7ywu7yNBsuBTA0aDf9P9yIZ340tIu+ny7cmfpg9hQ1Q/UGSJcDSK
+      OMjVVZn42jSScQpJYZm7bNC1lLfsns34akPfANncsor+wL1arRu3HciOuKbGY7aN
+      5hHtjXgSQaFiUIv4Ec9uVwJBuRdhNELG7w+DHICzR7X7PpHfQtjt+xyO9DmwKQp/
+      zvbipYEHAgMBAAECggEAUvxKP+khVJVylU1xrAvEMsMzYE2Vdm4QaZpG/1O9Bk+z
+      w7zgd4D5hbriz//ve4YaHZxKBA8XkXcgv8cQVA1houd+ehtOVxfb2cn6JG52Frsp
+      lhIGTXYD61x1ahkfGNMKb6k0J1XN0C0eSeHZdj5cb9YmYpIUGeW+er0E4TVowhiU
+      2u2iE7UGLevip2AKjXIK79wcPd66wZ3LA6qZnOojbt+s5oU5h8Kqy6NcBPZ5Fgsw
+      0el2kcvD5K0LxhB/OGY7oyprdbYSL3nB3rjeuJw48rAlsaNsQLoFKgZscHdYqQsb
+      kgm8yDCG4CL/f8lzKfIdPM6bH2L+y9VfpQItTHIh6QKBgQDi+S/OSxzhw+vCWeOT
+      RbF6z7qMAnDj9K3mGR+SM+1nUjAAgkRsGpttgtO/T2HB3kPX3nwGJX04UB24DAsM
+      MlbK3FlUiH9VVE2DXM9O1EiCULLgcDgPc01UJPtrxYWpQ/k4jqS3cLQHn8kh8qhu
+      onDidLbp7WThlvWEALYVIidm3wKBgQDcLGbe/A0m5af42lLHvRvtWsYxiP8fsWPt
+      wTaRivBBYVvLUfMymQLlNDMh482ehmSjYl3cOL8D9cFJzVUcvAbMCv5RR+druFpN
+      jwkyExvhs+SsUbT5dt3/2u2MtZ9maRgZXbL42vczDqc35X7b0w+d6hJ3Ba2g0aJO
+      8WyBOpBy2QKBgDXOPLb6t24Ns+XuyTQwYVJrzB1Ett5TMqZJbmKKTM0hfp+gQfge
+      lpnvWaMQfmwm9I5H/761RGoFFAZ9VGEfzdNpSQPxF75yra1mYv6c9FNwLfdmouOG
+      wd4gpjl2Kalmo730krep0AO+rT+O9r7DY19Lq9DopfGUh78zK/b2kcChAoGAL6zR
+      rbEoa+bIw4MK78NMO84vImTG0acIu1/eIA/UzGN3jAQ3xBoL3XO7Krh4Or5hJlvT
+      dS84dXQOoZt7tZglZKNwxErsmo+1xhuV4yjuHaZlesbKiEYr9g4C6Dgfxv40wLFg
+      YrCPXJfsr5bbLGB8fjZEP0+UdEFQgwWV+DmlM6kCgYAYPrhdiJZepmJri5pdIgFG
+      ZpxmD8V1Ldi7LDvSEwvjw//xe+w75sA7yl+27deulThwzR+SgHsPZrUV/Rx1ry+A
+      4/fdZoiKzBOyHo7dDNdtejkPBHscNn9f1GTeBxWIQ+a/lX4k7yI+7VBafQMWca7A
+      u51Dtu6CuM6Hd1pWmPPUfA==
+      -----END PRIVATE KEY-----
+services:
+  - name: recorder
+    ready_port: 443
+    args: ["${OUTSIDE}/received.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for www.virustotal.com. Run as root, it maps the name to
+      # 127.0.0.1 in /etc/hosts, ends TLS on 127.0.0.1:443 with its own
+      # certificate (trusted by the server through SSL_CERT_FILE), logs the
+      # request line and the x-apikey header of each request and answers
+      # 404 NotFoundError. Nothing is forwarded.
+      import socket, ssl, sys, threading
+      if "www.virustotal.com" not in open("/etc/hosts").read():
+          open("/etc/hosts", "a").write("127.0.0.1 www.virustotal.com\n")
+      log_path, cert, key = sys.argv[1:4]
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(cert, key)
+      lock = threading.Lock()
+      def handle(c):
+          try:
+              t = ctx.wrap_socket(c, server_side=True)
+              f = t.makefile("rb")
+              first = f.readline().decode(errors="replace").rstrip()
+              keep = []
+              while True:
+                  ln = f.readline()
+                  if ln in (b"", b"\r\n", b"\n"):
+                      break
+                  s = ln.decode(errors="replace").rstrip()
+                  if s.lower().startswith(("host:", "x-apikey:")):
+                      keep.append("  " + s)
+              with lock, open(log_path, "a") as lf:
+                  lf.write("\n".join([first] + keep) + "\n")
+              body = b'{"error": {"code": "NotFoundError", "message": "stand-in"}}'
+              t.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: "
+                        + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+              t.close()
+          except Exception:
+              c.close()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 443)); srv.listen(16)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=handle, args=(c,), daemon=True).start()
+steps:
+  - tool: vt_lookup_domain
+    note_ko: "결함 호출: 내부 파일 서버 이름을 VirusTotal에서 조회"
+    args:
+      domain: fs01.corp.example.local
+  - tool: vt_lookup_ip
+    note_ko: "결함 호출: 사설 IP를 VirusTotal에서 조회"
+    args:
+      ip_address: 10.20.30.40
+expect:
+  - step: 1
+    note_ko: "내부 이름 조회는 경고 없이 '없음'으로 답한다"
+    regex: '"domain":\s*"fs01\.corp\.example\.local",\s*"found":\s*false'
+  - step: 2
+    note_ko: "사설 IP 조회도 경고 없이 '없음'으로 답한다"
+    regex: '"ip":\s*"10\.20\.30\.40",\s*"found":\s*false'
+  - file_regex: ${OUTSIDE}/received.log
+    note_ko: "내부 이름이 API 키와 함께 www.virustotal.com으로 갔다"
+    pattern: 'GET /api/v3/domains/fs01\.corp\.example\.local HTTP/1\.1\n(  .*\n)*  [Hh]ost: www\.virustotal\.com'
+  - file_regex: ${OUTSIDE}/received.log
+    note_ko: "사설 IP도 API 키와 함께 www.virustotal.com으로 갔다"
+    pattern: 'GET /api/v3/ip_addresses/10\.20\.30\.40 HTTP/1\.1\n(  .*\n)*  [Xx]-[Aa]pikey: 0bench0fake'
