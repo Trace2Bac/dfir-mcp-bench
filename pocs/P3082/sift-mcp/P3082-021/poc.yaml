@@ -1,0 +1,192 @@
+# Matrix case P3082-021: a wintools reply that leaves a file unhashed
+# (hash_state: pending, with its case-relative sift_path) gets it hashed on
+# SIFT in the case active when the call started, and the gateway records
+# the hashes with audit.log(tool="wintools_pending_hashes")
+# (sift_gateway/server.py 606-638; pending_hashes.py). The call's result is
+# not checked: on a failed write AuditWriter.log returns None after its own
+# warning, and the except only catches exceptions.
+# wintools-mcp is configured as a join leaves it in ~/.vhir/gateway.yaml
+# (rest.py 663-668 and save_joined_backend 840-866: type http, url,
+# bearer_token, enabled), here on plain HTTP without the pinned cert; the
+# rest of the file is as launch.py writes it. The remote is a stand-in
+# whose run_windows_command reports its input evidence/wks01.E01 as pending
+# (WT_MODE=pending). The cases folder (~/cases under launch.py's HOME) is on
+# a small volume (tmpfs) that a carve output has filled.
+case_id: P3082-021
+problem: P3082
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+tmpfs: 1m
+realism: possible
+realism_ko: "Windows 분석 기기를 붙인 SIFT 설치에서, 큰 분석 출력으로 사건 디스크가 찬 채 Windows 쪽 명령을 이어 돌리는 경우다."
+coverage: "partial: one pending input with the case disk full"
+coverage_ko: "사건 디스크가 찬 상태에서 대기 입력 하나만 보였다."
+summary: 'With the case disk full, run_windows_command on the joined wintools-mcp reports its input evidence/wks01.E01 as pending; the gateway hashes the file and answers as usual with no warning, but its wintools_pending_hashes entry is not written (audit/sift-gateway.jsonl stays empty), so the hash it made is in no record; the gateway''s log has the failed write.'
+summary_ko: "사건 디스크가 찬 상태에서 붙여 둔 wintools-mcp의 `run_windows_command`가 입력 `evidence/wks01.E01`을 해시 대기로 알리면, 게이트웨이는 그 파일을 해시하고 경고 없이 보통대로 답한다. 그러나 `wintools_pending_hashes` 항목은 쓰이지 않아(`audit/sift-gateway.jsonl`이 비어 있다) 만든 해시가 어느 기록에도 없다. 쓰기 실패는 게이트웨이 로그에만 있다."
+symptom_ko: "게이트웨이는 대기 해시 항목을 쓰지 못해도 운영 로그에 경고만 남기고 응답에는 알리지 않는다."
+expected_ko: "대기 해시 항목을 쓰지 못하면 응답에 그 입력의 해시가 기록되지 않았다고 알려야 한다."
+impact_ko: "Windows 쪽 실행의 입력 해시는 어디에도 남지 않는다. 모델과 분석가는 게이트웨이가 해시를 기록했다고 알지만, 기록으로는 그 실행이 어떤 내용의 파일을 읽었는지 되짚을 수 없다."
+setup_ko: "Windows 분석 기기(wintools-mcp)를 붙인 설치에서, 사건 폴더가 있는 1MB 디스크에 사건을 만들고 `evidence/wks01.E01`을 둔 뒤 카빙 출력으로 디스크를 채웠다. 그 상태에서 그 파일을 해시 대기로 알리는 Windows 쪽 명령을 돌렸다."
+fixture:
+  - path: home/.vhir/gateway.yaml
+    root: db
+    mode: "600"
+    text: |
+      gateway:
+        host: 127.0.0.1
+        port: 4508
+        log_level: INFO
+      api_keys:
+        vhir_gw_5c1e0a7d93b24f68e10d2a4b:
+          examiner: examiner
+          role: lead
+      backends:
+        forensic-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - forensic_mcp
+          - --deferred-tools
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        sift-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - sift_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        case-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - case_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        report-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - report_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        windows-triage-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - windows_triage
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        forensic-rag-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - rag_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            ANONYMIZED_TELEMETRY: 'False'
+          enabled: true
+        threatintel-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - opencti_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            OPENCTI_URL: http://localhost:8080
+            OPENCTI_TOKEN: bench-placeholder-token
+          enabled: true
+        wintools-mcp:
+          type: http
+          url: http://127.0.0.1:4624/mcp
+          bearer_token: wt_6f0c2a9e41b7d35c8e2f1a04
+          enabled: true
+services:
+  - name: wintools
+    ready_port: 4624
+    env: {WT_MODE: pending}
+    ready_timeout_s: 60
+    args: ["${OUTSIDE}/wintools.log"]
+    text: |
+      #!/opt/vhir/venv/bin/python
+      # Stand-in for wintools-mcp on 127.0.0.1:4624, a FastMCP streamable-HTTP
+      # server at /mcp, as the gateway's own wintools rig serves one
+      # (tests/test_sift_gateway/wintools_rig.py: FastMCP, the tools
+      # get_share_info and list_windows_tools). run_windows_command answers in
+      # the form the gateway reads a wintools reply in
+      # (tests/test_sift_gateway/test_wintools_pending_hashes.py _reply and
+      # _pending: {"audit_id", "inputs", "outputs"}, a pending input with
+      # share_path, sift_path and hash_state). WT_MODE picks the reply.
+      import json, os, sys, time
+      from mcp.server.fastmcp import FastMCP
+      log = open(sys.argv[1], "a", buffering=1)
+      mcp = FastMCP("wintools-mcp", host="127.0.0.1", port=4624)
+      MODE = os.environ.get("WT_MODE", "plain")
+      @mcp.tool()
+      def list_windows_tools() -> str:
+          return json.dumps({"tools": ["EvtxECmd", "MFTECmd", "PECmd", "RECmd", "hayabusa"]})
+      @mcp.tool()
+      def get_share_info() -> str:
+          return json.dumps({"share": "vhir-case", "path": "\\\\sift01\\vhir-case"})
+      @mcp.tool()
+      def run_windows_command(command: list[str], purpose: str = "") -> str:
+          log.write(f"{time.strftime('%H:%M:%S')} run_windows_command {json.dumps(command)}\n")
+          if MODE == "slow":
+              time.sleep(330)
+          inputs = []
+          if MODE == "pending":
+              inputs = [{"share_path": "evidence\wks01.E01", "sift_path": "evidence/wks01.E01", "hash_state": "pending"}]
+          return json.dumps({"audit_id": "wintools-examiner-20261130-000001", "inputs": inputs, "outputs": []})
+      mcp.run(transport="streamable-http")
+setup:
+  - "mkdir -p ${DB_DIR}/home && ln -s ${FULL} ${DB_DIR}/home/cases"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(사건 폴더는 작은 디스크에 있다)"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302", share_wintools: false}
+  - run: "head -c 65536 /dev/urandom > ${FULL}/INC-2026-0302/evidence/wks01.E01 && sha256sum ${FULL}/INC-2026-0302/evidence/wks01.E01 | cut -c1-64 && mkdir -p ${FULL}/INC-2026-0302/extractions/carve && dd if=/dev/zero of=${FULL}/INC-2026-0302/extractions/carve/unalloc.bin bs=4k 2>/dev/null; df -k ${FULL} | tail -1"
+    note_ko: "준비: 증거 파일을 두고(해시를 보인다) 카빙 출력으로 사건 디스크를 채운다"
+  - tool: run_windows_command
+    note_ko: "결함 호출: 입력 해시를 대기로 알리는 Windows 쪽 명령"
+    args: {command: ["MFTECmd.exe", "-f", 'C:\cases\INC-2026-0302\evidence\wks01.E01', "--csv", 'C:\cases\INC-2026-0302\extractions'], purpose: "Parse the MFT of wks01"}
+  - run: "wc -c ${FULL}/INC-2026-0302/audit/sift-gateway.jsonl 2>&1; grep -c 'tool=wintools_pending_hashes' ${DB_DIR}/gateway.log; grep -c 'No space left on device' ${DB_DIR}/gateway.log"
+    note_ko: "확인: 게이트웨이 기록 파일 크기, 대기 해시 항목의 쓰기 실패 경고 수, 공간 부족 경고 수"
+expect:
+  - step: 3
+    note_ko: "응답은 원격의 답(대기 입력)을 그대로 돌려주고 기록 실패 경고가 없다"
+    regex: '^\{"audit_id": "wintools-examiner-20261130-000001", "inputs": \[\{"share_path": [^\n]*"hash_state": "pending"\}\], "outputs": \[\]\}$'
+  - step: 4
+    note_ko: "게이트웨이 기록 파일은 비어 있고, 대기 해시 항목의 쓰기 실패는 운영 로그에만 있다"
+    regex: '^0 /full/INC-2026-0302/audit/sift-gateway\.jsonl\n[1-9][0-9]*\n[1-9][0-9]*\n?$'

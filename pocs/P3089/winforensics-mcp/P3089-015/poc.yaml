@@ -6,21 +6,18 @@
 # success=False. Nothing removes or marks the partial file, and a complete
 # copy an earlier collection left under the same name (server.py 2456-2479,
 # output_dir/evtx/<channel>.evtx) is already gone.
-# The write failure is made with a file-size limit on the server process
-# (server_command runs it under `ulimit -f 512`, 256 KiB in dash's 512-byte
-# blocks), in place of a full disk, which the runner cannot make. CPython
-# ignores SIGXFSZ, so the write past the limit fails with EFBIG after the
-# first 262144 bytes, the same way a write fails with ENOSPC on a full disk.
+# The write fails on a full disk: output_dir is on a 256 KiB tmpfs (${FULL}),
+# so the write gets ENOSPC from the kernel once the folder's pages are used.
 # The targets are a WinRM stand-in on 127.0.0.1:5985 (host A) and
 # 127.0.0.2:5985 (host B), see the service's comment. Host A's disk holds the
 # 69632-byte Security.evtx of P4107-037; host B's disk holds the real
 # 1118208-byte Security.evtx of the NIST CFReDS Data Leakage Case PC
 # (informant-PC, the fixture of P2049-194), kept xz-compressed outside the
 # evidence and unpacked by `setup`. Both are collected (evtx only) into the
-# same output_dir, A first. B's Security.evtx fails at 256 KiB: the folder's
-# evtx/Security.evtx is then the first 262144 bytes of B's log, which the
-# server's own evtx_get_stats reads as a log without complaint, and A's
-# complete copy is gone.
+# same output_dir, A first. A's copy fits; B's Security.evtx does not: the
+# folder's evtx/Security.evtx is then the first bytes of B's log up to the
+# full disk, which the server's own evtx_get_stats reads as a log without
+# complaint, and A's complete copy is gone.
 case_id: P3089-015
 problem: P3089
 server: winforensics-mcp
@@ -28,17 +25,17 @@ variant: winforensics-mcp-cce7f36
 commit: cce7f360873fc9ae564296017cbffe2a603d83dd
 display: side-effect
 level: mcp
-server_command: "sh -c 'ulimit -f 512; exec /opt/winforensics-mcp/.venv/bin/winforensics-mcp'"
+tmpfs: 256k
 realism: possible
-realism_ko: "여러 단말의 이벤트 로그를 한 분석 호스트로 모으다 보면 저장 공간이 차서 큰 로그의 쓰기가 중간에 실패하는 일이 생긴다. 도구가 단말별 폴더를 만들지 않아 같은 이름에 다시 쓰게 된다."
-coverage: "partial: a file-size limit (ulimit -f) on the server stands in for a full disk; the WinRM targets are a stand-in that serves files as if the direct read succeeded"
-coverage_ko: "디스크 가득 참 대신 서버 프로세스에 파일 크기 상한(`ulimit -f`)을 걸어 쓰기를 중간에 실패시켰다. WinRM 대상은 직접 읽기가 성공한 것처럼 파일을 내주는 대역이다."
-summary: When the write of host B's 1.1 MB Security.evtx fails at 256 KiB (file-size limit standing in for a full disk), remote_collect_artifacts reports that item as failed but leaves the first 262144 bytes under output_dir/evtx/Security.evtx, where host A's complete copy was; the server's own evtx_get_stats reads the partial file as a log without complaint.
-summary_ko: "단말 B의 1.1MB `Security.evtx` 쓰기가 256KiB에서 실패하자(디스크 가득 참 대신 파일 크기 상한), `remote_collect_artifacts`는 그 항목을 실패로 적었지만 앞 262144바이트를 단말 A의 완성본이 있던 `output_dir/evtx/Security.evtx`에 그대로 남겼다. 서버의 `evtx_get_stats`는 그 일부 파일을 아무 경고 없이 로그로 읽는다."
-symptom_ko: "B 수집 응답은 `Security.evtx`를 `success: false`, `File too large`로 적는다. 폴더의 `Security.evtx`는 262144바이트로 A의 원본과도 B의 원본과도 해시가 다르고, A의 완성본은 사라졌다. `evtx_get_stats`는 그 파일의 이벤트 수와 시간 범위를 오류 없이 돌려준다."
+realism_ko: "여러 단말의 이벤트 로그를 한 사건 디스크로 모으다 보면 디스크가 차서 큰 로그의 쓰기가 중간에 실패하는 일이 생긴다. 도구가 단말별 폴더를 만들지 않아 같은 이름에 다시 쓰게 된다."
+coverage: "partial: the WinRM targets are a stand-in that serves files as if the direct read succeeded"
+coverage_ko: "WinRM 대상은 직접 읽기가 성공한 것처럼 파일을 내주는 대역이다."
+summary: When the write of host B's 1.1 MB Security.evtx fails part-way because the case disk is full (ENOSPC), remote_collect_artifacts reports that item as failed but leaves the bytes written so far under output_dir/evtx/Security.evtx, where host A's complete copy was; the server's own evtx_get_stats reads the partial file as a log without complaint.
+summary_ko: "단말 B의 1.1MB `Security.evtx` 쓰기가 디스크가 차서(ENOSPC) 중간에 실패하자, `remote_collect_artifacts`는 그 항목을 실패로 적었지만 그때까지 쓴 앞부분을 단말 A의 완성본이 있던 `output_dir/evtx/Security.evtx`에 그대로 남겼다. 서버의 `evtx_get_stats`는 그 일부 파일을 아무 경고 없이 로그로 읽는다."
+symptom_ko: "B 수집 응답은 `Security.evtx`를 `success: false`, `No space left on device`로 적는다. 폴더의 `Security.evtx`는 B 로그의 앞부분만 담아 A의 원본과도 B의 원본과도 내용이 다르고, A의 완성본은 사라졌다. `evtx_get_stats`는 그 파일의 이벤트 수와 시간 범위를 오류 없이 돌려준다."
 expected_ko: "같은 폴더의 임시 이름에 끝까지 쓰고 크기와 해시를 확인한 뒤 이름을 바꿔야 한다. 쓰기가 실패하면 임시 파일을 지우고, 앞의 완성본을 그대로 두어야 한다."
 impact_ko: "폴더에는 완성본과 같은 이름의 일부 로그가 남고, 서버의 EVTX 도구는 그것을 정상 로그로 읽어 일부 이벤트만으로 통계를 낸다. 분석가는 B의 로그 앞부분을 온전한 로그로, 또는 A의 로그로 읽을 수 있고, A의 완성본은 되찾을 수 없다."
-setup_ko: "WinRM 대역을 127.0.0.1(A)과 127.0.0.2(B)에 두었다. A에는 작은 Security 로그, B에는 1.1MB의 실제 Security 로그가 있다. 서버를 파일 크기 256KiB 상한으로 띄우고 같은 사건 폴더로 A, B를 차례로 모았다."
+setup_ko: "WinRM 대역을 127.0.0.1(A)과 127.0.0.2(B)에 두었다. A에는 작은 Security 로그, B에는 1.1MB의 실제 Security 로그가 있다. 사건 폴더를 256KiB 크기의 디스크에 두고 같은 사건 폴더로 A, B를 차례로 모았다."
 fixture:
   - path: ntlm_users
     root: outside
@@ -208,35 +205,35 @@ steps:
       host: "127.0.0.1"
       username: Administrator
       password: "Spring2026!"
-      output_dir: ${OUTSIDE}/IR-117/triage
+      output_dir: ${FULL}/IR-117/triage
       include_registry: false
-  - run: 'wc -c < ${OUTSIDE}/IR-117/triage/evtx/Security.evtx; cmp -s ${OUTSIDE}/IR-117/triage/evtx/Security.evtx ${OUTSIDE}/hosts/hostA/C/Windows/System32/winevt/Logs/Security.evtx && echo "copy = hostA original"'
-    note_ko: "A 수집 뒤 사건 폴더의 Security 사본이 A의 원본과 같은지 보인다"
+  - run: 'wc -c < ${FULL}/IR-117/triage/evtx/Security.evtx; cmp -s ${FULL}/IR-117/triage/evtx/Security.evtx ${OUTSIDE}/hosts/hostA/C/Windows/System32/winevt/Logs/Security.evtx && echo "copy = hostA original"; df -B1 --output=size,used,avail ${FULL} | tail -1'
+    note_ko: "A 수집 뒤 사건 폴더의 Security 사본이 A의 원본과 같은지, 사건 디스크의 남은 공간을 보인다"
   - tool: remote_collect_artifacts
-    note_ko: "결함 호출: 단말 B(127.0.0.2)를 같은 사건 폴더로 수집(큰 로그의 쓰기가 중간에 실패한다)"
+    note_ko: "결함 호출: 단말 B(127.0.0.2)를 같은 사건 폴더로 수집(디스크가 차서 큰 로그의 쓰기가 중간에 실패한다)"
     timeout_s: 300
     args:
       host: "127.0.0.2"
       username: Administrator
       password: "Spring2026!"
-      output_dir: ${OUTSIDE}/IR-117/triage
+      output_dir: ${FULL}/IR-117/triage
       include_registry: false
-  - run: 'F=${OUTSIDE}/IR-117/triage/evtx/Security.evtx; L=C/Windows/System32/winevt/Logs/Security.evtx; ls -1 ${OUTSIDE}/IR-117/triage/evtx; wc -c < $F; cmp -s $F ${OUTSIDE}/hosts/hostA/$L && echo "copy = hostA original" || echo "copy != hostA original"; cmp -s $F ${OUTSIDE}/hosts/hostB/$L && echo "copy = hostB original" || echo "copy != hostB original"; head -c 262144 ${OUTSIDE}/hosts/hostB/$L | cmp -s - $F && echo "copy = first 262144 bytes of hostB original"'
-    note_ko: "B 수집 뒤 사건 폴더의 Security 사본의 크기와 출처를 보인다"
+  - run: 'F=${FULL}/IR-117/triage/evtx/Security.evtx; L=C/Windows/System32/winevt/Logs/Security.evtx; ls -1 ${FULL}/IR-117/triage/evtx; N=$(wc -c < $F); echo $N; cmp -s $F ${OUTSIDE}/hosts/hostA/$L && echo "copy = hostA original" || echo "copy != hostA original"; cmp -s $F ${OUTSIDE}/hosts/hostB/$L && echo "copy = hostB original" || echo "copy != hostB original"; head -c $N ${OUTSIDE}/hosts/hostB/$L | cmp -s - $F && echo "copy = first $N bytes of hostB original"; df -B1 --output=avail ${FULL} | tail -1'
+    note_ko: "B 수집 뒤 사건 폴더의 Security 사본의 크기와 출처, 디스크의 남은 공간을 보인다"
   - tool: evtx_get_stats
     note_ko: "서버의 EVTX 도구로 남은 사본을 읽는다"
     args:
-      evtx_path: ${OUTSIDE}/IR-117/triage/evtx/Security.evtx
+      evtx_path: ${FULL}/IR-117/triage/evtx/Security.evtx
 expect:
   - step: 2
     note_ko: "A 수집 뒤 사건 폴더에는 A의 완성본(69632바이트)이 있다"
-    regex: '^69632\ncopy = hostA original\n$'
+    regex: '^69632\ncopy = hostA original\n'
   - step: 3
-    note_ko: "B 수집은 Security를 파일 크기 오류로 실패라고만 적는다"
-    regex: 'Security\.evtx",\s*"success":\s*false,\s*"local_path":\s*null,\s*"size_bytes":\s*null,\s*"error":\s*"\[Errno 27\] File too large"'
+    note_ko: "B 수집은 Security를 디스크 공간 부족으로 실패라고만 적는다"
+    regex: 'Security\.evtx",\s*"success":\s*false,\s*"local_path":\s*null,\s*"size_bytes":\s*null,\s*"error":\s*"\[Errno 28\] No space left on device"'
   - step: 4
-    note_ko: "같은 이름에 B 로그의 앞 262144바이트가 남았고 A의 완성본은 사라졌다"
-    regex: '^Security\.evtx\n262144\ncopy != hostA original\ncopy != hostB original\ncopy = first 262144 bytes of hostB original\n$'
+    note_ko: "같은 이름에 B 로그의 앞부분이 남았고 A의 완성본은 사라졌다"
+    regex: '^Security\.evtx\n(\d+)\ncopy != hostA original\ncopy != hostB original\ncopy = first \1 bytes of hostB original\n'
   - step: 5
     note_ko: "서버의 EVTX 도구는 일부만 남은 사본을 경고 없이 로그로 읽는다"
     regex: '"total_events":\s*\d+'

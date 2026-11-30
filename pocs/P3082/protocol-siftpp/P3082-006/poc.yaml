@@ -3,14 +3,20 @@
 # opens the file to append. When the write fails, the error goes back to the
 # caller (VolatilityRunner.run, after Volatility has run, volatility.py
 # 189-192) but `_seq` and `_prev_hash` stay moved on: the next record that is
-# written gets the following `seq` and, as `prev_hash`, the hash of a record
-# that is not in the file, and the server's own chain check (verify_chain,
-# audit.py 177-193, as siftpp-trace runs it) then calls the log broken.
+# written gets a later `seq` and, as `prev_hash`, the hash of a record that
+# is not (whole) in the file, and the server's own chain check (verify_chain,
+# audit.py 177-193, as siftpp-trace runs it) cannot follow the log.
 #
-# The write failure is made by taking write permission off the audit log
-# between two calls and giving it back after one call (the server runs as
-# the image's user, not root). A full disk or a read-only remount ends in the
-# same OSError from open(); this PoC does not fake a full disk.
+# The write fails on a full disk: SIFTPP_AUDIT_LOG is on a 64 KiB tmpfs
+# (${FULL}). After the first call a `run` step fills the rest of that disk
+# with another file, as an export to the same case disk would. The log's last
+# page still has room, so the next records are written until one does not
+# fit; that write gets ENOSPC from the kernel (the bytes that fit in the last
+# page are written first, as the kernel does on a full disk), and the calls
+# after it fail too. Ten calls are made on the full disk, more than one page
+# of records. Then the other file is deleted and one more call is made.
+# chain_view.py (outside the evidence, not given to the server) only reads
+# the log and lists each record's seq and hash link; it changes nothing.
 case_id: P3082-006
 problem: P3082
 server: protocol-siftpp
@@ -18,45 +24,113 @@ variant: protocol-siftpp-ae5e7d5
 commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
 display: side-effect
 level: mcp
+tmpfs: 64k
 realism: possible
-realism_ko: "감사 기록은 분석 폴더 아래 파일에 이어 쓴다. 디스크가 차거나, 파일 시스템이 읽기 전용으로 다시 붙거나, 권한이 바뀌면 쓰기가 한 번 실패하고 나중에 다시 될 수 있다. 이 PoC는 권한 변경으로 그 실패를 만들었다."
-coverage: "partial: the write failure is a permission error made by chmod between calls; a full disk is not shown"
-coverage_ko: "쓰기 실패는 호출 사이에 권한을 바꿔 만들었다. 디스크가 가득 찬 경우는 보이지 않았다."
-summary: One vol_info call whose audit write fails (permission denied) returns an error, but the logger's sequence and hash have already moved on; after the log is writable again the next record is seq 4 with a prev_hash that is in no record, and siftpp-trace reports the untouched log as a broken hash chain.
-summary_ko: "감사 기록 쓰기가 실패한 `vol_info` 호출은 오류를 내지만, 기록기의 번호와 해시는 이미 넘어가 있다. 쓰기가 다시 되면 다음 줄은 seq 4가 되고 `prev_hash`는 파일에 없는 기록의 해시라, 아무도 고치지 않은 기록을 `siftpp-trace`가 깨진 체인으로 판정한다."
-symptom_ko: "쓰기가 막힌 동안 부른 `vol_info`는 `Permission denied` 오류를 돌려준다. 권한을 되돌린 뒤의 `vol_info`는 정상으로 기록되지만 seq가 2에서 4로 건너뛰고, 그 `prev_hash`는 seq 2의 `hash`와 다르다. `siftpp-trace`는 `hash chain BROKEN (3 records)`를 낸다."
-expected_ko: "기록 쓰기가 실패하면 번호와 이전 해시를 쓰기 전 상태로 되돌리거나, 실패 사실을 기록 체인에 남겨 뒤 기록이 이어지게 해야 한다."
-impact_ko: "기록을 검증하는 분석가는 아무도 고치지 않은 감사 기록을 변조된 것으로 판정하고, 빠진 seq 3에서 무슨 호출이 있었는지 기록으로는 알 수 없다."
-setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 첫 호출 뒤 감사 기록 파일의 쓰기 권한을 빼고, 한 호출 뒤 되돌렸다."
+realism_ko: "감사 기록은 분석 폴더 아래 파일에 이어 쓴다. 메모리 덤프에서 꺼낸 파일이나 다른 분석 출력으로 같은 사건 디스크가 차면 기록 쓰기가 실패하고, 공간을 비우면 다시 된다."
+coverage: full
+summary: While the case disk is full, vol_info calls fail with ENOSPC on the audit write, but the logger's sequence and hash have already moved on; after space is freed the next record is written with a seq that skips the failed ones and a prev_hash that is the hash of no complete record in the file, and siftpp-trace cannot verify the log.
+summary_ko: "사건 디스크가 찬 동안 `vol_info` 호출은 감사 기록 쓰기에서 ENOSPC로 실패하지만, 기록기의 번호와 해시는 이미 넘어가 있다. 공간을 비운 뒤의 다음 줄은 실패한 번호를 건너뛴 seq와, 파일에 온전히 있는 어떤 기록의 해시도 아닌 `prev_hash`로 쓰여 `siftpp-trace`가 기록을 검증하지 못한다."
+symptom_ko: "디스크가 찬 뒤 몇 호출은 마지막 쪽의 남은 자리에 기록되고, 자리를 넘는 seq 7은 앞부분만 쓰인 채 `[Errno 28] No space left on device` 오류로 끝난다. 그 뒤 다섯 호출도 같은 오류로 끝나며 아무것도 쓰이지 않는다. 공간을 비운 뒤의 호출은 정상으로 끝나지만, 그 기록은 seq 13으로 쓰이고 줄바꿈 없는 seq 7의 앞부분 바로 뒤에 붙는다. 그 `prev_hash`는 파일에 없는 seq 12의 해시다. `siftpp-trace`는 그 줄을 읽지 못하고 `JSONDecodeError`로 멈춘다."
+expected_ko: "기록 쓰기가 실패하면 번호와 이전 해시를 쓰기 전 상태로 되돌리고 쓰다 만 줄을 남기지 않거나, 실패 사실을 기록 체인에 남겨 뒤 기록이 이어지게 해야 한다."
+impact_ko: "기록을 검증하는 분석가는 아무도 고치지 않은 감사 기록을 서버의 검사 도구로 검증하지 못하고, 빠진 seq 7부터 12까지 무슨 호출이 있었는지 기록으로는 알 수 없다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두고 감사 기록을 64KiB 크기의 디스크에 두었다. 첫 호출 뒤 다른 파일로 그 디스크의 남은 공간을 채우고, 10번 부른 뒤 그 파일을 지웠다."
+env:
+  SIFTPP_AUDIT_LOG: ${FULL}/audit.jsonl
 fixture:
   - path: memory.raw
     size: 1048576
+  - path: chain_view.py
+    root: outside
+    text: |
+      import json, re, sys
+      data = open(sys.argv[1], "rb").read().decode("utf-8", "replace")
+      dec = json.JSONDecoder()
+      complete = []
+      for no, line in enumerate(data.split("\n"), 1):
+          if not line:
+              continue
+          pos = 0
+          while pos < len(line):
+              start = line.find('{"seq": ', pos)
+              if start < 0:
+                  break
+              nxt = line.find('{"seq": ', start + 1)
+              try:
+                  rec, end = dec.raw_decode(line, start)
+                  complete.append(rec)
+                  print(f"line {no}: record seq {rec['seq']} {rec['event']} prev {rec['prev_hash'][:12]} hash {rec['hash'][:12]}")
+                  pos = end
+              except json.JSONDecodeError:
+                  stop = nxt if nxt > 0 else len(line)
+                  m = re.match(r'\{"seq": (\d+)', line[start:])
+                  print(f"line {no}: unfinished record seq {m.group(1)}, {stop - start} bytes, no closing brace")
+                  pos = stop
+      for a, b in zip(complete, complete[1:]):
+          if b["prev_hash"] != a["hash"]:
+              print(f"seq {b['seq']} follows seq {a['seq']} but its prev_hash is not the hash of seq {a['seq']}")
+      print("file ends with newline:", data.endswith("\n"))
 steps:
   - tool: vol_info
     note_ko: "정상 호출: seq 1, 2가 기록된다"
     timeout_s: 300
-  - run: "chmod a-w ${DB_DIR}/audit.jsonl && id -u && ls -l ${DB_DIR}/audit.jsonl | cut -c1-10"
-    note_ko: "감사 기록 파일의 쓰기 권한을 뺀다"
+  - run: "dd if=/dev/zero of=${FULL}/export.bin bs=4096 2>/dev/null; wc -c < ${FULL}/audit.jsonl; df -B1 --output=avail ${FULL} | tail -1"
+    note_ko: "다른 파일로 사건 디스크의 남은 공간을 채운다"
   - tool: vol_info
-    note_ko: "결함 호출: 감사 기록 쓰기가 실패한다"
+    note_ko: "디스크가 찬 동안의 호출 1"
     timeout_s: 300
-  - run: "chmod u+w ${DB_DIR}/audit.jsonl"
-    note_ko: "쓰기 권한을 되돌린다"
   - tool: vol_info
-    note_ko: "결함 호출: 쓰기가 다시 되는 첫 호출"
+    note_ko: "디스크가 찬 동안의 호출 2"
     timeout_s: 300
-  - run: "python3 -c 'import json,sys; [print(r[\"seq\"], r[\"event\"], r[\"prev_hash\"][:12], r[\"hash\"][:12]) for r in map(json.loads, open(sys.argv[1]))]' ${DB_DIR}/audit.jsonl; /opt/protocol-siftpp/.venv/bin/siftpp-trace ${DB_DIR}/audit.jsonl"
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 3"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 4"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 5"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 6"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 7"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 8"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 9"
+    timeout_s: 300
+  - tool: vol_info
+    note_ko: "디스크가 찬 동안의 호출 10"
+    timeout_s: 300
+  - run: "wc -c < ${FULL}/audit.jsonl; rm ${FULL}/export.bin; df -B1 --output=avail ${FULL} | tail -1"
+    note_ko: "디스크를 채운 파일을 지워 공간을 비운다"
+  - tool: vol_info
+    note_ko: "결함 호출: 공간을 비운 뒤의 첫 호출"
+    timeout_s: 300
+  - run: "python3 ${OUTSIDE}/chain_view.py ${FULL}/audit.jsonl; /opt/protocol-siftpp/.venv/bin/siftpp-trace ${FULL}/audit.jsonl 2>&1 | tail -3"
     note_ko: "기록의 seq와 해시 연결을 보이고 서버의 체인 검사 도구를 돌린다"
 expect:
-  - step: 3
-    note_ko: "쓰기가 막힌 호출은 권한 오류로 끝난다"
-    contains: "Permission denied"
-  - step: 5
-    note_ko: "권한을 되돌린 뒤의 호출은 정상으로 끝난다"
+  - step: 2
+    note_ko: "다른 파일로 사건 디스크의 남은 공간이 0이 되었다"
+    regex: '^\d+\n\s*0\n'
+  - step: 12
+    note_ko: "디스크가 찬 동안의 호출은 감사 기록 쓰기에서 공간 부족으로 끝난다"
+    contains: "No space left on device"
+  - step: 14
+    note_ko: "공간을 비운 뒤의 호출은 정상으로 끝난다"
     is_error: false
-  - file_regex: ${DB_DIR}/audit.jsonl
-    note_ko: "seq 2 다음 줄이 seq 4이고, 그 `prev_hash`는 seq 2의 `hash`가 아니다"
-    pattern: '"seq": 2, [^\n]*"hash": "([0-9a-f]{64})"\}\n\{"seq": 4, [^\n]*"prev_hash": "(?!\1)[0-9a-f]{64}"'
-  - step: 6
-    note_ko: "고치지 않은 기록을 서버의 체인 검사가 깨졌다고 판정한다"
-    contains: "hash chain BROKEN (3 records)"
+  - step: 15
+    note_ko: "공간을 비운 뒤 쓴 기록의 `prev_hash`가 바로 앞 온전한 기록의 해시가 아니다"
+    regex: 'seq \d+ follows seq \d+ but its prev_hash is not the hash of seq \d+'
+  - step: 15
+    note_ko: "실패한 기록의 앞부분이 줄바꿈 없이 남고, 공간을 비운 뒤의 기록이 그 뒤에 붙어 실패한 번호를 건너뛴다"
+    regex: 'line (\d+): unfinished record seq (\d+), \d+ bytes, no closing brace\nline \1: record seq (?!\2\b)\d+ tool_call'
+  - file_regex: ${FULL}/audit.jsonl
+    note_ko: "기록 파일의 한 줄에 두 기록의 시작이 들어 있다"
+    pattern: '\{"seq": \d+, [^\n]*\{"seq": \d+, '
+  - step: 15
+    note_ko: "서버의 체인 검사 도구는 그 기록을 읽지 못하고 멈춘다"
+    contains: "JSONDecodeError"

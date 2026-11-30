@@ -1,0 +1,63 @@
+# Matrix case P3088-012: VolPilot's dump file handler names each dump with
+# the plugin's preferred_filename (file.<FileObject>.<section>.<cache
+# type>.<name>.<ext> for dumpfiles) in the one folder VOL_DUMP_DIR, adding
+# "-1", "-2", ... on a clash (plugins/_file_handler.py 67-72;
+# mcp_server.py 21). Nothing in the name or the folder says which image or
+# which call a dump came from, and the server keeps no record of its calls.
+# Two sessions on the same image and dump folder (the restart step: the
+# server's cache is gone, the folder stays) dump the same file again.
+# Evidence: the memory image of DESKTOP-SDN1RPT from DFIR Madness's "The
+# Stolen Szechuan Sauce" case (Windows 10 build 19041, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, with the symbol table for its kernel
+# made at prepare time (setup as in P4116-059). Dumps go to ${DB_DIR}/dumps
+# (bench.sh's VOL_DUMP_DIR), outside the repository.
+case_id: P3088-012
+problem: P3088
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "세션을 다시 열어 같은 파일을 다시 꺼내는 일은 흔하고, 덤프 폴더는 설정 파일에 하나로 정해 둔다."
+coverage: "partial: one image in two sessions; two images sharing VOL_DUMP_DIR (a server restarted on another image) are not shown"
+coverage_ko: "한 이미지를 두 세션에서 꺼낸 경우만 보였다. 다른 이미지로 다시 띄운 서버가 같은 `VOL_DUMP_DIR`을 쓰는 경우는 돌리지 않았다."
+data: szechuan-memory
+summary: 'On a real Windows 10 memory image, windows_dumpfiles for Security.evtx in a first session and again after a restart leaves file.0xbe8e758b2a90.0xbe8e75766b20.SharedCacheMap.Security.evtx.vacb and the same name with "-1" in VOL_DUMP_DIR, names with no image and no call in them; the second session''s answer gives the first session''s name (without "-1") as its dump path, and the server keeps no record of either call.'
+summary_ko: "실제 Windows 10 메모리 이미지에서 `windows_dumpfiles`로 Security.evtx를 꺼내고, 서버를 다시 띄워 같은 호출을 하면 덤프 폴더에 같은 이름과 `-1`이 붙은 이름이 남는다. 이름에는 이미지도 호출도 없다. 둘째 세션의 응답은 `-1` 없는 첫 세션의 이름을 자기 덤프 경로로 돌려주고, 서버는 어느 호출도 기록하지 않는다."
+symptom_ko: "덤프 이름은 플러그인이 정한 이름과 충돌 회피 번호뿐이고 위치는 한 폴더라, 어느 이미지, 어느 세션의 호출이 만든 파일인지 이름으로 알 수 없다. 둘째 세션의 응답은 실제로 쓴 `-1` 파일 대신 첫 세션의 파일 이름을 가리킨다."
+expected_ko: "덤프 이름이나 위치에 이미지와 호출을 구별하는 값(이미지 해시, 호출 번호)을 넣거나 호출 기록에 파일을 남기고, 응답에는 실제로 쓴 경로를 돌려줘야 한다."
+impact_ko: "모델과 분석가는 둘째 세션의 덤프라며 받은 이름으로 첫 세션의 파일을 연다. 폴더에 쌓인 덤프를 어느 이미지와 호출에 연결할지 기록으로 되짚을 수 없다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 Windows 10 PC 메모리 이미지를 증거 폴더에 두고 Security.evtx를 꺼낸 뒤, 서버를 다시 띄워 같은 호출을 했다."
+setup:
+  - "mkdir -p /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows && cp -r ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows/"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+steps:
+  - tool: windows_dumpfiles
+    note_ko: "첫 세션: Security.evtx 꺼내기"
+    args: {filter: '\WSecurity\.evtx$'}
+    timeout_s: 1800
+  - restart: true
+    note_ko: "서버를 다시 띄운다(다음 세션, 같은 덤프 폴더)"
+    timeout_s: 300
+  - tool: windows_dumpfiles
+    note_ko: "결함 호출: 다음 세션에서 같은 파일 다시 꺼내기"
+    args: {filter: '\WSecurity\.evtx$'}
+    timeout_s: 1800
+  - run: "cd ${DB_DIR}/dumps && ls -1; echo; ls -1 ${DB_DIR}"
+    note_ko: "확인: 덤프 폴더의 이름과 서버 상태 폴더"
+expect:
+  - step: 3
+    note_ko: "다음 세션의 응답은 첫 세션과 같은 이름을 덤프 경로로 돌려준다"
+    contains: '"Result": "file.0xbe8e758b2a90.0xbe8e75766b20.SharedCacheMap.Security.evtx.vacb"'
+  - step: 3
+    note_ko: "응답에는 -1이 붙은 이름이 없다"
+    not_contains: "evtx-1."
+  - step: 4
+    note_ko: "덤프 폴더에는 두 세션의 덤프가 -1로만 갈려 있다"
+    regex: '(?m)^file\.0xbe8e758b2a90\.0xbe8e75766b20\.SharedCacheMap\.Security\.evtx-1\.vacb\nfile\.0xbe8e758b2a90\.0xbe8e75766b20\.SharedCacheMap\.Security\.evtx\.vacb$'
+  - step: 4
+    note_ko: "덤프 이름에 이미지 이름이 없고, 서버 상태 폴더에는 덤프 폴더 말고 호출 기록이 없다"
+    regex: '^(?![\s\S]*DESKTOP)[\s\S]*\n\ndumps\n?$'

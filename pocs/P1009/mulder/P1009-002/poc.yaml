@@ -1,0 +1,87 @@
+# Matrix case P1009-002: sync tools run in worker threads so calls overlap
+# (server/app.py 47-95), and open_case refuses to switch only while a
+# background batch is running; a tool call in flight is not waited for
+# (app.py 454-477). run_strings ends in run_cli_tool, which loads the output
+# with extract_and_index and logs the call, both through get_ctx() at that
+# moment (extract_helpers.py 156-173, helpers.py 347-355), so a switch while
+# strings runs puts case A's strings output and its call record into case B.
+# The image of case A is a 1 GiB raw disk image whose first bytes hold a
+# PowerShell command line and the rest is zeros (written sparse), so strings
+# takes some seconds; it is the image's own GNU strings.
+case_id: P1009-002
+problem: P1009
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "서버는 도구 호출을 동시에 처리하도록 만들어져 있고, 한 클라이언트에서 두 작업(또는 두 하위 에이전트)이 같은 서버를 쓰면 한쪽의 긴 추출 도중 다른 쪽이 사건을 바꾸는 일이 생길 수 있다."
+coverage: "partial: the result and call record landing in the other case are shown; the stall when the switch closes the first case's database during loading is not"
+coverage_ko: "결과와 호출 기록이 다른 사건에 남는 것만 보였다. 적재 도중 전환으로 앞 사건 DB가 닫혀 응답이 멈추는 경우는 보이지 않았다."
+summary: >-
+  While run_strings on case wks-0142's disk image is running, open_case
+  switches to case srv-02; the strings output of wks-0142's image is then
+  indexed in srv-02 (list_sources there shows strings.output with the
+  wks-0142 image path), and the run_strings call is in srv-02's audit log,
+  not in wks-0142's, whose sources stay empty.
+summary_ko: "사건 `wks-0142`의 디스크 이미지에 `run_strings`가 도는 동안 `open_case`로 `srv-02`에 바꾸면, `wks-0142` 이미지의 문자열 결과가 `srv-02`에 적재되고(`srv-02`의 `list_sources`에 `wks-0142` 이미지 경로의 `strings.output`이 있다) `run_strings` 호출 기록도 `srv-02`의 기록에 남는다. `wks-0142`의 원천은 비어 있다."
+symptom_ko: "이 서버는 진행 중인 도구 호출을 기다리지 않고 사건을 바꾸며, 그 호출의 결과와 기록을 끝나는 시점에 열린 사건에 남긴다."
+expected_ko: "사건 전환은 진행 중인 호출이 끝날 때까지 기다리거나 거부해야 하고, 각 호출은 시작할 때의 사건에 결과와 기록을 남겨야 한다."
+impact_ko: "모델은 `wks-0142`의 문자열 결과를 찾지 못해 그 이미지를 분석하지 않은 것으로 알고, `srv-02`에서는 다른 호스트의 문자열을 그 사건의 증거로 다룬다."
+setup_ko: "두 사건 `wks-0142`와 `srv-02`를 만든다. `wks-0142`의 1 GiB 디스크 이미지에 `run_strings`를 보내면서 같은 세션에서 `open_case(srv-02)`를 함께 보낸다."
+fixture:
+  - path: wks-0142/WKS-0142.dd
+    size: 1073741824
+    text: "powershell.exe -nop -w hidden -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA\n"
+  - path: srv-02/auth.log
+    text: |
+      Nov 20 03:12:44 srv-02 sshd[2211]: Accepted password for deploy from 198.51.100.23 port 51822 ssh2
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 `srv-02` 만들기"
+    args:
+      evidence_path: ${EVIDENCE}/srv-02
+      case_id: srv-02
+  - tool: scan_evidence
+    note_ko: "준비: 사건 `wks-0142` 만들기(열린 사건이 된다)"
+    args:
+      evidence_path: ${EVIDENCE}/wks-0142
+      case_id: wks-0142
+    timeout_s: 300
+  - parallel:
+      - tool: run_strings
+        args:
+          target_path: ${EVIDENCE}/wks-0142/WKS-0142.dd
+        timeout_s: 400
+      - tool: open_case
+        args:
+          case_id: srv-02
+    note_ko: "결함 호출: `wks-0142`의 이미지에 `run_strings`를 보내며 `srv-02`로 바꾼다"
+  - tool: list_sources
+    note_ko: "확인 호출: 지금 열린 `srv-02`의 원천"
+  - tool: open_case
+    note_ko: "`wks-0142`를 다시 연다"
+    args:
+      case_id: wks-0142
+  - tool: list_sources
+    note_ko: "확인 호출: `wks-0142`의 원천"
+expect:
+  - step: 3
+    note_ko: "`open_case`는 `run_strings`보다 먼저 끝나 `srv-02`로 바꾼다"
+    regex: '--- 2 open_case started [0-9.]+s ended [0-9.]+s ---\n\{\s*"tool_call_id": "tc_[0-9a-f]+",\s*"status": "success",\s*"case_id": "srv-02"'
+  - step: 3
+    note_ko: "`run_strings`는 그 뒤에 끝나며 성공한다"
+    regex: '--- 1 run_strings started 0\.\d+s ended ([2-9]|\d{2,})\.\d+s ---\n\{[\s\S]*"status": "success"'
+  - step: 4
+    note_ko: "`srv-02`에 `wks-0142` 이미지의 문자열 결과가 적재되어 있다"
+    regex: '"case_id": "srv-02",\s*"source_name": "strings\.output",\s*"source_path": "[^"]+/wks-0142/WKS-0142\.dd"'
+  - step: 6
+    note_ko: "`wks-0142`에는 원천이 없다"
+    regex: '"results": \[\]'
+  - file_contains: ${DB_DIR}/srv-02.audit.jsonl
+    note_ko: "`run_strings` 호출 기록은 `srv-02`의 기록에 있다"
+    text: '"tool_name":"run_strings"'
+  - file_not_contains: ${DB_DIR}/wks-0142.audit.jsonl
+    note_ko: "`wks-0142`의 기록에는 `run_strings`가 없다"
+    text: '"tool_name":"run_strings"'

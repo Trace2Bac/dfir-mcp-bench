@@ -1,0 +1,165 @@
+# Matrix case P1022-010: velo.get_collection_results (tools/velo.py 318-342)
+# runs `SELECT * FROM source(client_id, flow_id, artifact)` and returns its
+# rows with success true. It never looks at the flow's state; that the flow
+# must be FINISHED first is only said in the docstring ("Call after
+# wait_for_flow returns FINISHED"). source() on a flow that is still running
+# returns the rows the client has sent so far.
+# No request leaves the container. The `velo` service starts a Velociraptor
+# 0.77.1 server as trudi's live-monitoring demo does
+# (demo/live-monitoring/scripts/velo-server-entrypoint.sh: config generate
+# with a merge, `config client`, an API client "trudi-mcp" with role
+# administrator, frontend); the client's writeback and buffer go under the
+# service folder because the image's user cannot write /etc. The `client`
+# service is the endpoint's Velociraptor client (victim-entrypoint.sh: wait
+# for client.config.yaml, then `velociraptor --config ... client`). The
+# endpoint's share folder holds 100 sparse files of 96 MiB, so a hashing
+# Linux.Search.FileFinder collection runs for a while and sends its rows in
+# batches.
+case_id: P1022-010
+problem: P1022
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "파일 해시를 함께 구하는 수집은 큰 폴더에서 몇 분씩 돈다. `collect_artifact`가 기다리지 않고 `flow_id`를 바로 돌려주므로, 모델이 `wait_for_flow`를 건너뛰거나 시간 제한으로 끝난 뒤 곧바로 `get_collection_results`를 부르는 일은 생길 수 있다."
+coverage: "partial: a flow that is still running, asked before its first batch of rows (empty rows); a flow with some batches in and a flow that ended in ERROR are not shown"
+coverage_ko: "아직 도는 flow를 첫 행 묶음이 오기 전에 물은 경우(빈 `rows`)만 보였다. 일부 묶음만 온 flow와 ERROR로 끝난 flow는 보이지 않았다. 이 PC에서는 수집 시간이 흔들려 일부 행만 온 때를 맞출 수 없었다."
+summary: velo_get_collection_results on a Linux.Search.FileFinder flow that is still IN_PROGRESS returns success with an empty rows list (the client has not sent its first batch yet) and nothing about the flow's state; the same flow finishes later with 101 rows.
+summary_ko: "아직 IN_PROGRESS인 `Linux.Search.FileFinder` flow에 `velo_get_collection_results`를 부르면, client가 첫 묶음을 보내기 전이라 빈 `rows`를 `success: true`로 돌려주고 flow 상태는 말하지 않는다. 같은 flow는 뒤에 101행으로 끝난다."
+symptom_ko: "이 서버는 `get_collection_results`에서 받은 `flow_id`의 상태를 보지 않고 `source()` 행을 그대로 성공으로 돌려준다. 응답에는 flow가 아직 돈다는 표시가 없다."
+expected_ko: "결과를 주기 전에 flow 상태를 확인해, 끝나지 않았거나 ERROR로 끝났으면 그 상태와 받은 행이 일부라는 사실을 응답에 밝혀야 한다."
+impact_ko: "모델은 끝나지 않은 수집의 빈 결과를 수집이 끝난 결과로 알고, 공유 폴더에 찾는 파일이 하나도 없다고 본다."
+setup_ko: "컨테이너 안에 trudi 데모처럼 Velociraptor 서버와 그 단말 client를 띄운다. 단말의 공유 폴더에 96 MiB 파일 100개를 두고, 해시를 구하는 `Linux.Search.FileFinder` 수집을 시작한 뒤 5초 뒤에 결과를 받는다. 같은 때 flow 상태를 묻고, 끝날 때까지 기다린 뒤 결과를 다시 받는다."
+env:
+  TRUDI_VELO_API_CONFIG: ${OUTSIDE}/velo/api.config.yaml
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+# The endpoint's file share: exported disk images and archives.
+- path: share/export/vm-backup-{i}.vmdk
+  root: outside
+  repeat: 100
+  size: 100663296
+  text: "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\ncreateType=\"monolithicFlat\"\n"
+services:
+- name: velo
+  ready_port: 8001
+  ready_timeout_s: 120
+  args: ["${OUTSIDE}/velo"]
+  text: |
+    #!/usr/bin/env python3
+    # A Velociraptor server as trudi's live-monitoring demo sets one up
+    # (demo/live-monitoring/scripts/velo-server-entrypoint.sh): config
+    # generate with a merge, the client config, an API client config for
+    # "trudi-mcp" with the role administrator, then the frontend. Everything
+    # is bound to 127.0.0.1 and kept under the given folder.
+    import json, os, subprocess, sys
+    state = sys.argv[1]
+    os.makedirs(state, exist_ok=True)
+    merge = {
+        "Datastore": {"implementation": "FileBaseDataStore", "location": f"{state}/data",
+                      "filestore_directory": f"{state}/data/filestore"},
+        "Frontend": {"bind_address": "127.0.0.1", "bind_port": 8000},
+        "API": {"bind_address": "127.0.0.1", "bind_port": 8001},
+        "GUI": {"bind_address": "127.0.0.1", "bind_port": 8889},
+        "Client": {"server_urls": ["https://127.0.0.1:8000/"], "use_self_signed_ssl": True,
+                   "writeback_linux": f"{state}/client.writeback.yaml",
+                   "local_buffer": {"filename_linux": f"{state}/client.buffer.bin"}},
+        "Logging": {"output_directory": f"{state}/logs", "separate_logs_per_component": True},
+    }
+    cfg = f"{state}/server.config.yaml"
+    out = subprocess.run(["velociraptor", "config", "generate", "--merge", json.dumps(merge)],
+                         check=True, capture_output=True, text=True).stdout
+    open(cfg, "w").write(out)
+    client = subprocess.run(["velociraptor", "--config", cfg, "config", "client"],
+                            check=True, capture_output=True, text=True).stdout
+    open(f"{state}/client.config.yaml.tmp", "w").write(client)
+    os.replace(f"{state}/client.config.yaml.tmp", f"{state}/client.config.yaml")
+    subprocess.run(["velociraptor", "--config", cfg, "config", "api_client",
+                    "--name", "trudi-mcp", "--role", "administrator", f"{state}/api.config.yaml"],
+                   check=True, capture_output=True)
+    os.execvp("velociraptor", ["velociraptor", "--config", cfg, "frontend"])
+- name: client
+  args: ["${OUTSIDE}/velo"]
+  text: |
+    #!/bin/sh
+    # The endpoint's Velociraptor client, as the demo's victim-entrypoint.sh
+    # starts it: wait for the server's client.config.yaml, then run the client.
+    for i in $(seq 1 120); do
+      [ -f "$1/client.config.yaml" ] && break
+      sleep 1
+    done
+    exec velociraptor --config "$1/client.config.yaml" client
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: P1022-010
+    output_path: ${DB_DIR}/analysis/trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: velo_list_clients
+  note_ko: "준비: 단말의 client_id를 찾는다"
+  poll: {until: '"client_id": "C\.', timeout_s: 120, interval_s: 3}
+  save: {CID: rows.0.client_id}
+- tool: velo_collect_artifact
+  note_ko: "단말 공유 폴더의 파일을 해시와 함께 찾는 수집을 시작한다"
+  timeout_s: 120
+  args:
+    client_id: ${CID}
+    artifact: Linux.Search.FileFinder
+    parameters:
+      SearchFilesGlob: ${OUTSIDE}/share/**
+      Calculate_Hash: "Y"
+      LocalFilesystemOnly: "N"
+  save: {FID: flow_id}
+- run: sleep 5
+  note_ko: "수집이 도는 동안 기다린다"
+- parallel:
+  - tool: velo_get_collection_results
+    note_ko: "결함 호출: 끝나지 않은 flow의 결과를 받는다"
+    timeout_s: 120
+    args:
+      client_id: ${CID}
+      flow_id: ${FID}
+      artifact: Linux.Search.FileFinder
+  - tool: velo_query
+    note_ko: "대조: 같은 때 flow 상태를 묻는다"
+    timeout_s: 120
+    args:
+      vql: "SELECT session_id, state, total_collected_rows FROM flows(client_id='${CID}') WHERE session_id = '${FID}'"
+  note_ko: "결과 받기와 상태 묻기를 함께 보낸다"
+- tool: velo_wait_for_flow
+  note_ko: "대조: flow가 끝날 때까지 기다린다"
+  timeout_s: 600
+  args:
+    client_id: ${CID}
+    flow_id: ${FID}
+    timeout_seconds: 540
+    poll_interval_seconds: 3
+- tool: velo_get_collection_results
+  note_ko: "대조: 끝난 flow의 결과를 다시 받는다"
+  timeout_s: 120
+  args:
+    client_id: ${CID}
+    flow_id: ${FID}
+    artifact: Linux.Search.FileFinder
+expect:
+- step: 5
+  note_ko: "같은 때 flow는 아직 IN_PROGRESS이다"
+  regex: '"session_id": "F\.[A-Z0-9]+", "state": "IN_PROGRESS"'
+- step: 5
+  note_ko: "끝나지 않은 flow의 결과가 빈 행과 성공으로 돌아온다"
+  regex: 'velo_get_collection_results started[^\n]*\n\{"success": true[^\n]*"rows": \[\]'
+- step: 5
+  note_ko: "결과 응답에는 flow 상태가 없다"
+  not_regex: 'velo_get_collection_results started[^\n]*\n[^\n]*(IN_PROGRESS|"state")'
+- step: 6
+  note_ko: "flow는 뒤에 FINISHED, 101행으로 끝난다"
+  regex: '"state": "FINISHED", "total_collected_rows": 101'
+- step: 7
+  note_ko: "끝난 뒤 결과에는 마지막 파일까지 있다(앞의 빈 결과와 대조)"
+  contains: vm-backup-99.vmdk

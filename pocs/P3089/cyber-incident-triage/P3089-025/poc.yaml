@@ -1,0 +1,107 @@
+# Matrix case P3089-025: analyze_sqlite_database writes its CSV (query and
+# export_table) with open(csv_path, 'w') straight to the final name in the
+# case's sqlite_analysis folder (handlers/database_handlers.py 168-196,
+# 214-221), with no temporary file. When the write fails part-way the error is
+# answered ("ERROR: ...", 238-240) and the part written stays under the final
+# name.
+# The write fails because the disk holding sqlite_analysis is full: the
+# folder (cases/<image name>_<image SHA-256>/sqlite_analysis, 64-66) is a 64
+# KiB tmpfs (${FULL}) linked in setup; the export of 1,000 rows is larger.
+# Path: with a Linux SleuthKit image prepared, a local path that starts with
+# "/" is taken as part of that image (core/security.py 40-50, the route of
+# P1002-002 and P3005-031), so the collected profile's places.sqlite is read
+# as it is; the server's main path for this is an Arsenal-mounted Windows
+# image, which does not run here.
+# Evidence: a Firefox profile's places.sqlite collected from web02's user
+# alice, made in setup with Python's sqlite3 (a real SQLite 3 file; the
+# moz_places columns of Firefox's schema, 1,500 visited pages), and web02.dd
+# for the prepared image.
+# Evidence: web02.dd, a raw ext2 image of a Linux web server (1 MiB, 1 KiB
+# blocks, mke2fs -d with E2FSPROGS_FAKE_TIME and a fixed UUID, no mount; kept
+# xz-compressed and decompressed in setup) with /etc/hostname, /etc/passwd,
+# /var/log/auth.log and /home/alice/.bash_history. prepare_disk_image takes
+# its SleuthKit path; image ID web02_linux_b4c418713498.
+case_id: P3089-025
+problem: P3089
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: 분석 출력이 쌓이는 사건 디스크가 차는 일은 드물지 않다. 브라우저 기록 표를 CSV로 내보내는 것은 흔한 순서다. 다만 이 PoC가 닿는 길은 Linux 이미지를 준비한 상태에서 수집 폴더의 로컬 경로를 주는 경우다.
+coverage: 'partial: export_table''s CSV cut by a full disk, through a local path accepted for a prepared Linux SleuthKit image; the query CSV (same write) and the Arsenal-mounted Windows path are not run'
+coverage_ko: 디스크가 가득 차 `export_table`의 CSV가 끊긴 경우만, Linux 이미지를 준비한 상태의 로컬 경로로 보였다. 같은 방식으로 쓰는 `query`의 CSV와 Windows Arsenal 마운트 경로는 돌리지 않았다.
+tmpfs: 64k
+summary: 'With the case''s sqlite_analysis folder on a full 64 KiB disk, analyze_sqlite_database export_table of moz_places answers "ERROR: [Errno 28] No space left on device", and moz_places.csv stays under its final name, cut part-way: fewer rows than the 1,000 exported and a last row cut short.'
+summary_ko: 사건 폴더의 디스크가 가득 차 SQLite 표를 CSV로 내보내다 실패하면, 쓰다 만 CSV가 완성본과 같은 이름과 자리에 남는다.
+symptom_ko: '응답은 `ERROR: [Errno 28] No space left on device`다. `sqlite_analysis/places/moz_places.csv`가 남고, 내보내려던 1,000행보다 적은 행에서 마지막 행이 중간에 끊겼다. 일부라는 표시는 없다.'
+expected_ko: CSV를 임시 파일에 쓴 뒤 다 쓰면 최종 이름으로 바꿔야 한다. 쓰기가 실패하면 쓰다 만 파일을 지우거나 일부라고 표시해야 한다.
+impact_ko: 나중에 사건 폴더를 보는 분석가나 모델은 끊긴 `moz_places.csv`를 표 전체의 내보내기로 연다. 끊긴 뒤의 방문 기록은 빠져 있고, 파일 이름과 자리만으로는 그 사실을 알 수 없다.
+setup_ko: Linux 웹 서버 이미지(web02)를 준비하고, 수집 폴더의 사용자 alice Firefox 프로필 `places.sqlite`(방문 페이지 1,500건)의 `moz_places` 표를 CSV로 내보냈다. 사건 폴더의 SQLite 분석 폴더가 있는 디스크는 작아서 CSV가 다 들어가지 않는다.
+fixture:
+- root: outside
+  path: web02.dd.xz
+  base64: |
+    /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM7///BDtdAABv/f//o7d/dqxQg7FN3Ng307IhfOJOpNJB
+    KqBiLiBAp30+pn5FIQKlMySzfureyfJRH2U2cj5eFVX+b14mtsH/812hTBVUN0ee39mRjsSf9RLk
+    F2feKv2adRspEMuWkur/Xv2xXBdIPT+rpGRhXCVpWOaLJW14nRqUZFvtDxP6N2Nx+IpkS9wySczd
+    Kzq7EVXLv6eRiNBTI9yWJRHYZf3Lv3IsZ1dV73bVBCbOh0owrzKWGj6vznfNwPKthOdU3+zHK7Lv
+    c77/lBoONeSTnXO5R+QTIZGNt5Yb3pVZDPLN/y6drW72kUaRBJbICIKb+hd8CGXOfaMj0STlY77h
+    lCXrt60ncy190qnTTE2jJEFFdYVCKBuWPDPnUusoPIFxBEws2TVVU8Gipb2fzQROEAbyBg/oQy0s
+    TkHmf5fP4P7Wosho1CvIWl26Cl8Jl4m+FJ+KE1wP3miNh7SMndeeB26lcx8fnnXpW0d2UjXnTI6E
+    /Qluk+7z2fI3JUdY0fmJS5tGHYpaBbpRYKBZA34zDY3LnGdm7ApDIctxEFoFlBkYLe3Lv46/tK2W
+    3e7vYsia3DiXyEedHgj+yxNSYKJ7w95neZDnjP9ARMTHf2rckjHE6+mI4LQZxUn4fnGqmyrJ2RaF
+    Zm2uqahltt5LJFSq1gQOQRYvanWP65JTc3EaCGbbtpyQ4yHkgtrccRSvAg85GYCVlJFWoPzZl22S
+    peNOGZz8GBaYYK9dpIL3KoqtY8XfPHHH3FdSBWw5PTSWJThxsHPoFWzLfiGUde9o9IjKc881Vd9u
+    VXliRqKNSq+q9eVwdjjEVwid7Di/9FQZawoenpgXkUOG6I38aM/+0UdbWfjRebBvDqBPab2bq26v
+    SCsKct3H9HAGKLRnnzUIJKShslhjW9TinU2CBXzglh70rEbjoaAHj7sEBUPWUXRrnlkxxG91QYil
+    hSDilikSYYQEA4Bi8CrA6Ho2MQMkUbmItfvS7p3DpzkVY3amOp1dXxw46h8h5h48/wXWX6l3unKB
+    NKHxHYKOK5N4Kk7vnTj/37kFgF1wo9CNUOehdQ2usclc9eZ4on3d0jPH4Um6ogaOpwu77daNTN9v
+    QG3BbdSV2cJtxOLZXSQ07PQy6STZNQLXwfOhgAoqbwoAvh2H1639ks3g+4+H+qPJGmp6Sb8TO54z
+    20HKfZL5/lfa0ZVHjdcoNwME+0feKWVOUkfjrY6tqy6Jefp04nq4VXz4OgmotwNbR8TnjEs7rpUC
+    883Y6sTfSGZzSt7ns0cgFHXEdl1kP1wAj9BOryYolHEfPY8k4XCepyNf7CjLhdGVmIp+KpHyJ3X3
+    GcAGmE2Y/div1ZAPxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVb
+    BQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO3/6w981AAAAu9Pk7vJ2cpsAAdcIgIBAADVRCwCxxGf7
+    AgAAAAAEWVo=
+- root: outside
+  path: mkdb.py
+  text: |
+    import sqlite3, sys
+    c = sqlite3.connect(sys.argv[1])
+    c.execute("PRAGMA page_size=32768")
+    c.execute("CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, rev_host LONGVARCHAR, visit_count INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0 NOT NULL, typed INTEGER DEFAULT 0 NOT NULL, frecency INTEGER DEFAULT -1 NOT NULL, last_visit_date INTEGER, guid TEXT, foreign_count INTEGER DEFAULT 0 NOT NULL, url_hash INTEGER DEFAULT 0 NOT NULL, description TEXT, preview_image_url TEXT, site_name TEXT, origin_id INTEGER, recalc_frecency INTEGER NOT NULL DEFAULT 0, alt_frecency INTEGER, recalc_alt_frecency INTEGER NOT NULL DEFAULT 0)")
+    hosts = ["intranet.example.com", "docs.example.com", "mail.example.com", "github.com", "stackoverflow.com", "pastebin.com", "transfer.example.net"]
+    for i in range(1, 1501):
+        h = hosts[i % len(hosts)]
+        url = "https://%s/view/%d/report-%04d.html?ref=dash&page=%d" % (h, i * 7919 % 100000, i, i % 37)
+        c.execute("INSERT INTO moz_places (id, url, title, rev_host, visit_count, frecency, last_visit_date, guid, url_hash) VALUES (?,?,?,?,?,?,?,?,?)",
+                  (i, url, "Report %04d - %s" % (i, h), h[::-1] + ".", 1 + i % 5, 100 + i, 1763300000000000 + i * 61000000, "g%011d" % i, 47356000000000 + i))
+    c.commit()
+    print(c.execute("SELECT count(*) FROM moz_places").fetchone()[0], "rows")
+setup:
+- xz -dc "${OUTSIDE}/web02.dd.xz" > "${EVIDENCE}/web02.dd" && sha256sum "${EVIDENCE}/web02.dd" | cut -c1-64
+- mkdir -p "$(dirname ${EVIDENCE}/collection/web02/home/alice/.mozilla/firefox/k2v8x0qd.default-release/places.sqlite)" && python3 ${OUTSIDE}/mkdb.py ${EVIDENCE}/collection/web02/home/alice/.mozilla/firefox/k2v8x0qd.default-release/places.sqlite && touch -d '2025-11-16 23:58:00' ${EVIDENCE}/collection/web02/home/alice/.mozilla/firefox/k2v8x0qd.default-release/places.sqlite
+- mkdir -p ${DB_DIR}/forensic_output/cases/web02_b4c418713498a15530772c70e0f33bb0e70b77d6cc38a1cd49caaf60722b1af9 && ln -s ${FULL} ${DB_DIR}/forensic_output/cases/web02_b4c418713498a15530772c70e0f33bb0e70b77d6cc38a1cd49caaf60722b1af9/sqlite_analysis && df -k ${FULL} | tail -1
+steps:
+- tool: prepare_disk_image
+  args:
+    image_path: ${EVIDENCE}/web02.dd
+  timeout_s: 300
+  note_ko: '준비: Linux 이미지 등록'
+- tool: analyze_sqlite_database
+  timeout_s: 180
+  note_ko: '결함 호출: `moz_places` 표를 CSV로 내보내기'
+  args:
+    db_path: ${EVIDENCE}/collection/web02/home/alice/.mozilla/firefox/k2v8x0qd.default-release/places.sqlite
+    operation: export_table
+    table_name: moz_places
+- run: ls ${DB_DIR}/forensic_output/cases/web02_b4c418713498a15530772c70e0f33bb0e70b77d6cc38a1cd49caaf60722b1af9/sqlite_analysis/places/; python3 -c "import csv,sys; d=open(sys.argv[1],'rb').read(); r=list(csv.reader(d.decode('utf-8','replace').splitlines())); print(len(d), 'bytes,', len(r)-1, 'rows, last row has', len(r[-1]), 'of', len(r[0]), 'fields, ends with newline:', d.endswith(chr(10).encode()))" ${FULL}/places/moz_places.csv
+  note_ko: 남은 CSV의 이름, 크기, 행 수, 마지막 행
+expect:
+- step: 2
+  note_ko: 응답은 공간 부족 오류다
+  contains: 'ERROR: [Errno 28] No space left on device'
+- step: 3
+  note_ko: 최종 이름의 CSV가 1,000행보다 적은 행에서 마지막 행이 끊긴 채 남는다
+  regex: '^moz_places\.csv\n\d+ bytes, ([1-9]\d{0,2}) rows, last row has ([0-9]|1[0-8]) of 19 fields, ends with newline: False\n$'

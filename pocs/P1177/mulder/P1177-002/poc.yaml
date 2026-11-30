@@ -1,0 +1,100 @@
+# Matrix case P1177-002: the timestamp_coverage gate of finalize_report leaves
+# out findings of severity info (tools/findings.py 128-133, _TS_EXEMPT_SEVERITIES),
+# and submit_finding gives no timestamp warning for them (_timestamp_gap), but
+# get_investigation_summary builds remaining_work from every non-negative
+# finding (tools/review.py 397-399), so an info finding with no
+# event_time_start keeps "Add timestamps to non-negative findings missing
+# event_time_start" on the checklist while the same response says the case is
+# ready to finalize.
+case_id: P1177-002
+problem: P1177
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "설정 상태처럼 시각이 없는 사실을 `info` 발견사항으로 남기는 것은 서버가 권하는 방법이고(`submit_finding`의 안내), 상태 복구에 `get_investigation_summary`를 부르는 것도 서버가 권한다."
+coverage: full
+summary: >-
+  With two timed high findings and one info finding without event_time_start
+  (a state, which the timestamp gate exempts), get_investigation_summary
+  reports ready_to_finalize true and no blockers but still lists "Add
+  timestamps to non-negative findings missing event_time_start" in
+  remaining_work, and finalize_report then writes the report.
+summary_ko: "시각이 있는 high 발견사항 둘과 시각 관문이 빼 주는 `info` 발견사항 하나(시각 없는 상태)가 있을 때, `get_investigation_summary`는 `ready_to_finalize: true`에 막힘이 없다고 하면서 `remaining_work`에 \"Add timestamps to non-negative findings missing event_time_start\"를 싣는다. 이어 부른 `finalize_report`는 보고서를 쓴다."
+symptom_ko: "이 서버는 남은 일 목록을 마감 관문과 다른 기준으로 계산해, 관문이 빼 주는 `info` 발견사항에도 사건 시각을 더하라고 안내한다."
+expected_ko: "남은 일 목록은 마감 관문과 같은 예외(`info` 등급, `[NEGATIVE]` 제목)를 적용해, 실제로 마감을 막는 일만 안내해야 한다."
+impact_ko: "모델은 상태를 적은 `info` 발견사항에도 시각을 넣어야 한다고 알아, 증거에 없는 시각을 지어 넣거나 마감할 수 있는 조사를 끝나지 않은 것으로 판단한다."
+setup_ko: "인증 로그 하나로 사건을 만들고, 시각이 있는 high 발견사항 둘과 시각이 없는 `info` 발견사항 하나, 보고서 본문, 두 점검을 마친 뒤 진척 요약과 마감을 부른다."
+fixture:
+  - path: auth.log
+    text: |
+      Nov 20 03:12:44 web01 sshd[2211]: Accepted password for deploy from 198.51.100.23 port 51822 ssh2
+      Nov 20 03:12:44 web01 sshd[2211]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Nov 20 03:14:09 web01 sudo:   deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/crontab -e
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: web01-ssh
+    save:
+      TC: tool_call_id
+  - tool: submit_finding
+    note_ko: "준비: 시각이 있는 high 발견사항 1"
+    args:
+      title: "SSH password logon of deploy from 198.51.100.23"
+      description: "deploy logged on with a password from 198.51.100.23."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["auth.log"]
+      event_time_start: "2026-11-20T03:12:44Z"
+  - tool: submit_finding
+    note_ko: "준비: 시각이 있는 high 발견사항 2"
+    args:
+      title: "deploy edited root's crontab with sudo"
+      description: "deploy ran crontab -e as root two minutes after the logon."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["auth.log"]
+      event_time_start: "2026-11-20T03:14:09Z"
+  - tool: submit_finding
+    note_ko: "준비: 시각이 없는 상태를 적은 `info` 발견사항"
+    args:
+      title: "sshd accepts password authentication"
+      description: "The deploy account could log on with a password; this is a configuration state, not a timed event."
+      severity: info
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["auth.log"]
+  - tool: submit_narrative
+    note_ko: "준비: 보고서 본문"
+    args:
+      narrative: "## Background\nweb01 was examined after an alert.\n\n## Conclusion\nThe deploy account was used to change root's crontab."
+  - tool: audit_evidence_coverage
+    note_ko: "준비: 마감 관문의 점검 1"
+  - tool: audit_tool_coverage
+    note_ko: "준비: 마감 관문의 점검 2"
+  - tool: get_investigation_summary
+    note_ko: "결함 호출: 진척 요약의 남은 일 목록"
+  - tool: finalize_report
+    note_ko: "비교 호출: 실제 마감"
+expect:
+  - step: 4
+    note_ko: "`info` 발견사항은 시각 경고 없이 받아들여진다"
+    not_contains: "timestamp_warnings"
+  - step: 4
+    note_ko: "그 발견사항이 접수된다"
+    regex: '"status": "accepted"'
+  - step: 8
+    note_ko: "남은 일 목록은 발견사항에 시각을 더하라고 안내한다"
+    regex: '"remaining_work": \[\s*"Add timestamps to non-negative findings missing event_time_start"\s*\]'
+  - step: 8
+    note_ko: "같은 응답은 마감할 수 있고 막힘이 없다고 한다"
+    regex: '"ready_to_finalize": true,\s*"finalize_blockers": "none"'
+  - step: 9
+    note_ko: "그대로 부른 마감은 보고서를 쓴다"
+    regex: '"report_path": "[^"]+web01-ssh\.report\.md"'

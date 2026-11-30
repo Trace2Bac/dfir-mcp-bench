@@ -1,0 +1,100 @@
+# Matrix case P3198-001: the batch_id start_extraction_batch returns is the
+# only handle check_extraction_status and get_completed_results take, and the
+# batch's status and result summaries live only in the in-process JobStore
+# (server/jobs.py 1-14). After a restart both tools answer "Unknown batch"
+# for it (tools/jobs.py 227-248, 304-325), although the job's rows are in the
+# case database. The module docstring states the store is in-process, so this
+# is a documented design; list_sources still finds the rows.
+# No disk image is shipped: the image is a 4 MiB sparse placeholder, and the
+# stand-in for The Sleuth Kit 4.11 fls prints a listing in `fls -r -p` layout
+# at once.
+case_id: P3198-001
+problem: P3198
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "묶음을 시작한 뒤 결과를 거두기 전에 클라이언트가 다시 연결해 서버가 새로 뜨는 일은 흔하다. 모델이 문맥에 남긴 `batch_id`로 결과를 찾는 것이 서버가 안내한 방법이다."
+coverage: full
+summary: >-
+  A run_fls batch finishes and its listing is loaded into the case database;
+  after the server is restarted and the case opened again,
+  check_extraction_status and get_completed_results answer "Unknown batch"
+  for the batch_id they were told to use, while list_sources shows the rows
+  the batch loaded.
+summary_ko: "`run_fls` 묶음이 끝나 목록이 사건 DB에 적재된 뒤 서버를 다시 띄워 같은 사건을 열면, `check_extraction_status`와 `get_completed_results`는 안내받은 그 `batch_id`에 `Unknown batch`를 돌려준다. `list_sources`에는 그 묶음이 적재한 행이 있다."
+symptom_ko: "이 서버는 묶음의 상태와 결과 요약을 프로세스 메모리에만 두어, 다시 시작한 뒤에는 같은 `batch_id`로 결과를 찾지 못하게 한다."
+expected_ko: "`batch_id`로 결과를 찾게 한다면 묶음 상태와 결과 요약을 사건 DB에 두어 다시 시작한 뒤에도 돌려주거나, 적어도 결과가 사건 DB에 있다는 것과 찾는 방법을 알려야 한다."
+impact_ko: "모델은 끝난 묶음의 결과가 없어졌거나 묶음이 실행되지 않은 것으로 알고, 결과의 `tool_call_id`를 근거로 쓰지 못하거나 같은 추출을 다시 돌린다."
+setup_ko: "디스크 이미지 자리에 빈 파일을 두고, 바로 목록을 내는 `fls` 대역으로 `start_extraction_batch([run_fls])`를 끝까지 돌린 뒤 서버를 다시 띄워 같은 사건을 연다."
+fixture:
+  - path: disk/WKS-0142.dd
+    size: 4194304
+stubs:
+  - name: fls
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for The Sleuth Kit 4.11 `fls -r -p [-o N] <image>`: prints a
+      # listing in fls's layout.
+      import sys
+      sys.stdout.write("d/d 1312-144-6:\tUsers\nr/r 98765-128-4:\tUsers/jlee/AppData/Local/Temp/update.ps1\n")
+env:
+  PATH: ${STUBS}:${PATH}
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+  - tool: start_extraction_batch
+    note_ko: "준비: `run_fls`를 백그라운드로 시작"
+    args:
+      tasks:
+        - tool: run_fls
+          args:
+            image_path: ${EVIDENCE}/disk/WKS-0142.dd
+    save:
+      BATCH: batch_id
+  - tool: check_extraction_status
+    note_ko: "묶음이 끝날 때까지 기다린다"
+    args:
+      batch_id: ${BATCH}
+    poll:
+      until: '"all_done": true'
+      timeout_s: 400
+      interval_s: 3
+    timeout_s: 30
+  - restart: true
+    note_ko: "결과를 거두기 전에 서버가 다시 시작된다"
+  - tool: open_case
+    note_ko: "같은 사건을 다시 연다"
+    args:
+      case_id: wks-0142
+  - tool: check_extraction_status
+    note_ko: "결함 호출: 안내받은 `batch_id`로 상태 확인"
+    args:
+      batch_id: ${BATCH}
+  - tool: get_completed_results
+    note_ko: "결함 호출: 안내받은 `batch_id`로 결과 거두기"
+    args:
+      batch_id: ${BATCH}
+  - tool: list_sources
+    note_ko: "비교 호출: 사건 DB의 원천 목록"
+expect:
+  - step: 3
+    note_ko: "다시 시작하기 전에 묶음은 끝나고 1건이 완료된다"
+    regex: '"completed": 1[\s\S]*"all_done": true'
+  - step: 6
+    note_ko: "다시 시작한 뒤 같은 `batch_id`의 상태를 모른다"
+    regex: '"error_message": "Unknown batch: bg_[0-9a-f]+"'
+  - step: 7
+    note_ko: "같은 `batch_id`의 결과도 모른다"
+    regex: '"error_message": "Unknown batch: bg_[0-9a-f]+"'
+  - step: 7
+    note_ko: "결과가 사건 DB에 있다는 안내가 없다"
+    not_contains: "list_sources"
+  - step: 8
+    note_ko: "그 묶음의 `run_fls` 결과는 사건 DB에 적재되어 있다"
+    regex: '"source_name": "tsk\.filelist"[\s\S]*"line_count": 2'

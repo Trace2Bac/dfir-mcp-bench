@@ -1,0 +1,133 @@
+# Matrix case P3088-048: monitor.baseline_capture (tools/monitor.py 307-448)
+# collects Linux.Sys.Pslist, Linux.Network.Netstat and
+# Custom.TRUDI.PersistenceSnapshot from the endpoint and writes the baseline
+# to <cases>/<case>/monitoring/baselines/<client_id>.json with
+# path.write_text (426-428): one name per case and client, written over
+# whatever is there, with nothing in the response about a previous one
+# ("Idempotent: re-running overwrites the existing baseline"). The watcher's
+# detectors take this file as the allowlist.
+# No request leaves the container. The `velo` and `client` services are a
+# Velociraptor 0.77.1 server and the endpoint's client, set up as trudi's
+# live-monitoring demo does (as in P1022-010). Between the two captures a
+# process from a hidden folder is started on the endpoint (a copy of
+# /bin/sleep named syslogd-helper, standing in for an implant), and the
+# runner keeps a copy of the first baseline to compare with.
+case_id: P3088-048
+problem: P3088
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "감시를 다시 시작하거나 기준선이 오래되었다고 보아 같은 단말의 기준선을 다시 잡는 일은 있다. 그 사이 단말이 침해되었으면, 다시 잡은 기준선에 침해 뒤의 프로세스가 들어간다."
+coverage: full
+summary: A second monitor_baseline_capture for the same case and client, taken after a process from a hidden folder started on the endpoint, answers success with the same baseline_path and nothing about the earlier baseline, and the file now holds only the new snapshot, with that process in its allowlist; the first baseline and its flow ids are gone.
+summary_ko: "단말에 숨은 폴더의 프로세스가 뜬 뒤 같은 사건과 단말로 `monitor_baseline_capture`를 다시 부르면, 같은 `baseline_path`로 성공만 알리고 앞 기준선은 말하지 않는다. 파일에는 새 스냅샷만 남아 그 프로세스가 허용 목록에 들어가고, 처음 기준선과 그 flow 번호는 사라진다."
+symptom_ko: "이 서버는 기준선 파일 이름을 사건과 단말로만 정해, 다시 잡은 기준선을 앞 기준선 위에 알림 없이 쓴다."
+expected_ko: "기준선마다 다른 이름(잡은 시각이나 flow 번호)으로 남기거나, 이미 있으면 덮어쓴다는 것과 앞 기준선의 위치를 응답에 밝혀야 한다."
+impact_ko: "감시는 침해 뒤에 잡은 기준선을 정상 상태로 쓰므로 그 프로세스를 새 프로세스로 알리지 않고, 처음의 깨끗한 기준선은 근거로 남지 않는다."
+setup_ko: "컨테이너 안에 trudi 데모처럼 Velociraptor 서버와 단말 client를 띄운다. 기준선을 한 번 잡고, 단말의 숨은 폴더에서 프로세스 하나를 띄운 뒤, 같은 사건과 단말로 기준선을 다시 잡는다."
+env:
+  TRUDI_VELO_API_CONFIG: ${OUTSIDE}/velo/api.config.yaml
+  TRUDI_CASES_ROOT: ${DB_DIR}/cases
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+services:
+- name: velo
+  ready_port: 8001
+  ready_timeout_s: 120
+  args: ["${OUTSIDE}/velo"]
+  text: |
+    #!/usr/bin/env python3
+    # A Velociraptor server as trudi's live-monitoring demo sets one up
+    # (demo/live-monitoring/scripts/velo-server-entrypoint.sh): config
+    # generate with a merge, the client config, an API client config for
+    # "trudi-mcp" with the role administrator, then the frontend. Everything
+    # is bound to 127.0.0.1 and kept under the given folder.
+    import json, os, subprocess, sys
+    state = sys.argv[1]
+    os.makedirs(state, exist_ok=True)
+    merge = {
+        "Datastore": {"implementation": "FileBaseDataStore", "location": f"{state}/data",
+                      "filestore_directory": f"{state}/data/filestore"},
+        "Frontend": {"bind_address": "127.0.0.1", "bind_port": 8000},
+        "API": {"bind_address": "127.0.0.1", "bind_port": 8001},
+        "GUI": {"bind_address": "127.0.0.1", "bind_port": 8889},
+        "Client": {"server_urls": ["https://127.0.0.1:8000/"], "use_self_signed_ssl": True,
+                   "writeback_linux": f"{state}/client.writeback.yaml",
+                   "local_buffer": {"filename_linux": f"{state}/client.buffer.bin"}},
+        "Logging": {"output_directory": f"{state}/logs", "separate_logs_per_component": True},
+    }
+    cfg = f"{state}/server.config.yaml"
+    out = subprocess.run(["velociraptor", "config", "generate", "--merge", json.dumps(merge)],
+                         check=True, capture_output=True, text=True).stdout
+    open(cfg, "w").write(out)
+    client = subprocess.run(["velociraptor", "--config", cfg, "config", "client"],
+                            check=True, capture_output=True, text=True).stdout
+    open(f"{state}/client.config.yaml.tmp", "w").write(client)
+    os.replace(f"{state}/client.config.yaml.tmp", f"{state}/client.config.yaml")
+    subprocess.run(["velociraptor", "--config", cfg, "config", "api_client",
+                    "--name", "trudi-mcp", "--role", "administrator", f"{state}/api.config.yaml"],
+                   check=True, capture_output=True)
+    os.execvp("velociraptor", ["velociraptor", "--config", cfg, "frontend"])
+- name: client
+  args: ["${OUTSIDE}/velo"]
+  text: |
+    #!/bin/sh
+    # The endpoint's Velociraptor client, as the demo's victim-entrypoint.sh
+    # starts it: wait for the server's client.config.yaml, then run the client.
+    for i in $(seq 1 120); do
+      [ -f "$1/client.config.yaml" ] && break
+      sleep 1
+    done
+    exec velociraptor --config "$1/client.config.yaml" client
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: P3088-048
+    output_path: ${DB_DIR}/analysis/trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: velo_list_clients
+  note_ko: "준비: 단말의 client_id를 찾는다"
+  poll: {until: '"client_id": "C\.', timeout_s: 120, interval_s: 3}
+  save: {CID: rows.0.client_id}
+- tool: monitor_baseline_capture
+  note_ko: "처음 기준선을 잡는다"
+  timeout_s: 400
+  args:
+    client_id: ${CID}
+    case_id: INC-0412
+- run: cp ${DB_DIR}/cases/INC-0412/monitoring/baselines/${CID}.json ${OUTSIDE}/first_baseline.json; mkdir -p ${OUTSIDE}/home/.cache/.x; cp /bin/sleep ${OUTSIDE}/home/.cache/.x/syslogd-helper; nohup ${OUTSIDE}/home/.cache/.x/syslogd-helper 900 </dev/null >/dev/null 2>&1 & sleep 1; grep -c syslogd-helper ${OUTSIDE}/first_baseline.json; grep -o '"F\.[A-Z0-9]*"' ${OUTSIDE}/first_baseline.json | tr '\n' ' '
+  note_ko: "처음 기준선을 따로 남기고, 단말의 숨은 폴더에서 프로세스를 띄운다"
+- tool: monitor_baseline_capture
+  note_ko: "결함 호출: 같은 사건과 단말로 기준선을 다시 잡는다"
+  timeout_s: 400
+  args:
+    client_id: ${CID}
+    case_id: INC-0412
+- run: ls ${DB_DIR}/cases/INC-0412/monitoring/baselines/; grep -o '"F\.[A-Z0-9]*"' ${DB_DIR}/cases/INC-0412/monitoring/baselines/${CID}.json | tr '\n' ' '; echo; for f in $(grep -o '"F\.[A-Z0-9]*"' ${OUTSIDE}/first_baseline.json | tr -d '"'); do grep -c "$f" ${DB_DIR}/cases/INC-0412/monitoring/baselines/${CID}.json; done; cp ${DB_DIR}/cases/INC-0412/monitoring/baselines/${CID}.json ${OUTSIDE}/current_baseline.json; pkill -x syslogd-helper; true
+  note_ko: "기준선 폴더와 지금 파일의 flow 번호, 처음 기준선의 flow 번호가 남았는지 본다"
+expect:
+- step: 3
+  note_ko: "처음 기준선을 잡았다"
+  regex: '"success": true, "baseline_path": "[^"]*/INC-0412/monitoring/baselines/C\.[0-9a-f]+\.json"'
+- step: 4
+  note_ko: "처음 기준선에는 그 프로세스가 없다"
+  regex: '^0\n"F\.'
+- step: 5
+  note_ko: "다시 잡은 기준선도 같은 경로로 성공만 알린다"
+  regex: '"success": true, "baseline_path": "[^"]*/INC-0412/monitoring/baselines/C\.[0-9a-f]+\.json"'
+- step: 5
+  note_ko: "응답에는 앞 기준선이나 덮어쓰기가 나오지 않는다"
+  not_regex: '(?i)overwr|previous|existing|replac|backup'
+- step: 6
+  note_ko: "기준선 폴더에는 파일이 하나뿐이고 처음 기준선의 flow 번호는 하나도 남지 않았다"
+  regex: '^C\.[0-9a-f]+\.json\n"F\.[^\n]*\n0\n0\n0\n'
+- file_regex: ${OUTSIDE}/current_baseline.json
+  note_ko: "지금 기준선(실행기가 남긴 사본)의 허용 목록에 그 프로세스가 들어 있다"
+  pattern: '"process_names": \[[^\]]*"syslogd-helper"'

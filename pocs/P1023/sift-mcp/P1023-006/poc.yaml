@@ -1,0 +1,96 @@
+# Matrix case P1023-006: the SessionStart hook the repository ships for
+# Claude Code (claude-code/full/hooks/case-dir-check.sh, deployed by
+# `vhir setup client` to ~/.vhir/hooks/ on SIFT, Valhuntir
+# client_setup.py 1950-1955) reads the session's folder from the payload's
+# cwd and exits with no word as soon as that folder holds a CASE.yaml
+# (13-15). Only outside a case folder does it read ~/.vhir/active_case and
+# tell the examiner to relaunch from the active case (20-38); it never
+# compares a case folder with the active case. The servers do not look at
+# the session's folder at all: case-mcp resolves its case from
+# ~/.vhir/active_case first (case_mcp/server.py 227-253), sift-mcp and the
+# rest through sift_common.resolve_case_dir (VHIR_CASE_DIR, then
+# ~/.vhir/active_case, sift_common/__init__.py 13-36), and the gateway
+# launch.py starts is one service for every session. The Bash audit hook
+# (forensic-audit.sh 56-77) follows the same pointer.
+# The hooks are copied from the image's source tree into ~/.vhir/hooks as
+# the installer copies them, and run with Claude Code's hook input on stdin
+# (SessionStart: session_id, transcript_path, cwd, hook_event_name, source;
+# PostToolUse: plus tool_name, tool_input, tool_response, tool_use_id, as
+# Claude Code's hooks reference documents them), HOME the examiner's (the
+# gateway's HOME under launch.py) and CLAUDE_PROJECT_DIR the session folder.
+case_id: P1023-006
+problem: P1023
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "여러 사건을 함께 다루는 분석가가 어제 만든 사건 폴더로 `cd`해 Claude Code를 띄우는 일은 흔하다. 활성 사건 포인터는 마지막으로 만들거나 바꾼 사건에 남아 있다. 저장소의 안내(`cd <case>` 후 `claude`)도 사건 폴더에서 세션을 시작하라고만 한다."
+coverage: "partial: a session started in another case's folder; a session whose case folder was moved or copied is not shown"
+coverage_ko: "다른 사건 폴더에서 세션을 시작한 경우만 보였다. 옮기거나 복사한 사건 폴더에서 시작한 경우는 돌리지 않았다."
+summary: 'With the active case INC-2026-0401, a Claude Code session started in the folder of case INC-2026-0402 gets no word from the SessionStart hook (it exits 0 with no output because the folder has a CASE.yaml), while a session outside any case is told to relaunch from INC-2026-0401; the run_command call and the Bash audit hook of that session then write to INC-2026-0401''s audit folder, and INC-2026-0402 gets no record.'
+summary_ko: "활성 사건이 INC-2026-0401일 때 사건 INC-2026-0402 폴더에서 Claude Code 세션을 시작하면 SessionStart hook은 폴더에 `CASE.yaml`이 있다는 것만 보고 아무 안내 없이 끝난다. 사건 밖 폴더에서 시작하면 INC-2026-0401 폴더에서 다시 시작하라고 안내한다. 그 세션의 `run_command` 호출과 Bash 기록 hook은 INC-2026-0401의 기록 폴더에 쓰고, INC-2026-0402에는 기록이 남지 않는다."
+symptom_ko: "SessionStart hook은 세션 폴더에 `CASE.yaml`이 있으면 그 사건이 활성 사건인지 대조하지 않고 아무것도 출력하지 않는다. 서버는 세션 폴더를 보지 않고 활성 사건 포인터로 사건을 정한다."
+expected_ko: "hook은 세션 폴더의 사건과 활성 사건이 다르면 그 사실과 두 사건을 알리고, 활성 사건을 바꾸거나 활성 사건 폴더에서 다시 시작하라고 안내해야 한다."
+impact_ko: "분석가와 모델은 INC-2026-0402를 조사한다고 알지만, 그 세션의 명령 실행과 셸 기록은 INC-2026-0401 사건에 섞인다. INC-2026-0402의 기록에는 이 작업이 없다."
+setup_ko: "사건 INC-2026-0402를 만든 뒤 INC-2026-0401을 만들어 활성 사건이 INC-2026-0401이 되게 했다. 설치처럼 hook을 `~/.vhir/hooks/`에 복사하고, INC-2026-0402 폴더에서 시작한 세션의 SessionStart hook을 돌렸다. 대조로 사건 밖 폴더에서 시작한 세션의 hook도 돌렸다. 이어서 그 세션의 명령 실행 하나와 Bash 기록 hook을 돌렸다."
+setup:
+  - "mkdir -p ${DB_DIR}/home/.vhir/hooks ${OUTSIDE}/notes && cp -p /opt/vhir/src/sift-mcp/claude-code/full/hooks/case-dir-check.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/forensic-audit.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/case-data-guard.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-route.py /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-routes.tsv ${DB_DIR}/home/.vhir/hooks/ && ls ${DB_DIR}/home/.vhir/hooks"
+fixture:
+  # Claude Code's SessionStart input for a session started in case B's folder.
+  - path: start_in_b.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "8c1f4e2a-5b7d-4c3e-9a10-2f6b7d8e9c01", "transcript_path": "${DB_DIR}/home/.claude/projects/-cases-INC-2026-0402/8c1f4e2a-5b7d-4c3e-9a10-2f6b7d8e9c01.jsonl", "cwd": "${DB_DIR}/home/cases/INC-2026-0402", "hook_event_name": "SessionStart", "source": "startup"}
+  # The same for a session started outside every case.
+  - path: start_outside.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "3e9d0b71-0c44-4f5a-8b2e-71d6a3c5f402", "transcript_path": "${DB_DIR}/home/.claude/projects/-notes/3e9d0b71-0c44-4f5a-8b2e-71d6a3c5f402.jsonl", "cwd": "${OUTSIDE}/notes", "hook_event_name": "SessionStart", "source": "startup"}
+  # PostToolUse for a Bash call of the session started in case B's folder.
+  - path: bash_in_b.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "8c1f4e2a-5b7d-4c3e-9a10-2f6b7d8e9c01", "transcript_path": "${DB_DIR}/home/.claude/projects/-cases-INC-2026-0402/8c1f4e2a-5b7d-4c3e-9a10-2f6b7d8e9c01.jsonl", "cwd": "${DB_DIR}/home/cases/INC-2026-0402", "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "ls -la evidence/", "description": "List the ws12 case's evidence folder"}, "tool_response": {"stdout": "total 8\ndrwxr-xr-x 2 examiner examiner 4096 Nov 30 09:00 .\ndrwxr-xr-x 9 examiner examiner 4096 Nov 30 09:00 ..", "stderr": "", "interrupted": false, "isImage": false}, "tool_use_id": "toolu_01Hn7vQe5xS3kPz8aYb2Wm4C"}
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 INC-2026-0402 만들기"
+    args: {name: "ws12 ransomware", case_id: "INC-2026-0402"}
+  - tool: case_init
+    note_ko: "준비: 사건 INC-2026-0401 만들기(활성 사건이 된다)"
+    args: {name: "dc01 intrusion", case_id: "INC-2026-0401"}
+  - run: "cd ${DB_DIR}/home/cases/INC-2026-0402 && ls CASE.yaml && HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${DB_DIR}/home/cases/INC-2026-0402 ${DB_DIR}/home/.vhir/hooks/case-dir-check.sh < ${OUTSIDE}/start_in_b.json; echo \"exit=$?\""
+    note_ko: "결함 단계: INC-2026-0402 폴더에서 시작한 세션의 SessionStart hook"
+  - run: "cd ${OUTSIDE}/notes && HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${OUTSIDE}/notes ${DB_DIR}/home/.vhir/hooks/case-dir-check.sh < ${OUTSIDE}/start_outside.json; echo \"exit=$?\""
+    note_ko: "대조: 사건 밖 폴더에서 시작한 세션의 SessionStart hook"
+  - tool: case_status
+    note_ko: "그 세션의 서버가 보는 사건"
+  - tool: run_command
+    note_ko: "그 세션의 명령 실행"
+    args: {command: [uname, "-a"], purpose: "Record the SIFT host kernel for the ws12 case notes"}
+  - run: "cd ${DB_DIR}/home/cases/INC-2026-0402 && HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${DB_DIR}/home/cases/INC-2026-0402 ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh < ${OUTSIDE}/bash_in_b.json; echo \"exit=$?\"; cat ${DB_DIR}/home/.vhir/active_case; echo; ls ${DB_DIR}/home/cases/INC-2026-0401/audit ${DB_DIR}/home/cases/INC-2026-0402/audit"
+    note_ko: "그 세션의 Bash 호출 뒤 PostToolUse 기록 hook과 두 사건의 기록 폴더"
+expect:
+  - step: 3
+    note_ko: "INC-2026-0402 폴더에서 시작하면 hook은 아무 안내 없이 끝난다"
+    regex: '^CASE\.yaml\nexit=0\n$'
+  - step: 4
+    note_ko: "사건 밖에서 시작하면 hook은 활성 사건 INC-2026-0401을 알고 그 폴더에서 다시 시작하라고 안내한다"
+    regex: 'WARNING: Not in a case directory[\s\S]*Your active case is: /[^\n]*/INC-2026-0401\n[\s\S]*cd /[^\n]*/INC-2026-0401\n'
+  - step: 5
+    note_ko: "그 세션의 서버는 INC-2026-0401을 사건으로 쓴다"
+    contains: "INC-2026-0401"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0401/audit/sift-mcp.jsonl
+    note_ko: "INC-2026-0402 세션의 명령 실행이 INC-2026-0401의 기록에 그 사건 번호로 남았다"
+    pattern: '"tool": "run_command", [^\n]*"case_id": "INC-2026-0401", [^\n]*"purpose": "Record the SIFT host kernel for the ws12 case notes"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0401/audit/claude-code.jsonl
+    note_ko: "INC-2026-0402 폴더에서 한 Bash 호출의 hook 기록도 INC-2026-0401의 기록에 남았다"
+    pattern: '"command": "ls -la evidence/", [^\n]*"cwd": "/[^"]*/INC-2026-0402"'
+  - file_missing: ${DB_DIR}/home/cases/INC-2026-0402/audit/sift-mcp.jsonl
+    note_ko: "INC-2026-0402에는 그 명령 실행의 기록이 없다"
+  - file_missing: ${DB_DIR}/home/cases/INC-2026-0402/audit/claude-code.jsonl
+    note_ko: "INC-2026-0402에는 그 Bash 호출의 기록도 없다"

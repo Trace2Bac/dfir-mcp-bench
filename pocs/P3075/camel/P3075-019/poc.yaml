@@ -1,0 +1,134 @@
+# Matrix case P3075-019: every tool body starts with registry.GetOrCreate
+# (MCPServer.cs 59, 80, 145, 220), which builds the session's environment
+# on its first call (Sessions.cs 111-127) before any audit property or
+# event exists. In SSH mode the environment is an SshAuditEnvironment,
+# whose constructor catches SshConnectionException, SshAuthenticationException
+# and SocketException only; a connection that times out
+# (SshOperationTimeoutException) escapes GetOrCreate, and the call ends as a
+# tool error that nothing writes to the case's audit file.
+# The SIFT host is OpenSSH in the same container (variant
+# camel-63f4cb2-ssh, set up as P4151-001 does, on port 22). A first session
+# sets case c019 and runs one Execute. The server is then restarted (the
+# next session; its start-up check connects normally), and the SIFT host
+# stops answering: sshd is stopped and a listener that accepts the TCP
+# connection but never sends the SSH banner takes port 22, as a hung host
+# does. The session-limit branch of GetOrCreate needs 16 sessions over HTTP
+# and is not run.
+case_id: P3075-019
+problem: P3075
+server: camel
+variant: camel-63f4cb2-ssh
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "SSH 모드에서 원격 SIFT가 부하로 멈추거나 네트워크가 끊겨 TCP 연결은 받지만 응답하지 않는 일은 실제로 있다. 그때 다음 세션의 첫 호출이 이렇게 실패한다."
+coverage: "partial: the SSH environment failure is shown; the session-limit failure (16 sessions over HTTP) is not run"
+coverage_ko: "SSH 환경 생성 실패만 보였다. HTTP 전송에서 세션 16개를 넘기는 경우는 돌리지 않았다."
+summary: >-
+  When the SIFT host stops answering, SetCaseId("c019") and Execute in the
+  next session fail with an SSH timeout raised while the session's
+  environment is created, and audit-c019.clef keeps only the first
+  session's three events: neither failed call, nor the case id it asked
+  for, is recorded.
+summary_ko: "SIFT 호스트가 응답하지 않을 때 다음 세션의 `SetCaseId`와 `Execute`가 SSH 시간 초과로 실패했는데, 사건 기록에는 앞 세션의 세 줄만 있고 실패한 두 호출은 없다."
+symptom_ko: "다시 띄운 서버에서 SIFT 호스트가 TCP 연결만 받고 응답하지 않자, `SetCaseId(\"c019\")`와 `Execute`는 세션 환경을 만드는 `registry.GetOrCreate`에서 SSH 시간 초과 오류로 끝난다. `audit-c019.clef`에는 앞 세션의 사건 설정과 `Execute` 시작, 완료 세 줄만 있다. 다른 기록 파일도 생기지 않는다."
+expected_ko: "도구 호출을 받으면 세션 환경을 만들기 전에 호출과 그 인자를 기록하고, 환경 생성 실패도 이유와 함께 사건 기록에 남겨야 한다."
+impact_ko: "사건 기록만 보는 검토자는 이 세션에서 모델이 사건을 다시 열고 명령을 실행하려 했다가 실패한 일을 알 수 없다. 기록으로는 앞 세션 뒤에 아무 일도 없었던 것처럼 보인다."
+setup_ko: "Camel을 SSH 모드로 띄우고 같은 컨테이너의 OpenSSH를 SIFT 호스트로 썼다. 첫 세션에서 사건 c019로 명령 하나를 돌린 뒤 서버를 다시 띄웠고, SIFT 호스트를 TCP 연결만 받고 응답하지 않는 상태로 바꿨다. 비밀번호는 지어낸 값이다."
+server_command: "/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --ssh --case-dir ${DB_DIR}"
+setup:
+  - "useradd -m -s /bin/bash sansforensics && echo 'sansforensics:Wint3r-Harbor-77' | chpasswd"
+  - "mkdir -p /run/sshd && ssh-keygen -q -t ed25519 -N '' -f ${STUBS}/sift_host_key"
+  - "python3 ${STUBS}/configure.py /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json && chmod 600 /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json"
+stubs:
+  - name: sshd_config
+    text: |
+      # The SIFT workstation stand-in: OpenSSH on 127.0.0.1:22, password login.
+      Port 22
+      ListenAddress 127.0.0.1
+      HostKey ${STUBS}/sift_host_key
+      PasswordAuthentication yes
+      KbdInteractiveAuthentication no
+      UsePAM no
+      PermitRootLogin no
+      PidFile ${TMP}/sshd.pid
+  - name: configure.py
+    text: |
+      # The analyst's step 2 of Camel's README: set the SIFT environment and its
+      # SSH login in appsettings.json (here the stand-in on 127.0.0.1:22).
+      import json, sys
+      p = sys.argv[1]
+      c = json.load(open(p, encoding="utf-8-sig"))
+      c["SIFT"].update({"Environment": "Ssh", "Host": "127.0.0.1", "Port": 22,
+                        "User": "sansforensics", "Password": "Wint3r-Harbor-77"})
+      json.dump(c, open(p, "w"), indent=2)
+  - name: hung.py
+    text: |
+      # A hung SIFT host: accepts TCP connections on 127.0.0.1:22 and never sends
+      # the SSH identification string.
+      import socket, time
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 22)); s.listen(16)
+      held = []
+      while True:
+          c, _ = s.accept(); held.append(c)
+services:
+  - name: sshd
+    text: |
+      #!/bin/sh
+      exec /usr/sbin/sshd -D -e -f ${STUBS}/sshd_config
+    ready_port: 22
+steps:
+  - tool: SetCaseId
+    note_ko: "첫 세션: 사건 c019를 연다"
+    args: {caseId: c019}
+  - tool: Execute
+    note_ko: "첫 세션: 스크립트 하나를 돌린다"
+    args:
+      script: |
+        log("first session");
+  - restart: true
+    note_ko: "서버를 다시 띄운다(다음 세션, 시작 확인은 정상 연결)"
+  - run: "pkill -x sshd; sleep 1; nohup python3 ${STUBS}/hung.py > /dev/null 2>&1 & sleep 1; echo hung"
+    note_ko: "결함 조건: SIFT 호스트가 TCP 연결만 받고 응답하지 않는다"
+  - tool: SetCaseId
+    note_ko: "결함 호출: 다음 세션이 사건 c019를 다시 연다"
+    timeout_s: 180
+    args: {caseId: c019}
+  - tool: Execute
+    note_ko: "결함 호출: 다음 세션이 스크립트를 돌린다"
+    timeout_s: 180
+    args:
+      script: |
+        log("second session");
+  - run: "ls ${DB_DIR}/logs/; wc -l < ${DB_DIR}/logs/audit-c019.clef"
+    note_ko: "기록 폴더의 파일과 사건 기록의 줄 수"
+  - run: "grep -a -o -m3 'Renci[A-Za-z.]*Exception: [^\r]*' /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel-.log | cut -c1-200"
+    note_ko: "서버 로그에 남은 예외(사건 기록이 아닌 서버의 일반 로그)"
+expect:
+  - step: 2
+    note_ko: "첫 세션의 실행은 정상이다"
+    contains: "first session"
+  - step: 5
+    note_ko: "다음 세션의 `SetCaseId`는 SSH 시간 초과로 실패한다"
+    is_error: true
+  - step: 5
+    note_ko: "실패 응답은 SDK의 일반 문구뿐이다"
+    contains: "An error occurred invoking 'SetCaseId'."
+  - step: 5
+    note_ko: "SSH 연결 시간 초과(30초)를 기다린 뒤 실패했다"
+    min_seconds: 25
+  - step: 8
+    note_ko: "서버의 일반 로그에는 SSH 시간 초과 예외가 있다"
+    regex: 'SshOperationTimeoutException'
+  - step: 6
+    note_ko: "이어진 `Execute`도 실패한다"
+    is_error: true
+  - step: 7
+    note_ko: "기록 파일은 `audit-c019.clef` 하나이고 세 줄뿐이다"
+    regex: '\Aaudit-c019\.clef\n3\s*\Z'
+  - file_regex: "${DB_DIR}/logs/audit-c019.clef"
+    pattern: '\A\{[^\n]*"CaseId":"c019"[^\n]*"EventType":"case"\}\n\{[^\n]*"Phase":"started"[^\n]*first session[^\n]*\}\n\{[^\n]*"Phase":"completed"[^\n]*\}\n\Z'
+    note_ko: "사건 기록에는 첫 세션의 사건 설정과 실행 시작, 완료만 있고 다음 세션의 두 호출은 없다"

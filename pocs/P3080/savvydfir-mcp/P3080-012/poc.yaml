@@ -1,0 +1,123 @@
+# Matrix case P3080-012: AuditLogger hands out execution IDs from a counter
+# in process memory (next_execution_id, audit.py 111-123), read from
+# audit.jsonl once when the logger is made at import (85-94, 616-658;
+# server.py 171-176). A second server process on the same analysis folder,
+# as a second Claude Code session started in the same repository folder
+# makes, has its own counter: both processes give out E-001, and the
+# finding-to-execution lookup (get_provenance, audit.get_execution_chain
+# 477-536) returns both processes' rows under the one ID.
+# The second session is a second server process started by the `run` step
+# with the variant's own command (bench.sh server_cmd) and the same
+# SAVVYDFIR_ANALYSIS_DIR, driven over MCP stdio by the small client in
+# ${OUTSIDE}/second_session.py (the MCP Python SDK in the server's
+# virtualenv). It starts while the first server is running, as a second
+# session opened during the first one does.
+# The two E01 images are written in setup with the image's ewfacquirestream
+# (libewf 20240506, EnCase 6 format) from 1 MiB of media data each.
+case_id: P3080-012
+problem: P3080
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "서버 설정(`.mcp.json`)은 저장소 폴더 기준 분석 폴더 하나를 쓴다. 같은 저장소 폴더에서 Claude Code 세션을 둘 띄우면(호스트마다 세션을 나누거나 앞 세션을 닫지 않고 새로 시작) 서버 프로세스 둘이 같은 `audit.jsonl`에 쓴다."
+coverage: full
+summary: "Two server processes on one analysis folder both record their first call as E-001: the second session's verify_integrity of WS12.E01 and the first session's verify_integrity of WS07.E01 are both E-001 in audit.jsonl, and get_provenance(F-001) in the first session returns the rows of both calls as the chain of its one finding."
+summary_ko: "같은 분석 폴더를 쓰는 서버 프로세스 둘이 각자 첫 호출을 `E-001`로 기록했다. 두 번째 세션의 WS12 검증과 첫 세션의 WS07 검증이 모두 `E-001`이고, 첫 세션에서 `get_provenance(F-001)`을 부르면 두 호출의 기록 줄이 한 발견사항의 실행 기록으로 함께 나온다."
+symptom_ko: "첫 세션이 떠 있는 동안 두 번째 세션이 WS12.E01을 `verify_integrity`로 검증해 `E-001`을 받는다. 그 뒤 첫 세션의 WS07.E01 검증도 `E-001`이다. `audit.jsonl`에는 `E-001` started 줄이 둘 있고, 첫 세션의 `E-001` started 줄의 `prev_entry_hash`는 바로 앞 줄이 아닌 `null`이다. 첫 세션의 `get_provenance(F-001)`은 `chain_length` 6으로 WS12와 WS07의 ewfverify 줄을 모두 돌려준다."
+expected_ko: "실행 번호는 기록 파일을 함께 쓰는 모든 프로세스 사이에서 하나뿐이어야 한다. 번호를 정하고 줄을 쓰는 동안 파일을 잠그고 마지막 번호를 파일에서 다시 읽거나, 프로세스마다 다른 접두어를 붙여야 한다."
+impact_ko: "기록으로 발견사항을 되짚는 분석가는 `F-001`이 WS07 검증에서 나왔는지 WS12 검증에서 나왔는지 가릴 수 없다. 한 실행 번호에 다른 이미지의 두 명령이 묶인다."
+setup_ko: "같은 사건의 두 이미지 WS07.E01과 WS12.E01을 두었다. 첫 세션이 사건을 연 뒤, 같은 분석 폴더로 두 번째 서버 프로세스를 띄워 WS12를 검증하고, 첫 세션에서 WS07을 검증한 다음 `get_provenance`로 발견사항의 실행 기록을 읽었다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301",
+        "mode": "blind",
+        "investigation_goal": "Check WS07 and WS12 for the 2024-03-01 intrusion.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: WS07.raw
+    root: outside
+    text: "WS07 C: volume acquisition 2024-03-01\n"
+    size: 1048576
+  - path: WS12.raw
+    root: outside
+    text: "WS12 C: volume acquisition 2024-03-01\n"
+    size: 1048576
+  # The second session: the variant's server command (bench.sh server_cmd)
+  # on the same analysis folder, driven over MCP stdio.
+  - path: second_session.py
+    root: outside
+    text: |
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+
+      async def main():
+          env = dict(os.environ, PYTHONPATH="/opt/savvydfir-mcp", EVIDENCE_BASE="/evidence",
+                     MOUNT_BASE="/mnt", OUTPUT_BASE="/cases", MCP_TOOL_TIMEOUT="1800000",
+                     SAVVYDFIR_ANALYSIS_DIR=sys.argv[1], FASTMCP_CHECK_FOR_UPDATES="off")
+          server = StdioServerParameters(command="/opt/savvydfir-mcp/venv/bin/python3",
+                                         args=["-m", "sift_mcp.server"], env=env)
+          calls = json.loads(sys.argv[2])
+          async with stdio_client(server, errlog=open(os.devnull, "w")) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              for name, args in calls:
+                  res = await s.call_tool(name, args)
+                  text = "".join(getattr(c, "text", "") for c in res.content)
+                  print(f"[second session] {name}: {text[:400]}")
+
+      asyncio.run(main())
+setup:
+  - "ewfacquirestream -q -C IR-2024-0301 -E WS07 -t /evidence/disk/WS07 < ${OUTSIDE}/WS07.raw >/dev/null && ewfacquirestream -q -C IR-2024-0301 -E WS12 -t /evidence/disk/WS12 < ${OUTSIDE}/WS12.raw >/dev/null && ls /evidence/disk"
+steps:
+  - tool: start_investigation
+    note_ko: "첫 세션이 사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - run: >-
+      /opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/second_session.py ${DB_DIR}/analysis
+      '[["start_investigation", {"manifest_path": "${EVIDENCE}/manifest.json"}],
+      ["verify_integrity", {"image_path": "/evidence/disk/WS12.E01"}]]'
+    note_ko: "같은 분석 폴더로 띄운 두 번째 세션이 WS12를 검증한다"
+    timeout_s: 300
+  - tool: verify_integrity
+    note_ko: "결함 호출: 첫 세션이 WS07을 검증한다"
+    args:
+      image_path: /evidence/disk/WS07.E01
+    timeout_s: 300
+  - tool: get_provenance
+    note_ko: "첫 세션의 발견사항 F-001의 실행 기록을 읽는다"
+    args:
+      finding_id: F-001
+  - run: >-
+      python3 -c "import json; rows = [json.loads(l) for l in open('${DB_DIR}/analysis/audit.jsonl')];
+      [print(i, r['execution_id'], r['event_type'], r.get('command_line', ''), 'prev=previous_line' if i > 1 and r['prev_entry_hash'] == rows[i - 2]['entry_hash'] else 'prev=' + str(r['prev_entry_hash'])[:12]) for i, r in enumerate(rows, 1)]"
+    note_ko: "비교: 기록 줄마다 실행 번호와, 앞 줄 해시에 이어지는지"
+expect:
+  - step: 2
+    note_ko: "두 번째 세션의 WS12 검증은 `E-001`이다"
+    regex: '\[second session\] verify_integrity: [^\n]*"execution_id":\s*"E-001"'
+  - step: 3
+    note_ko: "첫 세션의 WS07 검증도 `E-001`이다"
+    regex: '"execution_id":\s*"E-001"'
+  - step: 4
+    note_ko: "`F-001`의 실행 기록에 WS12와 WS07의 명령이 함께 나온다"
+    regex: '"chain_length":\s*6\b'
+  - step: 4
+    note_ko: "그중 WS12 검증 줄이 있다"
+    contains: "ewfverify /evidence/disk/WS12.E01"
+  - step: 4
+    note_ko: "그중 WS07 검증 줄이 있다"
+    contains: "ewfverify /evidence/disk/WS07.E01"
+  - step: 5
+    note_ko: "기록에 `E-001` started 줄이 둘 있고, 첫 세션의 줄은 앞 줄에 이어지지 않는다"
+    regex: '^1 E-001 started ewfverify /evidence/disk/WS12\.E01 prev=None\n[\s\S]*\n4 E-001 started ewfverify /evidence/disk/WS07\.E01 prev=None\n'

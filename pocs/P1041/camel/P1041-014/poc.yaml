@@ -1,0 +1,65 @@
+# Matrix case P1041-014: UnixToolsToolkit.CopyFileAsync and CopyDirAsync
+# (UnixToolsToolkit.cs 89-123) compare the copy with the source only when
+# `verify` is true; it defaults to false (and the SDK's own example in
+# docs/Camel.core.md 442 leaves it out), so a copy that differs from the
+# source comes back as an ordinary CopyResult with Verified null.
+# Here the source is the flat disk file of a VM that is still running on
+# the datastore share (256 MiB, made by `setup`): while cp runs, a `run`
+# step in the same `parallel` group waits until the copy has started and
+# then writes one 4 KiB block at offset 4096 of the source, as the guest's
+# disk write would. The same is done once with the default (no verify) and
+# once with verify: true. Only CopyFileAsync is run.
+case_id: P1041-014
+problem: P1041
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "SDK 문서의 복사 예시는 `verify` 없이 부른다. 공유 저장소나 이동식 매체에서 복사하는 동안 원래 파일이 바뀌는 일(켜진 VM의 디스크 파일, 아직 쓰는 중인 수집 파일)은 실제로 있다."
+coverage: "partial: CopyFileAsync only; CopyDirAsync has the same default and is not run"
+coverage_ko: "`CopyFileAsync`만 보였다. 기본값이 같은 `CopyDirAsync`는 돌리지 않았다."
+summary: >-
+  CopyFileAsync of a VM disk file that is written to during the copy
+  returns a normal CopyResult (268435456 bytes, Verified null) for a copy
+  whose SHA-256 differs from the source; the same copy with verify: true
+  reports Verified false and the mismatch.
+summary_ko: "복사하는 동안 바뀐 VM 디스크 파일을 기본값으로 복사했더니, 원래 파일과 해시가 다른 사본이 정상 결과로 돌아왔다. `verify: true`로 같은 복사를 하면 불일치가 나온다."
+symptom_ko: "`CopyFileAsync(src, dest)`는 `cp -p` 뒤 크기 목록만 보고 `Verified: null`, 크기 268435456인 정상 결과를 돌려준다. 복사 중 원래 파일의 한 블록이 바뀌어 사본과 원래 파일의 SHA-256이 다른데, 응답에는 아무 표시가 없다. 같은 조건에서 `verify: true`를 주면 `Verified: false`와 `Mismatches`가 나온다."
+expected_ko: "복사한 뒤에는 기본으로 원래 파일과 사본을 해시나 크기로 대조하고, 맞지 않으면 알려야 한다."
+impact_ko: "모델은 기본 호출의 사본을 원래 파일과 같은 것으로 보고 분석에 쓴다. 이어지는 분석 결과는 원래 파일이 아니라 다른 내용의 사본에서 나온다."
+setup_ko: "데이터스토어 공유에 켜진 VM의 디스크 파일(256MiB)을 두었다. 복사하는 동안 게스트가 디스크에 쓰듯 원래 파일의 4KiB 한 블록을 바꿨다. 기본값으로 한 번, `verify: true`로 한 번 복사했다."
+setup:
+  - "mkdir -p ${OUTSIDE}/datastore/ws17 && head -c 268435456 /dev/urandom > ${OUTSIDE}/datastore/ws17/ws17-flat.vmdk"
+steps:
+  - parallel:
+      - tool: Execute
+        timeout_s: 600
+        args:
+          script: |
+            const c = await UnixToolsToolkit.CopyFileAsync("${OUTSIDE}/datastore/ws17/ws17-flat.vmdk", "${DB_DIR}/staged/ws17-flat.vmdk");
+            log(JSON.stringify(c));
+      - run: "while [ ! -s ${DB_DIR}/staged/ws17-flat.vmdk ]; do sleep 0.02; done; dd if=/dev/urandom of=${OUTSIDE}/datastore/ws17/ws17-flat.vmdk bs=4096 seek=1 count=1 conv=notrunc 2>&1 | tail -1"
+    note_ko: "결함 호출: 기본값으로 복사하는 동안 원래 파일의 한 블록이 바뀐다"
+  - run: "sha256sum ${OUTSIDE}/datastore/ws17/ws17-flat.vmdk ${DB_DIR}/staged/ws17-flat.vmdk | cut -c1-64"
+    note_ko: "첫 복사 뒤 원래 파일과 사본의 SHA-256"
+  - parallel:
+      - tool: Execute
+        timeout_s: 600
+        args:
+          script: |
+            const c = await UnixToolsToolkit.CopyFileAsync("${OUTSIDE}/datastore/ws17/ws17-flat.vmdk", "${DB_DIR}/staged2/ws17-flat.vmdk", false, true);
+            log(JSON.stringify(c));
+      - run: "while [ ! -s ${DB_DIR}/staged2/ws17-flat.vmdk ]; do sleep 0.02; done; dd if=/dev/urandom of=${OUTSIDE}/datastore/ws17/ws17-flat.vmdk bs=4096 seek=1 count=1 conv=notrunc 2>&1 | tail -1"
+    note_ko: "비교: 같은 조건에서 `verify: true`로 복사한다"
+expect:
+  - step: 1
+    note_ko: "기본 호출은 크기만 담은 정상 결과이고 `Verified`는 null이다"
+    regex: '"Destination":"[^"]*/staged/ws17-flat\.vmdk","Files":\[\{[^\]]*"Size":268435456[^\]]*\}\],"TotalBytes":268435456,"Verified":null,"Mismatches":\[\]\}'
+  - step: 2
+    note_ko: "그 사본은 원래 파일과 SHA-256이 다르다"
+    regex: '\A([0-9a-f]{64})\n(?!\1)[0-9a-f]{64}\s*\Z'
+  - step: 3
+    note_ko: "같은 조건에서 `verify: true`면 불일치가 나온다"
+    regex: '"Verified":false,"Mismatches":\["[^"]*/staged2/ws17-flat\.vmdk"\]'

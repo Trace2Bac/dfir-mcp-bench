@@ -1,0 +1,60 @@
+# Matrix case P1029-016: load_memory decides that its input is a ZIP when the
+# output of `/usr/bin/file <path>` contains "zip" (server.py 10763-10766,
+# 10806-10812). Without -b, file prints the path before the type ("<path>:
+# data"), so a raw memory image in a folder whose name holds "zip" is taken
+# for a ZIP and given to 7z, which cannot open it, and load_memory answers
+# that the extraction failed.
+# The memory image is a raw dump stand-in: load_memory reads only file's
+# answer and 7z's result, not the image, so its bytes are zeros (file: "data"),
+# 16 MiB (as in pocs/P3005/savvydfir-mcp/P3005-047, a placeholder). The same
+# file is placed twice under /evidence/memory, which the image makes for the
+# server's user as install.sh does: in unzipped/, the folder an analyst
+# extracts an acquisition ZIP into, and in raw/. /usr/bin/file and 7z are the
+# image's.
+case_id: P1029-016
+problem: P1029
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "수집 ZIP을 분석가가 먼저 풀어 `unzipped` 같은 이름의 폴더에 두는 일은 흔하다. 폴더나 호스트 이름에 zip 글자가 들어가는 경우(예: `gzip`, `zipcode`)도 있다."
+coverage: full
+summary: "The same raw memory image is loaded from /evidence/memory/raw/ and from /evidence/memory/unzipped/: from raw/ load_memory answers ok with was_extracted false, from unzipped/ it takes the path in file's output (\"/evidence/memory/unzipped/WS07.mem: data\") for a ZIP, runs 7z on the raw dump and answers \"Extraction failed\"."
+summary_ko: "같은 raw 메모리 이미지를 `/evidence/memory/raw/`와 `/evidence/memory/unzipped/`에서 `load_memory`로 열었다. raw 폴더에서는 그대로 준비됐지만, unzipped 폴더에서는 `file` 출력의 경로에 든 zip 글자를 보고 ZIP으로 판단해 7z로 풀려다 \"Extraction failed\"로 끝났다."
+symptom_ko: "`file`은 두 경로 모두 `data`라고 답한다. `load_memory`는 `-b` 없이 부른 출력 전체(`/evidence/memory/unzipped/WS07.mem: data`)에서 zip 글자를 찾아, unzipped 폴더의 덤프를 ZIP으로 보고 `7z x`를 돌렸다. 7z는 `Can not open the file as archive`로 실패했고, 응답은 `status: error`, `Extraction failed`다. raw 폴더의 같은 파일은 `was_extracted: false`로 준비됐다."
+expected_ko: "형식은 경로가 아니라 내용으로 판단해야 한다. `file -b`로 형식 문자열만 받거나, ZIP 서명을 직접 확인해야 한다."
+impact_ko: "모델은 메모리 덤프가 깨진 압축 파일이라고 보고 메모리 분석을 포기하거나 다시 수집을 요청한다. 실제로는 정상 raw 덤프다."
+setup_ko: "WS07 메모리 덤프(raw)를 `/evidence/memory/raw/`와, 수집 ZIP을 풀어 둔 `/evidence/memory/unzipped/`에 같은 내용으로 두고 각각 `load_memory`로 열었다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: WS07.mem
+    root: outside
+    size: 16777216
+setup:
+  - "mkdir -p /evidence/memory/raw /evidence/memory/unzipped && cp ${OUTSIDE}/WS07.mem /evidence/memory/raw/WS07.mem && cp ${OUTSIDE}/WS07.mem /evidence/memory/unzipped/WS07.mem && /usr/bin/file /evidence/memory/raw/WS07.mem /evidence/memory/unzipped/WS07.mem"
+steps:
+  - tool: load_memory
+    note_ko: "비교: raw 폴더의 덤프를 연다"
+    args:
+      dump_path: /evidence/memory/raw/WS07.mem
+    timeout_s: 300
+  - tool: load_memory
+    note_ko: "결함 호출: 같은 덤프를 unzipped 폴더에서 연다"
+    args:
+      dump_path: /evidence/memory/unzipped/WS07.mem
+    timeout_s: 300
+  - run: "/usr/bin/file /evidence/memory/unzipped/WS07.mem; /usr/bin/file -b /evidence/memory/unzipped/WS07.mem; cmp /evidence/memory/raw/WS07.mem /evidence/memory/unzipped/WS07.mem && echo same"
+    note_ko: "비교: 서버가 본 `file` 출력, `-b`로 본 형식, 두 파일이 같은지"
+expect:
+  - step: 1
+    note_ko: "raw 폴더의 덤프는 압축 해제 없이 준비된다"
+    regex: '"status":\s*"ok"[\s\S]*"was_extracted":\s*false'
+  - step: 2
+    note_ko: "unzipped 폴더의 같은 덤프는 ZIP으로 보고 7z로 풀다 실패한다"
+    regex: '"status":\s*"error"[\s\S]*Extraction failed'
+  - step: 3
+    note_ko: "`file`의 판단은 `data`이고, zip 글자는 경로에만 있다. 두 파일은 같다"
+    regex: '^/evidence/memory/unzipped/WS07\.mem: data\ndata\nsame\n?$'

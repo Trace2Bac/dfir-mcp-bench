@@ -1,0 +1,66 @@
+# New case P3081-047: open_case_dashboard calls webbrowser.open(url) and
+# sets status "opened" whenever the call does not raise, dropping its return
+# value (case_mcp/server.py 963-967); the audit entry keeps only
+# result_summary={"status": status} (969-973) and the answer the same
+# status (977). Python's webbrowser.open returns False, without raising,
+# when it finds no browser to start.
+# The PoC runs the tool as an examiner on a SIFT host reached over SSH would:
+# case-mcp is a stdio backend of the gateway, started with the env entries of
+# its gateway.yaml (launch.py writes them as setup-sift.sh does) plus the
+# parent's VHIR_* (sift_gateway/backends/stdio_backend.py 116-141), so it
+# has no DISPLAY and no BROWSER. A run step then calls webbrowser.open on
+# the same URL with the case-mcp process's own environment (read from
+# /proc/<pid>/environ) and the same interpreter, to show what the server's
+# call returned. The step of P3081-046 is the starting point; that case is
+# the except branch of the same call.
+case_id: P3081-047
+problem: P3081
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "SIFT 작업 기기에 SSH로 붙어 조사하거나 게이트웨이를 서비스로 띄우는 경우처럼 화면이 없는 곳에서 대시보드를 열라고 하는 일은 흔하다."
+coverage: "partial: a host with no browser at all; a browser command that starts and fails, which webbrowser.open also reports as False, is not run"
+coverage_ko: "브라우저가 아예 없는 호스트만 돌렸다. 브라우저 명령이 시작되었다가 실패해 `webbrowser.open`이 False를 돌려주는 경우는 돌리지 않았다."
+summary: 'On a host with no browser, webbrowser.open returns False in the case-mcp process''s own environment, yet open_case_dashboard answers status "opened" and its audit entry records status "opened".'
+summary_ko: "브라우저가 없는 호스트에서 `webbrowser.open`은 False를 돌려주는데, `open_case_dashboard`는 그 값을 버리고 응답과 기록에 `opened`를 적는다."
+symptom_ko: "case-mcp 프로세스와 같은 환경에서 같은 URL로 `webbrowser.open`을 부르면 False가 나온다. 서버는 이 반환값을 보지 않고 예외가 없었다는 이유로 `status: opened`로 답하고, `audit/case-mcp.jsonl`의 결과 칸에도 `opened`만 적는다."
+expected_ko: "`webbrowser.open`이 False를 돌려주면 열지 못했다고 답하고 기록의 결과 칸에도 실패로 적어야 한다."
+impact_ko: "기록을 검토하는 사람은 대시보드가 열렸다고 알지만, 실제로는 어느 화면에도 열리지 않았다. 기록만으로 이 호출이 실패했다는 것을 알 수 없다."
+setup_ko: "사건을 만든 뒤, 화면과 브라우저가 없는 컨테이너(SSH로 붙은 SIFT 호스트와 같다)에서 대시보드를 열게 했다."
+fixture:
+  - path: .keep
+    text: ""
+  # Calls webbrowser.open on the URL the server builds, with the case-mcp
+  # process's environment and interpreter.
+  - path: probe_browser.py
+    root: outside
+    text: |
+      import subprocess, sys
+      pid = subprocess.run(["pgrep", "-f", "m case_mcp"], capture_output=True, text=True).stdout.split()[0]
+      env = dict(x.split("=", 1) for x in open("/proc/%s/environ" % pid).read().split("\0") if "=" in x)
+      print("case-mcp env:", " ".join(sorted(env)))
+      code = "import webbrowser; print('webbrowser.open returned', webbrowser.open('http://127.0.0.1:4508/portal/'))"
+      r = subprocess.run(["/opt/vhir/venv/bin/python", "-I", "-c", code], env=env, capture_output=True, text=True)
+      print(r.stdout.strip(), r.stderr.strip())
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: open_case_dashboard
+    note_ko: "결함 호출: 브라우저 없는 곳에서 대시보드 열기"
+    args: {}
+  - run: "python3 -I ${OUTSIDE}/probe_browser.py"
+    note_ko: "case-mcp 프로세스와 같은 환경에서 같은 URL로 `webbrowser.open`을 불러 반환값을 본다"
+expect:
+  - step: 3
+    note_ko: "case-mcp의 환경에서 `webbrowser.open`은 브라우저를 열지 못해 False를 돌려준다"
+    contains: "webbrowser.open returned False"
+  - step: 2
+    note_ko: "서버는 열었다고 답한다"
+    contains: '"status": "opened"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "기록의 결과 칸도 `opened`다"
+    pattern: '"tool": "open_case_dashboard", [^\n]*"result_summary": \{"status": "opened"\}'

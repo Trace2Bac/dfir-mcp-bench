@@ -1,0 +1,55 @@
+# Matrix case P3089-024: analyze_memory saves the plugin's output with
+# _save_output_to_file, which opens the final file
+# CASES_DIR/<dump stem>/memory/<plugin>/<plugin>.<ext> with open(..., 'w') and
+# writes it there directly (handlers/memory_forensics_handler.py 107-119,
+# called at 174-178), with no temporary file. When the write fails part-way
+# the error is answered ("ERROR: ...", 206-208) and the part written stays
+# under the final name.
+# The write fails because the disk holding the case folder is full: the
+# dump's case folder (cases/DESKTOP-SDN1RPT) is a 64 KiB tmpfs (${FULL})
+# linked in setup, and the plugin's JSON output is larger.
+# Evidence: DESKTOP-SDN1RPT.mem of the szechuan-memory dataset (The Stolen
+# Szechuan Sauce, DFIR Madness; Windows 10 x64, raw, 2 GiB), mounted
+# read-only. The plugin is regexscan.RegExScan, which scans the raw layer and
+# needs no symbol tables, for URLs.
+case_id: P3089-024
+problem: P3089
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: 메모리 분석 출력이 쌓이는 사건 디스크가 차는 일은 드물지 않다. 정규식 검색이나 프로세스 목록처럼 출력이 큰 플러그인일수록 쓰다 끊기기 쉽다.
+coverage: 'partial: a write cut by a full disk; a write cut otherwise (the server stopped while writing) is not run'
+coverage_ko: 디스크가 가득 차 저장이 끊긴 경우만 돌렸다. 쓰는 도중 서버가 끝난 경우는 돌리지 않았다.
+data: szechuan-memory
+tmpfs: 64k
+summary: 'With the dump''s case folder on a full 64 KiB disk, analyze_memory with regexscan.RegExScan answers "ERROR: [Errno 28] No space left on device", and regexscan_RegExScan.json stays in the case folder under its final name, cut part-way: it does not parse as JSON.'
+summary_ko: 사건 폴더의 디스크가 가득 차 메모리 분석 결과를 쓰다 실패하면, 쓰다 만 JSON 파일이 완성본과 같은 이름과 자리에 남는다.
+symptom_ko: '응답은 `ERROR: [Errno 28] No space left on device`다. 사건 폴더에는 `memory/regexscan.RegExScan/regexscan_RegExScan.json`이 남는다. 그 파일은 디스크 크기만큼에서 끊겨 JSON으로 읽히지 않고, 일부라는 표시도 없다.'
+expected_ko: 결과를 임시 파일에 쓴 뒤 다 쓰면 최종 이름으로 바꿔야 한다. 쓰기가 실패하면 쓰다 만 파일을 지우거나 일부라고 표시해야 한다.
+impact_ko: 나중에 사건 폴더를 보는 분석가나 모델은 끊긴 `regexscan_RegExScan.json`을 이 플러그인의 결과로 열게 된다. 끊긴 뒤의 URL은 빠져 있고, 파일 이름과 자리만으로는 그 사실을 알 수 없다.
+setup_ko: Szechuan Sauce 사례의 Windows 10 메모리 이미지(DESKTOP-SDN1RPT, 2GiB)를 URL 정규식으로 검색했다. 이 덤프의 사건 폴더가 있는 디스크는 작아서 결과가 다 들어가지 않는다.
+setup:
+- mkdir -p ${DB_DIR}/forensic_output/cases && ln -s ${FULL} ${DB_DIR}/forensic_output/cases/DESKTOP-SDN1RPT && df -k ${FULL} | tail -1
+steps:
+- tool: analyze_memory
+  timeout_s: 900
+  note_ko: '결함 호출: 메모리에서 URL 검색(결과 저장)'
+  args:
+    memory_file: ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem
+    plugin: regexscan.RegExScan
+    output_format: json
+    plugin_args:
+    - --pattern
+    - https?://[a-zA-Z0-9./?=_%:-]{8,100}
+- run: ls ${DB_DIR}/forensic_output/cases/DESKTOP-SDN1RPT/memory/regexscan.RegExScan/; f=${FULL}/memory/regexscan.RegExScan/regexscan_RegExScan.json; echo size $(stat -c %s $f); echo free $(df -k ${FULL} | tail -1 | awk '{print $4}'); python3 -c 'import json,sys; json.load(open(sys.argv[1]))' $f 2>&1 | tail -1
+  note_ko: 남은 결과 파일의 이름과 크기, 남은 공간, JSON으로 읽히는지
+expect:
+- step: 1
+  note_ko: 응답은 공간 부족 오류다
+  contains: 'ERROR: [Errno 28] No space left on device'
+- step: 2
+  note_ko: 최종 이름의 결과 파일이 디스크 크기만큼에서 끊긴 채 남고 JSON으로 읽히지 않는다
+  regex: '^regexscan_RegExScan\.json\nsize [1-9]\d*\nfree 0\njson\.decoder\.JSONDecodeError: '

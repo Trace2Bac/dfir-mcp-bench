@@ -1,0 +1,64 @@
+# Matrix case P3191-022: the PostToolUse hook the repository ships for
+# Claude Code (claude-code/shared/hooks/forensic-audit.sh, deployed to
+# ~/.vhir/hooks/ by `vhir setup client`; settings.json registers it for
+# the "Skill" matcher too) records a skill load as one line in
+# ~/.vhir/logs/lookups.jsonl (18-54), with ts from
+# strftime("%Y-%m-%dT%H:%M:%SZ"), whole seconds (36), and no other time or
+# id. The servers' audit entries for the same case carry microseconds.
+# The hook is copied from the image's source tree into ~/.vhir/hooks as the
+# installer copies it and run with Claude Code's PostToolUse input for the
+# Skill tool on stdin (session_id, transcript_path, cwd, permission_mode,
+# hook_event_name, tool_name Skill, tool_input {skill}, tool_response,
+# tool_use_id, as Claude Code's hooks reference documents them; the hook
+# reads only tool_name and tool_input.skill), HOME the
+# examiner's (the gateway's HOME under launch.py). Two skills are loaded
+# one after the other, as a session's first turn loads vhir-welcome and
+# then the playbooks.
+case_id: P3191-022
+problem: P3191
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: time-size
+level: mcp
+realism: common
+realism_ko: "설치가 저장소의 skill(`vhir-welcome`, `vhir-playbooks` 등)을 `~/.claude/skills`에 두고, Claude Code 세션은 조사 절차를 따를 때 이를 불러 쓴다. skill을 부를 때마다 이 줄이 쓰인다."
+coverage: "full"
+summary: 'The hook''s lookups.jsonl lines for two skill loads carry ts in whole seconds, while the case_init and run_command entries the servers write for the same case carry microseconds with the offset.'
+summary_ko: "hook이 `lookups.jsonl`에 쓴 skill 두 번의 기록은 `ts`를 초까지만 적는다. 같은 사건에서 서버가 쓴 `case_init`, `run_command` 기록은 마이크로초와 시간대까지 적는다."
+symptom_ko: "hook은 skill 기록의 `ts`를 초 단위로만 적고, 다른 시각이나 밀리초를 담은 ID를 남기지 않는다."
+expected_ko: "skill 기록도 밀리초 이상의 정밀도로 시각을 적어야 한다."
+impact_ko: "기록만 보는 검토자는 같은 초 안에 불린 skill끼리, 또 skill과 MCP 호출 사이의 앞뒤를 가릴 수 없다. 어떤 절차를 읽고 어떤 호출을 했는지 순서를 되짚기 어렵다."
+setup_ko: "사건을 만들고 MCP로 명령 하나를 실행한 뒤, skill 두 개를 잇달아 부른 PostToolUse hook을 돌렸다."
+setup:
+  - "mkdir -p ${DB_DIR}/home/.vhir/hooks && cp -p /opt/vhir/src/sift-mcp/claude-code/shared/hooks/forensic-audit.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-route.py /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-routes.tsv ${DB_DIR}/home/.vhir/hooks/"
+fixture:
+  - path: skill_1.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "e3b71f20-6a4c-4d59-b8e2-1f0c9a7d5b46", "transcript_path": "${DB_DIR}/home/.claude/projects/-cases-INC-2026-0302/e3b71f20-6a4c-4d59-b8e2-1f0c9a7d5b46.jsonl", "cwd": "${DB_DIR}/home/cases/INC-2026-0302", "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": "vhir-welcome"}, "tool_response": {"success": true, "commandName": "vhir-welcome"}, "tool_use_id": "toolu_01Sk1Lw2Mx3Ny4Oz5Pa6Qb7R"}
+  - path: skill_2.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "e3b71f20-6a4c-4d59-b8e2-1f0c9a7d5b46", "transcript_path": "${DB_DIR}/home/.claude/projects/-cases-INC-2026-0302/e3b71f20-6a4c-4d59-b8e2-1f0c9a7d5b46.jsonl", "cwd": "${DB_DIR}/home/cases/INC-2026-0302", "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": "vhir-playbooks"}, "tool_response": {"success": true, "commandName": "vhir-playbooks"}, "tool_use_id": "toolu_01Sk2Lw3Mx4Ny5Oz6Pa7Qb8S"}
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "같은 사건에서 MCP로 실행한 명령(서버가 기록한다)"
+    args: {command: [uname, "-a"], purpose: "Record the SIFT host kernel"}
+  - run: "cd ${DB_DIR}/home/cases/INC-2026-0302 && export HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${DB_DIR}/home/cases/INC-2026-0302 && ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh < ${OUTSIDE}/skill_1.json && ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh < ${OUTSIDE}/skill_2.json && cat ${DB_DIR}/home/.vhir/logs/lookups.jsonl"
+    note_ko: "결함 단계: skill 두 개를 잇달아 부른 PostToolUse hook"
+expect:
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "첫 skill 기록은 `ts`를 초까지만 적는다"
+    pattern: '(?m)^\{"ts": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "source": "claude-code", "lookup": "Skill", "case": "INC-2026-0302", "args": \{"skill": "vhir-welcome"\}\}$'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "둘째 skill 기록도 `ts`를 초까지만 적는다"
+    pattern: '(?m)^\{"ts": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "source": "claude-code", "lookup": "Skill", "case": "INC-2026-0302", "args": \{"skill": "vhir-playbooks"\}\}$'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "같은 사건의 서버 기록은 `ts`를 마이크로초와 시간대까지 적는다"
+    pattern: '(?m)^\{"ts": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00", "mcp": "sift-mcp", "tool": "run_command"'

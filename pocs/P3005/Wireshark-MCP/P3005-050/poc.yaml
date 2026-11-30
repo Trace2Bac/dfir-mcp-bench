@@ -1,0 +1,108 @@
+# Matrix case P3005-050: the result cache (tshark/cache.py 39-75) keys a
+# command on the capture's path, mtime and size and on the command line
+# (client.py 504-518). A preference such as `tls.keylog_file:<path>` names
+# another input file, whose content is not in the key, so after the keylog
+# file changes the same call within the cache's 5 minutes returns the
+# result made with the old keys.
+# The evidence is made in `setup` inside the PoC container: two HTTPS
+# requests from a client to a portal on 127.0.0.1:443 (Python's ssl, TLS
+# 1.3, a throw-away self-signed certificate), captured on the container's
+# loopback with tshark, and the client's SSLKEYLOGFILE written per session.
+# The keylog file first holds only the first session's secrets (as a copy
+# of a browser's SSLKEYLOGFILE taken before the second session); a run step
+# then appends the second session's lines, as the updated file would have.
+case_id: P3005-050
+problem: P3005
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: multi-call
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "브라우저의 SSLKEYLOGFILE은 세션이 생길 때마다 늘어난다. 분석가가 처음 받은 keylog로 복호화해 본 뒤 갱신된 keylog를 같은 이름으로 받아 바로 다시 돌리는 일은 있을 수 있다."
+coverage: "partial: tls.keylog_file of wireshark_decrypt_tls only; other preference-named files are not run"
+coverage_ko: "`wireshark_decrypt_tls`의 `tls.keylog_file`만 보였다. preference로 주는 다른 입력 파일은 돌리지 않았다."
+summary: >-
+  After the keylog file gains the second TLS session's secrets,
+  wireshark_decrypt_tls with the same arguments returns the cached result
+  made with the old keylog (only GET /portal/login), while a call with
+  another filter, which misses the cache, decrypts both sessions and shows
+  GET /portal/export?all=1.
+summary_ko: "keylog 파일에 두 번째 TLS 세션의 키가 더해진 뒤 같은 인자로 복호화했더니, 앞 keylog로 만든 캐시 결과(로그인 요청 하나)가 그대로 돌아왔다. 캐시를 비껴간 호출은 두 번째 세션의 내보내기 요청까지 복호화한다."
+symptom_ko: "`wireshark_decrypt_tls(portal.pcap, sslkeys.log)`는 keylog가 바뀐 뒤에도 처음과 같은 결과(`GET /portal/login`만)를 돌려준다. 캐시 키에 keylog 파일의 상태가 없어서다. 필터를 `http.request`로 바꾼 호출은 캐시를 비껴가 `GET /portal/export?all=1`까지 보인다. 응답에는 캐시에서 왔다는 표시가 없다."
+expected_ko: "명령이 읽는 모든 입력 파일(keylog 등)의 상태를 캐시 키에 넣거나, 그런 명령은 캐시하지 않아야 한다."
+impact_ko: "모델은 갱신한 keylog로도 두 번째 세션을 복호화할 수 없다고 잘못 알고, 내보내기 요청이 없었다고 보고할 수 있다."
+setup_ko: "포털에 대한 HTTPS 요청 두 개를 담은 캡처와, 첫 세션의 키만 든 SSLKEYLOGFILE을 두었다. 복호화를 한 번 한 뒤 keylog에 두 번째 세션의 키를 더하고 같은 호출을 다시 했다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: tls
+    dir: true
+stubs:
+  - name: gen.py
+    text: |
+      # Makes the evidence: two HTTPS requests to a portal on 127.0.0.1:443
+      # (TLS from Python's ssl), captured on lo with tshark, and the client's
+      # SSLKEYLOGFILE (ssl.SSLContext.keylog_filename), one file per session.
+      import http.server, signal, ssl, subprocess, sys, threading, time, urllib.request
+      ev, out = sys.argv[1], sys.argv[2]
+      subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", out + "/key.pem",
+                      "-out", out + "/cert.pem", "-days", "2", "-subj", "/CN=portal.example.test"],
+                     check=True, capture_output=True)
+      cap = subprocess.Popen(["tshark", "-q", "-i", "lo", "-f", "tcp port 443", "-w", ev + "/tls/portal.pcap"],
+                             stderr=subprocess.DEVNULL)
+      time.sleep(15)
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              body = b"rows=" + (b"4812" if "export" in self.path else b"0")
+              self.send_response(200); self.send_header("Content-Type", "text/plain")
+              self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+          def log_message(self, *a): pass
+      srv = http.server.HTTPServer(("127.0.0.1", 443), H)
+      sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); sctx.load_cert_chain(out + "/cert.pem", out + "/key.pem")
+      srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+      threading.Thread(target=srv.serve_forever, daemon=True).start()
+      for path, keylog in [("/portal/login", "keys-1.log"), ("/portal/export?all=1", "keys-2.log")]:
+          cctx = ssl.create_default_context(); cctx.check_hostname = False; cctx.verify_mode = ssl.CERT_NONE
+          cctx.keylog_filename = out + "/" + keylog
+          req = urllib.request.Request("https://127.0.0.1" + path, headers={"Host": "portal.example.test"})
+          print(path, urllib.request.urlopen(req, context=cctx).read().decode())
+          time.sleep(1)
+      time.sleep(5); cap.send_signal(signal.SIGINT); cap.wait()
+setup:
+  - "python3 ${STUBS}/gen.py ${EVIDENCE} ${OUTSIDE} && cp ${OUTSIDE}/keys-1.log ${EVIDENCE}/tls/sslkeys.log && ls -l ${EVIDENCE}/tls && wc -l ${OUTSIDE}/keys-1.log ${OUTSIDE}/keys-2.log"
+steps:
+  - tool: wireshark_decrypt_tls
+    note_ko: "첫 keylog로 복호화한다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap", keylog_file: "${EVIDENCE}/tls/sslkeys.log"}
+  - run: "cat ${OUTSIDE}/keys-2.log >> ${EVIDENCE}/tls/sslkeys.log && wc -l < ${EVIDENCE}/tls/sslkeys.log"
+    note_ko: "결함 조건: keylog에 두 번째 세션의 키가 더해진다"
+  - tool: wireshark_decrypt_tls
+    note_ko: "결함 호출: 같은 인자로 다시 복호화한다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap", keylog_file: "${EVIDENCE}/tls/sslkeys.log"}
+  - tool: wireshark_decrypt_tls
+    note_ko: "비교: 필터만 바꿔 캐시를 비껴간 호출"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap", keylog_file: "${EVIDENCE}/tls/sslkeys.log", display_filter: "http.request"}
+expect:
+  - step: 1
+    note_ko: "첫 keylog로는 로그인 요청만 복호화된다"
+    contains: "/portal/login"
+  - step: 1
+    note_ko: "첫 keylog로는 내보내기 요청이 보이지 않는다"
+    not_contains: "/portal/export"
+  - step: 2
+    note_ko: "keylog는 6줄에서 12줄이 되었다"
+    regex: '\A12\s*\Z'
+  - step: 3
+    note_ko: "결함: keylog가 바뀐 뒤 같은 호출은 첫 결과와 같은 로그인 요청과 응답만 돌려준다"
+    regex: '\A\{"success": true, "data": "frame\.number[^"]*\\n[0-9]+\\t127\.0\.0\.1\\t127\.0\.0\.1\\tGET\\t/portal/login\\tportal\.example\.test\\t\\t\\n[0-9]+\\t127\.0\.0\.1\\t127\.0\.0\.1\\t\\t\\t\\t200\\ttext/plain"\}\Z'
+  - step: 3
+    note_ko: "tshark를 다시 돌리지 않고 캐시에서 바로 돌아왔다"
+    max_seconds: 0.1
+  - step: 4
+    note_ko: "캐시를 비껴간 호출은 바뀐 keylog로 두 번째 세션의 내보내기 요청을 복호화한다"
+    regex: '\\t127\.0\.0\.1\\t127\.0\.0\.1\\tGET\\t/portal/export\?all=1\\tportal\.example\.test'

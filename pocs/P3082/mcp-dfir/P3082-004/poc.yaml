@@ -1,0 +1,168 @@
+# Matrix case P3082-004: mcp-dfir writes its record after the work: a
+# download is saved first (download_linux_symbol: write_bytes,
+# mcp_dfir/tools/volatility.py 151-162), then add_command appends the
+# summary to the in-memory list and dump rewrites command_history.json and
+# writes command_history/<number>.txt (data_manager.py 23-37, 44-49). When
+# the .txt write fails, the exception ends the call; the symbol file and the
+# list entry (in memory and in command_history.json) stay.
+# The case folder (${DB_DIR}/case, the server's --case-dir) is on a small
+# volume (tmpfs) that a memory carve has filled to exactly the symbol file's
+# pages: the symbol file fits, command_history.json is rewritten into the
+# page its truncation frees, and the new <number>.txt has no page left.
+# The download goes to the local stand-in for raw.githubusercontent.com used
+# by the server's other PoCs (services, HTTPS_PROXY with a local CA); its
+# ISF symbol file is made in setup in dwarf2json's layout.
+case_id: P3082-004
+problem: P3082
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+tmpfs: 2m
+realism: possible
+realism_ko: "메모리 카빙 출력으로 사건 디스크가 거의 찬 채 기호 파일을 받으면, 큰 파일은 들어가고 바로 뒤의 작은 기록 쓰기가 실패하는 순간이 생긴다."
+coverage: "partial: download_linux_symbol with the record's .txt write failing; unzip_file and untar_file go through the same add_command"
+coverage_ko: "`download_linux_symbol`에서 기록의 `.txt` 쓰기가 실패한 경우만 보였다. `unzip_file`, `untar_file`도 같은 `add_command`를 거친다."
+summary: 'With the case disk down to the symbol file''s own pages, download_linux_symbol saves the whole symbol file (xz reads it) and then fails with "No space left on device", with no word that the download was done; get_command_history lists it as record 2 with exit code 0, and get_command_result(2) answers an empty string, as its command_history/2.txt was left with 0 bytes.'
+summary_ko: "사건 디스크에 기호 파일만큼의 공간만 남은 상태에서 `download_linux_symbol`은 기호 파일을 온전히 저장한 뒤 공간 부족 오류로 끝나고, 내려받기가 끝났다는 말은 없다. `get_command_history`에는 그 내려받기가 종료 코드 0의 2번 기록으로 있지만, `command_history/2.txt`가 0바이트로 남아 `get_command_result(2)`는 빈 문자열을 돌려준다."
+symptom_ko: "서버는 기록을 작업 뒤에 쓰고, 기록 결과 파일 쓰기가 실패하면 예외로만 끝낸다. 작업 결과(기호 파일)와 목록의 항목은 남고, 결과 파일은 빈 채로 남는다."
+expected_ko: "기록 쓰기가 실패하면 작업이 이미 실행됐다는 사실과 남은 파일을 응답에 알리고, 목록과 결과 파일이 어긋나지 않게 항목을 되돌리거나 실패로 표시해야 한다."
+impact_ko: "모델은 내려받기가 실패했다고 알고 다시 받거나 다른 기호를 찾는다. 명령 기록에는 성공한 2번 기록이 있는데 그 결과는 비어 있어, 기록만으로는 무엇을 받았는지 되짚을 수 없다."
+setup_ko: "기호 저장소 대역에 리눅스 기호 파일을 두고, 로그 grep을 한 번 한 뒤 사건 폴더가 있는 2MB 디스크를 메모리 카빙 출력으로 그 기호 파일 크기만큼만 남기고 채웠다. 그 상태에서 기호를 받고 명령 기록을 읽었다."
+fixture:
+  - path: var/log/auth.log
+    text: "Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2\n"
+  - root: outside
+    path: mkisf.py
+    text: |
+      # An ISF file as dwarf2json writes one for a Linux kernel (its top-level
+      # keys and value shapes), with N symbols, xz-compressed.
+      import json, lzma, random, sys
+      path, n = sys.argv[1], int(sys.argv[2])
+      rnd = random.Random(1065)
+      isf = {
+          "metadata": {"format": "6.2.0", "producer": {"name": "dwarf2json", "version": "0.8.0"},
+                       "linux": {"symbols": [{"kind": "symtab", "name": "System.map"}]}},
+          "base_types": {"int": {"size": 4, "signed": True, "kind": "int", "endian": "little"},
+                         "pointer": {"size": 8, "signed": False, "kind": "int", "endian": "little"}},
+          "user_types": {}, "enums": {},
+          "symbols": {f"sym_{rnd.getrandbits(64):016x}": {"type": {"kind": "base", "name": "int"},
+                      "address": rnd.getrandbits(48) | 0xffff000000000000} for _ in range(n)},
+      }
+      open(path, "wb").write(lzma.compress(json.dumps(isf).encode()))
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+  - "d=${OUTSIDE}/github/Ubuntu/amd64/5.15.0/1065/oracle && mkdir -p $d && python3 ${OUTSIDE}/mkisf.py $d/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz 20000 && wc -c < $d/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz"
+  - "mkdir -p ${DB_DIR} && ln -s ${FULL} ${DB_DIR}/case"
+steps:
+  - tool: run_grep
+    note_ko: "준비: 로그 grep(명령 기록 파일이 생긴다)"
+    args: {arguments: ["Failed password", "/evidence/var/log/auth.log"]}
+  - run: "need=$(( ($(wc -c < ${OUTSIDE}/github/Ubuntu/amd64/5.15.0/1065/oracle/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz) + 4095) / 4096 * 4 )) && mkdir -p ${FULL}/artifacts/memcarve && avail=$(df -k --output=avail ${FULL} | tail -1) && dd if=/dev/zero of=${FULL}/artifacts/memcarve/vad_0x7ff6.dmp bs=1k count=$((avail-need)) 2>/dev/null; echo need=${need}k; df -k ${FULL} | tail -1"
+    note_ko: "준비: 메모리 카빙 출력으로 사건 디스크가 기호 파일 크기만큼만 남는다"
+  - tool: download_linux_symbol
+    note_ko: "결함 호출: 리눅스 기호 파일 받기"
+    args: {symbol_path: "Ubuntu/amd64/5.15.0/1065/oracle/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz"}
+    timeout_s: 300
+  - tool: get_command_history
+    note_ko: "뒤 호출: 명령 기록 보기"
+    args: {}
+  - tool: get_command_result
+    note_ko: "뒤 호출: 2번 기록의 결과 보기"
+    args: {command_number: 2, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: get_command_result
+    note_ko: "비교 호출: 1번 기록의 결과 보기"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - run: "s=${FULL}/symbols/linux/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz; echo sym $(wc -c < $s); xz -t $s && echo xz-ok; for f in ${FULL}/analysis/command_history/*.txt; do echo $(basename $f) $(wc -c < $f); done"
+    note_ko: "확인: 받아진 기호 파일과 명령 기록 폴더"
+expect:
+  - step: 3
+    note_ko: "내려받기 호출은 공간 부족 오류로만 끝난다"
+    regex: '(?s)No space left on device(?!.*Successfully downloaded)'
+  - step: 7
+    note_ko: "기호 파일은 온전히 받아져 남아 있다"
+    regex: 'xz-ok'
+  - step: 4
+    note_ko: "명령 기록에는 2번으로 그 내려받기가 남아 있다"
+    regex: '"number":\s*2,\s*"command":\s*"mcp_dfir:tools:volatility:download_linux_symbol\(symbol_path=\\"Ubuntu/amd64/5\.15\.0/1065/oracle/'
+  - step: 5
+    note_ko: "2번 기록의 결과는 빈 문자열이다(오류도 없다)"
+    regex: '^$'
+  - step: 6
+    note_ko: "1번 기록의 결과는 grep 출력이다"
+    contains: "Failed password for root from 203.0.113.9"
+  - step: 7
+    note_ko: "2번 기록의 결과 파일은 0바이트로 남았다"
+    regex: '(?m)^2\.txt 0$'

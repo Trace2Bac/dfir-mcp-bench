@@ -1,0 +1,56 @@
+# Matrix case P3075-055: _run_command (tshark/client.py 534-535) logs the
+# tshark command it runs with logger.debug("Executing: ..."); at the
+# default log level WARNING (server.py 346-347, no --log-level given, as
+# bench.sh starts it) only a command that times out, exceeds the output
+# limit or exits non-zero is written to stderr ("Command failed (exit N):
+# <command>").
+# Here two calls on the same capture (beacon-0304.pcap of P3088-058, one
+# HTTP GET): one whose tshark run succeeds, one whose display filter tshark
+# rejects. The server's stderr, as the runner keeps it, is then shown.
+case_id: P3075-055
+problem: P3075
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "서버는 기본 로그 수준 WARNING으로 뜨고, 문서의 등록 예시도 로그 수준을 바꾸지 않는다. 성공한 tshark 실행은 조사 호출의 대부분이다."
+coverage: full
+summary: >-
+  Of two calls on the same capture, the one whose tshark run succeeds
+  leaves nothing on the server's stderr at the default log level, and the
+  one whose filter tshark rejects leaves one line, "Command failed (exit
+  2): /usr/bin/tshark -r ...": the commands the server ran successfully are
+  not recorded.
+summary_ko: "같은 캡처에 대한 두 호출 가운데 tshark가 성공한 호출은 기본 로그 수준에서 서버 표준 오류에 아무것도 남기지 않았다. 필터 오류로 실패한 호출만 실행 명령 한 줄이 남았다."
+symptom_ko: "`wireshark_get_packet_list`의 tshark 실행이 성공하면 서버는 그 명령을 debug 수준으로만 적어 기본 수준 WARNING에서는 아무것도 남지 않는다. 필터가 거부되어 종료 코드 2로 끝난 명령만 `Command failed (exit 2): /usr/bin/tshark -r ... -Y http.request.uri contains ...`로 남는다. 이 줄도 인자를 공백으로 이어 붙여 필터 값의 경계가 없다."
+expected_ko: "서버가 실행한 외부 명령은 성공과 실패에 상관없이 인자 경계를 지킨 형태로 기본 기록에 남겨야 한다."
+impact_ko: "분석가는 서버 기록으로 어떤 tshark 명령이 어떤 필터로 실행되어 결과를 냈는지 되짚을 수 없다. 남는 것은 실패한 명령뿐이다."
+setup_ko: "HTTP 요청 하나가 든 캡처를 증거 폴더에 두고 서버를 기본 로그 수준으로 띄웠다. tshark가 성공하는 호출과 필터 오류로 실패하는 호출을 하나씩 보냈다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: captures/beacon-0304.pcap
+    base64: 1MOyoQIABAAAAAAAAAAAAP//AAABAAAA8LKnaQAAAAA2AAAANgAAAABQVsAACAAMKT5aAQgARQAAKAABQABABgFzCgAFFcYzZBTC7ABQAAAbWAAAAABQAvrwnQAAAPCyp2noAwAANgAAADYAAAAADCk+WgEAUFbAAAgIAEUAACgAAkAAQAYBcsYzZBQKAAUVAFDC7AAAIygAABtZUBL68HnHAADwsqdp0AcAADYAAAA2AAAAAFBWwAAIAAwpPloBCABFAAAoAANAAEAGAXEKAAUVxjNkFMLsAFAAABtZAAAjKVAQ+vB5yAAA8LKnabgLAACQAAAAkAAAAABQVsAACAAMKT5aAQgARQAAggAKQABABgEQCgAFFcYzZBTC7ABQAAAbWQAAIylQGPrwn3sAAEdFVCAvYzIvYmVhY29uLmJpbiBIVFRQLzEuMQ0KSG9zdDogMTk4LjUxLjEwMC4yMA0KVXNlci1BZ2VudDogTW96aWxsYS81LjANCkFjY2VwdDogKi8qDQoNCvCyp2mgDwAAkgAAAJIAAAAADCk+WgEAUFbAAAgIAEUAAIQAC0AAQAYBDcYzZBQKAAUVAFDC7AAAIykAABuzUBj68BU/AABIVFRQLzEuMSAyMDAgT0sNCkNvbnRlbnQtVHlwZTogYXBwbGljYXRpb24vb2N0ZXQtc3RyZWFtDQpDb250ZW50LUxlbmd0aDogMTMNCg0KY2ZnIHNlcSAxMDAxCg==
+steps:
+  - tool: wireshark_get_packet_list
+    note_ko: "결함 호출: tshark가 성공하는 호출"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/captures/beacon-0304.pcap", display_filter: "http.request"}
+  - tool: wireshark_get_packet_list
+    note_ko: "비교: tshark가 필터를 거부해 실패하는 호출"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/captures/beacon-0304.pcap", display_filter: "http.request.uri contains"}
+  - run: "cat ${TMP}/server.log"
+    note_ko: "실행기가 받아 둔 서버의 표준 오류 전체"
+expect:
+  - step: 1
+    note_ko: "tshark가 성공한 호출은 결과를 돌려준다"
+    regex: 'GET /c2/beacon\.bin'
+  - step: 2
+    note_ko: "필터 오류 호출은 tshark 종료 코드 2로 실패한다"
+    contains: "Command failed with exit code 2"
+  - step: 3
+    note_ko: "표준 오류에는 실패한 명령 한 줄만 있고, 성공한 tshark 명령은 없다"
+    regex: '\A[^\n]*\[wireshark_mcp\] WARNING: Command failed \(exit 2\): /usr/bin/tshark -r [^\n]*-Y http\.request\.uri contains -E [^\n]*\n?\Z'

@@ -1,0 +1,90 @@
+# Matrix case P3082-022: a run_command input over INLINE_LIMIT (1 GB,
+# sift_common/file_identity.py 22) that is not registered evidence is hashed
+# by a background thread: the run's entry records its sha256 as
+# "pending:<job_id>" and the job closes it with a hash_complete entry in the
+# case's audit/file-identity.jsonl (file_identity.py 263-282, 328-417). When
+# that write fails, AuditWriter.log returns None and the job only logs
+# "<tool> (<job_id>) was not recorded" (file_identity.py 409-417): nothing
+# is retried, and the pending hash in the run's entry is never closed.
+# The input is a real 2 GiB memory image (DC01 of DFIR Madness's "The Stolen
+# Szechuan Sauce", `./bench.sh prepare szechuan-memory`), read in place.
+# The cases folder (~/cases under launch.py's HOME) is on a small volume
+# (tmpfs); right after the run answers, a large carve output fills it, as
+# another run would, before the 2 GiB hash ends. The backends' stderr goes
+# to the gateway's log, ${DB_DIR}/gateway.log (launch.py).
+case_id: P3082-022
+problem: P3082
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+data: szechuan-memory
+tmpfs: 2m
+realism: possible
+realism_ko: "메모리 이미지처럼 큰 입력의 해시는 백그라운드에서 수십 초 걸리고, 그사이 다른 분석 출력으로 사건 디스크가 차는 일은 큰 사건에서 생긴다."
+coverage: "partial: a one-file background job closed by hash_complete; a folder job's entries and hash_failed are not shown"
+coverage_ko: "파일 하나의 백그라운드 해시가 `hash_complete`로 닫히지 못한 경우만 보였다. 폴더 해시 작업과 `hash_failed`는 돌리지 않았다."
+summary: 'run_command over an unregistered 2 GiB memory image is recorded with the input hash "pending:<job>"; the disk then fills before the background hash ends, the job''s hash_complete entry is not written (audit/file-identity.jsonl is left empty), and the only trace is a warning in the gateway''s log, so the run''s pending hash is never closed: once space is freed, a finding citing the run is staged BROKEN with "hash pending (job ...)", as if the job were still running.'
+summary_ko: "등록하지 않은 2GiB 메모리 이미지에 `run_command`를 돌리면 호출 기록에 입력 해시가 `pending:<job>`으로 남는다. 백그라운드 해시가 끝나기 전에 디스크가 차자 작업의 `hash_complete` 항목은 쓰이지 않았고(`audit/file-identity.jsonl`은 빈 파일로 남았다), 남은 것은 게이트웨이 로그의 경고 한 줄뿐이다. 실행 기록의 대기 해시는 닫히지 않는다. 공간을 되찾은 뒤 그 실행을 인용한 발견사항은 작업이 아직 돌고 있는 것처럼 \"hash pending (job ...)\" 사유로 BROKEN이 된다."
+symptom_ko: "배경 해시 작업은 마감 항목 쓰기가 실패해도 운영 로그에 경고만 남기고 끝난다. 다시 쓰거나 대기 해시를 실패로 표시하지 않는다."
+expected_ko: "마감 항목을 쓰지 못하면 다시 시도하거나, 다음 호출이나 사건 상태에서 대기 해시가 닫히지 못했다고 알려야 한다."
+impact_ko: "실행 기록의 입력 해시는 `pending`으로 남아, 기록만으로는 그 실행이 어떤 내용의 이미지를 읽었는지 되짚을 수 없다. 모델은 해시가 곧 끝난다고 알고 기다리거나 다시 기록하지만, 작업은 이미 끝나 결과가 사라졌다. 이를 아는 곳은 운영 로그뿐이다."
+setup_ko: "사건 폴더가 있는 2MB 디스크에 사건을 만들고 2GiB 메모리 이미지의 앞부분을 `xxd`로 읽게 했다. 응답 직후 다른 분석 출력이 디스크를 채웠다. 해시 작업이 끝난 뒤 그 출력을 지우고 앞 실행을 인용해 발견사항을 기록했다."
+fixture:
+  - path: .keep
+    text: ""
+setup:
+  - "mkdir -p ${DB_DIR}/home && ln -s ${FULL} ${DB_DIR}/home/cases"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(사건 폴더는 작은 디스크에 있다)"
+    args: {name: "dc01 intrusion", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "결함 호출: 2GiB 메모리 이미지의 머리 읽기, 입력 해시는 백그라운드로 간다"
+    args: {command: [xxd, "-l", "64", "${DATA}/szechuan-memory/citadeldc01.mem"], purpose: "Check the DC01 image header"}
+    save: {AID: audit_id}
+  - run: "mkdir -p ${FULL}/INC-2026-0302/extractions/carve && dd if=/dev/zero of=${FULL}/INC-2026-0302/extractions/carve/unalloc.bin bs=4k 2>/dev/null; df -k ${FULL} | tail -1"
+    note_ko: "응답 직후 다른 분석 출력이 디스크를 채운다"
+  - run: "for i in $(seq 1 300); do grep -q 'tool=hash_complete' ${DB_DIR}/gateway.log && break; sleep 1; done; sleep 2; grep -B2 -A8 'tool=hash_complete' ${DB_DIR}/gateway.log | tr -s ' '; wc -c ${FULL}/INC-2026-0302/audit/file-identity.jsonl"
+    note_ko: "확인: 배경 해시가 끝날 때까지 기다린 뒤 운영 로그와 기록 폴더 보기"
+    timeout_s: 400
+  - run: "rm ${FULL}/INC-2026-0302/extractions/carve/unalloc.bin && df -k ${FULL} | tail -1"
+    note_ko: "분석가가 큰 출력을 지워 공간을 되찾는다"
+  - tool: record_finding
+    note_ko: "뒤 호출: 그 실행을 인용한 발견사항 기록"
+    args:
+      finding:
+        title: "DC01 image header is zero-filled"
+        observation: "The first 64 bytes of citadeldc01.mem are zero."
+        interpretation: "A raw memory image with no crash-dump header."
+        confidence: HIGH
+        confidence_justification: "Read directly from the image."
+        type: finding
+        audit_ids: ["${AID}"]
+        host: citadeldc01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "citadeldc01.mem"
+          extraction: "xxd -l 64"
+          content: "00000000: 0000 0000 0000 0000 0000 0000 0000 0000  ................"
+          audit_id: "${AID}"
+expect:
+  - step: 2
+    note_ko: "응답은 성공이다(입력 해시는 응답에 없다)"
+    regex: '"success":\s*true'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "실행 기록의 입력 해시는 대기 표시다"
+    pattern: '"tool": "run_command", [^\n]*"inputs": \[\{"path": "/data/szechuan-memory/citadeldc01\.mem", [^\n]*"sha256": "pending:hash-[0-9a-f]{16}"'
+  - step: 4
+    note_ko: "배경 해시의 마감 항목 쓰기는 공간 부족으로 실패했다"
+    regex: 'tool=hash_complete: \[Errno 28\] No\s+space\s+left on device'
+  - step: 4
+    note_ko: "작업은 운영 로그에 경고만 남기고 끝났다"
+    regex: 'WARNING hash_complete file_identity\.py:417\s+\(hash-[0-9a-f]{16}\) was'
+  - step: 4
+    note_ko: "대기 해시를 닫는 기록 파일은 비어 있다"
+    regex: '(?m)^0 /full/INC-2026-0302/audit/file-identity\.jsonl$'
+  - step: 6
+    note_ko: "작업이 끝난 뒤에도 그 실행을 인용한 발견사항은 해시가 아직 대기 중이라는 사유로 BROKEN이 된다"
+    regex: '"provenance_grade":\s*"BROKEN"[^\n]*\n[^\n]*\n[^\n]*"message":\s*"Finding staged as BROKEN: hash pending \(job hash-[0-9a-f]{16}\): /data/szechuan-memory/citadeldc01\.mem"'

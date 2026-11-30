@@ -1,0 +1,93 @@
+# Matrix case P1001-001: over stdio every session id is the fixed value
+# "default" (MCPServer.cs 532, `SessionId(...)` falls back to "default"), and
+# a session's case id starts as its session id (Sessions.cs 117-121).
+# SetCaseId with an empty value also falls back to the session id
+# (MCPServer.cs 57-61). The audit file is named for the case id
+# (Runtime.cs 161-173, audit-<CaseId>.clef), and a server started with no
+# --case-dir writes it under <assembly dir>/logs (Program.cs 70-73).
+# Here the server is started with no --case-dir (server_command). One
+# investigation (host web01) runs without SetCaseId; the server is then
+# restarted (a new client session, as a second Claude Code session would
+# start it) and a second investigation (host fs02) calls SetCaseId with an
+# empty value. Both go to the same audit-default.clef, and nothing in it
+# tells the two sessions apart.
+case_id: P1001-001
+problem: P1001
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`--case-dir`는 `create-case`가 만든 `.mcp.json`에만 들어가고, 서버를 손으로 등록해 띄우면 빠진다(Program.cs의 주석이 이 경우를 따로 적는다). 모델이 `SetCaseId`를 건너뛰거나 빈 값을 주는 일도 있다."
+coverage: full
+summary: >-
+  With the server started without --case-dir, an investigation of web01
+  (no SetCaseId) and, after a restart, an investigation of fs02 (SetCaseId
+  with an empty value) are both recorded as case "default" in the same
+  logs/audit-default.clef, which then holds both hosts' evidence
+  registrations and executions with nothing that separates the sessions.
+summary_ko: "`--case-dir` 없이 띄운 서버에서 web01 조사와, 서버를 다시 띄운 뒤의 fs02 조사가 모두 사건 `default`로 같은 기록 파일 `audit-default.clef`에 들어갔다."
+symptom_ko: "stdio 세션의 ID는 늘 `default`라서 `SetCaseId`를 부르지 않은 첫 조사의 사건 ID가 `default`가 된다. 서버를 다시 띄운 두 번째 조사에서 `SetCaseId(\"\")`는 `Case id set to 'default'`를 돌려준다. 두 조사의 증거 등록과 실행이 모두 `audit-default.clef` 한 파일에 `CaseId` `default`로 남고, 줄마다 세션을 가르는 값은 없다."
+expected_ko: "사건 ID가 없으면 세션마다 겹치지 않는 값을 만들거나, 사건 ID를 정하기 전의 호출을 거부해야 한다. 기록 파일이 이미 있으면 다른 세션의 기록임을 알려야 한다."
+impact_ko: "기록 파일만 보는 분석가는 fs02의 증거 등록과 명령을 web01 사건의 일부로 읽는다. 두 조사의 기록을 나눌 근거가 파일에 없다."
+setup_ko: "두 호스트의 auth.log를 증거 폴더에 두고, 서버를 `--case-dir` 없이 띄웠다. 첫 조사 뒤 서버를 끝내고 다시 띄워 두 번째 조사를 했다."
+server_command: "/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --local"
+fixture:
+  - path: web01/auth.log
+    text: |
+      Mar 14 08:55:12 web01 sshd[5120]: Accepted publickey for deploy from 198.51.100.20 port 52210 ssh2: ED25519 SHA256:mY0cQ2k3d5bXr0wq3d7Lr6V0t8n1p2s4u6w8y0a2c4e
+      Mar 14 08:55:12 web01 sshd[5120]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+  - path: fs02/auth.log
+    text: |
+      Feb 02 22:10:41 fs02 sshd[2210]: Failed password for svc-backup from 203.0.113.50 port 40112 ssh2
+      Feb 02 22:10:47 fs02 sshd[2210]: Accepted password for svc-backup from 203.0.113.50 port 40112 ssh2
+steps:
+  - tool: SetEvidence
+    note_ko: "첫 조사: 사건 ID를 정하지 않고 web01의 auth.log를 등록한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/web01/auth.log"}
+  - tool: Execute
+    note_ko: "첫 조사: web01의 로그인 줄을 읽는다"
+    args:
+      script: |
+        const lines = await DiskAnalysisToolkit.GrepLinesAsync("${EVIDENCE}/web01/auth.log", ["Accepted"]);
+        log(JSON.stringify(lines));
+  - restart: true
+    note_ko: "서버를 끝내고 다시 띄운다(다음 조사 세션)"
+  - tool: SetCaseId
+    note_ko: "결함 호출: 두 번째 조사가 빈 사건 ID를 준다"
+    args: {caseId: ""}
+  - tool: SetEvidence
+    note_ko: "두 번째 조사: fs02의 auth.log를 등록한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/fs02/auth.log"}
+  - tool: Execute
+    note_ko: "두 번째 조사: fs02의 로그인 줄을 읽는다"
+    args:
+      script: |
+        const lines = await DiskAnalysisToolkit.GrepLinesAsync("${EVIDENCE}/fs02/auth.log", ["Accepted"]);
+        log(JSON.stringify(lines));
+  - run: "ls /opt/camel/src/Camel.CLI/bin/Release/net9.0/logs/"
+    note_ko: "기록 폴더에 있는 파일"
+expect:
+  - step: 2
+    note_ko: "첫 조사의 실행은 사건 `default`로 묶인다"
+    regex: '\[audit\] case=default execution=[0-9a-f]{8}'
+  - step: 4
+    note_ko: "빈 사건 ID는 `default`가 된다"
+    contains: "Case id set to 'default' for this session. Audit trail file: audit-default.clef"
+  - step: 6
+    note_ko: "두 번째 조사의 실행도 사건 `default`로 묶인다"
+    regex: '\[audit\] case=default execution=[0-9a-f]{8}'
+  - step: 7
+    note_ko: "기록 파일은 `audit-default.clef` 하나뿐이다"
+    regex: '\Aaudit-default\.clef\s*\Z'
+  - file_regex: "/opt/camel/src/Camel.CLI/bin/Release/net9.0/logs/audit-default.clef"
+    pattern: '"SessionId":"default","Paths":"[^"]*/web01/auth\.log[^\n]*"CaseId":"default"\}\n[\s\S]*"Phase":"completed"[\s\S]*"@mt":"Case id set to[^\n]*"CaseId":"default","Previous":"default"[\s\S]*"SessionId":"default","Paths":"[^"]*/fs02/auth\.log[^\n]*"CaseId":"default"\}'
+    note_ko: "한 파일에 web01 조사와 fs02 조사의 증거 등록이 차례로 남는다"
+  - file_regex: "/opt/camel/src/Camel.CLI/bin/Release/net9.0/logs/audit-default.clef"
+    pattern: '"Arguments":"[^\n]*/web01/auth\.log[^\n]*"CaseId":"default"[\s\S]*"Arguments":"[^\n]*/fs02/auth\.log[^\n]*"CaseId":"default"'
+    note_ko: "두 호스트의 명령이 같은 사건 ID `default`로 남는다"

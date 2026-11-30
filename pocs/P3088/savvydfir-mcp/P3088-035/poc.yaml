@@ -1,0 +1,92 @@
+# Matrix case P3088-035: list_processes (and the other memory tools) write
+# their CSV to $OUTPUT_BASE/<case>/artifacts/<tool>/<dump id>/<file>, where
+# the dump id is only the dump's file name without extension
+# (_dump_identifier, tools/memory.py 171-182; _persist_rows_as_csv 185-237).
+# Two hosts' dumps with the same file name, as one acquisition tool gives
+# every host, get the same CSV path, and the second run writes over the
+# first; the first response still names that path as its own result.
+# Evidence: the two memory images of DFIR Madness's "The Stolen Szechuan
+# Sauce" case, from `./bench.sh prepare szechuan-memory` (CITADEL-DC01,
+# Windows Server 2012 R2, and DESKTOP-SDN1RPT, Windows 10; 2 GiB each),
+# each linked in setup into its host's folder under the name FTK Imager
+# gives a dump, memdump.mem. Volatility 3 (the image's vol) reads them
+# offline with the two kernels' symbol tables of the dataset (DC01's,
+# 6066913D...-1, taken from the Volatility Foundation pack windows.zip;
+# DESKTOP's, 81BC5C37...-1, as the dataset has it), which setup copies into
+# volatility3's symbols folder. Only these two are placed: with the whole
+# pack (3,019 files) vol spent the server's 300 s plugin timeout indexing it
+# ("Updating caches for 3124 files") on this host. The symbols folder belongs
+# to root, so the server runs as root (`run_as: root`), as it does on a SIFT
+# host.
+case_id: P3088-035
+problem: P3088
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+data: szechuan-memory
+run_as: root
+realism: common
+realism_ko: "FTK Imager, DumpIt 같은 수집 도구는 호스트마다 같은 이름(memdump.mem 등)으로 덤프를 만든다. 호스트별 폴더에 같은 이름의 덤프를 두고 한 사건으로 분석하는 것은 흔하다."
+coverage: "partial: shown with list_processes; the other memory tools build their CSV path the same way"
+coverage_ko: "`list_processes`로 보였다. 다른 메모리 도구도 같은 방식으로 CSV 경로를 정한다."
+summary: "list_processes on CITADEL-DC01/memdump.mem and then on DESKTOP-SDN1RPT/memdump.mem returns the same csv_path, /cases/<case>/artifacts/pslist/memdump/pslist.csv, for both hosts; after the second call the file holds only DESKTOP-SDN1RPT's processes, while the first response still points to it as DC01's process list."
+summary_ko: "두 호스트의 같은 이름 덤프(memdump.mem)로 `list_processes`를 차례로 부르자 두 응답의 `csv_path`가 같았다. 둘째 호출 뒤 그 CSV에는 DESKTOP-SDN1RPT의 프로세스만 남고, 첫 응답이 DC01의 결과로 가리킨 파일은 다른 PC의 목록이 되었다."
+symptom_ko: "CSV 폴더 이름은 덤프 파일 이름에서 확장자만 뺀 `memdump`다. DC01 호출과 DESKTOP 호출 모두 `csv_path`가 `/cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv`이고, 둘째 호출이 첫 CSV를 덮어썼다. 덮어쓴 뒤 그 파일에는 DC01에만 있는 `dns.exe`가 없고 DESKTOP의 프로세스만 있다."
+expected_ko: "파생물 위치는 덤프 전체 경로나 해시, 호스트, 실행 번호로 정해 다른 입력이 같은 곳을 받지 않게 해야 한다."
+impact_ko: "모델이 첫 응답의 `csv_path`로 DC01의 프로세스를 `run_analysis`하면 DESKTOP-SDN1RPT의 목록을 읽는다. DC01의 결과로 다른 PC의 프로세스를 보고한다."
+setup_ko: "같은 사건의 두 PC, CITADEL-DC01과 DESKTOP-SDN1RPT의 실제 메모리 이미지를 호스트별 폴더에 같은 이름(memdump.mem)으로 두었다. 사건을 열고 두 덤프로 차례로 `list_processes`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "SZECHUAN",
+        "mode": "blind",
+        "investigation_goal": "Find what the intruder ran on CITADEL-DC01 and DESKTOP-SDN1RPT.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: CITADEL-DC01
+    dir: true
+  - path: DESKTOP-SDN1RPT
+    dir: true
+setup:
+  - "S=/usr/local/lib/python3.12/dist-packages/volatility3/symbols; mkdir -p $S/windows/ntkrnlmp.pdb && /usr/bin/python3 -I -c \"import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])\" ${DATA}/szechuan-memory/symbols/windows.zip windows/ntkrnlmp.pdb/6066913DFBAD4EF6B754E136C12BECA3-1.json.xz $S && cp ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb/81BC5C377C525081645F9958F209C527-1.json.xz $S/windows/ntkrnlmp.pdb/ && ls $S/windows/ntkrnlmp.pdb"
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/CITADEL-DC01/memdump.mem && ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT/memdump.mem"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: list_processes
+    note_ko: "DC01 덤프의 프로세스 목록"
+    args:
+      dump_path: ${EVIDENCE}/CITADEL-DC01/memdump.mem
+    timeout_s: 1800
+  - run: "grep -c ',dns.exe,' /cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv; md5sum < /cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv"
+    note_ko: "첫 호출 뒤 CSV: DC01의 dns.exe 행 수와 내용의 해시"
+  - tool: list_processes
+    note_ko: "결함 호출: DESKTOP 덤프의 프로세스 목록"
+    args:
+      dump_path: ${EVIDENCE}/DESKTOP-SDN1RPT/memdump.mem
+    timeout_s: 1800
+  - run: "grep -c ',dns.exe,' /cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv; md5sum < /cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv; ls /cases/SZECHUAN/artifacts/pslist/"
+    note_ko: "비교: 둘째 호출 뒤 같은 CSV의 dns.exe 행 수와 해시, pslist 폴더 목록"
+expect:
+  - step: 2
+    note_ko: "DC01 응답의 CSV 경로는 덤프 이름만 담은 `memdump` 폴더다"
+    contains: '"csv_path":"/cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv"'
+  - step: 4
+    note_ko: "DESKTOP 응답도 같은 CSV 경로다"
+    contains: '"csv_path":"/cases/SZECHUAN/artifacts/pslist/memdump/pslist.csv"'
+  - step: 3
+    note_ko: "첫 호출 뒤 CSV에는 DC01의 dns.exe가 있다"
+    regex: '^[1-9]\d*\n'
+  - step: 5
+    note_ko: "둘째 호출 뒤 같은 CSV에는 dns.exe가 없고, pslist 폴더는 `memdump` 하나뿐이다"
+    regex: '^0\n[0-9a-f]{32}\s+-\nmemdump\npslist\.csv\n?$'

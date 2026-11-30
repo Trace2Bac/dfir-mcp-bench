@@ -1,0 +1,67 @@
+# Matrix case P3089-052: in a case, run_command keeps every output: the
+# executor's _save_output writes stdout to
+# extractions/<audit_id>/<ts>_<tool>_<uuid>_stdout.txt with open("xb"),
+# write, fsync, and on an OSError only logs a warning (sift_mcp/executor.py
+# 157-171, 263-285); the file it was writing is not removed. The handler then
+# lists every file in the run's own folder but the saved stdout as the run's
+# outputs (sift_mcp/server.py 368-379), and with no output_file the
+# half-written stdout file is not the saved stdout.
+# The examiner's cases folder (~/cases, launch.py's HOME) is on a small
+# volume (tmpfs) that an earlier Plaso storage file has nearly filled; the
+# grep over a large auth.log then runs out of space part-way through saving.
+# A first small run makes audit/sift-mcp.jsonl, so the entry of the cut run
+# still fits in that file's last page and is written.
+case_id: P3089-052
+problem: P3089
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+tmpfs: 1m
+realism: possible
+realism_ko: "타임라인 저장 파일 같은 큰 분석 출력으로 사건 디스크가 거의 찬 채 조사를 이어 가면, 다음 명령의 출력 저장이 도중에 공간 부족으로 끊긴다."
+coverage: "partial: a stdout save cut by a full disk; a write failure of another kind is not shown"
+coverage_ko: "디스크가 차서 표준 출력 저장이 끊긴 경우만 보였다. 다른 이유의 쓰기 실패는 돌리지 않았다."
+summary: 'When the case disk fills while run_command saves a 280,704-byte grep output, the stdout file in extractions/<audit_id>/ is left with its first 65,536 bytes under the usual saved-output name, the answer has no output_file and no word of the failed save, and the audit entry lists the cut file among the run''s outputs (size 65536) next to stdout_bytes 280704 and the full output''s hash.'
+summary_ko: "사건 디스크가 차서 `run_command`가 280,704바이트의 `grep` 출력을 저장하다 끊기면, `extractions/<audit_id>/`의 표준 출력 파일은 보통 저장 출력과 같은 이름으로 앞 65,536바이트만 담긴 채 남는다. 응답에는 `output_file`도 저장 실패 알림도 없고, 호출 기록은 그 끊긴 파일을 실행의 출력(`size` 65536)으로 올리면서 `stdout_bytes` 280704와 온전한 출력의 해시를 함께 적는다."
+symptom_ko: "출력 저장이 공간 부족으로 끊겨도 서버는 쓰다 만 파일을 지우지 않고, 그 파일을 실행이 만든 출력처럼 기록에 올린다. 응답은 저장 실패를 말하지 않는다."
+expected_ko: "저장이 실패하면 쓰다 만 파일을 지우거나 일부라고 표시하고, 응답과 기록에 저장이 실패했다고 알려야 한다."
+impact_ko: "기록을 따라 이 실행의 출력을 찾은 모델이나 분석가는 앞부분만 담긴 파일을 이 `grep`의 온전한 결과로 쓴다. 뒷부분의 로그인 기록은 빠진다."
+setup_ko: "약 300KB의 `auth.log`를 증거로 두고, 사건 폴더가 있는 작은 디스크를 앞선 타임라인 저장 파일로 64KB만 남기고 채운 뒤 `grep`을 돌렸다."
+setup:
+  - "mkdir -p ${DB_DIR}/home && ln -s ${FULL} ${DB_DIR}/home/cases"
+  - "mkdir -p ${EVIDENCE}/web01 && i=0; while [ $i -lt 3000 ]; do printf 'Mar  2 %02d:%02d:%02d web01 sshd[%d]: Failed password for root from 203.0.113.%d port %d ssh2\n' $((i/3600%24)) $((i/60%60)) $((i%60)) $((2000+i)) $((i%250+1)) $((40000+i)); i=$((i+1)); done > ${EVIDENCE}/web01/auth.log"
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(사건 폴더는 작은 디스크에 있다)"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 로그 줄 수 세기(이 사건의 첫 실행 기록이 생긴다)"
+    args: {command: [wc, "-l", "${EVIDENCE}/web01/auth.log"], purpose: "Count auth.log lines"}
+  - run: "mkdir -p ${FULL}/INC-2026-0302/extractions/plaso && avail=$(df -k --output=avail ${FULL} | tail -1) && dd if=/dev/zero of=${FULL}/INC-2026-0302/extractions/plaso/web01.plaso bs=1k count=$((avail-64)) 2>/dev/null; df -k ${FULL} | tail -1"
+    note_ko: "준비: 앞선 타임라인 저장 파일로 디스크가 64KB만 남는다"
+  - tool: run_command
+    note_ko: "결함 호출: 약 300KB를 내는 `grep`"
+    args: {command: [grep, "Failed password", "${EVIDENCE}/web01/auth.log"], purpose: "List failed SSH logins on web01"}
+  - run: "find ${FULL}/INC-2026-0302/extractions -name '*_grep_*_stdout.txt' -exec wc -c {} + ; wc -c < ${EVIDENCE}/web01/auth.log"
+    note_ko: "확인: 남은 표준 출력 파일의 크기와 `auth.log` 크기(모든 줄이 맞으므로 `grep` 출력 크기와 같다)"
+expect:
+  - step: 4
+    note_ko: "응답에는 저장된 출력 파일이 없고 저장 실패 알림도 없다"
+    not_regex: '(?i)"output_file"|no space|failed to save|not saved'
+  - step: 4
+    note_ko: "응답은 실행이 성공했다고 한다"
+    regex: '"success":\s*true'
+  - step: 5
+    note_ko: "실행 폴더에 표준 출력 파일이 원래 출력보다 작게 남아 있다"
+    regex: '^[0-9]{1,5} [^\n]*/extractions/sift-examiner-[0-9]{8}-[0-9a-z]{26}/[0-9_]+_usr_bin_grep_[0-9a-f]{8}_stdout\.txt\n[0-9]{6}\n$'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "호출 기록은 끊긴 파일을 실행의 출력으로 적는다"
+    pattern: '"tool": "run_command", [^\n]*"output_file": "", [^\n]*"outputs": \[\{[^\n]*_usr_bin_grep_[0-9a-f]{8}_stdout\.txt'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "같은 기록이 출력 전체는 280704바이트라고 하면서 출력 파일은 65536바이트로 적는다"
+    pattern: '"stdout_bytes": 280704, [^\n]*"outputs": \[\{"path": "[^"]*_usr_bin_grep_[0-9a-f]{8}_stdout\.txt", [^\n]*"size": 65536'

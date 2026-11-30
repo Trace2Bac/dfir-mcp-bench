@@ -1,0 +1,122 @@
+# Matrix case P3089-021: DiskAnalysisToolkit.MactimeToFileAsync
+# (DiskAnalysisToolkit.cs 504-508) runs `mactime ... > 'outputFile'` through
+# the shell. When the Execute call is cancelled, the MCP server cancels the
+# environment's commands (MCPServer.cs 306-309), the local environment kills
+# the process tree and lets OperationCanceledException propagate
+# (LocalEnvironment.cs 221-224, 242-247; the SSH environment does the same
+# at SshAuditEnvironment.cs 326-331), and nothing deletes or marks the
+# timeline file the redirect already started writing.
+# Evidence: a raw ext4 image of a web server's root made in setup with
+# mkfs.ext4 -d from a tree of 800,000 files with spread times. Camel makes
+# its bodyfile with FlsBodyfileAsync (fls -r -m, DiskAnalysisToolkit.cs
+# 187-191) and is then asked for the timeline file; the client gives up
+# after a few seconds. The server's stdin is copied with tee into ${DB_DIR}
+# to show the notifications/cancelled message reached it.
+case_id: P3089-021
+problem: P3089
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "실제 디스크의 bodyfile은 수십만에서 수백만 줄이라 mactime이 몇 분 걸린다. MCP 클라이언트는 응답이 늦으면 호출을 끊고, 사용자도 도중에 멈춘다. 그때 취소 알림이 서버로 간다."
+coverage: partial
+coverage_ko: "로컬 모드만 돌렸다. SSH 모드(`SshAuditEnvironment.cs` 326-331)는 같은 취소 처리지만 실행하지 않았다. 디스크 이미지는 실제 사건 이미지가 아니라 setup에서 만든 ext4 이미지다."
+summary: >-
+  An Execute call that renders a mactime timeline of a disk image's bodyfile
+  to a file is cancelled by the client; Camel kills mactime, but the timeline
+  file stays at the requested path with only part of the timeline, with
+  nothing that marks it as incomplete.
+summary_ko: "디스크 이미지의 bodyfile로 mactime 타임라인 파일을 만들던 `Execute` 호출이 취소되자 Camel은 `mactime`을 끝냈다. 쓰던 타임라인 파일은 일부만 담긴 채 요청한 경로에 그대로 남고, 미완성이라는 표시도 없다."
+symptom_ko: "취소 알림을 받은 서버는 `mactime` 프로세스를 끝냈다. 셸 재지정으로 쓰던 `web01-timeline.txt`는 지우지 않았다. 파일은 같은 이름으로 남았다. 내용은 전체 타임라인의 앞부분과 같고 줄 중간에서 끊겨, 그 뒤 날짜의 활동이 없다. 파일 이름이나 옆 파일 어디에도 미완성 표시가 없다."
+expected_ko: "취소나 실패로 끝난 명령의 출력 파일은 지우거나 임시 이름으로 쓰다가 끝난 뒤에만 제 이름으로 옮겨야 한다. 남겨야 한다면 미완성이라고 표시해야 한다."
+impact_ko: "뒤에 이 타임라인을 읽는 분석은 잘린 시점 뒤의 파일 활동이 없다고 본다. 그 기간의 활동을 놓친다."
+setup_ko: "웹 서버 루트 파일 시스템의 raw ext4 이미지를 증거 폴더에 두었다. 이미지는 시각이 퍼진 파일 80만 개로 setup에서 만들었다. Camel로 bodyfile을 만든 뒤, 타임라인 파일 만들기를 몇 초 만에 취소했다."
+# tee keeps a copy of what the client sends the server, to show the
+# notifications/cancelled message reached it.
+server_command: "sh -c 'tee ${DB_DIR}/mcp-stdin.log | /opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --local --case-dir ${DB_DIR}'"
+stubs:
+  - name: mktree.py
+    text: |
+      # A web server's root: 800 folders of 1,000 files each, with access and
+      # modification times spread over 2019-01-01 .. 2020-12-31.
+      import os, random, sys
+      root = sys.argv[1]
+      random.seed(7)
+      base = 1546300800
+      for d in range(800):
+          p = os.path.join(root, "srv", "www", f"site{d:03d}", "uploads")
+          os.makedirs(p)
+          for i in range(1000):
+              f = os.path.join(p, f"img{i:04d}.jpg")
+              open(f, "wb").close()
+              m = base + random.randrange(63072000)
+              os.utime(f, (m + random.randrange(86400 * 30), m))
+setup:
+  - "python3 ${STUBS}/mktree.py ${TMP}/root"
+  - "mkdir -p ${EVIDENCE}/web01 && mkfs.ext4 -q -N 820000 -d ${TMP}/root ${EVIDENCE}/web01/web01-root.dd 1536M && rm -rf ${TMP}/root"
+  - "mkdir -p ${DB_DIR}/timeline"
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 ID를 정한다"
+    args: {caseId: web01-ir}
+  - tool: Execute
+    note_ko: "디스크 이미지의 bodyfile을 만든다"
+    args:
+      script: |
+        const ok = await DiskAnalysisToolkit.FlsBodyfileAsync("${EVIDENCE}/web01/web01-root.dd", "${DB_DIR}/timeline/web01.body");
+        log("ok=" + ok);
+    timeout_s: 900
+  - tool: Execute
+    note_ko: "결함 호출: 타임라인 파일 만들기를 몇 초 만에 취소한다"
+    args:
+      script: |
+        const ok = await DiskAnalysisToolkit.MactimeToFileAsync("${DB_DIR}/timeline/web01.body", "${DB_DIR}/timeline/web01-timeline.txt");
+        log("ok=" + ok);
+    timeout_s: 22
+  - run: |
+      sleep 5
+      o=${DB_DIR}/timeline/web01-timeline.txt
+      echo "mactime left running: $(ps -eo comm | grep -cx mactime)"
+      ls ${DB_DIR}/timeline/
+      echo "bodyfile lines=$(wc -l < ${DB_DIR}/timeline/web01.body)"
+      p=$(stat -c %s $o)
+      s=$(date +%s)
+      /bin/mactime -z UTC -b ${DB_DIR}/timeline/web01.body > ${TMP}/full.txt
+      echo "full mactime took $(( $(date +%s) - s ))s"
+      f=$(stat -c %s ${TMP}/full.txt)
+      echo "left file bytes=$p, full timeline bytes=$f"
+      if [ "$p" -gt 0 ] && [ "$p" -lt "$f" ]; then echo "left file is a part of the full timeline"; fi
+      if [ "$p" -gt 0 ] && head -c "$p" ${TMP}/full.txt | cmp -s - $o; then echo "left file is the first $p bytes of the full timeline"; fi
+      d='^[A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9][0-9] [0-9]\{4\}'
+      echo "last date in left file: $(grep -o "$d" $o | tail -n 1)"
+      echo "last date in full timeline: $(grep -o "$d" ${TMP}/full.txt | tail -n 1)"
+      echo "last line of left file: $(tail -n 1 $o | cut -c1-120)"
+      rm -f ${TMP}/full.txt
+    note_ko: "취소 뒤 남은 파일 크기를 같은 명령의 전체 출력과 비교한다"
+    timeout_s: 900
+expect:
+  - file_contains: "${DB_DIR}/mcp-stdin.log"
+    text: "notifications/cancelled"
+    note_ko: "취소 알림이 서버에 닿았다"
+  - step: 2
+    contains: "ok=true"
+    note_ko: "bodyfile은 끝까지 만들어졌다"
+  - step: 3
+    timed_out: true
+    note_ko: "타임라인 호출은 끝나기 전에 취소되었다"
+  - step: 4
+    contains: "mactime left running: 0"
+    note_ko: "서버는 취소된 `mactime`을 끝냈다"
+  - step: 4
+    contains: "left file is a part of the full timeline"
+    note_ko: "요청한 경로에 전체 타임라인보다 작은 파일이 남았다"
+  - step: 4
+    contains: "left file is the first "
+    note_ko: "남은 파일은 전체 타임라인의 앞부분과 같고 거기서 끊겼다"
+  - step: 4
+    regex: "(?m)^web01-timeline\\.txt\\nweb01\\.body\\n"
+    note_ko: "출력 폴더에는 완성본과 같은 이름의 파일만 있고 미완성 표시 파일이 없다"
+  - file_exists: "${DB_DIR}/timeline/web01-timeline.txt"
+    note_ko: "일부만 담긴 타임라인 파일이 남았다"

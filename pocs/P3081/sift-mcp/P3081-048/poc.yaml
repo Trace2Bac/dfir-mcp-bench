@@ -1,0 +1,94 @@
+# New case P3081-048: the PostToolUse hook the repository ships for Claude
+# Code (claude-code/shared/hooks/forensic-audit.sh, deployed to
+# ~/.vhir/hooks/ by `vhir setup client`) writes each Bash command's entry
+# into the active case's audit/claude-code.jsonl. It takes the output as
+# str(d.get('tool_response', '')) (89), but Claude Code's Bash
+# tool_response is an object (stdout, stderr, interrupted, isImage,
+# noOutputExpected), so the text is the Python dict's repr, and
+# output_hash (sha256 of command + that text, 124-133), output_excerpt
+# (146) and output_bytes (139) are all taken from the repr, not from the
+# command's output.
+# The hooks are copied from the image's source tree into ~/.vhir/hooks as
+# the installer copies them (as in P3191-007). A driver runs the command
+# with bash in the case folder, as the Bash tool runs it, and gives the hook
+# Claude Code's PostToolUse input on stdin (session_id, transcript_path,
+# cwd, permission_mode, hook_event_name, tool_name, tool_input,
+# tool_response, tool_use_id, as Claude Code's hooks reference documents
+# them; tool_response with the keys of a Claude Code Bash toolUseResult,
+# stdout without the trailing newline). A second script recomputes the
+# hashes from the entry.
+case_id: P3081-048
+problem: P3081
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "Claude Code에서 셸 명령으로 증거를 보는 조사는 흔하고, 설치가 이 hook을 모든 Bash 호출에 건다. 출력 해시와 발췌는 모든 셸 명령 기록에 들어간다."
+coverage: "partial: a successful Bash call; the failed and denied entries the same lines write are not run"
+coverage_ko: "성공한 Bash 호출만 보였다. 같은 줄이 쓰는 실패, 거부 기록은 돌리지 않았다."
+summary: 'For a Bash command whose output is three auth.log lines, the hook''s entry has output_excerpt "{''stdout'': ''Nov 24 ..." (the Python repr of the tool_response object), output_bytes the repr''s length and output_hash equal to sha256 of the command and that repr, not of the command and its output.'
+summary_ko: "auth.log 세 줄을 출력한 Bash 명령의 hook 기록에서 `output_excerpt`는 `{'stdout': 'Nov 24 ...`로 시작하는 Python dict 표기이고, `output_bytes`는 그 표기의 길이, `output_hash`는 명령과 그 표기의 해시다. 실제 출력으로 계산한 해시와 맞지 않는다."
+symptom_ko: "hook은 Claude Code가 객체로 주는 `tool_response`를 `str()`로 바꿔 Python dict 표기를 출력으로 삼는다. 기록의 `output_excerpt`에는 `stdout`, `stderr`, `interrupted` 같은 키와 이스케이프된 줄바꿈이 들어가고, `output_hash`와 `output_bytes`도 그 표기에서 계산된다."
+expected_ko: "`tool_response`의 `stdout`(과 `stderr`) 글을 꺼내 그 내용으로 출력 해시, 발췌, 바이트 수를 계산해야 한다."
+impact_ko: "기록을 검토하는 사람이 명령을 다시 돌려 출력의 해시를 구해도 기록의 `output_hash`와 맞지 않아, 기록된 결과가 실제 출력과 같은지 대조할 수 없다."
+setup_ko: "사건을 만들고, 셸에서 auth.log 세 줄을 보는 명령을 실행한 뒤 그 PostToolUse hook을 돌렸다."
+setup:
+  - "mkdir -p ${DB_DIR}/home/.vhir/hooks && cp -p /opt/vhir/src/sift-mcp/claude-code/shared/hooks/forensic-audit.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-route.py /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-routes.tsv ${DB_DIR}/home/.vhir/hooks/"
+fixture:
+  - path: auth.log
+    text: |
+      Nov 24 09:12:01 web03 sshd[2211]: Failed password for invalid user admin from 203.0.113.50 port 51122 ssh2
+      Nov 24 09:12:07 web03 sshd[2211]: Failed password for invalid user admin from 203.0.113.50 port 51122 ssh2
+      Nov 24 09:13:44 web03 sshd[2230]: Accepted password for deploy from 203.0.113.50 port 51190 ssh2
+  # Runs the command as the Bash tool does and gives the hook Claude Code's
+  # PostToolUse input.
+  - path: bash_call.py
+    root: outside
+    text: |
+      import json, subprocess, sys
+      case, hook, cmd = sys.argv[1], sys.argv[2], sys.argv[3]
+      r = subprocess.run(["bash", "-c", cmd], cwd=case, capture_output=True, text=True)
+      event = {"session_id": "5d2a7c90-1e3b-4f6a-b8c4-0a9e1f2d3c41",
+               "transcript_path": case + "/../../.claude/projects/-cases-INC-2026-0302/5d2a7c90-1e3b-4f6a-b8c4-0a9e1f2d3c41.jsonl",
+               "cwd": case, "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+               "tool_input": {"command": cmd, "description": "Show the first SSH log lines"},
+               "tool_response": {"stdout": r.stdout.rstrip("\n"), "stderr": r.stderr.rstrip("\n"), "interrupted": False,
+                                 "isImage": False, "noOutputExpected": False},
+               "tool_use_id": "toolu_01QpX2mV7cN4rT8yHs3kLb6D"}
+      open(case + "/../../bash_stdout.txt", "w").write(event["tool_response"]["stdout"])
+      h = subprocess.run([hook], input=json.dumps(event), cwd=case, capture_output=True, text=True)
+      print("command exit", r.returncode, "hook exit", h.returncode)
+  # Recomputes the hashes from the entry and the command's output.
+  - path: check_entry.py
+    root: outside
+    text: |
+      import hashlib, json, sys
+      entry = [json.loads(x) for x in open(sys.argv[1]) if "toolu_01QpX2mV7cN4rT8yHs3kLb6D" in x][0]
+      out = open(sys.argv[2]).read()
+      cmd = entry["command"]
+      sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+      print("output_excerpt starts:", entry["output_excerpt"][:24])
+      print("output_bytes", entry["output_bytes"], "stdout bytes", len(out.encode()))
+      print("hash of command+stdout matches:", entry["output_hash"] in (sha(cmd + out), sha(cmd + out + "\n")))
+      resp = {"stdout": out, "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False}
+      print("hash of command+str(tool_response) matches:", entry["output_hash"] == sha(cmd + str(resp)))
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web03 intrusion", case_id: "INC-2026-0302"}
+  - run: "cd ${DB_DIR}/home/cases/INC-2026-0302 && HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${DB_DIR}/home/cases/INC-2026-0302 python3 -I ${OUTSIDE}/bash_call.py ${DB_DIR}/home/cases/INC-2026-0302 ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh 'head -n 3 ${EVIDENCE}/auth.log'"
+    note_ko: "결함 단계: 셸 명령을 실행하고 그 PostToolUse hook을 돌린다"
+  - run: "python3 -I ${OUTSIDE}/check_entry.py ${DB_DIR}/home/cases/INC-2026-0302/audit/claude-code.jsonl ${DB_DIR}/home/bash_stdout.txt"
+    note_ko: "기록의 출력 칸을 실제 출력과 대조한다"
+expect:
+  - step: 2
+    note_ko: "명령과 hook이 모두 정상으로 끝났다"
+    contains: "command exit 0 hook exit 0"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/claude-code.jsonl
+    note_ko: "기록의 출력 발췌는 실제 출력이 아니라 `tool_response` 객체의 Python 표기다"
+    pattern: '"command": "head -n 3 [^"]*auth\.log", "output_hash": "[0-9a-f]{64}", "output_excerpt": "\{''stdout'': ''Nov 24 09:12:01 web03 sshd\[2211\]: Failed password[^"]*\\\\nNov 24 09:12:07[^"]*''stderr'': '''', ''interrupted'': False'
+  - step: 3
+    note_ko: "출력 해시는 명령과 실제 출력의 해시와 맞지 않고, 명령과 dict 표기의 해시와 맞는다. 바이트 수도 실제 출력과 다르다"
+    regex: 'output_excerpt starts: \{''stdout'': ''Nov 24 09:12\noutput_bytes (\d+) stdout bytes (?!\1\n)\d+\nhash of command\+stdout matches: False\nhash of command\+str\(tool_response\) matches: True'

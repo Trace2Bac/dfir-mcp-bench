@@ -1,0 +1,105 @@
+# Matrix case P1018-013: before a YARA scan, _update_community_rules runs
+# `git pull --ff-only` once per server process in the signature-base clone
+# when the clone is writable (tools/yara.py 72-116), with no setting to turn
+# it off, so the rules can change between sessions of one investigation;
+# neither the scan's response nor its call record (audit params target_path,
+# rules, ruleset; yara.py 585-603, 626-631) names the rule commit used. A
+# clone that is not writable, as the container's /opt one, is left as is.
+# The clone is a native install's: MULDER_ASSET_ROOT points at an asset root
+# whose signature-base is a git clone owned by the server's user, as
+# `mulder setup` makes under ~/.local/share/mulder/assets when /opt is not
+# writable. Its origin is a local bare repository standing for the GitHub
+# remote (the container has no network); a run step pushes an upstream rule
+# commit between the two sessions. The rules are in YARA's own syntax; the
+# evidence is a malware configuration file left on the host.
+case_id: P1018-013
+problem: P1018
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "pip나 pipx로 설치하면 `mulder setup`이 signature-base를 사용자 폴더에 쓰기 가능한 git 클론으로 두고, 조사가 며칠 걸리는 동안 upstream 규칙은 자주 바뀐다. 세션마다 서버가 새로 뜨는 것도 보통이다."
+coverage: full
+env:
+  MULDER_ASSET_ROOT: ${OUTSIDE}/assets
+setup:
+  - |
+    set -e
+    G="git -c user.name=upstream -c user.email=upstream@example.invalid -c init.defaultBranch=master"
+    mkdir -p ${OUTSIDE}/work/yara && cd ${OUTSIDE}/work && $G init -q
+    printf 'rule Generic_Mutex_Svc\n{\n    strings:\n        $m = "Global\\\\SvcHostUpdateMtx" ascii wide\n    condition:\n        $m\n}\n' > yara/gen_mutex.yar
+    $G add -A && $G commit -q -m "rules 2026-11-19"
+    $G clone -q --bare ${OUTSIDE}/work ${OUTSIDE}/signature-base.git
+    $G remote add origin ${OUTSIDE}/signature-base.git
+    mkdir -p ${OUTSIDE}/assets && $G clone -q ${OUTSIDE}/signature-base.git ${OUTSIDE}/assets/signature-base
+    git -C ${OUTSIDE}/assets/signature-base log --format=%s -1
+summary: >-
+  The same yara_scan_files call on the same evidence reports no match in the
+  first session and one match in the next, because the server pulled an
+  upstream rule commit into its signature-base clone at the first scan of the
+  new process; neither response nor the two call records name the rule
+  commit, so the records of the two calls are the same.
+summary_ko: "같은 증거에 같은 `yara_scan_files`를 부르면 첫 세션에서는 일치가 없고 다음 세션에서는 1건이다. 새 프로세스의 첫 검사 때 서버가 signature-base 클론에 upstream 규칙 커밋을 당겨 왔기 때문이다. 두 응답과 두 호출 기록 어디에도 쓴 규칙의 커밋이 없어, 두 호출의 기록은 같다."
+symptom_ko: "이 서버는 프로세스마다 한 번 규칙 저장소를 말없이 갱신하고, 검사 응답과 호출 기록에 쓴 규칙의 버전을 남기지 않는다."
+expected_ko: "검사에 쓴 규칙 저장소의 커밋(또는 규칙 파일 해시)을 응답과 호출 기록에 남기고, 조사 중 갱신을 끄거나 갱신 사실을 알려야 한다."
+impact_ko: "모델과 분석가는 두 검사 결과의 차이를 증거의 차이로 읽거나, 뒤에 결과를 다시 만들 때 어느 규칙으로 판정했는지 되짚지 못한다."
+setup_ko: "증거에 악성코드 설정 파일 하나를 두고, 서버의 signature-base를 사용자 소유 git 클론으로 둔다. 검사하고, upstream에 규칙 커밋이 올라온 뒤 서버를 다시 띄워 같은 검사를 한다."
+fixture:
+  - path: ProgramData/WinSvcHost/config.ini
+    text: |
+      [core]
+      mutex=Global\MtxWks0142Svc
+      beacon=300
+      [net]
+      host=update-check.cdn-wks0142.net
+      port=443
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+  - tool: yara_scan_files
+    note_ko: "비교 호출: 첫 세션의 검사"
+    args:
+      target_path: ${EVIDENCE}
+    timeout_s: 300
+  - run: |
+      cd ${OUTSIDE}/work
+      printf 'rule Case_WKS0142_C2_Config\n{\n    strings:\n        $d = "update-check.cdn-wks0142.net" ascii wide nocase\n    condition:\n        $d\n}\n' > yara/case_c2_config.yar
+      git -c user.name=upstream -c user.email=upstream@example.invalid add -A
+      git -c user.name=upstream -c user.email=upstream@example.invalid commit -q -m "rules 2026-11-21"
+      git push -q origin HEAD:master 2>&1
+      git -C ${OUTSIDE}/assets/signature-base log --format=%s -1
+    note_ko: "조사 중 upstream에 규칙 커밋이 올라온다(서버의 클론은 아직 앞 커밋)"
+  - restart: true
+    note_ko: "다음 세션: 서버가 새로 뜬다"
+  - tool: open_case
+    note_ko: "같은 사건을 다시 연다"
+    args:
+      case_id: wks-0142
+  - tool: yara_scan_files
+    note_ko: "결함 호출: 다음 세션의 같은 검사"
+    args:
+      target_path: ${EVIDENCE}
+    timeout_s: 300
+  - run: git -C ${OUTSIDE}/assets/signature-base log --format=%s -1; grep '"tool_name":"yara_scan_files"' ${DB_DIR}/wks-0142.audit.jsonl | sed 's/"output_hash".*//'
+    note_ko: "서버의 클론이 가리키는 커밋과 두 검사의 호출 기록"
+expect:
+  - step: 2
+    note_ko: "첫 세션의 검사는 일치가 없다"
+    regex: '"result_count": 0,'
+  - step: 3
+    note_ko: "upstream에 커밋이 올라온 뒤에도 서버의 클론은 앞 커밋이다"
+    regex: 'rules 2026-11-19\s*$'
+  - step: 6
+    note_ko: "다음 세션의 같은 검사는 새 규칙으로 1건을 낸다"
+    regex: '"status": "success"[\s\S]*"result_count": 1,'
+  - step: 6
+    note_ko: "응답에 쓴 규칙의 버전이 없다"
+    not_regex: 'commit|rules 2026|revision|version'
+  - step: 7
+    note_ko: "서버가 클론을 새 커밋으로 당겼고, 두 검사의 호출 기록은 인자가 같고 규칙 버전이 없다"
+    regex: '^rules 2026-11-21\n(\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]+","tool_name":"yara_scan_files","params":\{"target_path":"[^"]+","rules":false,"ruleset":"builtin"\},\n){2}$'

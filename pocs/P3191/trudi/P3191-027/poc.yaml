@@ -1,0 +1,344 @@
+# Matrix case P3191-027: trudi's PostToolUse hook
+# (claude/hooks/log_narration.py 216-223) copies each new assistant text of
+# the Claude Code transcript into the case trace as an investigation_narration
+# entry whose ts is the transcript's own "timestamp" (milliseconds and "Z"),
+# while the server's entries (core/execution_log.py 137-138, _utcnow) carry
+# whole seconds and "+00:00". The hook (252-271) and the server's _flush
+# (1133-1141) then sort all entries by ts, so within one second an entry
+# without a fraction sorts before any entry with one, whatever happened
+# first.
+# The hook runs here as Claude Code runs it: cc_hook.py (a stand-in for the
+# client, see its comment) writes the model's narration and its call of the
+# MCP tool to the session transcript in Claude Code's JSONL format, just
+# after the start of a second; the PoC then makes that call to the server,
+# which logs it in the same second; then the registered hook command runs
+# with the documented PostToolUse input for that MCP call. The hook finds the
+# trace through the beacon ~/.cache/trudi/session.json that the server
+# writes in misc_start_execution_log; cwd is the case folder.
+case_id: P3191-027
+problem: P3191
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "모델은 도구를 부르기 직전에 무엇을 할지 말하는 일이 많고, 그 말과 도구 호출은 같은 초 안에 들어가는 일이 흔하다. trudi의 설치 스크립트는 이 hook을 Claude Code에 등록한다."
+coverage: full
+summary: "The model's narration, written to the transcript just before it calls strings_extract in the same second, ends up after the server's strings_extract entries in the trace, because the hook sorts by ts and the server's whole-second ts sorts before the narration's millisecond ts."
+summary_ko: "모델이 `strings_extract`를 부르기 직전에 쓴 설명이, 같은 초에 서버가 쓴 `strings_extract` 항목보다 trace에서 뒤에 놓인다. hook이 `ts`로 정렬하는데 서버의 초 단위 `ts`가 설명의 밀리초 `ts`보다 앞으로 정렬되기 때문이다."
+symptom_ko: "transcript에는 설명(`...Z`, 밀리초)이 먼저, `strings_extract` 호출이 그 뒤에 적혔고, 서버 호출은 그 다음에 보냈다. hook이 돈 뒤 trace에서는 같은 초의 서버 `strings_extract` 항목(`+00:00`, 초 단위)이 앞에, 설명 항목이 뒤에 놓인다."
+expected_ko: "trace의 모든 항목은 같은 형식과 정밀도(시간대와 초 아래 자리)의 시각을 적고, 실제 순서를 잃지 않는 값(시각과 함께 쓴 순번 등)으로 정렬해야 한다."
+impact_ko: "trace를 읽는 분석가와 대시보드는 모델이 도구 결과를 본 뒤에 그 설명을 쓴 것으로 읽어, 판단과 도구 호출의 순서를 거꾸로 안다."
+setup_ko: "사건 폴더에 실제 Prefetch 파일 하나를 두고 trace를 열었다. Claude Code가 하듯 모델의 설명과 `strings_extract` 호출을 transcript에 적고, 같은 초에 서버의 `strings_extract`를 부른 뒤 PostToolUse hook을 돌렸다."
+fixture:
+  - path: analysis/.keep
+    root: db
+    text: ""
+  # Real Windows 7 prefetch files, the same bytes as in P4117-024:
+  # SC.EXE-945D79AE.pf (sha1 323b5b6d0f50), PING.EXE-371F41E2.pf (sha1 0085f04d585f).
+  - path: C/Windows/Prefetch/SC.EXE-945D79AE.pf
+    base64: |
+      FwAAAFNDQ0ERAAAAshoAAFMAQwAuAEUAWABFAAAA//8QUMoZgPr//wAAAAAAAAAALwAAAID6//8A
+      AAAAAAAAAAAAAAAAAAAAnhHOAq55XZQAAAAA8AAAAAsAAABQAgAAeQEAAPwTAACYBAAAmBgAAAEA
+      AAAaAgAAAwAAAAEAAACnW32LC2fQAQAAAAAAAAAAAAAAAAAAAAAIAAAAAQAAAAAAAAAAAAAAAAAA
+      AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      AAAAAAAAAAAAAAAAAAAAAGkAAABpAAAAAAAAADIAAAAAAgAAwP4AAAAAAwBpAAAAJQAAACUAAABm
+      AAAANQAAAAACAADQ/gAAAAADAI4AAAABAAAAAQAAANIAAAA5AAAAAAIAANlcAAAAAAEAjwAAACoA
+      AAAqAAAARgEAADcAAAAAAgAA0v4AAAAAAwC5AAAAKAAAACgAAAC2AQAAMwAAAAIAAAA3YgAAAAAB
+      AOEAAAAHAAAABwAAAB4CAAAvAAAAAAIAAI1lAAAAAAEA6AAAABwAAAAcAAAAfgIAADUAAAAAAgAA
+      w/4AAAAAAwAEAQAAHgAAAB4AAADqAgAAMwAAAAACAAA8YwAAAAABACIBAAAUAAAAFAAAAFIDAAA0
+      AAAAAAIAALtlAAAAAAEANgEAADsAAAA7AAAAvAMAADMAAAAAAgAAb2UAAAAAAQBxAQAACAAAAAgA
+      AAAkBAAAOQAAAAIAAADzgQAAAAABAAEAAAAKAAAAAgH/fwIAAAAaAAAAAgH/fwMAAAB6AAAAAgH/
+      fwQAAACKAAAAAgH/fwUAAACiAAAAAgH/fwYAAAC6AAAAAgH/fwcAAADKAAAAAgH/fwgAAADSAAAA
+      AgH/fwkAAADaAAAAAgH/fwoAAADiAAAAAgH/fwsAAADqAAAAAgH/fwwAAAD6AAAAAgH/fw0AAAAS
+      AQAAAgH/fw4AAAAaAQAAAgH/fw8AAAAiAQAAAgH/fxAAAAAqAQAAAgH/fxEAAAAyAQAAAgH/fxIA
+      AAA6AQAAAgH/fxMAAABCAQAAAgH/fxQAAABKAQAAAgH/fxUAAABSAQAAAgH/fxYAAABaAQAAAgH/
+      fxcAAABiAQAAAgH/fxgAAABqAQAAAgH/fxkAAAByAQAAAgH/fxoAAAB6AQAAAgH/fxsAAACCAQAA
+      AgH/fxwAAACKAQAAAgH/fx0AAACSAQAAAgH/fx4AAACaAQAAAgH/fx8AAACiAQAAAgH/fyAAAACq
+      AQAAAgH/fyEAAACyAQAAAgH/fyIAAAC6AQAAAgH/fyMAAADCAQAAAgH/fyQAAADKAQAAAgH/fyUA
+      AADSAQAAAgH/fyYAAADaAQAAAgH/fycAAADiAQAAAgH/fygAAADqAQAAAgH/fykAAADyAQAAAgH/
+      fyoAAAD6AQAAAgH/fysAAAACAgAAAgH/fywAAAAKAgAAAgH/fy0AAAASAgAAAgH/fy4AAAAaAgAA
+      AgH/fy8AAAAiAgAAAgH/fzAAAAAqAgAAAgH/fzEAAAAyAgAAAgH/fzIAAAA6AgAAAgH/fzMAAABK
+      AgAAAgH/fzQAAABSAgAAAgH/fzUAAABqAgAAAgH/fzYAAAB6AgAAAgH/fzcAAACCAgAAAgH/fzgA
+      AACKAgAAAgH/fzkAAACSAgAAAgH/fzoAAACaAgAAAgH/fzsAAACiAgAAAgH/fzwAAACqAgAAAgH/
+      fz0AAACyAgAAAgH/fz4AAAC6AgAAAgH/fz8AAADCAgAAAgH/f0AAAADKAgAAAgH/f0EAAADSAgAA
+      AgH/f0IAAAACAwAAAgH/f0MAAAAaAwAAAgH/f0QAAADaAwAAAgH/f0UAAADyAwAAAgH/f0YAAAAK
+      BAAAAgH/f0cAAACaBAAAAgH/f0gAAADKBAAAAgH/f0kAAADiBAAAAgH/f0oAAADqBAAAAgH/f0sA
+      AAACBQAAAgH/f0wAAAANCAAAAgH/f00AAAAVCAAAAgH/f04AAAAdCAAAAgH/f08AAAAlCAAAAgH/
+      f1AAAAAtCAAAAgH/f1EAAAA1CAAAAgH/f1IAAAA9CAAAAgH/f1MAAABFCAAAAgH/f1QAAABNCAAA
+      AgH/f1UAAABVCAAAAgH/f1YAAABdCAAAAgH/f1cAAABlCAAAAgH/f1gAAABtCAAAAgH/f1kAAAB1
+      CAAAAgH/f1oAAAB9CAAAAgH/f1sAAACFCAAAAgH/f1wAAACNCAAAAgH/f10AAACVCAAAAgH/f14A
+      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
+      XABIAEEAUgBEAEQASQBTAEsAVgBPAEwAVQBNAEUAMgBcAFcASQBOAEQATwBXAFMAXABTAFkAUwBU
+      AEUATQAzADIAXABOAFQARABMAEwALgBEAEwATAAAAFwARABFAFYASQBDAEUAXABIAEEAUgBEAEQA
+      SQBTAEsAVgBPAEwAVQBNAEUAMgBcAFcASQBOAEQATwBXAFMAXABTAFkAUwBUAEUATQAzADIAXABL
+      AEUAUgBOAEUATAAzADIALgBEAEwATAAAAFwARABFAFYASQBDAEUAXABIAEEAUgBEAEQASQBTAEsA
+      VgBPAEwAVQBNAEUAMgBcAFcASQBOAEQATwBXAFMAXABTAFkAUwBUAEUATQAzADIAXABBAFAASQBT
+      AEUAVABTAEMASABFAE0AQQAuAEQATABMAAAAXABEAEUAVgBJAEMARQBcAEgAQQBSAEQARABJAFMA
+      SwBWAE8ATABVAE0ARQAyAFwAVwBJAE4ARABPAFcAUwBcAFMAWQBTAFQARQBNADMAMgBcAEsARQBS
+      AE4ARQBMAEIAQQBTAEUALgBEAEwATAAAAFwARABFAFYASQBDAEUAXABIAEEAUgBEAEQASQBTAEsA
+      VgBPAEwAVQBNAEUAMgBcAFcASQBOAEQATwBXAFMAXABTAFkAUwBUAEUATQAzADIAXABMAE8AQwBB
+      AEwARQAuAE4ATABTAAAAXABEAEUAVgBJAEMARQBcAEgAQQBSAEQARABJAFMASwBWAE8ATABVAE0A
+      RQAyAFwAVwBJAE4ARABPAFcAUwBcAFMAWQBTAFQARQBNADMAMgBcAFMAQwAuAEUAWABFAAAAXABE
+      AEUAVgBJAEMARQBcAEgAQQBSAEQARABJAFMASwBWAE8ATABVAE0ARQAyAFwAVwBJAE4ARABPAFcA
+      UwBcAFMAWQBTAFQARQBNADMAMgBcAEEARABWAEEAUABJADMAMgAuAEQATABMAAAAXABEAEUAVgBJ
+      AEMARQBcAEgAQQBSAEQARABJAFMASwBWAE8ATABVAE0ARQAyAFwAVwBJAE4ARABPAFcAUwBcAFMA
+      WQBTAFQARQBNADMAMgBcAE0AUwBWAEMAUgBUAC4ARABMAEwAAABcAEQARQBWAEkAQwBFAFwASABB
+      AFIARABEAEkAUwBLAFYATwBMAFUATQBFADIAXABXAEkATgBEAE8AVwBTAFwAUwBZAFMAVABFAE0A
+      MwAyAFwAUwBFAEMASABPAFMAVAAuAEQATABMAAAAXABEAEUAVgBJAEMARQBcAEgAQQBSAEQARABJ
+      AFMASwBWAE8ATABVAE0ARQAyAFwAVwBJAE4ARABPAFcAUwBcAFMAWQBTAFQARQBNADMAMgBcAFIA
+      UABDAFIAVAA0AC4ARABMAEwAAABcAEQARQBWAEkAQwBFAFwASABBAFIARABEAEkAUwBLAFYATwBM
+      AFUATQBFADIAXABXAEkATgBEAE8AVwBTAFwAUwBZAFMAVABFAE0AMwAyAFwARQBOAC0AVQBTAFwA
+      UwBDAC4ARQBYAEUALgBNAFUASQAAAAAAAABoAAAAFwAAAN2WlArsZtABSHoMypgAAACAAAAAGAEA
+      AAMAAAALAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAAAAAA
+      AAAAAAAAAAAAAAAAAAAAAFwARABFAFYASQBDAEUAXABIAEEAUgBEAEQASQBTAEsAVgBPAEwAVQBN
+      AEUAMgAAAAMAAAAOAAAAAAAAAAAAAADA/gAAAAADAND+AAAAAAMA2VwAAAAAAQDS/gAAAAADADdi
+      AAAAAAEAjWUAAAAAAQDD/gAAAAADADxjAAAAAAEAu2UAAAAAAQBvZQAAAAABAPOBAAAAAAEAigIA
+      AAAAAQAnCQAAAAABAPILAAAAAAEAHwBcAEQARQBWAEkAQwBFAFwASABBAFIARABEAEkAUwBLAFYA
+      TwBMAFUATQBFADIAXABXAEkATgBEAE8AVwBTAAAAKABcAEQARQBWAEkAQwBFAFwASABBAFIARABE
+      AEkAUwBLAFYATwBMAFUATQBFADIAXABXAEkATgBEAE8AVwBTAFwAUwBZAFMAVABFAE0AMwAyAAAA
+      LgBcAEQARQBWAEkAQwBFAFwASABBAFIARABEAEkAUwBLAFYATwBMAFUATQBFADIAXABXAEkATgBE
+      AE8AVwBTAFwAUwBZAFMAVABFAE0AMwAyAFwARQBOAC0AVQBTAAAA////////////////
+  - path: cc_hook.py
+    root: outside
+    # Not given to the server: the stand-in for Claude Code (transcript lines
+    # and the PostToolUse call of trudi's hook), see its comment.
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for Claude Code's side of one turn, for trudi's PostToolUse hook.
+      # It writes what Claude Code writes and runs the hook as Claude Code runs it:
+      # - the session transcript (~/.claude/projects/<project>/<session>.jsonl):
+      #   one JSON object per line; an assistant line per content block, with
+      #   "type": "assistant", "uuid", "parentUuid", "sessionId", "cwd", "version",
+      #   "timestamp" in UTC with milliseconds and "Z" (e.g.
+      #   2026-11-13T05:37:49.933Z), and "message" (the API message: "id", "role",
+      #   "model", "content" with the one block); after a tool runs, a "user" line
+      #   with the tool_result block and "toolUseResult" (for Bash: stdout, stderr,
+      #   interrupted, isImage, noOutputExpected). The keys are those of Claude Code
+      #   2.1 transcripts.
+      # - the hook: the command trudi's install.sh registers for PostToolUse
+      #   (claude/hooks/_register_hooks.py: `python3 <repo>/claude/hooks/
+      #   log_narration.py`), run after the tool returns, with the documented
+      #   PostToolUse input on stdin: session_id, transcript_path, cwd,
+      #   permission_mode, hook_event_name "PostToolUse", tool_name, tool_input,
+      #   tool_response, tool_use_id.
+      # Commands:
+      #   user <transcript> <cwd> <text>          the analyst's prompt
+      #   text <transcript> <cwd> <text>          the model's narration arrives now
+      #   text-sync <transcript> <cwd> <text>     the same, just after the start of
+      #                                           the next second (so that the next
+      #                                           call falls in the same second)
+      #   bash <transcript> <cwd> <command>       the model calls Bash now; the command
+      #                                           runs; then the hook runs
+      #   mcp  <transcript> <cwd> <tool_name> <input_json>
+      #                                           the model's call of an MCP tool
+      #                                           (written now); nothing is run
+      #   post <transcript> <cwd> <tool_name> <input_json> <response_json>
+      #                                           the hook after an MCP tool returned
+      import json, os, subprocess, sys, time, uuid
+      from datetime import datetime, timezone
+
+      HOOK = "/opt/trudi/claude/hooks/log_narration.py"
+      SESSION = "6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11"
+
+
+      def now_z() -> str:
+          return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+      def last_uuid(path):
+          last = None
+          if os.path.exists(path):
+              for line in open(path, encoding="utf-8"):
+                  if line.strip():
+                      last = json.loads(line).get("uuid")
+          return last
+
+
+      def append(path, cwd, kind, message, extra=None):
+          line = {"parentUuid": last_uuid(path), "isSidechain": False, "userType": "external",
+                  "cwd": cwd, "sessionId": SESSION, "version": "2.1.323", "type": kind,
+                  "message": message, "uuid": str(uuid.uuid4()), "timestamp": now_z()}
+          line.update(extra or {})
+          with open(path, "a", encoding="utf-8") as f:
+              f.write(json.dumps(line) + "\n")
+          return line
+
+
+      def assistant(path, cwd, block):
+          return append(path, cwd, "assistant", {"id": "msg_01" + uuid.uuid4().hex[:22], "type": "message",
+                        "role": "assistant", "model": "claude-opus-4-6", "content": [block],
+                        "stop_reason": None, "stop_sequence": None})
+
+
+      def hook(path, cwd, tool_name, tool_input, tool_response, tool_use_id):
+          payload = {"session_id": SESSION, "transcript_path": path, "cwd": cwd,
+                     "permission_mode": "default", "hook_event_name": "PostToolUse",
+                     "tool_name": tool_name, "tool_input": tool_input,
+                     "tool_response": tool_response, "tool_use_id": tool_use_id}
+          p = subprocess.run(["python3", HOOK], input=json.dumps(payload), text=True,
+                             capture_output=True, cwd=cwd)
+          print(f"hook {tool_name} exit {p.returncode} {p.stderr.strip()}")
+
+
+      cmd, path, cwd = sys.argv[1:4]
+      if cmd == "user":
+          os.makedirs(os.path.dirname(path), exist_ok=True)
+          line = append(path, cwd, "user", {"role": "user", "content": sys.argv[4]})
+          print(f"prompt written {line['timestamp']}")
+      elif cmd == "text-sync":
+          time.sleep(1 - time.time() % 1 + 0.01)
+          line = assistant(path, cwd, {"type": "text", "text": sys.argv[4]})
+          print(f"narration written {line['timestamp']}")
+      elif cmd == "text":
+          line = assistant(path, cwd, {"type": "text", "text": sys.argv[4]})
+          print(f"narration written {line['timestamp']}")
+      elif cmd == "bash":
+          command = sys.argv[4]
+          tid = "toolu_01" + uuid.uuid4().hex[:22]
+          line = assistant(path, cwd, {"type": "tool_use", "id": tid, "name": "Bash",
+                                       "input": {"command": command, "description": "Hash the evidence file"}})
+          started = time.monotonic()
+          p = subprocess.run(["bash", "-c", command], text=True, capture_output=True, cwd=cwd)
+          took = time.monotonic() - started
+          result = {"stdout": p.stdout, "stderr": p.stderr, "interrupted": False, "isImage": False,
+                    "noOutputExpected": False}
+          append(path, cwd, "user", {"role": "user", "content": [{"tool_use_id": tid, "type": "tool_result",
+                 "content": p.stdout, "is_error": p.returncode != 0}]}, {"toolUseResult": result})
+          print(f"bash tool_use written {line['timestamp']}; command ran {took:.1f}s; hook at {now_z()}")
+          hook(path, cwd, "Bash", {"command": command, "description": "Hash the evidence file"}, result, tid)
+      elif cmd == "mcp":
+          tid = "toolu_01" + uuid.uuid4().hex[:22]
+          line = assistant(path, cwd, {"type": "tool_use", "id": tid, "name": sys.argv[4],
+                                       "input": json.loads(sys.argv[5])})
+          open(path + ".last_tool_use_id", "w").write(tid)
+          print(f"mcp tool_use written {line['timestamp']}")
+      elif cmd == "post":
+          tid = open(path + ".last_tool_use_id").read()
+          response = json.loads(sys.argv[6])
+          append(path, cwd, "user", {"role": "user", "content": [{"tool_use_id": tid, "type": "tool_result",
+                 "content": response}]}, {"toolUseResult": response})
+          hook(path, cwd, sys.argv[4], json.loads(sys.argv[5]), response, tid)
+  - path: trace_view.py
+    root: outside
+    # Not given to the server: lists the trace entries in file order.
+    text: |
+      #!/usr/bin/env python3
+      # Reads trudi's trace file (and the transcript) and lists the entries in the
+      # order the file has them; changes nothing.
+      import json, sys
+      from datetime import datetime
+
+      trace = json.load(open(sys.argv[1]))
+      transcript = sys.argv[2] if len(sys.argv) > 2 else None
+      uses = {}
+      if transcript:
+          for line in open(transcript):
+              if line.strip():
+                  d = json.loads(line)
+                  for c in (d.get("message") or {}).get("content") or []:
+                      if isinstance(c, dict) and c.get("type") == "tool_use":
+                          uses[c["id"]] = d["timestamp"]
+      for i, e in enumerate(trace.get("entries", []), 1):
+          what = e.get("mcp_tool") or e.get("source") or ""
+          text = (e.get("cmd") or e.get("content") or "").replace("\n", " ")[:50]
+          extra = f" elapsed {e['elapsed_seconds']}" if "elapsed_seconds" in e else ""
+          print(f"{i} cid {e.get('call_id')} {e.get('type')} {what} ts {e.get('ts')}{extra} | {text}")
+      for e in trace.get("entries", []):
+          tid = e.get("_source_tool_use_id")
+          if tid and tid in uses:
+              start = datetime.fromisoformat(uses[tid].replace("Z", "+00:00"))
+              logged = datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
+              print(f"cid {e['call_id']}: tool_use in transcript {uses[tid]}, entry ts {e['ts']}, "
+                    f"entry ts - tool_use = {(logged - start).total_seconds():.1f}s, elapsed_seconds {e.get('elapsed_seconds')}")
+setup:
+  # The analyst's prompt, the first line of the Claude Code session transcript.
+  - "python3 ${OUTSIDE}/cc_hook.py user ${OUTSIDE}/claude/projects/-cases-IR-2026-031/6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11.jsonl ${DB_DIR} 'Triage the prefetch files in the evidence folder.'"
+steps:
+  - tool: misc_start_execution_log
+    note_ko: "사건 trace를 연다(hook이 읽는 `~/.cache/trudi/session.json`도 이때 쓰인다)"
+    args:
+      case_id: IR-2026-031
+      output_path: ${DB_DIR}/analysis/trace.json
+      case_dir: ${DB_DIR}
+      launch_dashboard: false
+  - run: "python3 ${OUTSIDE}/cc_hook.py text-sync ${OUTSIDE}/claude/projects/-cases-IR-2026-031/6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11.jsonl ${DB_DIR} 'Next I extract the strings of SC.EXE-945D79AE.pf to see which service it touched.' && python3 ${OUTSIDE}/cc_hook.py mcp ${OUTSIDE}/claude/projects/-cases-IR-2026-031/6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11.jsonl ${DB_DIR} mcp__trudi__strings_extract '{\"file_path\": \"${EVIDENCE}/C/Windows/Prefetch/SC.EXE-945D79AE.pf\"}'"
+    note_ko: "모델의 설명과 MCP 도구 호출이 transcript에 적힌다(어느 초가 막 시작한 때)"
+  - tool: strings_extract
+    note_ko: "그 호출: 서버가 같은 초에 기록한다"
+    args:
+      file_path: ${EVIDENCE}/C/Windows/Prefetch/SC.EXE-945D79AE.pf
+  - run: "python3 ${OUTSIDE}/cc_hook.py post ${OUTSIDE}/claude/projects/-cases-IR-2026-031/6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11.jsonl ${DB_DIR} mcp__trudi__strings_extract '{\"file_path\": \"${EVIDENCE}/C/Windows/Prefetch/SC.EXE-945D79AE.pf\"}' '[{\"type\": \"text\", \"text\": \"(the server response; the hook does not read it for MCP tools, log_narration.py 74-76)\"}]'"
+    note_ko: "결함 단계: Claude Code처럼 그 MCP 호출 뒤의 PostToolUse hook을 돌린다"
+  - run: "python3 ${OUTSIDE}/trace_view.py ${DB_DIR}/analysis/trace.json ${OUTSIDE}/claude/projects/-cases-IR-2026-031/6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11.jsonl"
+    note_ko: "trace 항목을 파일 순서대로 보인다"
+expect:
+  - step: 4
+    note_ko: "hook은 성공했다"
+    contains: "hook mcp__trudi__strings_extract exit 0"
+  - step: 5
+    note_ko: "같은 초의 서버 `strings_extract` 항목(초 단위 `+00:00`)이 그보다 먼저 쓰인 설명 항목(밀리초 `Z`)보다 앞에 놓인다"
+    regex: 'tool_call strings_extract ts (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\+00:00[^\n]*\n(?:\d+ cid \d+ tool_call strings_extract ts \1\+00:00[^\n]*\n)*\d+ cid \d+ investigation_narration transcript ts \1\.\d{3}Z[^\n]*Next I extract the strings'
+  - step: 2
+    note_ko: "설명과 호출은 서버 호출보다 먼저 transcript에 적혔다"
+    regex: 'narration written \S+Z\nmcp tool_use written \S+Z'

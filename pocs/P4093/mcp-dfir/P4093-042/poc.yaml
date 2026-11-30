@@ -1,0 +1,191 @@
+# New case P4093-042: download_windows_symbol (mcp_dfir/tools/volatility.py
+# 66-97) runs pdbconv through exec_stream and keeps its summary, but does
+# not look at its exit code (86-90): it goes on to read the output path,
+# decompress it, replace "unknown.pdb" with the PDB name and write it back
+# (92-95), and returns the two summaries as an ordinary result. With
+# overwrite true the earlier converted file is still at the output path
+# (75-81 only refuse without overwrite; nothing removes it), so when
+# pdbconv fails the lzma step succeeds on the earlier file: the call
+# answers without error, and the earlier symbol file is left with a new
+# modification time under the name of the conversion just asked for.
+# Without an earlier file the same failed pdbconv ends in an error at the
+# read (P3089-033, its exception path).
+# First seen in P3075-070, step 2 (pdbconv exit code 1, no error). The
+# fixtures, the stand-in for msdl.microsoft.com and the start of a PDB 7.0
+# file that pdbconv cannot convert are those of P3075-070. The earlier
+# converted file is in the server's format (an xz-compressed Volatility ISF
+# JSON, as pdbconv writes it and the server rewrites it, 92-95), abridged to
+# its metadata, with the time of that earlier session as its modification
+# time.
+case_id: P4093-042
+problem: P4093
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "이미 받은 기호가 있으면 도구가 `overwrite`를 켜라고 안내하므로 기호를 다시 받을 때 `overwrite: true`로 부르는 흐름이 보통이다. 그때 받은 PDB를 `pdbconv`가 변환하지 못하는 일(잘린 내려받기, 기호 서버의 오류 본문, 지원하지 않는 PDB)은 드물지만 생긴다."
+coverage: "partial: pdbconv fails on the start of a PDB file from the stand-in symbol server; a real PDB that pdbconv rejects is not available offline"
+coverage_ko: "기호 서버 대역이 준 PDB 앞부분으로 `pdbconv`가 실패하게 했다. `pdbconv`가 거부하는 실제 PDB는 오프라인에서 구할 수 없다."
+summary: With an earlier converted ntkrnlmp.pdb symbol file in the case, download_windows_symbol with overwrite true answers without error although its pdbconv ended with exit code 1, and leaves the earlier file (producer datetime 2026-03-14) with a new modification time as the result; without an earlier file the same failed conversion ends in an error.
+summary_ko: "사건에 앞서 변환한 ntkrnlmp.pdb 기호 파일이 있을 때 `download_windows_symbol`을 `overwrite: true`로 부르자, `pdbconv`가 종료 코드 1로 끝났는데도 도구는 오류 없이 답했고 앞 파일(만든 시각 2026-03-14)을 수정 시각만 새로 바꿔 결과로 남겼다. 앞 파일이 없으면 같은 실패가 오류로 끝났다."
+symptom_ko: "앞 파일이 있는 조건에서 응답은 오류 표시 없이 `pdbconv` 요약(`exit_code: 1`)과 내려받기 요약(`exit_code: 0`)을 돌려준다. 호출 뒤 `1B72224D37B8179228200ED8994498B2-1.json.xz`는 내용이 앞 세션의 ISF 그대로이고 수정 시각만 호출 시각으로 바뀌었다. 앞 파일이 없는 조건에서는 같은 호출이 오류로 끝난다."
+expected_ko: "`pdbconv`의 종료 코드가 0이 아니면 다음 단계로 가지 말고 호출을 실패로 끝내야 한다. 덮어쓰기라면 앞 파일을 새 결과로 바꾸기 전에 옮겨 두고, 변환이 실패하면 그 사실과 앞 파일이 그대로 남았음을 알려야 한다."
+impact_ko: "모델은 기호를 새로 받아 바꾸었다고 읽고, 이후 Volatility 분석은 앞 세션의 기호 파일로 돈다. 그 파일의 수정 시각도 이번 호출 시각이라 파일만 보고는 새로 변환한 것과 가릴 수 없다."
+setup_ko: "앞 세션이 변환해 둔 ntkrnlmp.pdb 기호 파일(만든 시각 2026-03-14)이 사건 폴더에 있다. 기호 서버 대역에는 `pdbconv`가 변환하지 못하는 PDB가 있다. 대조 조건에는 앞 파일이 없다."
+fixture:
+  - path: mem/WIN-SRV01.raw
+    size: 1048576
+  # Abridged ISF (metadata only) of the earlier conversion.
+  - root: outside
+    path: isf.json
+    text: |
+      {
+        "base_types": {},
+        "enums": {},
+        "metadata": {
+          "format": "6.2.0",
+          "producer": {
+            "datetime": "2026-03-14T10:12:40.512933",
+            "name": "volatility3",
+            "version": "2.28.0"
+          },
+          "windows": {
+            "pdb": {
+              "GUID": "1B72224D37B8179228200ED8994498B2",
+              "age": 1,
+              "database": "ntkrnlmp.pdb",
+              "machine_type": 34404
+            }
+          }
+        },
+        "symbols": {},
+        "user_types": {}
+      }
+  # The first block of a PDB 7.0 file (the MSF 7.00 superblock: magic,
+  # block size 4096, free block map 1, number of blocks, directory size, 0,
+  # block map address; the rest of the block zero), written in setup as the
+  # stand-in symbol server's file. No real PDB is available offline, so
+  # this is the start of one only: pdbconv cannot convert it.
+  - root: outside
+    path: mkpdb.py
+    text: |
+      import struct, sys
+      path, nblocks = sys.argv[1], int(sys.argv[2])
+      magic = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
+      block = magic + struct.pack("<6I", 4096, 1, nblocks, 0x2c8, 0, nblocks - 1)
+      open(path, "wb").write(block.ljust(4096, b"\x00"))
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+  - mkdir -p "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21" && python3 "${OUTSIDE}/mkpdb.py" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb" 692
+conditions:
+  - name: earlier_file
+    setup:
+      - mkdir -p "${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb" && xz -zc "${OUTSIDE}/isf.json" > "${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2-1.json.xz" && touch -d "2026-03-14 10:12:41" "${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2-1.json.xz"
+  - name: no_earlier_file
+steps:
+  - run: 'f=${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2-1.json.xz; if [ -f "$f" ]; then echo "mtime $(date -u -r "$f" "+%Y-%m-%d %H:%M:%S")"; xz -dc "$f" | grep -E "\"(datetime|database)\""; else echo "no file"; fi'
+    note_ko: "호출 전 변환 파일의 수정 시각과 내용"
+  - tool: download_windows_symbol
+    note_ko: "결함 호출: overwrite true로 기호 다시 받기(받은 PDB는 변환되지 않는다)"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1, overwrite: true}
+  - run: 'f=${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2-1.json.xz; if [ -f "$f" ]; then echo "mtime $(date -u -r "$f" "+%Y-%m-%d %H:%M:%S")"; xz -dc "$f" | grep -E "\"(datetime|database)\""; else echo "no file"; fi'
+    note_ko: "호출 뒤 변환 파일의 수정 시각과 내용"
+expect:
+  - step: 1
+    condition: earlier_file
+    note_ko: "호출 전: 앞 세션의 변환 파일이 있다"
+    regex: '^mtime 2026-03-14 10:12:41\n\s*"datetime": "2026-03-14T10:12:40\.512933",\n\s*"database": "ntkrnlmp\.pdb",'
+  - step: 2
+    condition: earlier_file
+    note_ko: "응답 안의 pdbconv 요약은 종료 코드 1이다"
+    regex: '"command":\s*"pdbconv -f [^"]*-o /symbols/windows/ntkrnlmp\.pdb/1B72224D37B8179228200ED8994498B2-1\.json\.xz",[^}]*"exit_code":\s*1'
+  - step: 2
+    condition: earlier_file
+    note_ko: "그런데도 호출은 오류가 아니다"
+    is_error: false
+  - step: 3
+    condition: earlier_file
+    note_ko: "호출 뒤: 내용은 앞 세션의 ISF 그대로인데 수정 시각은 새로 바뀌었다"
+    regex: '^mtime (?!2026-03-14)\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\n\s*"datetime": "2026-03-14T10:12:40\.512933",\n\s*"database": "ntkrnlmp\.pdb",'
+  - step: 2
+    condition: no_earlier_file
+    note_ko: "대조: 앞 파일이 없으면 같은 실패한 변환이 오류로 끝난다"
+    is_error: true
+  - step: 3
+    condition: no_earlier_file
+    note_ko: "대조: 이때는 변환 파일이 남지 않는다"
+    regex: '^no file\n$'

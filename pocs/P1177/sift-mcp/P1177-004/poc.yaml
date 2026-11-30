@@ -1,0 +1,102 @@
+# Matrix case P1177-004: record_finding grades a finding with finding_grade,
+# which leaves reference artifacts (threat intel, the Windows baseline) out
+# when there is evidence and takes the worst grade of the rest
+# (sift_common/provenance.py 1255-1263). The answer's message is built
+# separately from the provenance_reason of the first artifact that has one,
+# reference or not (forensic_mcp/case/manager.py 1634-1639). A reference
+# artifact is BROKEN with the reason "reference data from <source>, not
+# evidence" (provenance.py 869-876).
+# The finding cites a windows-triage check_file answer first (the gateway
+# keeps its response under extractions/ with a reference entry,
+# sift_gateway/reference.py) and then a grep of auth.log, a file that is not
+# registered evidence. The audit_ids come from the answers (save).
+case_id: P1177-004
+problem: P1177
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "기준 데이터 조회(`check_file`)로 파일이 알려진 것인지 본 뒤 그 답과 로그 원문을 함께 인용하는 발견사항은 흔하다. 인용 순서는 모델이 정한다."
+coverage: "partial: a reference artifact before one evidence artifact; a higher-graded evidence artifact before the grading one is not shown"
+coverage_ko: "참조 자료 인용이 증거 인용보다 앞선 경우만 보였다. 등급이 더 높은 증거 인용이 앞선 경우는 돌리지 않았다."
+summary: 'A finding citing a check_file answer first and a grep of unregistered auth.log second is staged BROKEN, the grade of the auth.log artifact (reference artifacts are left out of the grade), but its message gives the reference artifact''s reason, "reference data from windows-triage-mcp, not evidence", and not the reason of the artifact the grade came from.'
+summary_ko: "`check_file` 답을 먼저, 등록하지 않은 `auth.log`의 `grep` 결과를 다음에 인용한 발견사항은 `auth.log` 인용의 등급인 BROKEN으로 기록된다(참조 자료 인용은 등급 계산에서 빠진다). 그런데 응답 `message`는 등급을 정한 인용의 사유가 아니라 참조 자료 인용의 사유 \"reference data from windows-triage-mcp, not evidence\"를 싣는다."
+symptom_ko: "응답의 `message`는 등급을 정하지 않은 참조 자료 인용의 사유를 등급의 사유처럼 전한다. 등급을 정한 `auth.log` 인용의 사유(기록된 출처가 없음)는 `message`에 없다."
+expected_ko: "`message`에는 등급을 정한 인용의 사유를 실어야 한다. 참조 자료 인용의 사유를 함께 싣는다면 등급 계산에서 빠졌다고 밝혀야 한다."
+impact_ko: "모델은 기준 데이터 인용 때문에 BROKEN이 됐다고 알고 그 인용을 빼지만, 다시 기록한 발견사항도 BROKEN 그대로다. 실제로 고쳐야 할 `auth.log` 출처 문제는 첫 응답에서 안내받지 못한다."
+setup_ko: "사건을 만들고 `svchost.exe` 경로를 기준 데이터로 조회한 뒤, 증거 폴더의 `auth.log`에서 실패한 로그인을 찾아 두 결과를 한 발견사항에 인용했다. 이어서 안내대로 참조 자료 인용을 뺀 같은 발견사항을 다시 기록했다."
+fixture:
+  - path: web01/auth.log
+    text: "Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2\nMar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2\n"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: check_file
+    note_ko: "준비: 기준 데이터 조회, `audit_id`를 받아 둔다"
+    args: {path: 'C:\Windows\System32\svchost.exe'}
+    save: {RID: audit_id}
+  - tool: run_command
+    note_ko: "준비: 실패한 로그인 찾기, `audit_id`를 받아 둔다"
+    args: {command: [grep, "Failed password", "${EVIDENCE}/web01/auth.log"], purpose: "Find failed SSH logins on web01"}
+    save: {AID: audit_id}
+  - tool: record_finding
+    note_ko: "결함 호출: 참조 자료 인용을 먼저 둔 발견사항 기록"
+    args:
+      finding:
+        title: "Password guessing against wks01 services account"
+        observation: "auth.log shows failed passwords for root and admin from 203.0.113.9 at 10:14; svchost.exe at its usual path is in the baseline."
+        interpretation: "Password guessing from 203.0.113.9; the service host binary is not the foothold."
+        confidence: LOW
+        confidence_justification: "Two failures only; the source host has not been examined."
+        type: finding
+        audit_ids: ["${RID}", "${AID}"]
+        event_timestamp: "2026-03-02T10:14:03Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "windows-triage baseline"
+          extraction: 'check_file C:\Windows\System32\svchost.exe'
+          content: '"verdict": "EXPECTED",'
+          audit_id: "${RID}"
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep 'Failed password'"
+          content: "Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2"
+          audit_id: "${AID}"
+  - tool: record_finding
+    note_ko: "비교 호출: 안내대로 참조 자료 인용을 뺀 같은 발견사항"
+    args:
+      finding:
+        title: "Password guessing against web01 from 203.0.113.9"
+        observation: "auth.log shows failed passwords for root and admin from 203.0.113.9 at 10:14."
+        interpretation: "Password guessing from 203.0.113.9."
+        confidence: LOW
+        confidence_justification: "Two failures only; the source host has not been examined."
+        type: finding
+        audit_ids: ["${AID}"]
+        event_timestamp: "2026-03-02T10:14:03Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep 'Failed password'"
+          content: "Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2"
+          audit_id: "${AID}"
+expect:
+  - step: 4
+    note_ko: "발견사항의 등급은 BROKEN이고 `message`는 참조 자료 인용의 사유를 싣는다"
+    regex: '"provenance_grade":\s*"BROKEN"[\s\S]*"message":\s*"Finding staged as BROKEN: reference data from windows-triage-mcp, not evidence"'
+  - step: 4
+    note_ko: "`message`에는 등급을 정한 인용의 사유가 없다"
+    not_contains: "no recorded origin"
+  - step: 5
+    note_ko: "참조 자료 인용을 빼도 등급은 BROKEN 그대로이고, 그제야 실제 사유가 나온다"
+    regex: '"provenance_grade":\s*"BROKEN"[\s\S]*"message":\s*"Finding staged as BROKEN: no recorded origin: made outside recorded tools"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/findings.json
+    note_ko: "저장된 첫 인용은 참조 자료라서 BROKEN이다"
+    pattern: '"provenance_reason": "reference data from windows-triage-mcp, not evidence"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/findings.json
+    note_ko: "저장된 둘째 인용(auth.log)이 등급을 정한 BROKEN이고 사유는 기록된 출처가 없음이다"
+    pattern: '"audit_id": "sift-examiner-[^"]+",\s*"output_ref": "",\s*"provenance_grade": "BROKEN",\s*"provenance_reason": "no recorded origin: made outside recorded tools"'

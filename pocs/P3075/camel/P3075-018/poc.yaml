@@ -1,0 +1,118 @@
+# Matrix case P3075-018: Execute records its "started" event
+# (MCPServer.cs 311) only after binding the toolkits the script names
+# (BindToolkitIfUsed, MCPServer.cs 286-297). Binding constructs the
+# toolkit, and the Toolkit constructor runs InstallMissingTools
+# (Toolkit.cs 30-45), which runs commands on the SIFT host. In SSH mode
+# each command first calls EnsureConnected outside its try block
+# (SshAuditEnvironment.cs 218-220), so when the link has dropped and the
+# reconnect fails, the exception leaves the constructor, BindToolkitIfUsed
+# and the tool body before anything is written to the audit file.
+# The SIFT host is OpenSSH in the same container (variant
+# camel-63f4cb2-ssh, set up as P4151-001 does, on port 22). After a first
+# Execute, sshd is stopped (the SIFT host goes away). An Execute that names
+# WindowsAnalysisToolkit fails while binding it; as the contrast, an Execute
+# that reaches the same SSH failure through DiskAnalysisWorkflow, whose
+# toolkit is built lazily inside the script, is recorded as started and
+# failed.
+case_id: P3075-018
+problem: P3075
+server: camel
+variant: camel-63f4cb2-ssh
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "SSH 모드에서 조사 도중 원격 SIFT가 재시작하거나 네트워크가 끊기는 일은 있다. 그 뒤 툴킷을 처음 쓰는 `Execute`가 이렇게 실패한다."
+coverage: full
+summary: >-
+  After the SIFT host goes away, an Execute that names
+  WindowsAnalysisToolkit fails while the toolkit is built and leaves
+  nothing in audit-c018.clef, while an Execute that hits the same SSH
+  failure inside its script (through DiskAnalysisWorkflow) is recorded as
+  started and failed.
+summary_ko: "SIFT 호스트 연결이 끊긴 뒤 툴킷 이름을 쓴 `Execute`는 툴킷을 만들다 실패했는데 사건 기록에 아무것도 남지 않았다. 같은 연결 실패를 스크립트 안에서 만난 `Execute`는 시작과 실패가 기록됐다."
+symptom_ko: "SIFT 호스트의 sshd가 멈춘 뒤 `WindowsAnalysisToolkit`을 쓰는 `Execute`는 툴킷을 만들며 다시 연결하다 실패해 `An error occurred invoking 'Execute'.`로 끝나고, `audit-c018.clef`에는 이 호출의 `started`도 스크립트도 없다. 이어 `DiskAnalysisWorkflow`를 쓰는 `Execute`는 같은 연결 실패로 끝나지만 `started`와 `failed` 두 줄이 남는다."
+expected_ko: "`Execute`는 스크립트를 받으면 툴킷을 만들기 전에 시작 기록과 스크립트를 남기고, 툴킷 생성 실패도 실패 기록으로 남겨야 한다."
+impact_ko: "사건 기록만 보는 검토자는 모델이 레지스트리 분석 스크립트를 보냈다가 실패한 일을 알 수 없다. 기록에 남은 실패와 남지 않은 실패가 섞여, 기록으로 받은 요청을 모두 되짚을 수 없다."
+setup_ko: "Camel을 SSH 모드로 띄우고 같은 컨테이너의 OpenSSH를 SIFT 호스트로 썼다. 첫 `Execute` 뒤 SIFT 호스트의 sshd를 멈췄다. 비밀번호는 지어낸 값이다."
+server_command: "/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --ssh --case-dir ${DB_DIR}"
+setup:
+  - "useradd -m -s /bin/bash sansforensics && echo 'sansforensics:Wint3r-Harbor-77' | chpasswd"
+  - "mkdir -p /run/sshd && ssh-keygen -q -t ed25519 -N '' -f ${STUBS}/sift_host_key"
+  - "python3 ${STUBS}/configure.py /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json && chmod 600 /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json"
+stubs:
+  - name: sshd_config
+    text: |
+      # The SIFT workstation stand-in: OpenSSH on 127.0.0.1:22, password login.
+      Port 22
+      ListenAddress 127.0.0.1
+      HostKey ${STUBS}/sift_host_key
+      PasswordAuthentication yes
+      KbdInteractiveAuthentication no
+      UsePAM no
+      PermitRootLogin no
+      PidFile ${TMP}/sshd.pid
+  - name: configure.py
+    text: |
+      # The analyst's step 2 of Camel's README: set the SIFT environment and its
+      # SSH login in appsettings.json (here the stand-in on 127.0.0.1:22).
+      import json, sys
+      p = sys.argv[1]
+      c = json.load(open(p, encoding="utf-8-sig"))
+      c["SIFT"].update({"Environment": "Ssh", "Host": "127.0.0.1", "Port": 22,
+                        "User": "sansforensics", "Password": "Wint3r-Harbor-77"})
+      json.dump(c, open(p, "w"), indent=2)
+services:
+  - name: sshd
+    text: |
+      #!/bin/sh
+      exec /usr/sbin/sshd -D -e -f ${STUBS}/sshd_config
+    ready_port: 22
+steps:
+  - tool: SetCaseId
+    args: {caseId: c018}
+  - tool: Execute
+    note_ko: "SIFT 호스트에서 명령 하나를 돌린다"
+    args:
+      script: |
+        log("hostname sha256: " + await UnixToolsToolkit.Sha256SumAsync("/etc/hostname"));
+  - run: "pkill -x sshd; sleep 1; echo sshd stopped"
+    note_ko: "결함 조건: SIFT 호스트의 sshd가 멈춘다"
+  - tool: Execute
+    note_ko: "결함 호출: `WindowsAnalysisToolkit`을 쓰는 스크립트"
+    timeout_s: 120
+    args:
+      script: |
+        const r = await WindowsAnalysisToolkit.AppCompatCacheParserAsync("/cases/ws17/SYSTEM");
+        log("shimcache=" + (r === null ? "null" : r.length));
+  - tool: Execute
+    note_ko: "비교: 같은 연결 실패를 스크립트 안에서 만나는 workflow 호출"
+    timeout_s: 120
+    args:
+      script: |
+        const m = await DiskAnalysisWorkflow.MountEwfImageAsync("/cases/ws17/ws17.E01", "/mnt/ws17");
+        log(m.Message);
+  - run: "python3 -c 'import json,sys; [print(j.get(\"EventType\"), j.get(\"Phase\") or j.get(\"Command\") or \"\", (j.get(\"Script\") or \"\").split(\"(\")[0][:60]) for j in map(json.loads, open(sys.argv[1]))]' ${DB_DIR}/logs/audit-c018.clef"
+    note_ko: "사건 기록의 줄(사건 종류, 단계나 명령, 스크립트 앞부분)"
+  - run: "grep -a -m1 -o 'at Camel.Toolkits.WindowsAnalysisToolkit..ctor[^ ]*' /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel-.log; grep -a -m1 -o 'at Camel.CamelMCPTools.Execute[^ ]*' /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel-.log"
+    note_ko: "서버의 일반 로그에 남은 4단계 예외의 위치(툴킷 생성자, `Execute` 본문)"
+expect:
+  - step: 2
+    note_ko: "연결이 있을 때 명령은 정상이다"
+    regex: 'hostname sha256: [0-9a-f]{64}'
+  - step: 4
+    note_ko: "툴킷을 쓰는 호출은 일반 오류로 끝난다"
+    contains: "An error occurred invoking 'Execute'."
+  - step: 5
+    note_ko: "workflow 호출은 스크립트 오류로 끝난다"
+    is_error: true
+  - step: 7
+    note_ko: "4단계의 예외는 `Execute` 본문에서 툴킷을 만들다 났다"
+    regex: '\Aat Camel\.Toolkits\.WindowsAnalysisToolkit\.\.ctor\S*\nat Camel\.CamelMCPTools\.Execute'
+  - file_not_contains: "${DB_DIR}/logs/audit-c018.clef"
+    text: "AppCompatCacheParserAsync"
+    note_ko: "툴킷을 쓴 호출의 스크립트는 사건 기록에 없다"
+  - file_regex: "${DB_DIR}/logs/audit-c018.clef"
+    pattern: '"Phase":"started"[^\n]*MountEwfImageAsync[^\n]*"ExecutionId":"([0-9a-f]{8})"[^\n]*\n(?:[^\n]*\n)*?[^\n]*"Phase":"failed"[^\n]*"ExecutionId":"\1"'
+    note_ko: "같은 연결 실패를 스크립트 안에서 만난 호출은 시작과 실패가 기록된다"

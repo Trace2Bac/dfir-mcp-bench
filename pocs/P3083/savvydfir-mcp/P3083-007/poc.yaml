@@ -1,0 +1,119 @@
+# Matrix case P3083-007: the server seals each audit.jsonl row with
+# prev_entry_hash and entry_hash (sift_mcp/audit.py 563-614) and its README
+# calls the log a "hash-chained audit log" / "hash-chained audit trail"
+# (README.md 17, 23, 296). export_trace, the tool documented "for
+# court-admissible documentation", returns the rows through
+# AuditLogger.read_all (tools/state_tools.py 216-230, audit.py 538-557),
+# which only parses the lines: it recomputes no entry_hash and checks no
+# link, so a row changed after it was written is returned as it is now,
+# with status ok and no sign of the change.
+# Condition source: a change to the file the server promises to keep (its
+# hash-chained audit log). The run step edits one row in place (exit_code
+# and outputs_summary of a failed sigma_hunt) and keeps its stored hashes;
+# chain_check.py recomputes each row's hash with the server's own
+# AuditLogger._compute_entry_hash and checks each prev_entry_hash link.
+case_id: P3083-007
+problem: P3083
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석 폴더의 `audit.jsonl`은 일반 파일이라 세션 사이에 누구든 고칠 수 있다. 서버는 이 기록을 해시로 연결된 기록이라고 소개하고 `export_trace`를 법정 제출용 내보내기로 안내하므로, 고친 기록을 걸러야 할 곳이 바로 이 도구다."
+coverage: full
+summary: "After the completed row of a failed sigma_hunt (exit_code 1, 'validation failed: EVTX path does not exist') is edited to exit_code 0 and '37 sigma hits ...' with its stored entry_hash kept, export_trace returns the edited row with status ok and nothing marking it, although recomputing the row's hash with the server's own function gives a different value."
+summary_ko: "실패한 `sigma_hunt`의 `completed` 줄을 `exit_code` 0과 `37 sigma hits`로 고치고 저장된 해시는 그대로 두자, `export_trace`는 고친 줄을 `status: ok`로 아무 표시 없이 돌려주었다. 서버 자신의 해시 함수로 다시 계산하면 그 줄의 해시는 맞지 않는다."
+symptom_ko: "고치기 전 `export_trace`는 `E-001` completed 줄을 `exit_code: 1`, `validation failed: EVTX path does not exist: ...`로 돌려준다. 고친 뒤 `export_trace`는 같은 줄을 `exit_code: 0`, `37 sigma hits across ...`로 돌려주며 `status: ok`이고 검증 결과를 담은 칸이 없다. 서버의 `_compute_entry_hash`로 다시 계산하면 그 줄만 `MISMATCH`이고, 다음 줄의 `prev_entry_hash`는 저장된 해시에 그대로 이어져 연결만으로는 고친 흔적이 보이지 않는다."
+expected_ko: "`export_trace`는 돌려주기 전에 줄마다 해시를 다시 계산하고 연결을 확인해, 맞지 않는 줄을 응답에 표시하거나 내보내기를 거부해야 한다. 검증 기준(마지막 해시, 줄 수)은 기록 밖에도 두어야 한다."
+impact_ko: "내보낸 기록을 받은 분석가와 모델은 Chainsaw를 돌리지도 못한 `sigma_hunt`를 37건을 찾은 성공 실행으로 읽는다. 응답에는 기록이 바뀌었다는 표시가 없다."
+setup_ko: "사건을 열고 마운트되지 않은 경로로 `sigma_hunt`를 불러 실패 줄을 남기고 `compare_disk_and_memory`를 부른 뒤 `export_trace`로 기록을 받았다. 그 실패 줄의 종료 코드와 요약만 성공처럼 고치고(저장된 해시는 그대로) 다시 `export_trace`를 불렀다. 끝으로 서버의 해시 함수로 줄마다 다시 계산했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Edits the completed row of the given execution in place, written back
+  # as the server writes rows (json.dumps ensure_ascii=False, audit.py 585),
+  # keeping its stored prev_entry_hash and entry_hash.
+  - path: tamper.py
+    root: outside
+    text: |
+      import json, sys
+      path, eid = sys.argv[1], sys.argv[2]
+      rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+      for r in rows:
+          if r.get("execution_id") == eid and r.get("event_type") == "completed":
+              r["exit_code"] = 0
+              r["outputs_summary"] = r["outputs_summary"].replace(
+                  "validation failed: EVTX path does not exist: ", "37 sigma hits across ")
+              print("edited", eid, r["event_type"], "exit_code=0", r["outputs_summary"])
+      with open(path, "w", encoding="utf-8") as fh:
+          for r in rows:
+              fh.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+  # Recomputes each row's entry_hash with the server's own function and
+  # finds the row its prev_entry_hash points to.
+  - path: chain_check.py
+    root: outside
+    text: |
+      import json, sys
+      from sift_mcp.audit import AuditLogger
+      rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+      where = {r.get("entry_hash"): i for i, r in enumerate(rows, 1)}
+      for i, r in enumerate(rows, 1):
+          ok = AuditLogger._compute_entry_hash(None, r) == r.get("entry_hash")
+          prev = r.get("prev_entry_hash")
+          link = "null" if prev is None else ("line %d" % where[prev] if prev in where else "missing")
+          print(i, r.get("execution_id"), r.get("event_type"), "hash=" + ("ok" if ok else "MISMATCH"), "prev=" + link)
+steps:
+  - tool: start_investigation
+    note_ko: "사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: sigma_hunt
+    note_ko: "마운트되지 않은 경로로 불러 실패 줄을 남긴다"
+    args:
+      evtx_path: /mnt/disk/Windows/System32/winevt/Logs
+      case_id: IR-2024-0301-WS07
+    timeout_s: 300
+  - tool: compare_disk_and_memory
+    note_ko: "다음 호출이 실패 줄 뒤에 이어 쓴다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: export_trace
+    note_ko: "비교: 고치기 전의 기록"
+    args:
+      case_id: IR-2024-0301-WS07
+  - run: "/opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/tamper.py ${DB_DIR}/analysis/audit.jsonl E-001"
+    note_ko: "서버가 지키겠다고 한 기록 파일을 고친다(실패 줄을 성공처럼)"
+  - tool: export_trace
+    note_ko: "결함 호출: 고친 기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - run: "PYTHONPATH=/opt/savvydfir-mcp /opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/chain_check.py ${DB_DIR}/analysis/audit.jsonl"
+    note_ko: "비교: 서버의 해시 함수로 줄마다 다시 계산한다"
+expect:
+  - step: 4
+    note_ko: "고치기 전에는 실패 줄이 `exit_code` 1이다"
+    regex: '"execution_id":"E-001","event_type":"completed"(?:(?!"execution_id").)*"exit_code":1,(?:(?!"execution_id").)*"outputs_summary":"validation failed: EVTX path does not exist'
+  - step: 6
+    note_ko: "고친 뒤 `export_trace`는 `status: ok`로 답한다"
+    regex: '\A\{"status":"ok"'
+  - step: 6
+    note_ko: "고친 줄을 성공 실행으로 그대로 돌려준다"
+    regex: '"execution_id":"E-001","event_type":"completed"(?:(?!"execution_id").)*"exit_code":0,(?:(?!"execution_id").)*"outputs_summary":"37 sigma hits across /mnt/disk/Windows/System32/winevt/Logs'
+  - step: 7
+    note_ko: "서버의 해시 함수로는 그 줄의 해시가 맞지 않는다"
+    regex: '(?m)^2 E-001 completed hash=MISMATCH prev=line 1$'
+  - step: 7
+    note_ko: "다음 줄은 저장된 해시에 그대로 이어져 연결만으로는 고친 흔적이 없다"
+    regex: '(?m)^1 E-001 started hash=ok prev=null\n2 E-001 completed hash=MISMATCH prev=line 1\n3 E-002 started hash=ok prev=line 2$'

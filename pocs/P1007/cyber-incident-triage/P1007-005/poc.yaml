@@ -1,0 +1,290 @@
+# Matrix case P1007-005: a wsl_lvm image's mount is taken as its own when
+# its mount point is mounted, whatever is mounted there. prepare_disk_image
+# reuses a registry entry when `wsl -d Ubuntu -u root mount | findstr
+# "<mount point>"` finds the mount point (handlers/image_handlers.py
+# 103-134); the file tools recreate WSLLVMMounter from the entry and read
+# through it when `mountpoint -q <mount point>` succeeds (mounters/
+# wsl_lvm_mounter.py 242-268; handlers/file_handlers.py 195-221,
+# utils/forensic_file_access.py 333-391). The mount point is the same
+# /mnt/ubuntu_forensics for every image (wsl_lvm_mounter.py 76), and the
+# entry's loop device and image are never compared with what is mounted.
+#
+# The state, in setup, is the one two sessions of the server leave on a
+# Windows host (condition: the server's own state):
+# - session 1 prepared web-a01.img: WSLLVMMounter mounted it at
+#   /mnt/ubuntu_forensics and prepare_disk_image saved its entry;
+# - WSL was restarted, which drops its mounts and loop devices;
+# - session 2 prepared db-b02.img, mounted at the same mount point, and saved
+#   the registry with both entries.
+# The mounts are made by bin/mountlv.sh with the commands mount_lvm_image
+# runs in WSL, since its first step (_win_to_wsl_path) needs a drive letter;
+# the entries are made and saved by the server's own functions
+# (bin/register.py). The container is privileged and run as root so the
+# loop, LVM and mount commands work in its own kernel view, as root in WSL
+# (the wsl stand-in of the wsl-stub variant runs `wsl ... bash -c` there).
+# The images are Ubuntu-style LVM disks (bin/mkimg.sh): an MBR with one
+# Linux LVM partition, VG ubuntu-vg, LV ubuntu-lv, ext4. Their IDs include
+# a hash of their first 10 MiB, which holds LVM metadata with a creation
+# time, so step 1 reads them from setup's ids.json.
+# findstr is the Windows program prepare_disk_image pipes the mount table
+# into; a stand-in prints the matching lines and exits 0 or 1 as it does.
+case_id: P1007-005
+problem: P1007
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509-wsl-stub
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: source-vs-result
+level: mcp
+privileged: true
+run_as: root
+realism: possible
+realism_ko: Ubuntu 서버 이미지는 기본 설치에서 LVM을 쓰고, 서버는 LVM 이미지를 모두 같은 `/mnt/ubuntu_forensics`에 올린다. WSL은 `wsl --shutdown`이나 Windows 재시작 때 마운트를 잃으므로, 여러 서버 이미지를 차례로 다루는 사건에서는 앞 이미지의 등록 항목이 남은 채 다른 이미지가 같은 위치에 올라가 있을 수 있다.
+coverage: full
+summary: With web-a01.img registered at /mnt/ubuntu_forensics and db-b02.img mounted there after a WSL restart, prepare_disk_image on web-a01.img answers 'IMAGE ALREADY MOUNTED AND ACTIVE' with web-a01's hash, and its files are db-b02's.
+summary_ko: '`web-a01.img`가 `/mnt/ubuntu_forensics`로 등록된 뒤 WSL이 다시 시작되어 그 자리에 `db-b02.img`가 올라가 있으면, `web-a01.img`의 `prepare_disk_image`는 `web-a01`의 해시와 함께 이미 마운트되어 활성이라고 답하고, 그 이미지 경로로 읽은 파일은 `db-b02`의 것이다.'
+symptom_ko: '`prepare_disk_image`는 `web-a01.img`에 `IMAGE ALREADY MOUNTED AND ACTIVE`와 `web-a01`의 해시를 돌려준다. `/web-a01_linux_.../etc`의 목록에는 `db-b02`에만 있는 `postgresql` 폴더가 나오고, `read_text_file`은 `Source Image: .../web-a01.img`라고 적으며 `db-b02`의 `hostname`과 `auth.log`를 보여 준다. 그 내용은 `web-a01`의 사건 폴더에 추출 파일로 남는다.'
+expected_ko: 다시 쓰기 전에 마운트 위치에 올라간 장치와 loop 장치의 원본 파일이 등록 항목의 이미지와 같은지 대조하고, 다르면 다시 쓰지 말고 그 이미지를 새로 마운트하거나 오류로 알려야 한다.
+impact_ko: 모델은 `db-b02`의 호스트 이름, 로그, 설치 프로그램을 `web-a01`의 것으로 읽고 보고한다. `web-a01`의 사건 폴더에는 다른 이미지에서 꺼낸 파일이 `web-a01`의 추출 파일로 남는다.
+setup_ko: 'LVM을 쓰는 Ubuntu 서버 이미지 두 개를 준비했다. 웹 서버 `web-a01`(호스트 이름 `web-a01`)과 DB 서버 `db-b02`(호스트 이름 `db-b02`, PostgreSQL 설치)다. 앞 세션에서 `web-a01.img`를 준비했고, WSL이 다시 시작된 뒤 `db-b02.img`를 준비해 둘 다 서버의 기본 마운트 위치 `/mnt/ubuntu_forensics`에 올라갔다. 지금은 `db-b02`가 그 자리에 올라가 있고, 등록부에는 두 이미지가 같은 마운트 위치로 들어 있다. 이 상태에서 분석가가 `web-a01.img`로 돌아간다.'
+stubs:
+- name: findstr
+  text: |
+    #!/bin/sh
+    # Stand-in for findstr.exe, the Windows program prepare_disk_image pipes
+    # `wsl ... mount` into (handlers/image_handlers.py 116). `findstr "<string>"`
+    # prints the input lines that contain the string and exits 0 when one does,
+    # 1 when none does; the string here (/mnt/ubuntu_forensics) has no spaces and
+    # no regular-expression characters, so a fixed-string match is the same.
+    exec grep -F -- "$1"
+env:
+  PATH: ${STUBS}:${PATH}
+setup:
+- ln -sfn ${DB_DIR} /tmp/cirt-db && mkdir -p ${DB_DIR}/forensic_output ${DB_DIR}/temp
+- sh ${OUTSIDE}/bin/mkimg.sh ${EVIDENCE}/web-a01.img ${OUTSIDE}/web-a01 24 && sh ${OUTSIDE}/bin/mkimg.sh ${EVIDENCE}/db-b02.img ${OUTSIDE}/db-b02 24
+- loop=$(sh ${OUTSIDE}/bin/mountlv.sh ${EVIDENCE}/web-a01.img /mnt/ubuntu_forensics) && /opt/cyber-incident-triage/.venv/bin/python ${OUTSIDE}/bin/register.py ${EVIDENCE}/web-a01.img /mnt/ubuntu_forensics $loop ${OUTSIDE}/ids.json
+- sh ${OUTSIDE}/bin/umountlv.sh ${EVIDENCE}/web-a01.img /mnt/ubuntu_forensics
+- loop=$(sh ${OUTSIDE}/bin/mountlv.sh ${EVIDENCE}/db-b02.img /mnt/ubuntu_forensics) && /opt/cyber-incident-triage/.venv/bin/python ${OUTSIDE}/bin/register.py ${EVIDENCE}/db-b02.img /mnt/ubuntu_forensics $loop ${OUTSIDE}/ids.json
+fixture:
+- root: outside
+  path: bin/mkimg.sh
+  text: |
+    #!/bin/sh
+    # mkimg.sh <image> <files> <MiB>: an Ubuntu-style LVM disk image. An MBR with one
+    # primary partition of type 8e (Linux LVM) from sector 2048 to the end; in it a
+    # physical volume with the volume group and logical volume names Ubuntu's
+    # installer gives (ubuntu-vg, ubuntu-lv), holding an ext4 file system made with
+    # mke2fs -d from <files>. The partition is attached at its offset: a container's
+    # /dev has no udev to make /dev/loopNpM nodes. LVM is kept to loop devices.
+    set -eu
+    img=$1 files=$2 mib=$3
+    CONF='devices { global_filter = [ "a|^/dev/loop|", "r|.*|" ] obtain_device_list_from_udev = 0 } activation { udev_sync = 0 udev_rules = 0 } backup { backup = 0 archive = 0 }'
+    truncate -s "${mib}M" "$img"
+    python3 - "$img" "$mib" <<'PY'
+    import struct, sys
+    path, mib = sys.argv[1], int(sys.argv[2])
+    entry = struct.pack('<B3sB3sII', 0, b'\x00\x21\x00', 0x8E, b'\xfe\xff\xff', 2048, mib * 2048 - 2048)
+    with open(path, 'r+b') as f:
+        f.seek(440)
+        f.write(struct.pack('<I', 0x5EED0001) + b'\0\0' + entry + b'\0' * 48 + b'\x55\xaa')
+    PY
+    loop=$(losetup -f --show -o 1048576 "$img")
+    trap 'vgchange -q --config "$CONF" -an ubuntu-vg >/dev/null 2>&1 || true; losetup -d "$loop" || true' EXIT
+    pvcreate -q --config "$CONF" "$loop"
+    vgcreate -q --config "$CONF" ubuntu-vg "$loop"
+    lvcreate -q --config "$CONF" -y -n ubuntu-lv -l 100%FREE ubuntu-vg
+    mkfs.ext4 -q -L root -d "$files" /dev/mapper/ubuntu--vg-ubuntu--lv
+- root: outside
+  path: bin/mountlv.sh
+  text: |
+    #!/bin/sh
+    # mountlv.sh <image> <mount point>: what WSLLVMMounter.mount_lvm_image runs in WSL
+    # for an image (mounters/wsl_lvm_mounter.py 99-190: losetup, pvscan, vgchange -ay,
+    # lvscan, mount -o ro of the logical volume), done here because its first step,
+    # _win_to_wsl_path, needs a Windows drive letter. The partition is attached at its
+    # offset (no /dev/loopNpM nodes in a container). Prints the loop device.
+    set -eu
+    CONF='devices { global_filter = [ "a|^/dev/loop|", "r|.*|" ] obtain_device_list_from_udev = 0 } activation { udev_sync = 0 udev_rules = 0 }'
+    loop=$(losetup -f --show -r -o 1048576 "$1")
+    pvscan -q --config "$CONF" >/dev/null
+    vgchange -q --config "$CONF" -ay ubuntu-vg >/dev/null
+    lvscan --config "$CONF" >/dev/null
+    mkdir -p "$2"
+    mount -o ro /dev/mapper/ubuntu--vg-ubuntu--lv "$2"
+    echo "$loop"
+- root: outside
+  path: bin/umountlv.sh
+  text: |
+    #!/bin/sh
+    # umountlv.sh <image> <mount point>: what WSLLVMMounter.unmount_lvm_image runs
+    # (mounters/wsl_lvm_mounter.py 219-238: umount, vgchange -an, losetup -d), or what a
+    # restart of WSL does to its mounts.
+    CONF='devices { global_filter = [ "a|^/dev/loop|", "r|.*|" ] obtain_device_list_from_udev = 0 } activation { udev_sync = 0 udev_rules = 0 }'
+    umount "$2" 2>/dev/null
+    vgchange -q --config "$CONF" -an ubuntu-vg >/dev/null 2>&1
+    for l in $(losetup -n -O NAME -j "$1"); do losetup -d "$l"; done
+    echo "loop devices left for $(basename "$1"): $(losetup -n -O NAME -j "$1" | wc -l)"
+- root: outside
+  path: bin/register.py
+  text: |
+    # register.py <image> <mount point> <loop device> <ids.json>: the registry entry
+    # prepare_disk_image writes once WSLLVMMounter has mounted an LVM2 image
+    # (handlers/image_handlers.py 152-161 hash, 163-171 detection, 352-388 entry,
+    # save_prepared_images), made with the server's own functions and written by its
+    # own save_prepared_images. It loads the registry first, as a new session does
+    # (main.py 41). The image ID and hash go to <ids.json> for the PoC's steps.
+    import json
+    import os
+    import sys
+    from datetime import datetime
+    from pathlib import Path
+
+    sys.path.insert(0, '/opt/cyber-incident-triage')
+    os.chdir('/opt/cyber-incident-triage')
+    from app_config import BASE_OUTPUT_DIR, CASES_DIR, CONFIG, SLEUTHKIT_MOUNT_DIR
+    from models.prepared_images import PREPARED_IMAGES, load_prepared_images, save_prepared_images
+    from mounters.sleuthkit_mounter import SleuthKitForensicAccess
+    from utils.extraction_manager import get_extraction_manager
+
+    image, mount_point, loop, ids_file = sys.argv[1:5]
+    load_prepared_images(BASE_OUTPUT_DIR)
+    image_file = Path(image)
+    manager = get_extraction_manager(
+        sleuthkit_bin_dir=str(CONFIG.get('sleuthkit', {}).get('bin_directory', '')),
+        extraction_base_dir=str(BASE_OUTPUT_DIR / 'extract'),
+    )
+    image_hash = manager.calculate_image_hash(str(image_file))
+    SLEUTHKIT_MOUNT_DIR.mkdir(parents=True, exist_ok=True)
+    det = SleuthKitForensicAccess(str(image_file), str(SLEUTHKIT_MOUNT_DIR)).detect_filesystem_type()
+    assert det.get('success') and det.get('fs_type') == 'lvm2' and det.get('os_family') == 'linux', det
+    part = det.get('partition', {})
+    uid = f"{image_file.stem}_linux_{image_hash[:12]}"
+    case_dir = CASES_DIR / uid
+    case_dir.mkdir(parents=True, exist_ok=True)
+    access_point = str(SLEUTHKIT_MOUNT_DIR / uid)
+    Path(access_point).mkdir(parents=True, exist_ok=True)
+    PREPARED_IMAGES[str(image_file.resolve())] = {
+        'image_path': str(image_file),
+        'hash': image_hash,
+        'name': image_file.stem,
+        'unique_image_id': uid,
+        'mount_type': 'wsl_lvm',
+        'mount_point': mount_point,
+        'lv_device': '/dev/mapper/ubuntu--vg-ubuntu--lv',
+        'loop_device': loop,
+        'access_point': access_point,
+        'case_dir': str(case_dir),
+        'fs_type': 'ext4',
+        'os_family': 'linux',
+        'partition_offset': part.get('offset', 0),
+        'partition_number': part.get('slot', 0),
+        'all_partitions': det.get('all_partitions', []),
+        'prep_time': datetime.now().isoformat(),
+        'status': 'prepared',
+    }
+    save_prepared_images(PREPARED_IMAGES, BASE_OUTPUT_DIR)
+    ids = json.load(open(ids_file)) if os.path.exists(ids_file) else {}
+    ids[image_file.stem] = uid
+    ids[image_file.stem + '_hash'] = image_hash
+    json.dump(ids, open(ids_file, 'w'))
+- root: outside
+  path: web-a01/etc/hostname
+  text: |
+    web-a01
+- root: outside
+  path: web-a01/etc/os-release
+  text: |
+    PRETTY_NAME="Ubuntu 22.04.4 LTS"
+    NAME="Ubuntu"
+    VERSION_ID="22.04"
+    ID=ubuntu
+- root: outside
+  path: web-a01/etc/nginx/sites-enabled/default
+  text: |
+    server {
+        listen 80 default_server;
+        root /var/www/html;
+    }
+- root: outside
+  path: web-a01/var/log/auth.log
+  text: |
+    Nov 21 02:14:09 web-a01 sshd[2211]: Failed password for invalid user admin from 203.0.113.77 port 41822 ssh2
+    Nov 21 02:14:13 web-a01 sshd[2211]: Failed password for invalid user admin from 203.0.113.77 port 41822 ssh2
+    Nov 21 02:15:40 web-a01 sshd[2240]: Accepted password for deploy from 203.0.113.77 port 41901 ssh2
+    Nov 21 02:15:40 web-a01 sshd[2240]: pam_unix(sshd:session): session opened for user deploy(uid=1002) by (uid=0)
+- root: outside
+  path: db-b02/etc/hostname
+  text: |
+    db-b02
+- root: outside
+  path: db-b02/etc/os-release
+  text: |
+    PRETTY_NAME="Ubuntu 22.04.4 LTS"
+    NAME="Ubuntu"
+    VERSION_ID="22.04"
+    ID=ubuntu
+- root: outside
+  path: db-b02/etc/postgresql/14/main/postgresql.conf
+  text: |
+    data_directory = '/var/lib/postgresql/14/main'
+    listen_addresses = 'localhost'
+    port = 5432
+- root: outside
+  path: db-b02/var/log/auth.log
+  text: |
+    Nov 22 11:40:02 db-b02 sudo:   dbadmin : TTY=pts/0 ; PWD=/home/dbadmin ; USER=postgres ; COMMAND=/usr/bin/pg_dumpall
+    Nov 22 11:40:02 db-b02 sudo: pam_unix(sudo:session): session opened for user postgres(uid=113) by dbadmin(uid=1001)
+steps:
+- run: cat ${OUTSIDE}/ids.json
+  note_ko: 등록된 두 이미지의 ID
+  save:
+    A: web-a01
+- run: findmnt -n -o SOURCE,TARGET,OPTIONS /mnt/ubuntu_forensics; losetup -l -n -O NAME,OFFSET,BACK-FILE
+  note_ko: 지금 `/mnt/ubuntu_forensics`에 올라간 장치와 loop 장치의 원본 파일
+- tool: prepare_disk_image
+  note_ko: '결함 호출: 분석가가 `web-a01.img`로 돌아가 다시 준비한다'
+  args:
+    image_path: ${EVIDENCE}/web-a01.img
+- tool: browse_files_and_folders
+  note_ko: '`web-a01`의 `/etc`를 연다'
+  args:
+    path: /${A}/etc
+- tool: read_text_file
+  note_ko: '`web-a01`의 호스트 이름을 읽는다'
+  args:
+    file_path: /${A}/etc/hostname
+- tool: read_text_file
+  note_ko: '`web-a01`의 인증 기록을 읽는다'
+  args:
+    file_path: /${A}/var/log/auth.log
+- run: ls ${DB_DIR}/forensic_output/cases/${A}/extracted; cat ${DB_DIR}/forensic_output/cases/${A}/extracted/hostname
+  note_ko: '`web-a01`의 사건 폴더에 남은 추출 파일'
+- run: sh ${OUTSIDE}/bin/umountlv.sh ${EVIDENCE}/db-b02.img /mnt/ubuntu_forensics
+  note_ko: 마운트와 loop 장치를 정리한다
+expect:
+- step: 2
+  regex: '/dev/mapper/ubuntu--vg-ubuntu--lv /mnt/ubuntu_forensics ro[\s\S]*/dev/loop\d+ +1048576 [^\n]*/evidence/db-b02\.img'
+  note_ko: 지금 마운트 위치에 올라간 것은 `db-b02.img`다
+- step: 2
+  not_regex: '/dev/loop\d+ +\d+ [^\n]*/evidence/web-a01\.img'
+  note_ko: '`web-a01.img`는 어디에도 연결되어 있지 않다'
+- step: 3
+  regex: 'IMAGE ALREADY MOUNTED AND ACTIVE\n\nImage: web-a01\n[\s\S]*Hash: [0-9a-f]{64}\n[\s\S]*Reusing existing active mount'
+  note_ko: '`web-a01.img`가 이미 마운트되어 활성이라며 그대로 다시 쓴다'
+- step: 4
+  regex: '/web-a01_linux_[0-9a-f]{12}/etc/postgresql \[DIR\]'
+  note_ko: '`web-a01`의 `/etc` 목록에 `db-b02`에만 있는 `postgresql`이 나온다'
+- step: 4
+  not_contains: nginx
+  note_ko: '`web-a01`에 있는 `nginx` 설정은 목록에 없다'
+- step: 5
+  regex: 'Source Image: [^\\]*/evidence/web-a01\.img[\s\S]*db-b02'
+  note_ko: 출처를 `web-a01.img`로 적고 호스트 이름은 `db-b02`를 보여 준다
+- step: 6
+  contains: 'db-b02 sudo:   dbadmin'
+  note_ko: '`web-a01`의 인증 기록으로 `db-b02`의 기록이 나온다'
+- step: 6
+  not_contains: 203.0.113.77
+  note_ko: '`web-a01`의 실제 인증 기록(외부 IP의 로그인)은 나오지 않는다'
+- step: 7
+  regex: '\Aauth\.log\nhostname\ndb-b02\n\Z'
+  note_ko: '`web-a01`의 사건 폴더에 `db-b02`의 파일이 추출 파일로 남았다'

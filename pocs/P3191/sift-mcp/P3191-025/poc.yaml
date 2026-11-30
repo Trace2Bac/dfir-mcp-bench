@@ -1,0 +1,60 @@
+# Matrix case P3191-025: lookups with no case audit entry (sift-mcp's
+# list_available_tools and check_tools, forensic-mcp's get_procedure) are
+# logged by log_lookup, one line in ~/.vhir/logs/lookups.jsonl with
+# "ts" = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") and no
+# other time (sift_common/oplog.py 146-152). The handlers call it before the
+# lookup runs (sift_mcp/server.py 114, 165; forensic_mcp/server.py 159, 165),
+# so the one time is the start, to the second.
+# launch.py gives the gateway ${DB_DIR}/home as HOME, so the file is
+# ${DB_DIR}/home/.vhir/logs/lookups.jsonl. The run steps around the calls
+# print the wall clock to the nanosecond, to set the logged time beside it.
+# (In the run kept here the three calls fell within one second, 03:43:09,
+# and all three lines carry that same ts; that is not checked, as a run can
+# cross a second boundary.)
+case_id: P3191-025
+problem: P3191
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: time-size
+level: mcp
+realism: common
+realism_ko: "도구 목록 조회와 절차 조회는 조사를 시작할 때마다 부르는 호출이다."
+coverage: "partial: list_available_tools, check_tools and get_procedure; the lookup log is not read back by any tool, so the defect is in the file only"
+coverage_ko: "`list_available_tools`, `check_tools`, `get_procedure`만 보였다. 이 기록 파일을 다시 읽어 주는 도구는 없어 결함은 파일에서만 보인다."
+summary: 'Each of three lookups is logged in ~/.vhir/logs/lookups.jsonl with one "ts" to the second and no end time or duration, so the log says neither when a lookup ended nor how long it took, and lookups within one second share a time.'
+summary_ko: "조회 세 개는 `~/.vhir/logs/lookups.jsonl`에 초 단위의 `ts` 하나씩만 남고, 끝난 시각이나 걸린 시간은 없다. 기록만으로는 조회가 언제 끝났는지도, 얼마나 걸렸는지도 알 수 없고, 같은 초 안의 조회는 시각이 같다."
+symptom_ko: "조회 기록은 조회를 시작하기 직전의 시각 하나를 초 단위로만 적는다. 끝난 시각이나 걸린 시간은 적지 않는다."
+expected_ko: "조회 기록에는 시작과 끝(또는 시작과 걸린 시간)을 시간대와 함께 초보다 작은 단위로 적어야 한다."
+impact_ko: "기록을 검토하는 분석가는 같은 초에 남은 조회들의 순서를 파일의 줄 순서로만 짐작하고, 조회가 얼마나 걸렸는지는 알 수 없다."
+setup_ko: "사건을 만든 뒤 도구 목록, 도구 확인, 절차 조회를 이어서 불렀다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%NZ"
+    note_ko: "참고: 조회 직전의 시각"
+  - tool: list_available_tools
+    note_ko: "조회 1: 도구 목록"
+    args: {}
+  - tool: check_tools
+    note_ko: "조회 2: 도구 확인"
+    args: {tool_names: [fls, vol]}
+  - tool: get_procedure
+    note_ko: "조회 3: 절차 목록"
+    args: {}
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%NZ"
+    note_ko: "참고: 조회 직후의 시각"
+expect:
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "도구 목록 조회는 초 단위 시각 하나와 이름, 사건, 인자만 남긴다"
+    pattern: '(?m)^\{"ts": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", "source": "sift-mcp", "lookup": "list_available_tools", "case": "INC-2026-0302", "args": \{"category": ""\}\}$'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "절차 조회도 같은 형식이다"
+    pattern: '(?m)^\{"ts": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", "source": "forensic-mcp", "lookup": "get_procedure", "case": "INC-2026-0302", "args": \{"name": "", "file": ""\}\}$'
+  - file_not_contains: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "어느 줄에도 걸린 시간이 없다"
+    text: "elapsed"

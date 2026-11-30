@@ -1,0 +1,101 @@
+# Matrix case P3005-048: scan_processes compares its psscan PIDs with a pslist
+# baseline it loads from the case's CSVs (_load_pslist_pids_for_case,
+# tools/memory.py 1005-1050, used at 1125): first
+# artifacts/pslist/<dump id>/pslist.csv, and when this dump has none, the
+# legacy artifacts/pslist/pslist.csv, which every list_processes run
+# overwrites with its own dump's list (237-247). With no pslist of this dump,
+# psscan is compared with another dump's processes, and psscan_only_count
+# (processes found by pool scanning but not in the active list, the sign of
+# a hidden process) counts PIDs that are simply another machine's.
+# Evidence: the two memory images of DFIR Madness's "The Stolen Szechuan
+# Sauce" case, from `./bench.sh prepare szechuan-memory` (CITADEL-DC01,
+# Windows Server 2012 R2, and DESKTOP-SDN1RPT, Windows 10; 2 GiB each).
+# Volatility 3 (the image's vol) reads them offline with the two kernels'
+# symbol tables of the dataset (DC01's, 6066913D...-1, taken from the
+# Volatility Foundation pack windows.zip; DESKTOP's, 81BC5C37...-1, as the
+# dataset has it), which setup copies into volatility3's symbols folder. Only
+# these two are placed: with the whole pack (3,019 files) vol spent the
+# server's 300 s plugin timeout indexing it ("Updating caches for 3124
+# files") on this host. The symbols folder belongs to root, so the server
+# runs as root (`run_as: root`), as it does on a SIFT host.
+case_id: P3005-048
+problem: P3005
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+data: szechuan-memory
+run_as: root
+realism: common
+realism_ko: "여러 호스트의 메모리를 한 사건으로 볼 때, 한 덤프는 `list_processes`부터, 다른 덤프는 `scan_processes`부터 부르는 순서는 흔하다. 도구 설명도 둘 중 어느 쪽을 먼저 부르라고 정하지 않는다."
+coverage: full
+summary: "After list_processes on CITADEL-DC01's dump, scan_processes on DESKTOP-SDN1RPT's dump, which has no pslist of its own, compares its psscan PIDs with DC01's pslist and records a large psscan_only_count with requires_deeper_analysis and next_required_tool detect_injection, although those PIDs are just the DESKTOP's own processes."
+summary_ko: "DC01 덤프로 `list_processes`를 부른 뒤 DESKTOP 덤프로 `scan_processes`를 부르자, DESKTOP의 psscan PID를 DC01의 pslist와 비교해 '숨은 프로세스' 수(`psscan_only_count`)를 크게 적고 `detect_injection`을 다음 도구로 요구했다. 그 PID들은 숨은 것이 아니라 다른 PC의 목록에 없을 뿐이다."
+symptom_ko: "DESKTOP 덤프에는 dump 별 pslist가 없어, 서버는 마지막 `list_processes`가 쓴 공용 `pslist.csv`(DC01의 목록)를 기준으로 삼았다. 발견사항의 `psscan_only_count`는 DESKTOP psscan PID 가운데 DC01 pslist에 없는 수이고, `requires_deeper_analysis: true`, `next_required_tool: detect_injection`이다. 같은 DESKTOP 덤프의 pslist와 비교하면 그 수는 훨씬 작다."
+expected_ko: "이번 덤프의 pslist가 없으면 다른 덤프의 목록을 쓰지 말고 비교하지 않았다(`psscan_unverified`)고 표시해야 한다."
+impact_ko: "모델은 DESKTOP-SDN1RPT에 숨은 프로세스가 수십 개 있다고 보고 주입 분석으로 넘어간다. 실제로는 다른 PC의 목록과 비교한 결과다."
+setup_ko: "같은 사건의 두 PC 메모리 이미지를 두었다. 사건을 열고 DC01 덤프로 `list_processes`, DESKTOP 덤프로 `scan_processes`를 부른 뒤, 비교로 DESKTOP 덤프의 pslist를 서버 밖에서 Volatility로 구해 대조했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "SZECHUAN",
+        "mode": "blind",
+        "investigation_goal": "Find what the intruder ran on CITADEL-DC01 and DESKTOP-SDN1RPT.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: compare.py
+    root: outside
+    text: |
+      # Counts the psscan PIDs of a dump that are not in a pslist CSV (pid column).
+      import csv, json, sys
+      scan = {int(r["PID"]) for r in json.load(open(sys.argv[1]))}
+      base = {int(r["pid"]) for r in csv.DictReader(open(sys.argv[2]))}
+      print(len(scan), len(scan - base))
+setup:
+  - "S=/usr/local/lib/python3.12/dist-packages/volatility3/symbols; mkdir -p $S/windows/ntkrnlmp.pdb && /usr/bin/python3 -I -c \"import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])\" ${DATA}/szechuan-memory/symbols/windows.zip windows/ntkrnlmp.pdb/6066913DFBAD4EF6B754E136C12BECA3-1.json.xz $S && cp ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb/81BC5C377C525081645F9958F209C527-1.json.xz $S/windows/ntkrnlmp.pdb/ && ls $S/windows/ntkrnlmp.pdb"
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/citadeldc01.mem && ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: list_processes
+    note_ko: "DC01 덤프의 프로세스 목록"
+    args:
+      dump_path: ${EVIDENCE}/citadeldc01.mem
+    timeout_s: 1800
+  - tool: scan_processes
+    note_ko: "결함 호출: pslist가 없는 DESKTOP 덤프로 풀 스캔"
+    args:
+      dump_path: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+    timeout_s: 1800
+  - tool: get_finding
+    note_ko: "풀 스캔의 발견사항을 읽는다"
+    args:
+      case_id: SZECHUAN
+      finding_id: F-002
+  - run: >-
+      ls /cases/SZECHUAN/artifacts/pslist/;
+      vol -q -f ${EVIDENCE}/DESKTOP-SDN1RPT.mem -r json windows.psscan > ${OUTSIDE}/desk_psscan.json 2>/dev/null;
+      vol -q -f ${EVIDENCE}/DESKTOP-SDN1RPT.mem -r csv windows.pslist 2>/dev/null | sed '1s/PID/pid/' > ${OUTSIDE}/desk_pslist.csv;
+      echo dc01 $(/usr/bin/python3 -I ${OUTSIDE}/compare.py ${OUTSIDE}/desk_psscan.json /cases/SZECHUAN/artifacts/pslist/pslist.csv);
+      echo desktop $(/usr/bin/python3 -I ${OUTSIDE}/compare.py ${OUTSIDE}/desk_psscan.json ${OUTSIDE}/desk_pslist.csv)
+    note_ko: "비교: DESKTOP psscan PID 중 DC01 pslist에 없는 수와, DESKTOP 자신의 pslist에 없는 수"
+    timeout_s: 1800
+expect:
+  - step: 3
+    note_ko: "풀 스캔은 성공한다"
+    regex: '"status":\s*"success"'
+  - step: 4
+    note_ko: "발견사항은 숨은 프로세스 93개를 적고 주입 분석을 다음 도구로 요구한다"
+    regex: '"psscan_only_count":\s*93\b[\s\S]*"requires_deeper_analysis":\s*true[\s\S]*"next_required_tool":\s*"detect_injection"'
+  - step: 5
+    note_ko: "pslist 폴더에는 DC01 덤프 것만 있다. DESKTOP psscan PID 95개 중 DC01 목록에 없는 것은 93개, DESKTOP 자신의 목록에 없는 것은 3개다"
+    regex: '^citadeldc01\npslist\.csv\ndc01 95 93\ndesktop 95 3\n?$'

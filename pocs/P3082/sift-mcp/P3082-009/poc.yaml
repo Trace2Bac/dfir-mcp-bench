@@ -1,0 +1,63 @@
+# Matrix case P3082-009: for a reference call (windows-triage check_*,
+# opencti lookup_ioc) the gateway saves the backend's answer first, at
+# extractions/<op_id>/response.json, and then writes its own entry with
+# audit.log (sift_gateway/reference.py 73-104). AuditWriter.log returns None
+# when the write fails; reference.record hands that back and the gateway's
+# call_tool ignores it (server.py 835-844; mcp_endpoint.py 450-462): the
+# file stays, with no entry pointing at it, and the answer has no warning.
+# The cases folder (~/cases under launch.py's HOME) is on a small volume
+# (tmpfs) that a carve output has filled to its last 4 KiB page. A first
+# windows-triage lookup that is not a reference call (analyze_filename)
+# makes the backend's own audit file, so the check_file entry fits in its
+# last page; the response file then takes the free page, and the gateway's
+# first entry in this case, which needs a page of its own, does not fit.
+case_id: P3082-009
+problem: P3082
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+tmpfs: 1m
+realism: possible
+realism_ko: "카빙이나 타임라인 같은 큰 출력으로 사건 디스크가 거의 찬 채 조회를 이어 가면, 작은 파일은 들어가고 다음 기록 쓰기는 실패하는 순간이 생긴다."
+coverage: "partial: check_file; lookup_ioc goes through the same reference.record"
+coverage_ko: "`check_file`만 보였다. `lookup_ioc`도 같은 `reference.record`를 거친다."
+summary: 'With the case disk down to its last page, check_file is answered normally with no warning; the gateway saved the answer at extractions/<op_id>/response.json, but its reference entry was not written (audit/sift-gateway.jsonl stays empty, the gateway log has "No space left on device"), so the saved response is in no audit entry.'
+summary_ko: "사건 디스크에 마지막 한 페이지만 남은 상태에서 `check_file`은 경고 없이 정상으로 답한다. 게이트웨이는 답을 `extractions/<op_id>/response.json`에 저장했지만 그 참조 항목은 쓰지 못했다(`audit/sift-gateway.jsonl`은 비어 있고 게이트웨이 로그에 \"No space left on device\"가 있다). 저장된 응답 파일을 가리키는 기록 항목이 없다."
+symptom_ko: "게이트웨이는 참조 항목 쓰기가 실패해도 먼저 쓴 응답 파일을 그대로 두고, 응답에 기록이 실패했다고 알리지 않는다."
+expected_ko: "항목을 쓰지 못하면 응답 파일을 지우거나 기록되지 않았다고 표시하고, 응답에 기록 실패를 알려야 한다."
+impact_ko: "모델과 분석가는 이 조회가 사건 기록에 남았다고 알지만, 기록에는 그 조회가 없고 `extractions/`에는 어느 항목에도 연결되지 않은 응답 파일이 남는다."
+setup_ko: "사건 폴더가 있는 1MB 디스크에 사건을 만들고 파일 이름 분석을 한 번 한 뒤, 카빙 출력으로 디스크를 마지막 4KiB만 남기고 채웠다. 그 상태에서 `svchost.exe` 경로를 기준 데이터로 조회했다."
+fixture:
+  - path: .keep
+    text: ""
+setup:
+  - "mkdir -p ${DB_DIR}/home && ln -s ${FULL} ${DB_DIR}/home/cases"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(사건 폴더는 작은 디스크에 있다)"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: analyze_filename
+    note_ko: "준비: 참조 호출이 아닌 windows-triage 조회(그 백엔드의 기록 파일이 생긴다)"
+    args: {filename: "svch0st.exe"}
+  - run: "mkdir -p ${FULL}/INC-2026-0302/extractions/carve && avail=$(df -k --output=avail ${FULL} | tail -1) && dd if=/dev/zero of=${FULL}/INC-2026-0302/extractions/carve/unalloc.bin bs=1k count=$((avail-4)) 2>/dev/null; df -k ${FULL} | tail -1"
+    note_ko: "준비: 카빙 출력으로 디스크에 4KiB만 남는다"
+  - tool: check_file
+    note_ko: "결함 호출: 기준 데이터 조회"
+    args: {path: 'C:\Windows\System32\svchost.exe'}
+  - run: "find ${FULL}/INC-2026-0302/extractions -name response.json -exec wc -c {} + ; wc -c ${FULL}/INC-2026-0302/audit/sift-gateway.jsonl; grep -c 'No space left on device' ${DB_DIR}/gateway.log"
+    note_ko: "확인: 저장된 응답 파일, 게이트웨이 기록 파일 크기, 게이트웨이 로그의 공간 부족 경고 수"
+expect:
+  - step: 4
+    note_ko: "조회는 정상으로 답하고 기록 실패 경고가 없다"
+    regex: '"verdict":\s*"EXPECTED"(?![\s\S]*(?i:warning|not recorded|audit write))'
+  - step: 5
+    note_ko: "응답 파일은 `extractions/<op_id>/`에 저장됐다"
+    regex: '[0-9]+ /full/INC-2026-0302/extractions/siftgateway-examiner-[0-9]{8}-[0-9a-z]{26}/response\.json'
+  - step: 5
+    note_ko: "게이트웨이 기록 파일은 비어 있고 로그에는 공간 부족 경고가 있다"
+    regex: '\n0 /full/INC-2026-0302/audit/sift-gateway\.jsonl\n[1-9][0-9]*\n?$'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/windows-triage-mcp.jsonl
+    note_ko: "windows-triage 자신의 기록에는 `check_file`이 있다"
+    pattern: '"tool": "check_file"'

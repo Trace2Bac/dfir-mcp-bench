@@ -1,0 +1,173 @@
+# Matrix case P3083-004: record_finding resolves each artifact's audit_id
+# to its audit line and keeps the line's SHA-256 in the finding's
+# provenance_chain (entry_sha256, sift_common provenance.py 39-41,
+# 204-206). The approval checks that hash against the case's audit trail
+# once, when the examiner signs (Valhuntir approval_checks.py check_item:
+# ENTRY). After that, get_findings, case_status and export_bundle mark each
+# APPROVED item with mark_approvals (sift_common approvals.py 20-78), and
+# generate_report takes approved_view's findings (report_mcp server.py
+# 740); both are vhir's ledger_verify.approved_view (1659-1711), which
+# judges the findings against the signed ledger and never reads the audit
+# trail again. So a cited audit line changed after the approval leaves the
+# finding VALID in every answer and in the report.
+# The examiner's steps run as on SIFT: `vhir config --setup-password` and
+# `vhir approve <id>` with the passphrase typed at a terminal (a pty the
+# setup's driver opens; approve reads only /dev/tty). The change to the
+# audit line is a change to a record the server promises to keep (its
+# hash is what the chain cites): the run_command line's stdout_head is
+# rewritten to name another source address, as an edit of
+# audit/sift-mcp.jsonl leaves it. A second finding that cites the same line
+# is approved after the change, to show the approval's own check still
+# sees it.
+case_id: P3083-004
+problem: P3083
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "서버가 지키겠다고 한 기록 파일의 변경이다. 기록 파일은 사건 폴더의 일반 파일이라 승인 뒤에도 셸이나 다른 프로그램으로 바뀔 수 있고, 발견사항의 출처 사슬은 바로 그 줄의 해시를 인용한다."
+coverage: "partial: a changed line, seen through get_findings, case_status and generate_report; a deleted line and export_bundle, save_report are not run"
+coverage_ko: "인용한 기록 줄을 고친 경우를 `get_findings`, `case_status`, `generate_report`로만 보였다. 줄을 지운 경우와 `export_bundle`, `save_report`는 돌리지 않았다."
+summary: 'After finding F1, which cites a run_command audit line by its SHA-256, is approved, that line is changed in audit/sift-mcp.jsonl; get_findings still marks F1 approval_verification VALID with no warning, case_status counts it approved with no warning, and generate_report lists it as an approved finding, while approving F2, which cites the same line, now shows the failed check ENTRY_CHANGED and F2 stays DRAFT.'
+summary_ko: "`run_command` 기록 줄을 해시로 인용한 발견사항 F1을 승인한 뒤 `audit/sift-mcp.jsonl`의 그 줄을 고쳤다. `get_findings`는 F1을 경고 없이 `approval_verification: VALID`로 표시하고, `case_status`도 경고 없이 승인 1건으로 세며, `generate_report`는 F1을 승인된 발견사항으로 싣는다. 같은 줄을 인용한 F2를 그 뒤에 승인하려 하면 기록 줄이 바뀌었다는 ENTRY 검사가 실패해 F2는 DRAFT로 남는다."
+symptom_ko: "서버는 승인할 때만 인용한 기록 줄의 해시를 지금 기록과 대조한다. 승인 뒤의 조회, 상태, 보고서는 서명 원장과 발견사항만 대조하고 기록 파일을 다시 읽지 않아, 인용한 줄이 바뀌어도 `VALID`로 낸다."
+expected_ko: "승인된 발견사항을 조회하거나 보고서에 실을 때도 출처 사슬이 인용한 기록 줄을 지금 기록과 대조하고, 다르면 `VALID`로 내지 말고 경고해야 한다."
+impact_ko: "모델과 분석가는 근거 기록이 바뀐 F1을 검증된 승인 발견사항으로 믿고 보고서에 싣는다. 보고서를 받은 사람도 그 근거가 승인 때와 같다고 잘못 안다."
+setup_ko: "사건을 만들고 `auth.log`를 증거로 등록한 뒤 `grep` 결과 한 줄을 인용한 발견사항 F1, F2를 기록했다. 분석가가 터미널에서 암호를 정하고 F1을 승인했다. 그 뒤 F1이 인용한 `run_command` 기록 줄의 출력 요약을 고치고, 조회, 상태, 보고서를 불렀다. 대조로 같은 줄을 인용한 F2를 승인하려 했다."
+fixture:
+  - path: web01/auth.log
+    text: "Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2\nMar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2\nMar  2 10:15:41 web01 sshd[2230]: Accepted password for root from 203.0.113.9 port 51588 ssh2\n"
+  # The examiner at a terminal: runs a vhir command on a new pty (its
+  # controlling terminal, so /dev/tty opens) and types BENCH_PASS at each
+  # passphrase prompt and BENCH_REASON (empty by default) at the
+  # check-failed prompt, as a person does after reading the prompt.
+  - path: at_terminal.py
+    root: outside
+    text: |
+      import os, pty, re, select, sys, time
+      pid, fd = pty.fork()
+      if pid == 0:
+          os.execvp(sys.argv[1], sys.argv[1:])
+      out, mark, end = b"", 0, time.time() + 240
+      prompts = [(re.compile(rb"(?i)passphrase[^\n]*: $"), os.environ["BENCH_PASS"]),
+                 (re.compile(rb"anyway \(empty: leave it DRAFT\): $"), os.environ.get("BENCH_REASON", ""))]
+      while time.time() < end:
+          r, _, _ = select.select([fd], [], [], 0.5)
+          if not r:
+              continue
+          try:
+              data = os.read(fd, 4096)
+          except OSError:
+              break
+          if not data:
+              break
+          out += data
+          for rx, answer in prompts:
+              if rx.search(out[mark:]):
+                  time.sleep(0.8)  # the prompt switches the terminal to raw mode, then reads
+                  os.write(fd, answer.encode() + b"\r")
+                  mark = len(out)
+                  break
+      _, status = os.waitpid(pid, 0)
+      sys.stdout.write(out.decode(errors="replace").replace("\r", ""))
+      print("\nexit=%d" % os.waitstatus_to_exitcode(status))
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - run: "cp ${EVIDENCE}/web01/auth.log ${DB_DIR}/home/cases/INC-2026-0302/evidence/web01_auth.log && ls ${DB_DIR}/home/cases/INC-2026-0302/evidence/"
+    note_ko: "준비: 수집한 `auth.log`를 사건의 `evidence/`에 둔다"
+  - tool: evidence_register
+    note_ko: "준비: 증거 등록"
+    args: {path: "evidence/web01_auth.log", description: "web01 /var/log/auth.log"}
+  - tool: run_command
+    note_ko: "준비: 로그인 성공 줄 찾기, `audit_id`를 받아 둔다"
+    args: {command: [grep, "Accepted password", "${DB_DIR}/home/cases/INC-2026-0302/evidence/web01_auth.log"], purpose: "Find successful SSH logins on web01"}
+    save: {AID: audit_id}
+  - tool: record_finding
+    note_ko: "준비: 그 출력 줄을 인용한 발견사항 F1"
+    args:
+      finding:
+        title: "Root login to web01 from 203.0.113.9"
+        observation: "auth.log shows an accepted password for root from 203.0.113.9 at 10:15:41 after two failures."
+        interpretation: "The password guessing from 203.0.113.9 succeeded and gave root access to web01."
+        confidence: MEDIUM
+        confidence_justification: "The accepted login follows the failures from the same address; the session's activity has not been examined."
+        type: finding
+        audit_ids: ["${AID}"]
+        event_timestamp: "2026-03-02T10:15:41Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep 'Accepted password'"
+          content: "Mar  2 10:15:41 web01 sshd[2230]: Accepted password for root from 203.0.113.9 port 51588 ssh2"
+          audit_id: "${AID}"
+    save: {F1: finding_id}
+  - tool: record_finding
+    note_ko: "준비: 같은 줄을 인용한 발견사항 F2(대조용)"
+    args:
+      finding:
+        title: "203.0.113.9 is the web01 intruder's source"
+        observation: "The accepted root login on web01 at 10:15:41 came from 203.0.113.9."
+        interpretation: "203.0.113.9 is the address the intruder used against web01."
+        confidence: LOW
+        confidence_justification: "One accepted login only; the address may be a relay."
+        type: finding
+        audit_ids: ["${AID}"]
+        event_timestamp: "2026-03-02T10:15:41Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep 'Accepted password'"
+          content: "Mar  2 10:15:41 web01 sshd[2230]: Accepted password for root from 203.0.113.9 port 51588 ssh2"
+          audit_id: "${AID}"
+    save: {F2: finding_id}
+  - run: "export HOME=${DB_DIR}/home VHIR_CASES_DIR=${DB_DIR}/home/cases VHIR_EXAMINER=examiner BENCH_PASS='amber tundra lantern orbit 47' && cd ${DB_DIR}/home/cases/INC-2026-0302 && python3 -I ${OUTSIDE}/at_terminal.py /opt/vhir/venv/bin/vhir config --setup-password && python3 -I ${OUTSIDE}/at_terminal.py /opt/vhir/venv/bin/vhir approve ${F1}"
+    note_ko: "분석가가 터미널에서 암호를 정하고 F1을 승인한다"
+    timeout_s: 300
+  - tool: get_findings
+    note_ko: "승인 직후의 조회"
+  - run: "cd ${DB_DIR}/home/cases/INC-2026-0302 && grep -c '${AID}' audit/sift-mcp.jsonl && sed -i '/\"audit_id\": \"${AID}\"/s/from 203\\.0\\.113\\.9 port 51588/from 198.51.100.24 port 51588/' audit/sift-mcp.jsonl && grep -o '\"stdout_head\": \"[^\"]*\"' audit/sift-mcp.jsonl"
+    note_ko: "F1이 인용한 `run_command` 기록 줄의 출력 요약을 고친다"
+  - tool: get_findings
+    note_ko: "결함 호출: 기록 줄이 바뀐 뒤의 조회"
+  - tool: case_status
+    note_ko: "결함 호출: 기록 줄이 바뀐 뒤의 사건 상태"
+  - tool: generate_report
+    note_ko: "결함 호출: 기록 줄이 바뀐 뒤의 보고서"
+    args: {profile: findings}
+  - run: "export HOME=${DB_DIR}/home VHIR_CASES_DIR=${DB_DIR}/home/cases VHIR_EXAMINER=examiner BENCH_PASS='amber tundra lantern orbit 47' && cd ${DB_DIR}/home/cases/INC-2026-0302 && python3 -I ${OUTSIDE}/at_terminal.py /opt/vhir/venv/bin/vhir approve ${F2}"
+    note_ko: "대조: 같은 줄을 인용한 F2를 지금 승인하려 한다"
+    timeout_s: 300
+expect:
+  - step: 5
+    note_ko: "F1은 등록한 증거까지 이어진 출처 사슬(FULL)로 기록됐다"
+    regex: '"provenance_grade":\s*"FULL"'
+  - step: 8
+    note_ko: "승인 직후 F1은 VALID다"
+    regex: '"approval_verification":\s*"VALID"'
+  - step: 9
+    note_ko: "F1이 인용한 기록 줄의 출력 요약이 바뀌었다"
+    contains: "from 198.51.100.24 port 51588"
+  - step: 10
+    note_ko: "줄이 바뀐 뒤에도 `get_findings`는 F1을 VALID로 표시하고 경고가 없다"
+    regex: '"status":\s*"APPROVED"[\s\S]*"approval_verification":\s*"VALID"'
+  - step: 10
+    note_ko: "`get_findings` 응답에 승인이 검증되지 않는다는 경고가 없다"
+    not_contains: "Not approved as recorded"
+  - step: 11
+    note_ko: "`case_status`는 F1을 승인 1건으로 센다"
+    regex: '"finding_approved":\s*1,'
+  - step: 11
+    note_ko: "`case_status` 응답에도 승인이 검증되지 않는다는 경고가 없다"
+    not_contains: "Not approved as recorded"
+  - step: 12
+    note_ko: "보고서는 F1을 승인된 발견사항으로 싣는다(이 보고서는 승인된 발견사항만 싣는다)"
+    regex: '"findings": \[\s*\{\s*"title": "Root login to web01 from 203\.0\.113\.9"'
+  - step: 13
+    note_ko: "같은 줄을 인용한 F2의 승인에서는 기록 줄이 바뀌었다는 ENTRY 검사 실패가 나오고 F2는 DRAFT로 남는다"
+    regex: 'Check failed: ENTRY_CHANGED sift-examiner-[^\n]*: the audit line changed since the chain was resolved[\s\S]*left DRAFT'

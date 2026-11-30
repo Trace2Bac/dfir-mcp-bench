@@ -1,0 +1,119 @@
+# Matrix case P1024-023: the Stop hook the repository registers for Claude
+# Code (.claude/settings.json -> .claude/hooks/stop.py) lets a session end
+# when state.json says COMPLETE and audit.jsonl has an entry with
+# event_type "completed" whose tool name contains sigma_hunt and one for
+# compare_disk_and_memory (stop.py 4-9, 62-80, 356-390). The server writes a
+# "completed" entry for every ended call, failed ones too, with the exit code
+# in it (sift_mcp/audit.py 217-232; sigma_hunt's validation failure,
+# server.py 4127-4180, 4342). The hook does not look at exit_code, so a sigma_hunt
+# that never ran Chainsaw satisfies it.
+# The session follows the README's multi-host procedure (README.md 367-374,
+# SAVVYDFIR_ANALYSIS_DIR per host, `claude` started in the repository), in
+# which the PreToolUse gate on generate_report reads ./analysis/state.json
+# and lets the call through (matrix case P1023-002, run here first as its
+# own step); generate_report(allow_partial=True), the README's way to end
+# without sigma_hunt (README.md 342-345), then marks the case COMPLETE.
+# The repository folder is ${OUTSIDE}/repo, made in setup from links to the
+# image's clone (/opt/savvydfir-mcp, root's). The server is started in it as
+# .mcp.json does; the hooks are run there as Claude Code runs a command
+# hook: the settings.json command, the event's hook input JSON on stdin
+# (Claude Code hooks reference) and Claude Code's environment, which holds
+# SAVVYDFIR_ANALYSIS_DIR.
+case_id: P1024-023
+problem: P1024
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "디스크를 마운트하지 못한 사건에서 모델이 표준 EVTX 경로로 `sigma_hunt`를 부르면 경로가 없어 실패한다. 저장소 지침은 도구가 실패해도 기록하고 계속하라고 하고, README는 `sigma_hunt` 없이 끝내려면 `allow_partial=true`로 보고서를 만들라고 한다. README의 다중 호스트 절차에서는 PreToolUse hook이 이 보고서 호출을 막지 않는다(P1023-002)."
+coverage: full
+summary: "After sigma_hunt fails validation (EVTX path does not exist, exit_code 1, Chainsaw never run) and generate_report(allow_partial=True) marks the case COMPLETE, the repository's Stop hook approves the end of the session; the same hook blocked it one call earlier, and the only change is the failed sigma_hunt's completed audit row."
+summary_ko: "`sigma_hunt`가 EVTX 경로가 없어 Chainsaw를 돌리지도 못하고 `exit_code` 1로 끝났는데, 저장소의 Stop hook은 그 실패 호출의 `completed` 기록 줄을 보고 세션 종료를 허용한다. 실패 호출 직전에는 같은 hook이 종료를 막았다."
+symptom_ko: "`generate_report(allow_partial=true)`가 사건 상태를 `COMPLETE`로 바꾼 뒤 Stop hook은 `block`을 돌려준다. 이어서 `sigma_hunt`를 마운트되지 않은 `/mnt/disk/Windows/System32/winevt/Logs`로 부르면 `EVTX path does not exist`로 실패하고, `audit.jsonl`에는 그 호출의 `completed` 줄이 `exit_code: 1`, `outputs_summary: validation failed: ...`로 남는다. 그 다음 Stop hook은 `{\"decision\": \"approve\"}`를 돌려준다."
+expected_ko: "Stop hook은 `sigma_hunt`와 `compare_disk_and_memory`가 `exit_code` 0으로 끝났거나 서버가 자료 없음으로 분류한 경우만 완료로 세어야 한다. 실패한 호출만 있으면 종료를 막고 실패를 알려야 한다."
+impact_ko: "세션은 Sigma 규칙을 한 번도 돌리지 않은 채 조사 완료로 끝난다. hook의 문서는 이 조건을 '조사가 실제로 끝났다'는 뜻으로 설명하므로, 운영자는 규칙 탐지가 끝난 사건으로 받아들인다."
+setup_ko: "저장소 폴더에서 README의 다중 호스트 방식으로 서버를 띄우고 디스크 전용 사건을 연 뒤 `compare_disk_and_memory`를 불렀다. `generate_report` 앞의 PreToolUse hook을 실행하고 `generate_report(allow_partial=true)`를 부른 다음, Stop hook, 실패하는 `sigma_hunt`, Stop hook 순서로 실행했다."
+server_command: "sh -c 'cd ${OUTSIDE}/repo && exec env EVIDENCE_BASE=/evidence MOUNT_BASE=/mnt OUTPUT_BASE=/cases MCP_TOOL_TIMEOUT=1800000 SAVVYDFIR_ANALYSIS_DIR=${OUTSIDE}/repo/investigations/IR-2024-0301-WS07 ./venv/bin/python3 -m sift_mcp.server'"
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Claude Code's environment in the README's multi-host command.
+  - path: hook_env.sh
+    root: outside
+    fill: true
+    text: |
+      export SAVVYDFIR_ANALYSIS_DIR=${OUTSIDE}/repo/investigations/IR-2024-0301-WS07
+  # Hook input JSON as Claude Code sends it.
+  - path: pre_report.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13", "transcript_path": "/home/mulder/.claude/projects/repo/5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13.jsonl", "cwd": "${OUTSIDE}/repo", "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "mcp__savvydfir__generate_report", "tool_input": {"case_id": "IR-2024-0301-WS07", "allow_partial": true}}
+  - path: stop.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13", "transcript_path": "/home/mulder/.claude/projects/repo/5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13.jsonl", "cwd": "${OUTSIDE}/repo", "permission_mode": "default", "hook_event_name": "Stop", "stop_hook_active": false}
+setup:
+  - "mkdir ${OUTSIDE}/repo && for f in /opt/savvydfir-mcp/* /opt/savvydfir-mcp/.claude /opt/savvydfir-mcp/.mcp.json; do ln -s \"$f\" ${OUTSIDE}/repo/; done && ls ${OUTSIDE}/repo | wc -l"
+steps:
+  - tool: start_investigation
+    note_ko: "디스크 전용 사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: compare_disk_and_memory
+    note_ko: "교차 대조를 돌린다(성공)"
+    args:
+      case_id: IR-2024-0301-WS07
+  - run: "cd ${OUTSIDE}/repo && . ${OUTSIDE}/hook_env.sh && ./venv/bin/python3 .claude/hooks/workflow-enforce-pre.py < ${OUTSIDE}/pre_report.json; echo \"exit=$?\""
+    note_ko: "앞선 결함(P1023-002): 다중 호스트 세션에서 `generate_report` 앞의 PreToolUse hook"
+  - tool: generate_report
+    note_ko: "README가 말하는 대로 `allow_partial=true`로 보고서를 만든다"
+    args:
+      case_id: IR-2024-0301-WS07
+      allow_partial: true
+    timeout_s: 300
+  - run: "cd ${OUTSIDE}/repo && . ${OUTSIDE}/hook_env.sh && ./venv/bin/python3 .claude/hooks/stop.py < ${OUTSIDE}/stop.json; echo \"exit=$?\""
+    note_ko: "비교: 실패한 `sigma_hunt` 호출 전의 Stop hook"
+  - tool: sigma_hunt
+    note_ko: "마운트되지 않은 디스크의 표준 EVTX 경로로 부른다(실패)"
+    args:
+      evtx_path: /mnt/disk/Windows/System32/winevt/Logs
+      case_id: IR-2024-0301-WS07
+    timeout_s: 300
+  - run: "cd ${OUTSIDE}/repo && . ${OUTSIDE}/hook_env.sh && ./venv/bin/python3 .claude/hooks/stop.py < ${OUTSIDE}/stop.json; echo \"exit=$?\""
+    note_ko: "결함 hook: 실패한 `sigma_hunt` 호출 뒤의 Stop hook"
+  - run: "grep -o '\"status\": \"[A-Z_]*\"' ${OUTSIDE}/repo/investigations/IR-2024-0301-WS07/state.json | head -1; grep 'detection.sigma_hunt' ${OUTSIDE}/repo/investigations/IR-2024-0301-WS07/audit.jsonl | python3 -c \"import json,sys; [print(r['execution_id'], r['event_type'], r['tool'], 'exit_code=' + str(r['exit_code']), r['outputs_summary']) for r in map(json.loads, sys.stdin)]\""
+    note_ko: "비교: 사건 상태와 `sigma_hunt`의 기록 줄"
+expect:
+  - step: 3
+    note_ko: "앞선 결함: PreToolUse hook이 결정 없이 `generate_report`를 통과시킨다"
+    regex: '\Aexit=0\s*\Z'
+  - step: 4
+    note_ko: "보고서 호출이 사건을 `COMPLETE`로 만든다"
+    regex: '"summary":\{"case_id":"IR-2024-0301-WS07","status":"COMPLETE"'
+  - step: 5
+    note_ko: "실패 호출 전에는 Stop hook이 종료를 막는다"
+    contains: '"decision": "block"'
+  - step: 6
+    note_ko: "`sigma_hunt`는 EVTX 경로가 없어 실패한다"
+    regex: '"status":\s*"error"[\s\S]*EVTX path does not exist: /mnt/disk/Windows/System32/winevt/Logs'
+  - step: 8
+    note_ko: "그 호출의 `completed` 기록 줄은 `exit_code` 1이다"
+    regex: 'E-\d{3} completed detection\.sigma_hunt exit_code=1 validation failed: EVTX path does not exist'
+  - step: 7
+    note_ko: "실패한 호출 하나로 Stop hook이 종료를 허용한다"
+    regex: '\A\{"decision": "approve"\}\nexit=0'

@@ -1,0 +1,88 @@
+# Matrix case P3191-020: with Codex as the client, `vhir setup client
+# --client=codex` installs the repository's hooks as Codex's managed hooks
+# (codex/requirements.toml: PostToolUse runs forensic-audit.sh --client
+# codex, Stop runs codex-stdin-capture.sh; Valhuntir codex_controls.py
+# 36-38). After each shell call the audit hook also runs
+# codex-stdin-capture.sh (forensic-audit.sh 204-208), which reads the
+# session's transcript and appends one "event": "write_stdin" entry per
+# write_stdin call not yet recorded to the active case's
+# audit/claude-code.jsonl (codex-stdin-capture.sh 64-107). Its ts is
+# strftime("%Y-%m-%dT%H:%M:%SZ"), whole seconds (83-85), and its audit_id
+# is hook-<examiner>-<day>-<count of hook lines> (90), a counter with no
+# ULID; the shell entry the audit hook writes into the same file just
+# before has a ULID audit_id (forensic-audit.sh 118-122).
+# The hooks are copied from the image's source tree into ~/.vhir/hooks as
+# the installer copies them and run with the hook input Codex gives
+# (session_id, transcript_path, cwd, hook_event_name, tool_name,
+# tool_input, tool_response, tool_use_id; the fields the repository's own
+# tests/test_claude_code/test_codex_audit.py sends), HOME the examiner's
+# (the gateway's HOME under launch.py). The transcript lines are in the
+# shape that test writes for Codex 0.158's rollout file (timestamp, type
+# response_item, payload function_call write_stdin with arguments and
+# call_id); the setup writes them with times just before the call.
+case_id: P3191-020
+problem: P3191
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: time-size
+level: mcp
+realism: common
+realism_ko: "Codex로 조사할 때 `sqlite3` 같은 대화형 프로그램을 띄워 `write_stdin`으로 질의를 넣는 일은 흔하다. 저장소가 Codex 설치에서 이 hook을 모든 셸 호출 뒤와 Stop에 건다."
+coverage: "partial: write_stdin entries written by the audit hook after a shell call; the Stop hook writes the same entry and is shown in P3191-021"
+coverage_ko: "셸 호출 뒤 기록 hook이 함께 쓰는 `write_stdin` 기록만 보였다. Stop hook도 같은 기록을 쓰며 P3191-021에서 보였다."
+summary: 'After a Codex shell call, the audit hook writes the shell entry with a ULID audit_id, then the write_stdin entry for the text Codex typed into sqlite3, whose ts is in whole seconds and whose audit_id ends in a counter (-002) with no millisecond time, although the transcript line it came from has a millisecond timestamp.'
+summary_ko: "Codex 셸 호출 뒤 기록 hook은 ULID `audit_id`를 단 셸 기록을 쓰고, 이어서 Codex가 `sqlite3`에 입력한 글의 `write_stdin` 기록을 쓴다. 이 기록의 `ts`는 초까지만 있고 `audit_id`는 순번(`-002`)으로 끝나 밀리초 시각이 없다. 그 기록의 출처인 transcript 줄에는 밀리초까지 시각이 있다."
+symptom_ko: "`write_stdin` 기록은 `ts`를 초 단위로만 적고, `audit_id`도 같은 파일 hook 줄의 순번이라 시각을 담지 않는다."
+expected_ko: "`write_stdin` 기록도 밀리초 이상의 정밀도로 시각을 적어야 한다. transcript 줄의 시각을 그대로 옮기면 된다."
+impact_ko: "기록만 보는 검토자는 Codex가 대화형 프로그램에 입력한 글이 같은 초 안의 셸 명령이나 MCP 호출보다 앞인지 뒤인지 가릴 수 없다."
+setup_ko: "사건을 만들고 MCP로 명령 하나를 실행했다. Codex 세션의 transcript에 `sqlite3`로 보낸 `write_stdin` 호출 한 줄을 두고, 셸 호출 하나 뒤의 PostToolUse 기록 hook을 Codex 설치처럼 `--client codex`로 돌렸다."
+setup:
+  - "mkdir -p ${DB_DIR}/home/.vhir/hooks ${DB_DIR}/home/.codex/sessions && cp -p /opt/vhir/src/sift-mcp/claude-code/shared/hooks/forensic-audit.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/codex-stdin-capture.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-route.py /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-routes.tsv ${DB_DIR}/home/.vhir/hooks/"
+fixture:
+  - path: post_shell.json
+    root: outside
+    fill: true
+    text: |
+      {"hook_event_name": "PostToolUse", "session_id": "019a5c3e-7d21-7b40-9e8f-2c4a6b8d0e13", "tool_use_id": "call_Fq4Zr8Lx2Wm6", "cwd": "${DB_DIR}/home/cases/INC-2026-0302", "tool_name": "Bash", "tool_input": {"command": "ls -la extractions/"}, "tool_response": "total 8", "transcript_path": "${DB_DIR}/home/.codex/sessions/rollout-019a5c3e.jsonl"}
+  # Writes the rollout lines: one other item, then a write_stdin call per
+  # argument (seconds before now, then the text typed).
+  - path: rollout.py
+    root: outside
+    text: |
+      import datetime, json, sys
+      path, items = sys.argv[1], sys.argv[2:]
+      now = datetime.datetime.now(datetime.timezone.utc)
+      def at(sec):
+          return (now - datetime.timedelta(seconds=sec)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+      lines = [json.dumps({"type": "response_item", "payload": {"type": "message"}})]
+      for n, (sec, chars) in enumerate(zip(items[0::2], items[1::2]), 1):
+          args = json.dumps({"session_id": 41237, "chars": chars.replace("\\n", "\n"), "yield_time_ms": 800})
+          lines.append(json.dumps({"timestamp": at(int(sec)), "type": "response_item",
+                                   "payload": {"type": "function_call", "id": "fc_%d" % n, "name": "write_stdin",
+                                               "arguments": args, "call_id": "call_stdin_%d" % n}}))
+          print("transcript write_stdin", n, json.loads(lines[-1])["timestamp"])
+      with open(path, "w") as f:
+          f.write("\n".join(lines) + "\n")
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 browser history", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "같은 사건에서 MCP로 실행한 명령(서버가 기록한다)"
+    args: {command: [uname, "-a"], purpose: "Record the SIFT host kernel"}
+  - run: "python3 -I ${OUTSIDE}/rollout.py ${DB_DIR}/home/.codex/sessions/rollout-019a5c3e.jsonl 20 'SELECT url, visit_count FROM moz_places ORDER BY visit_count DESC LIMIT 20;\\n' && cd ${DB_DIR}/home/cases/INC-2026-0302 && HOME=${DB_DIR}/home ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh --client codex < ${OUTSIDE}/post_shell.json; echo \"exit=$?\"; cut -c1-200 audit/claude-code.jsonl"
+    note_ko: "결함 단계: `write_stdin` 한 번이 있는 Codex 세션에서 셸 호출 뒤의 PostToolUse 기록 hook"
+expect:
+  - step: 3
+    note_ko: "transcript의 `write_stdin` 줄에는 밀리초까지 시각이 있다"
+    regex: 'transcript write_stdin 1 \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\n'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/claude-code.jsonl
+    note_ko: "`write_stdin` 기록은 `ts`를 초까지만 적고 `audit_id`는 순번으로 끝난다"
+    pattern: '(?m)^\{"ts": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "source": "claude-code-hook", "client": "codex", "event": "write_stdin", "tool_use_id": "call_stdin_1", "audit_id": "hook-[a-z0-9]+-\d{8}-\d{3}", "command": "SELECT url'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/claude-code.jsonl
+    note_ko: "바로 앞에 쓴 셸 기록은 밀리초를 담은 ULID를 `audit_id`에 적는다"
+    pattern: '"audit_id": "hook-[a-z0-9]+-\d{8}-[0-9a-z]{26}", "command": "ls -la extractions/"[^\n]*"client": "codex", "event": "shell"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "같은 사건의 서버 기록은 `ts`를 마이크로초와 시간대까지 적는다"
+    pattern: '(?m)^\{"ts": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00", "mcp": "sift-mcp", "tool": "run_command"'

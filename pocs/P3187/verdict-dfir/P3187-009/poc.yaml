@@ -1,0 +1,118 @@
+# Matrix case P3187-009: disk_extract_artifacts reads the case's ledger
+# session_resources.json when it starts (read_ledger, disk.rs 307-311),
+# copies the artifacts, and then pushes its row onto that copy and writes the
+# whole file back with write_ledger, with no lock and no re-read
+# (disk.rs 396-412, 1738-1762). A row written in the meantime by another
+# process that writes the same ledger is lost.
+# The other process is the one verify_finding starts: it re-runs the
+# finding's cited tool call in a findevil-mcp of its own
+# (findevil_agent_mcp/tools/verify_finding.py, the Rust server started with
+# scripts/run-mcp-rust.sh, which inherits the case store), here the cited
+# disk_mount of WS-0142's second container, which upserts a new mount row
+# (disk.rs 237-289). Two calls of one session to findevil-mcp itself run one
+# after the other (checked in a first run), so the race needs that second
+# process.
+# WS-0142's data volume is a VeraCrypt container opened into a folder and
+# registered as a mock mount, with three 500 MB event logs, so the copy
+# takes about a second. The parallel step sends the extraction, the
+# verification and a command that prints the ledger rows as soon as the
+# replay's row appears.
+case_id: P3187-009
+problem: P3187
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "발견사항 검증은 조사 중에 여러 번 돌고, 모델은 도구 호출을 한 번에 여러 개 보낸다. 오래 걸리는 추출과 마운트를 인용한 검증이 겹치면 두 프로세스가 같은 등록부를 쓴다."
+coverage: "partial: the replay of verify_finding as the second writer; another analyst's findevil-mcp session on the same case store is not shown"
+coverage_ko: "`verify_finding`의 재실행을 둘째 쓰기로 보였다. 같은 사건 저장소를 쓰는 다른 분석가의 findevil-mcp 세션은 돌리지 않았다."
+summary: 'While disk_extract_artifacts copies three event logs, verify_finding re-runs the cited disk_mount of the second container in its own findevil-mcp and that adds a mount row to session_resources.json (seen during the run); when the extraction ends it writes back the ledger it read at its start, and the replay''s row is gone.'
+summary_ko: "`disk_extract_artifacts`가 이벤트 로그 셋을 복사하는 동안 `verify_finding`이 인용된 둘째 컨테이너의 `disk_mount`를 자기 findevil-mcp에서 다시 실행해 `session_resources.json`에 마운트 행을 더한다(실행 중에 보였다). 추출이 끝나며 시작할 때 읽어 둔 등록부를 다시 쓰자 그 행이 사라진다."
+symptom_ko: "추출은 시작할 때 읽은 등록부 사본에 자기 행만 더해 파일 전체를 잠금 없이 다시 쓴다. 그 사이 다른 프로세스가 쓴 행은 알림 없이 지워진다."
+expected_ko: "등록부를 쓸 때는 프로세스 사이에서 잠그고 다시 읽어 자기 행만 더하거나 바꿔야 한다. 다른 쓰기와 겹쳤으면 알려야 한다."
+impact_ko: "검증 재실행이 남긴 마운트 기록이 등록부에서 사라져, 검증 때 무엇을 다시 실행했는지 기록으로 되짚을 수 없다."
+setup_ko: "WS-0142의 VeraCrypt 컨테이너 둘을 증거로 두고, 데이터 볼륨을 풀어 둔 폴더(500MB 이벤트 로그 셋)와 둘째 볼륨 폴더를 mock으로 마운트했다. 데이터 볼륨의 추출과, 둘째 마운트 호출을 인용한 발견사항의 검증을 함께 보냈다."
+fixture:
+- path: .keep
+  root: outside
+  text: ""
+setup:
+- head -c 1048576 /dev/urandom > ${EVIDENCE}/WS-0142-data.hc && head -c 1048576 /dev/urandom > ${EVIDENCE}/WS-0142-sys.hc
+- d=${OUTSIDE}/mnt/veracrypt1/Windows/System32/winevt/Logs && mkdir -p $d && for n in Security System Application; do { printf 'ElfFile\000'; head -c 499999992 /dev/zero; } > $d/$n.evtx; done && mkdir -p ${OUTSIDE}/mnt/veracrypt2/Windows/System32/config
+steps:
+- tool: case_open
+  note_ko: "준비: WS-0142 데이터 볼륨 컨테이너 등록"
+  args:
+    image_path: ${EVIDENCE}/WS-0142-data.hc
+  save:
+    CASE: id
+- tool: disk_mount
+  note_ko: "준비: 풀어 둔 데이터 볼륨 폴더로 mock 마운트"
+  args:
+    case_id: ${CASE}
+    image_path: ${EVIDENCE}/WS-0142-data.hc
+    mount_point: ${OUTSIDE}/mnt/veracrypt1
+    mode: mock
+  save:
+    MOUNT: mount_id
+- tool: disk_mount
+  note_ko: "준비: 둘째 볼륨 폴더로 mock 마운트(뒤의 발견사항이 인용하는 호출)"
+  args:
+    case_id: ${CASE}
+    image_path: ${EVIDENCE}/WS-0142-sys.hc
+    mount_point: ${OUTSIDE}/mnt/veracrypt2
+    mode: mock
+- parallel:
+  - tool: disk_extract_artifacts
+    note_ko: "결함 호출: 데이터 볼륨 추출(이벤트 로그 셋을 복사한다)"
+    args:
+      case_id: ${CASE}
+      mount_id: ${MOUNT}
+      artifact_kinds: [evtx]
+    timeout_s: 600
+  - tool: verify_finding
+    note_ko: "함께 보낸 호출: 둘째 마운트를 인용한 발견사항 검증(자기 findevil-mcp에서 다시 실행한다)"
+    args:
+      finding:
+        case_id: ${CASE}
+        finding_id: f-ws0142-sys-volume
+        tool_call_id: tc-0003
+        artifact_path: WS-0142-sys.hc
+        confidence: CONFIRMED
+        description: WS-0142 system volume opened and registered as a mock mount
+        asserted_values:
+        - path: status
+          expected: mounted
+          match: exact
+      tool_call_index:
+        tc-0003:
+          tool_name: disk_mount
+          arguments:
+            case_id: ${CASE}
+            image_path: ${EVIDENCE}/WS-0142-sys.hc
+            mount_point: ${OUTSIDE}/mnt/veracrypt2
+            mode: mock
+          output_sha256: 3f9a1c0e5b7d2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d
+      findevil_mcp_command: [bash, /opt/verdict-dfir/scripts/run-mcp-rust.sh]
+    timeout_s: 600
+  - run: |
+      L=${DB_DIR}/findevil/cases/${CASE}/session_resources.json
+      for i in $(seq 1 600); do n=$(python3 -c "import json,sys; print(sum(r['resource_type']=='disk_mount' for r in json.load(open(sys.argv[1]))['resources']))" $L 2>/dev/null); [ "$n" = 3 ] && break; sleep 0.02; done
+      echo "mount rows during the run $n"
+      python3 -c "import json,sys; [print(r['resource_type'], r['id']) for r in json.load(open(sys.argv[1]))['resources']]" $L
+    note_ko: "실행 중: 재실행의 마운트 행이 생기면 등록부를 보인다"
+  timeout_s: 600
+- run: python3 -c "import json,sys; [print(r['resource_type'], r['id']) for r in json.load(open(sys.argv[1]))['resources']]" ${DB_DIR}/findevil/cases/${CASE}/session_resources.json
+  note_ko: "확인: 끝난 뒤의 등록부"
+expect:
+- step: 4
+  note_ko: "실행 중에는 재실행이 더한 셋째 마운트 행이 있었다"
+  regex: 'mount rows during the run 3\ndisk_mount disk-mount-[0-9a-f-]+\ndisk_mount disk-mount-[0-9a-f-]+\ndisk_mount (disk-mount-[0-9a-f-]+)\n'
+- step: 4
+  note_ko: "검증(재실행)은 1초 안에 끝났고 추출은 그보다 한참 뒤에 끝났다"
+  regex: '--- 1 disk_extract_artifacts started [0-9.]+s ended [1-9][0-9]*\.[0-9]+s ---[\s\S]*--- 2 verify_finding started [0-9.]+s ended 0\.[0-9]+s ---'
+- step: 5
+  note_ko: "끝난 뒤의 등록부에는 마운트 둘과 추출 행만 있고 재실행의 마운트 행이 없다"
+  regex: '^disk_mount disk-mount-[0-9a-f-]+\ndisk_mount disk-mount-[0-9a-f-]+\ndisk_extract_artifacts disk-extract-[0-9a-f-]+\n?$'

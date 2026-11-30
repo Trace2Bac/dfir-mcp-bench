@@ -1,0 +1,139 @@
+# New case P4103-024: audit_verify (services/agent_mcp/findevil_agent_mcp/
+# tools/audit_verify.py 35-42) wraps only log.verify() in try/except
+# AuditLogError. The AuditLog constructor before it (audit_log.py 126-131)
+# already reads the log's last line in _load_tail (137-166) and raises
+# AuditLogError when that line is not valid JSON, is not a record, or its
+# seq does not match the line count. That exception leaves the handler, and
+# call_tool (server.py 187-196) answers it as {"error": {"kind": "handler",
+# "message": "AuditLogError: ..."}}, the shape for "the handler raised an
+# unexpected exception" (114-117), instead of the tool's own result
+# {"ok": false, "record_count", "error"}. The description promises ok=False
+# with the break for torn writes (47-56).
+# First seen in P3086-007, step 5. Here the torn write is real: a case's
+# audit.jsonl is on a full case disk (a 4 KiB folder), and the second
+# audit_append (the output record of a registry_query with 32 Run and
+# RunOnce values) fails with ENOSPC after part of its line is on disk
+# (AuditLog.append, 172-190, writes line + newline in one write). For
+# comparison, a second log in the case folder holds three records, and
+# one value of its second record is changed afterwards: audit_verify finds
+# that break and answers ok false.
+case_id: P4103-024
+problem: P4103
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+tmpfs: 4k
+realism: possible
+realism_ko: "기록을 쓰던 중 사건 디스크가 가득 차거나 프로세스가 끊기면 마지막 줄이 일부만 남는다. 도구 설명도 끊긴 쓰기(torn writes)를 검사 대상으로 든다."
+coverage: "partial: a torn last line; a seq count that does not match the last line takes the same path"
+coverage_ko: "마지막 줄이 끊긴 경우를 보였다. 마지막 줄의 `seq`와 줄 수가 맞지 않는 경우도 같은 길로 나간다."
+summary: 'audit_verify on an audit.jsonl whose last record was cut off by a full disk answers a handler error ("AuditLogError: ... last line is not valid JSON") instead of its result ok false with record_count and the break, while a log with a changed record gets ok false, record_count 0 and the prev_hash break.'
+summary_ko: "디스크가 가득 차 마지막 기록이 끊긴 `audit.jsonl`에 `audit_verify`를 부르자, 검증 결과(`ok: false`, `record_count`, 끊긴 곳) 대신 처리기 오류(`AuditLogError: ... last line is not valid JSON`)가 왔다. 기록 하나를 고친 다른 기록 파일에서는 `ok: false`, `record_count: 0`과 `prev_hash` 끊김이 왔다."
+symptom_ko: "끊긴 기록 파일의 `audit_verify` 응답은 `{\"error\":{\"kind\":\"handler\",\"message\":\"AuditLogError: audit log /full/audit.jsonl: last line is not valid JSON: ...\"}}`다. 서버는 이 모양을 처리기가 예상하지 못한 예외를 냈을 때 쓴다. 고친 기록이 있는 파일에서는 같은 도구가 `{\"error\":\"seq 2: prev_hash break ...\",\"ok\":false,\"record_count\":0}`을 돌려준다."
+expected_ko: "기록 파일을 여는 단계에서 난 `AuditLogError`도 검증 실패로 받아 `ok: false`와 끊긴 곳을 돌려주어야 한다. 도구가 실패한 것과 기록 체인이 깨진 것을 다른 모양으로 알려야 한다."
+impact_ko: "모델은 기록 체인이 깨졌다는 검증 결과가 아니라 `audit_verify` 도구 자체가 실패했다고 읽고, 체인 검증을 다시 시도하거나 건너뛸 수 있다. 응답에는 `ok` 판정과 검증한 기록 수가 없어 끊긴 쓰기 앞의 기록이 온전한지도 알 수 없다."
+setup_ko: "사건의 `audit.jsonl`을 4 KiB 크기의 사건 디스크에 두고, 도구 호출 시작 기록 하나를 남긴 뒤 Run 키 값 32개가 든 결과 기록을 남기려다 디스크가 가득 찼다. 대조로 사건 폴더의 다른 기록 파일에 세 기록을 남기고 두 번째 기록의 값 하나를 바꾸었다."
+fixture:
+- path: findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+  root: db
+  dir: true
+steps:
+- tool: audit_append
+  note_ko: "준비: 도구 호출 시작 기록(들어간다)"
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_start
+    ts: "2026-11-29T09:00:01Z"
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      args:
+        hive_path: /cases/WS-0142/C/Users/jsmith/NTUSER.DAT
+- tool: audit_append
+  note_ko: "준비: 결과 기록(디스크가 가득 차 끊긴다)"
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_output
+    ts: "2026-11-29T09:00:03Z"
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      values:
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+- tool: audit_verify
+  note_ko: "결함 호출: 끊긴 기록 파일 검증"
+  args:
+    path: /full/audit.jsonl
+- tool: audit_append
+  note_ko: "대조 준비: 다른 기록 파일에 첫 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: tool_call_start
+    ts: "2026-11-29T09:00:01Z"
+    payload: {tool: registry_query, tool_call_id: tc-0001}
+- tool: audit_append
+  note_ko: "대조 준비: 두 번째 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: finding_approved
+    ts: "2026-11-29T09:00:05Z"
+    payload: {finding_id: f-A-svc-persist, tool_call_id: tc-0001, description: 'Service UpdSvc runs C:\Users\Public\upd.exe at boot'}
+- tool: audit_append
+  note_ko: "대조 준비: 세 번째 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: agent_message
+    ts: "2026-11-29T09:00:07Z"
+    payload: {text: persistence confirmed}
+- run: 'sed -i "2s/UpdSvc/UpdSvx/" ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl && grep -c UpdSvx ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl'
+  note_ko: "대조 준비: 두 번째 기록의 값 하나를 바꾼다"
+- tool: audit_verify
+  note_ko: "대조: 고친 기록이 있는 파일 검증"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+expect:
+- step: 2
+  note_ko: "두 번째 기록은 디스크가 가득 차 쓰다가 실패했다"
+  regex: 'No space left on device'
+- step: 3
+  note_ko: "끊긴 기록 파일의 검증은 검증 결과가 아니라 처리기 오류로 끝난다"
+  regex: '^\{"error":\{"kind":"handler","message":"AuditLogError: audit log /full/audit\.jsonl: last line is not valid JSON'
+- step: 3
+  note_ko: "그 응답에는 ok 판정과 검증한 기록 수가 없다"
+  not_regex: '"ok"|"record_count"'
+- step: 8
+  note_ko: "대조: 고친 기록이 있는 파일은 도구의 결과 모양(ok false, record_count, 끊긴 곳)으로 온다"
+  regex: '^\{"error":"seq 2: prev_hash break[^"]*","ok":false,"record_count":0\}$'

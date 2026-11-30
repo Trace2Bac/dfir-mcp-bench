@@ -1,0 +1,99 @@
+# The run uses variant camel-63f4cb2-short-idle: the same Camel commit with only the idle
+# session sweeper's eviction time cut from 4 hours to 3 minutes (servers/camel/patches/
+# short-idle-evict.patch), so the wait is minutes. The eviction itself is unchanged; on
+# the real server the same happens after 4 hours without a call.
+# Matrix case P1034-012: IdleSessionSweeper (Sessions.cs 188-209) runs
+# SweepIdle every minute with evictTtl = 4 hours (Sessions.cs 191, 196).
+# A session idle longer than that is ended (Sessions.cs 151-169, 130-137):
+# its SessionContext, whose AuditEnvironment holds the registered evidence
+# (CaseEvidence), is disposed. In stdio every call uses the session id
+# "default" (MCPServer.cs 531-532), so the next call gets a new context
+# from GetOrCreate (Sessions.cs 110-126) with no evidence registered, and
+# FailIfEvidenceSpoliationRisk (AuditEnvironment.cs 249-268) returns at
+# once for every path because CaseEvidence is empty (line 260).
+# Here the evidence is a triage collection ZIP in the case's evidence
+# folder, registered with SetEvidence and its SHA-256. UnzipAsync into that
+# folder (UnixToolsToolkit.cs 49-58, guard at 51) is refused; after 4 hours
+# and 3 minutes without a call the same Execute extracts into the evidence
+# folder, and VerifyEvidence says no evidence is registered. The session is
+# the same client connection throughout (no restart).
+case_id: P1034-012
+problem: P1034
+server: camel
+variant: camel-63f4cb2-short-idle
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석가는 밤새 세션을 열어 둔 채 자리를 비우거나, 긴 수집을 기다리며 몇 시간 동안 서버를 부르지 않는다. 다음 날 같은 세션으로 이어 가면 이 조건이 된다."
+coverage: full
+summary: >-
+  After SetEvidence registers a triage ZIP, extracting it into its own
+  evidence folder is refused; after 4 hours and 3 minutes with no call on
+  the same session, the same extraction writes into the evidence folder and
+  VerifyEvidence reports that no evidence is registered, with nothing in
+  the responses saying the session was reset.
+summary_ko: "`SetEvidence`로 수집 ZIP을 등록하면 그 증거 폴더로 압축을 푸는 호출은 거부된다. 같은 세션에서 4시간 3분 동안 호출이 없으면 같은 호출이 증거 폴더에 파일을 풀어 놓는다. `VerifyEvidence`는 등록된 증거가 없다고 답한다. 응답 어디에도 세션이 초기화되었다는 말은 없다."
+symptom_ko: "처음에는 증거 폴더로 푸는 `UnzipAsync`가 증거 훼손 위험으로 거부된다. 4시간 넘게 쉬자 서버가 세션을 지웠다. 같은 연결의 다음 호출은 새 환경을 받아 같은 압축 풀기를 막지 않았다. 증거 폴더에 `C/` 아래 파일 두 개가 생겼다. `VerifyEvidence`는 등록된 증거가 없다고 하고, 앞서 확인한 SHA-256도 사라졌다."
+expected_ko: "등록한 증거와 해시는 세션의 쉬는 시간과 관계없이 사건에 묶여 남아야 한다. 세션을 지웠다면 다음 호출에서 증거 보호가 풀렸다고 알리고 다시 등록하기 전에는 쓰기를 막아야 한다."
+impact_ko: "모델과 분석가는 앞서 켠 증거 보호가 계속 걸려 있다고 믿는다. 그 사이 증거 폴더에 파일이 생기고, 등록 해시가 없어 무결성 확인도 할 수 없다."
+setup_ko: "사건의 증거 폴더에 DC01의 수집 ZIP(hosts 파일과 PowerShell 기록) 하나를 두었다. 이 ZIP을 SHA-256과 함께 증거로 등록했다. 증거 폴더로 압축을 풀려다 거부된 뒤 4시간 3분 동안 서버를 부르지 않았다. 세션 정리 시간만 4시간에서 3분으로 줄인 variant(`camel-63f4cb2-short-idle`)로 돌렸다. 정리 동작은 실제 서버와 같다."
+fixture:
+  # A triage collection ZIP: the DC01 hosts file and the Administrator's
+  # PSReadLine history, deflated, member times 2020-09-19 03:30.
+  - path: dc01/DC01-triage.zip
+    base64: "UEsDBBQAAAAIAMAbM1EINrujNAEAABYCAAAkAAAAQy9XaW5kb3dzL1N5c3RlbTMyL2RyaXZlcnMvZXRjL2hvc3RzZZFNb1MxEEXXVOp/uFI2sOCRlAVKtwGJLgqREon1xJ4Xj3BmLI9fo/x75KQfAbyzr8/xHXmGlZVTlX1qeB8+YLFcfv54N58v8SihmtvYsLJahtub2e3NDNskDnEQnA4lM77/3Gw3GCUzJueI3emK3K7Wnx7WGK3il2i0o//lOVPBtJGooyXGgUoR3TtsxMMaFGNld3Y0QzJvUDqwD/hGIXUNa6sneLIpR+wYv7k0mIIUolGeJE6UkUV5wDbxlfMZ6pIdo2QKHCF6bjFK9YZgeTooRsvZjpfJehisVvZiGkX3b6X6YP8+QRrPyOulq6bOhSq1i5caMpP36tw9XiicjX2TLVB+U1R2y1MT0/4PiTRmjjhKS6L4+mMDac557PS7xd2XYT7MhwUu61XVw/v7l+P/wj9QSwMEFAAAAAgAwBszUUo3TE5TAAAAUgAAAGUAAABDL1VzZXJzL0FkbWluaXN0cmF0b3IvQXBwRGF0YS9Sb2FtaW5nL01pY3Jvc29mdC9XaW5kb3dzL1Bvd2VyU2hlbGwvUFNSZWFkTGluZS9Db25zb2xlSG9zdF9oaXN0b3J5LnR4dAXBTQqAIBAG0L3gHWYdSGcQIne1kA6gw1cZ/oRNuw7few5i7LQ96GTmlAWdBvrII4PFrPECC/lQLHN7qyyhQCsHMb5Ef4YOrdLNre7poDHkrNUPUEsBAhQAFAAAAAgAwBszUQg2u6M0AQAAFgIAACQAAAAAAAAAAAAAAKQBAAAAAEMvV2luZG93cy9TeXN0ZW0zMi9kcml2ZXJzL2V0Yy9ob3N0c1BLAQIUABQAAAAIAMAbM1FKN0xOUwAAAFIAAABlAAAAAAAAAAAAAACkAXYBAABDL1VzZXJzL0FkbWluaXN0cmF0b3IvQXBwRGF0YS9Sb2FtaW5nL01pY3Jvc29mdC9XaW5kb3dzL1Bvd2VyU2hlbGwvUFNSZWFkTGluZS9Db25zb2xlSG9zdF9oaXN0b3J5LnR4dFBLBQYAAAAAAgACAOUAAABMAgAAAAA="
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 ID를 정한다"
+    args: {caseId: szechuan-dc01}
+  - tool: SetEvidence
+    note_ko: "수집 ZIP을 SHA-256과 함께 증거로 등록한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/dc01/DC01-triage.zip", hashType: SHA256, hashValue: "f3f7472232b393a52e8898188d0a62dcf89c3a9f4ceb33759839fbdc092d2174"}
+  - tool: VerifyEvidence
+    note_ko: "등록 해시가 맞는지 확인한다"
+  - tool: Execute
+    note_ko: "비교: 증거 폴더로 압축을 풀면 거부된다"
+    args:
+      script: |
+        const r = await UnixToolsToolkit.UnzipAsync("${EVIDENCE}/dc01/DC01-triage.zip", "${EVIDENCE}/dc01");
+        log(JSON.stringify(r));
+    timeout_s: 120
+  - run: "sleep 300"
+    note_ko: "4시간 3분 동안 서버를 부르지 않는다(세션 정리 4시간, 점검 1분 간격)"
+    timeout_s: 600
+  - tool: Execute
+    note_ko: "결함 호출: 같은 세션에서 같은 압축 풀기를 다시 한다"
+    args:
+      script: |
+        const r = await UnixToolsToolkit.UnzipAsync("${EVIDENCE}/dc01/DC01-triage.zip", "${EVIDENCE}/dc01");
+        log(JSON.stringify(r));
+    timeout_s: 120
+  - tool: VerifyEvidence
+    note_ko: "등록 증거와 해시가 남아 있는지 본다"
+  - run: "cd ${EVIDENCE}/dc01 && find . -type f | sort"
+    note_ko: "증거 폴더에 있는 파일을 본다"
+expect:
+  - step: 3
+    contains: "SHA256 OK (f3f7472232b393a52e8898188d0a62dcf89c3a9f4ceb33759839fbdc092d2174)"
+    note_ko: "처음에는 등록 해시가 확인된다"
+  - step: 4
+    is_error: true
+    note_ko: "처음에는 증거 폴더로 푸는 호출이 거부된다"
+  - step: 6
+    is_error: false
+    note_ko: "4시간 넘게 쉰 뒤에는 같은 호출이 통과한다"
+  - step: 6
+    contains: "ConsoleHost_history.txt"
+    note_ko: "증거 폴더로 압축이 풀렸다"
+  - step: 7
+    contains: "No evidence has been registered for this session"
+    note_ko: "등록 증거와 해시가 사라졌다"
+  - step: 8
+    contains: "./C/Windows/System32/drivers/etc/hosts"
+    note_ko: "증거 폴더에 새 파일이 생겼다"
+  - step: 6
+    not_regex: "(?i)session (was )?(expired|evicted|reset)|re-?register"
+    note_ko: "응답에는 세션이 초기화되었다는 말이 없다"

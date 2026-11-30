@@ -75,6 +75,36 @@ the responses. `${...}` names are filled in, the working folder is `${TMP}`,
 and its stdout and stderr are the step's response (an exit code other than 0
 sets `is_error`), so the usual checks apply to it.
 
+`restart: true` is a step that ends the server process, as a client closing
+it does, and starts the same server command again on the same folders; the
+later steps go to the new process. Its response is the started server's name
+and tool names. For a defect that shows only in the next session of the server.
+If the server started again ends before it answers, the restart step records
+that error (`is_error`) and the later steps are recorded as not run.
+
+`parallel: [step, ...]` sends its steps together on the one session, without
+waiting for each other's response, for calls that overlap (two tool calls at
+once, or a tool call while a `run` step changes a file it reads). It is one
+step: its response has each step's response under a line
+`--- <n> <call> started <s>s ended <s>s ---` (seconds from the start of the
+group, with `error` or `timed out` when so), and its record keeps each step's
+own record under `calls`. `save` works on the steps inside it.
+
+`privileged: true` runs the PoC's container privileged, for a server that
+mounts an image itself with loop devices, LVM or a kernel file system
+(`mount -o loop`, `losetup`, `vgchange`); with `run_as: root` when the server
+mounts as root. The network stays off.
+
+A step's `timeout_s` also cancels the call: when it passes, the runner stops
+waiting and the MCP SDK in the images (2.x) sends the server
+`notifications/cancelled` for that request (the record has `timed_out`). Later
+steps show what the server did with the cancelled call.
+
+`tmpfs: <size>` (such as `64k` or `1m`) mounts an empty folder of that size at
+`${FULL}`, for a write that fails because the disk is full (the server gets
+ENOSPC, as on a full case drive); point the server's output or record path
+there with `env`, or link a folder to it in `setup`.
+
 ## Checks on files
 
 `file_exists` and `file_missing` check whether a path exists after the last

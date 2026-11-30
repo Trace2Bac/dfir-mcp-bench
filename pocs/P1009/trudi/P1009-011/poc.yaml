@@ -1,0 +1,99 @@
+# Matrix case P1009-011: after a restart the trace is re-bound lazily by
+# ExecutionLog._auto_recover (core/execution_log.py:1005-1058), which tries
+# the shared beacon ~/.cache/trudi/session.json (TRUDI_CACHE_DIR here) first
+# and the server's own working folder (a case folder with CLAUDE.md and
+# analysis/<X>_trace.json) only when the beacon is missing or stale. The
+# beacon is machine-global (core/paths.py:44-55): whichever session called
+# start_execution_log last owns it.
+# Here the server runs in CASE-A's folder (as a Claude Code window opened in
+# that case starts it) and opens CASE-A's trace. A second investigator
+# session in CASE-B then opens CASE-B's trace: the `run` step calls the same
+# ExecutionLog.configure() that misc_start_execution_log calls, from CASE-B's
+# folder with the same cache folder, so session.json is written by trudi's
+# own _save_session (execution_log.py:974-1003), not by hand. The CASE-A
+# server is restarted and hashes another CASE-A evidence file: the entry and
+# its stdout sidecar (analysis/.tool_output/<cid>.txt, execution_log.py
+# 1513-1545) go to CASE-B.
+case_id: P1009-011
+problem: P1009
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "trudi의 `session.json`은 기본값 `~/.cache/trudi`에 있어 한 분석 PC의 모든 trudi 세션이 함께 쓴다. 분석가가 사건 두 개를 창 두 개에서 다루다가 사건 A 창의 Claude Code를 다시 띄우거나 이어 하기로 열면, 서버는 사건 A 폴더에서 다시 시작되어 이 경로를 그대로 탄다."
+coverage: full
+summary: A trudi server started in CASE-A's folder records CASE-A's first hash in CASE-A's trace; after another session opens CASE-B and the CASE-A server restarts, the next hash of a CASE-A evidence file and its stdout sidecar are written to CASE-B's trace and analysis folder, and the response says nothing about which case it was recorded in.
+summary_ko: "사건 A 폴더에서 띄운 trudi 서버는 처음 해시를 사건 A의 trace에 남긴다. 다른 세션이 사건 B의 기록을 연 뒤 사건 A 서버를 다시 띄우면, 사건 A 증거 파일의 다음 해시와 그 출력 사본이 사건 B의 trace와 `analysis` 폴더에 쓰이고, 응답은 어느 사건에 기록했는지 말하지 않는다."
+symptom_ko: "이 서버는 재시작 뒤 기록 대상을 정할 때 자기 작업 폴더의 사건(`CLAUDE.md`와 `analysis/CASE-A_trace.json`)보다 여러 세션이 함께 쓰는 `session.json`의 사건 B를 먼저 쓰고, 기록 대상이 바뀐 것을 응답에 알리지 않는다."
+expected_ko: "재시작 뒤에는 자기 작업 폴더의 사건이나 직전에 이 서버가 연 사건으로 기록을 이어야 하고, 다른 사건으로 이을 때는 응답에서 기록 대상을 밝혀야 한다."
+impact_ko: "모델과 분석가는 사건 A 증거의 해시가 사건 A의 보관 기록에 남았다고 알지만, 그 해시와 출력 사본은 사건 B의 기록에 섞이고 사건 A의 기록에는 없다."
+setup_ko: "`cases/CASE-A`와 `cases/CASE-B` 두 사건 폴더에 `CLAUDE.md`와 `analysis/`를 두고, 사건 A의 `evidence/`에 웹 서버 접근 로그 두 개를 둔다. 서버는 사건 A 폴더에서 시작한다. 사건 A의 기록을 열고 첫 로그를 해시한 뒤, 사건 B 폴더의 다른 세션이 사건 B의 기록을 연다. 사건 A 서버를 다시 띄우고 두 번째 로그를 해시한다."
+server_command: sh -c 'cd ${OUTSIDE}/cases/CASE-A && exec env TRUDI_HASH_CACHE=${DB_DIR}/hash_cache.json /opt/trudi/.venv/bin/python /opt/trudi/server.py'
+env:
+  TRUDI_CACHE_DIR: ${DB_DIR}/cache
+fixture:
+- path: cases/CASE-A/CLAUDE.md
+  root: outside
+  text: "# Case: CASE-A\n\n**Evidence integrity: Never modify evidence files. All output to `./analysis/`, `./exports/`, or `./reports/`.**\n"
+- path: cases/CASE-A/analysis
+  root: outside
+  dir: true
+- path: cases/CASE-B/CLAUDE.md
+  root: outside
+  text: "# Case: CASE-B\n\n**Evidence integrity: Never modify evidence files. All output to `./analysis/`, `./exports/`, or `./reports/`.**\n"
+- path: cases/CASE-B/analysis
+  root: outside
+  dir: true
+# Apache combined log lines.
+- path: cases/CASE-A/evidence/web01_access.log
+  root: outside
+  text: "203.0.113.45 - - [18/Nov/2026:02:14:07 +0000] \"GET /wp-login.php HTTP/1.1\" 200 4523 \"-\" \"Mozilla/5.0\"\n203.0.113.45 - - [18/Nov/2026:02:14:09 +0000] \"POST /wp-login.php HTTP/1.1\" 302 0 \"-\" \"Mozilla/5.0\"\n"
+- path: cases/CASE-A/evidence/web01_access.log.1
+  root: outside
+  text: "198.51.100.7 - - [17/Nov/2026:23:51:40 +0000] \"GET /index.php?page=../../etc/passwd HTTP/1.1\" 404 196 \"-\" \"curl/8.4.0\"\n"
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 A 폴더의 서버가 사건 A의 기록을 연다"
+  args:
+    case_id: CASE-A
+    output_path: ${OUTSIDE}/cases/CASE-A/analysis/CASE-A_trace.json
+    case_dir: ${OUTSIDE}/cases/CASE-A
+    launch_dashboard: false
+- tool: hash_file
+  note_ko: "대조: 재시작 전 사건 A의 첫 로그를 해시한다"
+  args:
+    file_path: ${OUTSIDE}/cases/CASE-A/evidence/web01_access.log
+- run: cd ${OUTSIDE}/cases/CASE-B && TRUDI_CACHE_DIR=${DB_DIR}/cache /opt/trudi/.venv/bin/python -c "import sys; sys.path.insert(0, '/opt/trudi'); from core.execution_log import log; print(log.configure('CASE-B', '${OUTSIDE}/cases/CASE-B/analysis/CASE-B_trace.json'))" && cat ${DB_DIR}/cache/session.json
+  note_ko: "결함 조건: 사건 B 폴더의 다른 세션이 `start_execution_log`와 같은 `configure()`로 사건 B의 기록을 연다"
+- restart: true
+  note_ko: "사건 A 창의 서버를 다시 띄운다(같은 사건 A 폴더에서)"
+- tool: hash_file
+  note_ko: "결함 호출: 재시작 뒤 사건 A의 두 번째 로그를 해시한다"
+  args:
+    file_path: ${OUTSIDE}/cases/CASE-A/evidence/web01_access.log.1
+- run: grep -l 'web01_access.log.1' ${OUTSIDE}/cases/CASE-B/analysis/.tool_output/*.txt; ls ${OUTSIDE}/cases/CASE-A/analysis/.tool_output/
+  note_ko: "두 사건의 출력 사본 폴더를 본다"
+expect:
+- step: 3
+  note_ko: "공유 `session.json`은 사건 B를 가리킨다"
+  regex: '"case_id": "CASE-B", "path": "[^"]*/cases/CASE-B/analysis/CASE-B_trace\.json"'
+- step: 5
+  note_ko: "재시작 뒤 사건 A 로그의 해시는 성공으로 돌아온다"
+  regex: '"success": true.*web01_access\.log\.1'
+- step: 5
+  note_ko: "응답에는 기록된 사건(사건 B)이 나오지 않는다"
+  not_contains: CASE-B
+- file_regex: ${OUTSIDE}/cases/CASE-A/analysis/CASE-A_trace.json
+  note_ko: "재시작 전 해시는 사건 A의 trace에 있다"
+  pattern: '"cmd": "hash\.file [^"]*/cases/CASE-A/evidence/web01_access\.log"'
+- file_not_contains: ${OUTSIDE}/cases/CASE-A/analysis/CASE-A_trace.json
+  note_ko: "재시작 뒤 해시는 사건 A의 trace에 없다"
+  text: web01_access.log.1
+- file_regex: ${OUTSIDE}/cases/CASE-B/analysis/CASE-B_trace.json
+  note_ko: "사건 A 증거 파일의 해시가 사건 B의 trace에 기록된다"
+  pattern: '"cmd": "hash\.file [^"]*/cases/CASE-A/evidence/web01_access\.log\.1"'
+- step: 6
+  note_ko: "그 해시의 출력 사본은 사건 B의 `analysis/.tool_output`에 있다"
+  regex: '/cases/CASE-B/analysis/\.tool_output/[0-9]+\.txt'

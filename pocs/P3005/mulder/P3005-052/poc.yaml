@@ -1,0 +1,105 @@
+# Matrix case P3005-052: for a rules folder, _validate_rule_files keeps the
+# list of rule files that compile, cached for the life of the process under
+# hash(tuple(sorted(rule_paths))), the file paths only (tools/yara.py
+# 142-208). When a rule file is fixed (or broken) after the first scan, the
+# next scan of the same folder reuses the old list, so a rule file that was
+# left out for a syntax error stays out after it is fixed, with no word of it
+# in the response.
+# The rules are written in YARA's own syntax; the first version of
+# c2_domains.yar has a typo ("condtion"), as a rule being written has. The
+# evidence is a malware configuration file left on the host.
+case_id: P3005-052
+problem: P3005
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "분석가가 사건에 맞춘 YARA 규칙 폴더를 만들며 오타를 고치고 같은 폴더로 다시 검사하는 일은 흔하다. 서버는 첫 검사 때 컴파일되지 않은 파일을 말없이 빼므로, 다시 검사하는 것이 자연스러운 다음 순서다."
+coverage: full
+summary: >-
+  A rules folder holds mutex.yar and c2_domains.yar, the second with a typo;
+  the first yara_scan_files leaves c2_domains.yar out and reports one match.
+  After the typo is fixed (yara itself then compiles and matches it), the
+  same yara_scan_files on the same folder still reports one match, while the
+  same files under another folder path report two.
+summary_ko: "규칙 폴더에 `mutex.yar`와 오타가 있는 `c2_domains.yar`가 있으면 첫 `yara_scan_files`는 `c2_domains.yar`를 빼고 1건을 보고한다. 오타를 고친 뒤(`yara` 자체는 그 파일을 컴파일해 일치를 낸다) 같은 폴더로 다시 부른 `yara_scan_files`도 1건이고, 같은 파일을 다른 폴더 경로에 두면 2건이다."
+symptom_ko: "이 서버는 규칙 파일의 검증 결과를 파일 경로 목록으로만 캐시해, 고친 규칙 파일을 다시 검증하지 않고 앞 검사 때처럼 뺀 채 검사한다."
+expected_ko: "검증 결과를 다시 쓰기 전에 규칙 파일의 내용(해시나 수정 시각)을 대조하고, 빼 둔 규칙 파일이 있으면 응답에 알려야 한다."
+impact_ko: "모델은 고친 C2 도메인 규칙까지 적용한 검사에서 일치가 없었다고 알아, 증거에 있는 C2 도메인을 놓친다."
+setup_ko: "증거에 악성코드 설정 파일 하나를 두고, 분석가 폴더에 `mutex.yar`와 오타가 있는 `c2_domains.yar`를 둔다. 검사하고, 오타를 고쳐 다시 검사하고, 같은 파일을 다른 폴더로 복사해 검사한다."
+fixture:
+  - path: ProgramData/WinSvcHost/config.ini
+    text: |
+      [core]
+      mutex=Global\MtxWks0142Svc
+      beacon=300
+      [net]
+      host=update-check.cdn-wks0142.net
+      port=443
+  - path: rules/mutex.yar
+    root: outside
+    text: |
+      rule Case0142_Mutex
+      {
+          strings:
+              $m = "MtxWks0142Svc" ascii wide
+          condition:
+              $m
+      }
+  - path: rules/c2_domains.yar
+    root: outside
+    text: |
+      rule Case0142_C2_Domain
+      {
+          strings:
+              $d = "update-check.cdn-wks0142.net" ascii wide nocase
+          condtion:
+              $d
+      }
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+  - tool: yara_scan_files
+    note_ko: "비교 호출: 오타가 있을 때의 검사"
+    args:
+      target_path: ${EVIDENCE}
+      rules: ${OUTSIDE}/rules
+    timeout_s: 300
+  - run: |
+      sed -i 's/condtion:/condition:/' ${OUTSIDE}/rules/c2_domains.yar && yara -r ${OUTSIDE}/rules/c2_domains.yar ${EVIDENCE}
+    note_ko: "오타를 고친다. `yara`는 고친 파일을 컴파일해 설정 파일에 일치를 낸다"
+  - tool: yara_scan_files
+    note_ko: "결함 호출: 고친 뒤 같은 폴더로 다시 검사"
+    args:
+      target_path: ${EVIDENCE}
+      rules: ${OUTSIDE}/rules
+    timeout_s: 300
+  - run: cp -r ${OUTSIDE}/rules ${OUTSIDE}/rules-0142 && ls ${OUTSIDE}/rules-0142
+    note_ko: "같은 파일을 다른 폴더 경로에 둔다"
+  - tool: yara_scan_files
+    note_ko: "비교 호출: 같은 파일, 다른 폴더 경로로 검사"
+    args:
+      target_path: ${EVIDENCE}
+      rules: ${OUTSIDE}/rules-0142
+    timeout_s: 300
+expect:
+  - step: 2
+    note_ko: "오타가 있을 때는 1건이다"
+    regex: '"status": "success"[\s\S]*"result_count": 1,'
+  - step: 3
+    note_ko: "고친 규칙은 `yara`에서 컴파일되고 설정 파일에 일치한다"
+    regex: 'Case0142_C2_Domain \S*config\.ini'
+  - step: 4
+    note_ko: "고친 뒤 같은 폴더로 검사해도 1건이다"
+    regex: '"status": "success"[\s\S]*"result_count": 1,'
+  - step: 4
+    note_ko: "규칙 파일을 뺐다는 말이 없다"
+    not_contains: "c2_domains"
+  - step: 6
+    note_ko: "같은 파일을 다른 폴더 경로로 주면 2건이다"
+    regex: '"status": "success"[\s\S]*"result_count": 2,'

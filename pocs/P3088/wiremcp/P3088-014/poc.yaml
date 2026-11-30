@@ -1,0 +1,72 @@
+# Matrix case P3088-014: the four capture tools (capture_packets,
+# get_summary_stats, get_conversations, check_threats) all capture to the
+# fixed relative name temp_capture.pcap (index.js 59, 111, 152, 193) with
+# `tshark -w`, read it back and unlink it (index.js 56-70, 108-125, 149-166,
+# 190-237); the name does not depend on the call, the interface or the
+# time. Two calls that overlap capture into, read and delete the same file.
+# Here capture_packets (5 s) and get_summary_stats (2 s) are sent together
+# on one session (a parallel step). get_summary_stats ends first and
+# deletes temp_capture.pcap while capture_packets is still capturing into
+# it; capture_packets then cannot read its capture.
+# Capture happens only inside this container, which has no network
+# (--network none): the interface is the loopback lo, and a sender service
+# puts UDP datagrams on 127.0.0.1 while tshark runs. Live capture needs the
+# capture privilege, so the PoC runs as root, and setup gives
+# /mulder-investigation (the folder the server is started from) to root so
+# that dumpcap, which keeps only its capture capabilities, can write there
+# (as in P3088-056).
+case_id: P3088-014
+problem: P3088
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: multi-call
+level: mcp
+run_as: root
+realism: possible
+realism_ko: 모델이나 클라이언트는 독립된 도구 호출을 한꺼번에 보내기도 한다. 패킷 캡처와 프로토콜 통계를 함께 부르는 것은 네트워크 분석에서 자연스러운 조합이다.
+coverage: 'partial: shown for capture_packets with get_summary_stats; get_conversations and check_threats use the same name the same way'
+coverage_ko: '`capture_packets`와 `get_summary_stats`를 겹쳐 보였다. `get_conversations`와 `check_threats`도 같은 이름을 같은 방식으로 쓴다.'
+summary: Sent together, get_summary_stats (2 s) ends first and deletes temp_capture.pcap while capture_packets (5 s) is still capturing into it, so capture_packets fails with tshark's "doesn't exist" error for its own capture file.
+summary_ko: 겹쳐 부른 두 캡처 도구가 같은 임시 파일을 써서, 먼저 끝난 쪽이 파일을 지우고 나중 쪽은 제 캡처를 읽지 못해 실패한다.
+symptom_ko: '함께 보낸 `get_summary_stats`(2초)는 통계를 돌려주고 `temp_capture.pcap`을 지운다. 아직 캡처 중이던 `capture_packets`(5초)는 끝난 뒤 그 파일을 읽지 못해 `Error: Command failed: ... -r "temp_capture.pcap" ...`, "doesn''t exist"로 실패한다.'
+expected_ko: 캡처 파일 이름을 호출마다 겹치지 않게 정하고, 자기가 만든 파일만 읽고 지워야 한다.
+impact_ko: 함께 부른 캡처 하나가 결과 없이 실패하고, 남은 통계 응답이 어느 캡처에서 나왔는지(두 tshark가 같은 파일에 쓴 내용인지) 알 수 없다.
+setup_ko: '서버를 root로 띄우고 `lo`에 UDP 데이터그램을 보내는 대역을 둔 채, 패킷 캡처(5초)와 프로토콜 통계(2초)를 한 세션에서 함께 부른다.'
+setup:
+  - chown root:root /mulder-investigation
+services:
+  - name: lo_sender
+    # Puts a UDP datagram on 127.0.0.1 every 0.1 s, so the loopback capture
+    # has packets. Nothing leaves the container.
+    text: |
+      #!/usr/bin/env python3
+      import socket, time
+      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      while True:
+          s.sendto(b"bench loopback datagram", ("127.0.0.1", 40000))
+          time.sleep(0.1)
+steps:
+- parallel:
+  - tool: capture_packets
+    note_ko: 패킷 캡처 5초
+    args:
+      interface: lo
+      duration: 5
+    timeout_s: 90
+  - tool: get_summary_stats
+    note_ko: 프로토콜 통계 2초
+    args:
+      interface: lo
+      duration: 2
+    timeout_s: 90
+  note_ko: '결함 호출: 두 캡처 도구를 함께 부른다'
+- run: ls -la /mulder-investigation | grep -c temp_capture; echo checked
+  note_ko: 임시 파일이 남았는지
+expect:
+- step: 1
+  note_ko: 짧은 쪽(프로토콜 통계)은 결과를 돌려준다
+  regex: '--- 2 get_summary_stats started [0-9.]+s ended [0-9.]+s ---\nProtocol hierarchy statistics'
+- step: 1
+  note_ko: 긴 쪽(패킷 캡처)은 제 캡처 파일을 읽지 못해 실패한다
+  regex: '--- 1 capture_packets started [0-9.]+s ended [0-9.]+s error ---\nError: Command failed: \S+ -r "temp_capture\.pcap"[\s\S]*doesn.t exist'

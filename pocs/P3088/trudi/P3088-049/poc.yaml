@@ -1,0 +1,148 @@
+# Matrix case P3088-049: respond.suggest_containment writes one
+# suggestions/ACT-<n>.json per recipe action, and takes <n> from
+# _next_action_id (tools/respond.py 63-72), which reads _action_seq.txt, adds
+# one and writes it back with no lock; the file is then written with
+# path.write_text (192-193) whatever is already there. FastMCP runs sync
+# tools in a thread pool, so alerts handled at once can read the same number
+# and write the same ACT-<n> file.
+# respond.* works only in a live-monitoring case (response/gates.py
+# check_live_monitoring_scope: a baseline under monitoring/baselines/). The
+# baseline here is a fixture in the shape monitor.baseline_capture writes it
+# (tools/monitor.py 407-428, as P3088-048 produced it). Six NewProcess
+# alerts from the watcher are passed with detector and evidence, as the tool
+# description asks, all at once (`parallel`); each NewProcess recipe has
+# three actions.
+case_id: P3088-049
+problem: P3088
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "감시 중인 단말에서 경보 여러 개가 한꺼번에 오면 모델이 경보마다 격리 제안을 함께 부르는 일은 있다. MCP 클라이언트는 한 턴의 여러 도구 호출을 함께 보낼 수 있다."
+coverage: full
+summary: Six suggest_containment calls for six NewProcess alerts sent at once each answer success with three suggestions, but the same ACT-<n> ids are handed to suggestions of different alerts, and the suggestions folder ends with fewer ACT files than suggestions made, each later write replacing an earlier alert's action.
+summary_ko: "경보 여섯 개의 `suggest_containment`를 함께 보내면 모두 제안 세 개씩 성공으로 돌려주지만, 다른 경보의 제안이 같은 `ACT-<n>` 번호를 받고, 제안 폴더에는 만든 제안 수보다 적은 ACT 파일만 남는다. 나중에 쓴 제안이 앞 경보의 조치를 덮어썼기 때문이다."
+symptom_ko: "이 서버는 조치 번호를 잠금 없이 순번 파일에서 읽고 써서, 동시에 만든 제안이 같은 번호를 받고 같은 `ACT-<n>.json`에 겹쳐 쓴다. 응답은 각자 다른 조치를 그 번호로 알린다."
+expected_ko: "번호를 잠금 아래에서 하나씩 정하거나 겹칠 수 없는 이름으로 만들고, 이미 있는 제안 파일을 덮어쓰지 않아야 한다."
+impact_ko: "모델과 분석가가 응답의 `ACT-<n>`으로 조치를 승인하거나 실행하면 파일에 남은 다른 경보의 조치(다른 PID)가 대상이 되고, 덮어쓴 경보의 제안은 목록에서 사라진다."
+setup_ko: "사건 `INC-0412`에 감시 기준선 파일을 둔다(실시간 감시 사건 조건). 단말에서 새 프로세스 경보 여섯 개가 온 상황으로, 경보마다 PID와 실행 파일 경로를 넣은 `suggest_containment` 여섯 개를 함께 보낸다."
+env:
+  TRUDI_CASES_ROOT: ${DB_DIR}/cases
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+# A baseline as monitor.baseline_capture writes it (tools/monitor.py 407-428).
+- path: cases/INC-0412/monitoring/baselines/C.fe48cd9b9c856218.json
+  root: db
+  text: |
+    {
+      "client_id": "C.fe48cd9b9c856218",
+      "case_id": "INC-0412",
+      "captured_at_utc": "2026-11-30T03:01:12Z",
+      "flow_ids": [
+        "F.DC6EBAR3SUDU2",
+        "F.DC6EBC26PPN9U",
+        "F.DC6EBCODLB2FC"
+      ],
+      "process_names": [
+        "bash",
+        "sshd",
+        "velociraptor"
+      ],
+      "image_paths": [
+        "/usr/bin/bash",
+        "/usr/local/bin/velociraptor",
+        "/usr/sbin/sshd"
+      ],
+      "persistence_paths": [
+        "/etc/cron.d/e2scrub_all",
+        "/etc/crontab"
+      ],
+      "endpoints": [],
+      "yara_rules_path": "/rules/trudi-demo.yar"
+    }
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: INC-0412
+    output_path: ${DB_DIR}/analysis/INC-0412_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- parallel:
+  - tool: respond_suggest_containment
+    note_ko: "경보 하나의 격리 조치를 제안받는다(PID 4711)"
+    args:
+      case_id: INC-0412
+      finding_id: 4711
+      detector: Custom.TRUDI.NewProcess
+      evidence:
+        pid: 4711
+        image_path: /tmp/.x/syslogd-helper
+        name: syslogd-helper
+  - tool: respond_suggest_containment
+    note_ko: "경보 하나의 격리 조치를 제안받는다(PID 4712)"
+    args:
+      case_id: INC-0412
+      finding_id: 4712
+      detector: Custom.TRUDI.NewProcess
+      evidence:
+        pid: 4712
+        image_path: /dev/shm/kworker
+        name: kworker
+  - tool: respond_suggest_containment
+    note_ko: "경보 하나의 격리 조치를 제안받는다(PID 4730)"
+    args:
+      case_id: INC-0412
+      finding_id: 4730
+      detector: Custom.TRUDI.NewProcess
+      evidence:
+        pid: 4730
+        image_path: /var/tmp/.cache/upd
+        name: upd
+  - tool: respond_suggest_containment
+    note_ko: "경보 하나의 격리 조치를 제안받는다(PID 4744)"
+    args:
+      case_id: INC-0412
+      finding_id: 4744
+      detector: Custom.TRUDI.NewProcess
+      evidence:
+        pid: 4744
+        image_path: /home/deploy/.local/bin/sshd-
+        name: sshd-
+  - tool: respond_suggest_containment
+    note_ko: "경보 하나의 격리 조치를 제안받는다(PID 4790)"
+    args:
+      case_id: INC-0412
+      finding_id: 4790
+      detector: Custom.TRUDI.NewProcess
+      evidence:
+        pid: 4790
+        image_path: /tmp/.ICE-unix/x
+        name: x
+  - tool: respond_suggest_containment
+    note_ko: "경보 하나의 격리 조치를 제안받는다(PID 4801)"
+    args:
+      case_id: INC-0412
+      finding_id: 4801
+      detector: Custom.TRUDI.NewProcess
+      evidence:
+        pid: 4801
+        image_path: /run/user/1000/dbus-
+        name: dbus-
+  note_ko: "결함 조건: 경보 여섯 개의 제안을 함께 받는다"
+- run: cd ${DB_DIR}/cases/INC-0412/monitoring/response && echo "seq=$(cat _action_seq.txt)"; ls suggestions | wc -l; ls suggestions | sort -V | paste -sd ' '
+  note_ko: "순번 파일과 제안 파일 수를 본다"
+expect:
+- step: 2
+  note_ko: "여섯 호출 모두 성공한다"
+  regex: '^(--- [1-6] respond_suggest_containment[^\n]*---\n\{"success": true, "case_id": "INC-0412"[^\n]*\n?){6}$'
+- step: 2
+  note_ko: "앞 호출이 받은 조치 번호를 다른 경보의 호출도 받는다"
+  regex: '"action_id": "(ACT-[0-9]+)"[^\n]*\n--- [2-6] respond_suggest_containment[\s\S]*"action_id": "\1"'
+- step: 3
+  note_ko: "제안 18개를 만들었는데 순번과 제안 파일은 그보다 적다"
+  regex: 'seq=([0-9]|1[0-7])\n([0-9]|1[0-7])\n'

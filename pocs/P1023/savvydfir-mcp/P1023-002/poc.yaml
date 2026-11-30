@@ -1,0 +1,130 @@
+# Matrix case P1023-002: the server keeps its state where
+# SAVVYDFIR_ANALYSIS_DIR says (sift_mcp/server.py 169-177), and the README's
+# multi-host procedure (README.md 367-374) sets that variable per host and
+# starts `claude` in the repository folder. The repository's Claude Code
+# hooks (.claude/settings.json) do not all follow it: workflow-enforce-post.py
+# (100-101) and workflow-enforce-pre.py (311-332) read
+# <hook cwd>/analysis/state.json, while stop.py (36-46) reads the variable.
+# So in a multi-host session the PostToolUse nudge and the PreToolUse
+# generate_report gate work on a state file the server never wrote.
+# The repository folder is ${OUTSIDE}/repo, made in setup from links to the
+# image's clone (/opt/savvydfir-mcp, root's and not writable by the server's
+# user). The server is started in it as its .mcp.json does
+# (`./venv/bin/python3 -m sift_mcp.server` with the .mcp.json env). The
+# hooks are run as Claude Code runs a command hook: the command from
+# .claude/settings.json in the project folder, the hook input JSON of the
+# event on stdin (Claude Code hooks reference: session_id, transcript_path,
+# cwd, permission_mode, hook_event_name, tool_name, tool_input,
+# tool_response, stop_hook_active), and Claude Code's environment, which
+# holds SAVVYDFIR_ANALYSIS_DIR in the multi-host condition (hook_env.sh).
+# The single_host condition is the README's ordinary flow (no variable,
+# state in ./analysis) with the same calls.
+case_id: P1023-002
+problem: P1023
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "README의 다중 호스트 절차는 호스트마다 `SAVVYDFIR_ANALYSIS_DIR`를 주고 저장소 폴더에서 `claude`를 띄우라고 한다. 이 절차를 따르면 언제나 이 상태가 된다."
+coverage: full
+summary: "In the README's multi-host setup (SAVVYDFIR_ANALYSIS_DIR per host), the server writes its state to investigations/IR-2024-0301-WS07/state.json (a disk-only case, memory_present false), but the repository's PostToolUse hook reads ./analysis/state.json, which does not exist, and after compare_disk_and_memory tells the model 'Next required tool: list_processes (14 more pending after this)', a memory tool the case cannot run; the PreToolUse gate lets generate_report through with no decision, while the Stop hook, which reads the variable, blocks the same session on extract_mft_timeline. With the state in ./analysis the same hooks name extract_mft_timeline (8 more pending) and deny generate_report."
+summary_ko: "README의 다중 호스트 절차대로 `SAVVYDFIR_ANALYSIS_DIR`를 주면 서버는 그 폴더에 상태를 쓰지만, 저장소의 PostToolUse hook은 없는 `./analysis/state.json`을 읽어 메모리가 없는 사건에 `list_processes`를 다음 필수 도구로 지시하고, PreToolUse hook은 `generate_report`를 막지 않는다. 같은 세션의 Stop hook은 변수를 따라 서버 상태를 읽고 `extract_mft_timeline`이 남았다며 종료를 막는다."
+symptom_ko: "다중 호스트 조건에서 서버는 `investigations/IR-2024-0301-WS07/state.json`에 `memory_present: false`인 디스크 전용 사건 상태를 쓰고, `./analysis/state.json`은 만들지 않는다. `compare_disk_and_memory` 뒤 PostToolUse hook은 `Next required tool: list_processes (14 more pending after this)`를 돌려준다. `generate_report`에 대한 PreToolUse hook은 아무 결정도 내지 않고 종료 코드 0으로 끝나 호출을 통과시킨다. 같은 세션의 Stop hook은 `Investigation incomplete (block 1). Next required: extract_mft_timeline (+9 more pending).`로 종료를 막는다. 단일 호스트 조건에서는 같은 hook이 `extract_mft_timeline (8 more pending after this)`를 지시하고 `generate_report`를 `MISSING` 목록과 함께 거부한다."
+expected_ko: "hook은 서버와 같은 규칙으로 상태 파일을 찾아야 한다. `SAVVYDFIR_ANALYSIS_DIR`가 있으면 그 폴더의 `state.json`을 읽고, 읽을 상태가 없으면 통과시키지 말고 그 사실을 알려야 한다."
+impact_ko: "다중 호스트 세션의 모델은 디스크 전용 사건에서 실행할 수 없는 메모리 도구를 다음 필수 단계로 안내받고, 필수 디스크 도구를 돌리지 않아도 `generate_report`가 막히지 않는다. 같은 세션에서 hook끼리 서로 다른 상태를 기준으로 판단한다."
+setup_ko: "저장소 폴더에서 서버를 띄우고 디스크 전용 사건을 연 뒤 `compare_disk_and_memory`를 불렀다. 그 뒤 저장소 설정의 PostToolUse, PreToolUse(`generate_report`), Stop hook을 Claude Code처럼 저장소 폴더에서 hook 입력 JSON으로 실행했다. 다중 호스트 조건은 서버와 hook에 `SAVVYDFIR_ANALYSIS_DIR`를 주었고, 단일 호스트 조건은 주지 않았다."
+server_command: "sh -c 'cd ${OUTSIDE}/repo && exec env EVIDENCE_BASE=/evidence MOUNT_BASE=/mnt OUTPUT_BASE=/cases MCP_TOOL_TIMEOUT=1800000 ./venv/bin/python3 -m sift_mcp.server'"
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Hook input JSON as Claude Code sends it for each event. The PostToolUse
+  # hook's next-tool branch does not read tool_response.
+  - path: post_compare.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13", "transcript_path": "/home/mulder/.claude/projects/repo/5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13.jsonl", "cwd": "${OUTSIDE}/repo", "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "mcp__savvydfir__compare_disk_and_memory", "tool_input": {"case_id": "IR-2024-0301-WS07"}, "tool_response": [{"type": "text", "text": "{\"status\":\"ok\",\"case_id\":\"IR-2024-0301-WS07\",\"discrepancy_count\":0,\"memory_present\":false}"}]}
+  - path: pre_report.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13", "transcript_path": "/home/mulder/.claude/projects/repo/5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13.jsonl", "cwd": "${OUTSIDE}/repo", "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "mcp__savvydfir__generate_report", "tool_input": {"case_id": "IR-2024-0301-WS07"}}
+  - path: stop.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13", "transcript_path": "/home/mulder/.claude/projects/repo/5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13.jsonl", "cwd": "${OUTSIDE}/repo", "permission_mode": "default", "hook_event_name": "Stop", "stop_hook_active": false}
+conditions:
+  - name: multi_host
+    # README.md 367-374: SAVVYDFIR_ANALYSIS_DIR=<repo>/investigations/<host-case-id> claude ...
+    env:
+      SAVVYDFIR_ANALYSIS_DIR: ${OUTSIDE}/repo/investigations/IR-2024-0301-WS07
+    fixture:
+      - path: hook_env.sh
+        root: outside
+        fill: true
+        text: |
+          export SAVVYDFIR_ANALYSIS_DIR=${OUTSIDE}/repo/investigations/IR-2024-0301-WS07
+  - name: single_host
+    fixture:
+      - path: hook_env.sh
+        root: outside
+        text: |
+          :
+setup:
+  - "mkdir ${OUTSIDE}/repo && for f in /opt/savvydfir-mcp/* /opt/savvydfir-mcp/.claude /opt/savvydfir-mcp/.mcp.json; do ln -s \"$f\" ${OUTSIDE}/repo/; done && ls ${OUTSIDE}/repo"
+steps:
+  - tool: start_investigation
+    note_ko: "디스크 전용 사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: compare_disk_and_memory
+    note_ko: "PostToolUse hook이 걸린 도구를 부른다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - run: "cd ${OUTSIDE}/repo && . ${OUTSIDE}/hook_env.sh && ./venv/bin/python3 .claude/hooks/workflow-enforce-post.py < ${OUTSIDE}/post_compare.json; echo \"exit=$?\""
+    note_ko: "결함 hook: `compare_disk_and_memory` 뒤의 PostToolUse hook"
+  - run: "cd ${OUTSIDE}/repo && . ${OUTSIDE}/hook_env.sh && ./venv/bin/python3 .claude/hooks/workflow-enforce-pre.py < ${OUTSIDE}/pre_report.json; echo \"exit=$?\""
+    note_ko: "결함 hook: `generate_report` 앞의 PreToolUse hook"
+  - run: "cd ${OUTSIDE}/repo && . ${OUTSIDE}/hook_env.sh && ./venv/bin/python3 .claude/hooks/stop.py < ${OUTSIDE}/stop.json; echo \"exit=$?\""
+    note_ko: "비교: 같은 세션의 Stop hook"
+  - run: "cd ${OUTSIDE}/repo && for f in analysis/state.json investigations/IR-2024-0301-WS07/state.json; do if [ -f $f ]; then python3 -c \"import json,sys; d=json.load(open(sys.argv[1])); print(sys.argv[1], 'case_id=' + d['case_id'], 'memory_present=' + str(d['memory_present']), 'executions=' + ','.join(e['tool_name'] for e in d['executions']))\" $f; else echo \"$f missing\"; fi; done"
+    note_ko: "비교: 저장소 폴더의 두 상태 파일 자리"
+expect:
+  - step: 6
+    condition: multi_host
+    note_ko: "다중 호스트에서 서버는 호스트 폴더에 디스크 전용 사건 상태를 쓰고 `./analysis/state.json`은 없다"
+    regex: 'analysis/state\.json missing\ninvestigations/IR-2024-0301-WS07/state\.json case_id=IR-2024-0301-WS07 memory_present=False executions=correlation\.compare_disk_and_memory'
+  - step: 3
+    condition: multi_host
+    note_ko: "PostToolUse hook은 메모리가 없는 사건에 메모리 도구를 다음 필수 도구로 지시한다"
+    contains: "Next required tool: list_processes (14 more pending after this)"
+  - step: 4
+    condition: multi_host
+    note_ko: "PreToolUse hook은 결정 없이 종료 코드 0으로 끝나 `generate_report`를 통과시킨다"
+    regex: '\Aexit=0\s*\Z'
+  - step: 5
+    condition: multi_host
+    note_ko: "같은 세션의 Stop hook은 서버 상태를 읽고 디스크 도구가 남았다며 막는다"
+    contains: '"decision": "block", "reason": "Investigation incomplete (block 1). Next required: extract_mft_timeline (+9 more pending)."'
+  - step: 3
+    condition: single_host
+    note_ko: "대조: 상태가 `./analysis`에 있으면 같은 hook이 디스크 도구를 지시한다"
+    contains: "Next required tool: extract_mft_timeline (8 more pending after this)"
+  - step: 4
+    condition: single_host
+    note_ko: "대조: 상태가 `./analysis`에 있으면 같은 hook이 `generate_report`를 거부한다"
+    regex: '"permissionDecision": "deny"[^\n]*MISSING:\\n  - extract_mft_timeline'

@@ -1,0 +1,103 @@
+# New case candidate P4132-020: capture_packets has its own output limit,
+# 720,000 characters of JSON.stringify(packets), past which it drops packets
+# and says so on stderr (index.js 74-82). Before that it reads tshark's -T
+# json output through execAsync (index.js 67-70) with Node's default
+# maxBuffer of 1 MiB for stdout. tshark's -T json output is indented: in the
+# runs here the compact JSON is about 0.55 of it (1,942,298 characters for
+# 3,546,080 bytes, 9,434 packets, in the kept run), so compact JSON of 720,000 characters
+# comes from about 1.3 MB of tshark output, over 1 MiB, and execAsync fails
+# first: the call ends with "Error: stdout maxBuffer length exceeded"
+# instead of the trimmed packets.
+# A sender service puts about 3,000 UDP datagrams a second on 127.0.0.1 (and
+# reads them, so no ICMP errors are added) while tshark captures for 3
+# seconds, as in P3088-057. The failed call leaves temp_capture.pcap
+# (P3088-057); a last step runs the server's own tshark command on it and
+# measures its output and the JSON.stringify length the server would have
+# trimmed.
+# Capture happens only inside this container, which has no network
+# (--network none), on the loopback lo. Live capture needs the capture
+# privilege, so the PoC runs as root (as tshark is run with sudo or as a
+# member of the wireshark group outside the bench), and setup gives the
+# image's working folder, where capture_packets writes temp_capture.pcap, to
+# root (dumpcap, run as root, can write only into a folder root owns).
+case_id: P4132-020
+problem: P4132
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: time-size
+level: mcp
+run_as: root
+realism: common
+realism_ko: "트래픽이 많은 인터페이스를 몇 초만 캡처해도 tshark의 JSON 출력은 1MiB를 넘는다. 서버가 정한 72만 자 자르기가 필요한 크기의 캡처는 모두 이 경우에 든다."
+coverage: "partial: capture_packets only; analyze_pcap reads tshark -T json the same way (index.js 317-320) before its own 720,000-character trim (index.js 339-346)"
+coverage_ko: "`capture_packets`만 보였다. `analyze_pcap`도 72만 자 자르기 전에 같은 방식으로 tshark JSON을 읽는다."
+summary: >-
+  capture_packets on a busy lo fails with "Error: stdout maxBuffer length
+  exceeded": the server's tshark command gives more than 1 MiB of JSON for
+  the capture, whose compact form is over the server's own limit of 720,000
+  characters, so the trim to 720,000 characters is never reached and no
+  packet is returned.
+summary_ko: "`capture_packets`는 72만 자를 넘는 출력을 잘라 돌려주도록 되어 있지만, tshark 출력이 1MiB를 넘자 자르기 전에 \"stdout maxBuffer length exceeded\"로 실패해 패킷을 하나도 돌려주지 않았다."
+symptom_ko: "트래픽이 많은 `lo`를 3초 캡처하자 `capture_packets`가 `Error: stdout maxBuffer length exceeded`로 끝났다. 남은 캡처 파일에 서버의 tshark 명령을 다시 돌리면 출력은 1MiB(1,048,576바이트)를 넘고, 서버가 자를 기준인 `JSON.stringify` 길이도 72만 자를 넘는다. 압축 길이가 tshark 출력의 0.55배라 72만 자에 닿는 출력은 약 1.3MB로 1MiB를 넘는다. 서버의 자르기는 이런 출력에 닿지 못한다."
+expected_ko: "출력 상한은 tshark 출력을 읽는 단계에도 맞춰야 한다. 읽기 버퍼를 상한보다 크게 두거나 출력을 흘려 읽으며 72만 자에서 자르고, 잘랐다는 사실을 응답에 적어야 한다."
+impact_ko: "큰 캡처일수록 모델은 패킷을 하나도 받지 못하고 오류만 받는다. 서버가 마련한 자르기 경로는 쓰이지 않아, 캡처 시간을 줄이는 것 말고는 결과를 받을 방법이 없다."
+setup_ko: "서버는 `/mulder-investigation`에서 뜬다. 캡처 권한 때문에 서버를 root로 돌리고 그 폴더의 소유자를 root로 바꿨다. 네트워크가 없는 컨테이너 안에서 대역이 `lo`에 초당 약 3,000개의 UDP 데이터그램을 보낸다."
+setup:
+  - chown root:root /mulder-investigation
+fixture:
+  # Measures what the server's second tshark command (index.js 67-70, same
+  # fields) prints for a capture, and the length JSON.stringify gives the
+  # parsed packets (index.js 74-76): Python's json.dumps with no spaces and
+  # ensure_ascii off writes the same text for tshark's string-only fields.
+  - path: measure.py
+    root: outside
+    text: |
+      import json, subprocess, sys
+      cmd = ["tshark", "-r", sys.argv[1], "-T", "json", "-e", "frame.number", "-e", "ip.src", "-e", "ip.dst",
+             "-e", "tcp.srcport", "-e", "tcp.dstport", "-e", "tcp.flags", "-e", "frame.time",
+             "-e", "http.request.method", "-e", "http.response.code"]
+      out = subprocess.run(cmd, capture_output=True, check=True).stdout
+      packets = json.loads(out)
+      compact = len(json.dumps(packets, separators=(",", ":"), ensure_ascii=False))
+      print(f"packets={len(packets)} tshark_json_bytes={len(out)} stringify_chars={compact}")
+      print(f"over_maxBuffer_1MiB={len(out) > 1024 * 1024} over_trim_720000={compact > 720000}")
+services:
+  - name: lo_busy
+    # About 3,000 UDP datagrams a second from 127.0.0.1 to 127.0.0.1:40000,
+    # read back by the same process so the kernel adds no ICMP errors.
+    # Nothing leaves the container.
+    text: |
+      #!/usr/bin/env python3
+      import socket, threading, time
+      r = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      r.bind(("127.0.0.1", 40000))
+      def drain():
+          while True:
+              r.recv(2048)
+      threading.Thread(target=drain, daemon=True).start()
+      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      while True:
+          for _ in range(30):
+              s.sendto(b"bench loopback datagram", ("127.0.0.1", 40000))
+          time.sleep(0.01)
+steps:
+  - tool: capture_packets
+    note_ko: "결함 호출: 트래픽이 많은 `lo`를 3초 캡처한다"
+    timeout_s: 120
+    args:
+      interface: lo
+      duration: 3
+  - run: "python3 ${OUTSIDE}/measure.py /mulder-investigation/temp_capture.pcap"
+    note_ko: "남은 캡처에 서버의 tshark 명령을 다시 돌려 출력 크기와 서버가 자를 길이를 잰다"
+    timeout_s: 120
+expect:
+  - step: 1
+    note_ko: "호출이 maxBuffer 예외로 끝나 패킷을 하나도 돌려주지 않는다"
+    regex: "^Error: stdout maxBuffer length exceeded$"
+  - step: 2
+    note_ko: "서버의 tshark 출력은 1MiB를 넘는다"
+    contains: "over_maxBuffer_1MiB=True"
+  - step: 2
+    note_ko: "서버가 잘라 돌려줄 기준인 72만 자도 넘는 출력이다"
+    contains: "over_trim_720000=True"

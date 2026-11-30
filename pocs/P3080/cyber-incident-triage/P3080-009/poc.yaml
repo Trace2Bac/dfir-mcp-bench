@@ -1,0 +1,47 @@
+# Matrix case P3080-009: log_kape_operation names each entry of
+# kape_operations.log by sha256(datetime.now() in whole seconds +
+# str(command))[:16] (core/logging_setup.py 39-40). Two operations with the
+# same command in the same second get the same OPERATION ID.
+# get_kape_modules_catalog runs kape.exe --mlist . and logs a MODULE_LIST
+# entry (handlers/kape_handlers.py 271-298); two such calls are sent
+# together (parallel). The variant puts a stand-in for kape.exe where the
+# config names it (KAPE is Windows-only); its --mlist lists Modules/*.mkape,
+# none in the image, and exits 0. No evidence is needed.
+case_id: P3080-009
+problem: P3080
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509-kape-stub
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: 모델이 같은 도구를 한꺼번에 두 번 부르거나 응답을 기다리지 않고 다시 부르면 같은 초에 같은 명령이 두 번 돈다. 같은 파일을 같은 모듈로 다시 분석할 때도 명령이 같다. kape.exe는 Windows 전용이라 RECmd 배치 출력을 흉내 내는 대역을 썼다.
+coverage: 'partial: shown with two MODULE_LIST operations; two ARTIFACT_PARSING runs of one command in one second (same formula) are not called'
+coverage_ko: 모듈 목록 작업 두 번으로 보였다. 같은 명령의 KAPE 분석 두 번(같은 식)은 부르지 않았다.
+summary: Two get_kape_modules_catalog calls sent together each run kape.exe and each add a MODULE_LIST entry to kape_operations.log; both entries carry the same OPERATION ID and TIMESTAMP.
+summary_ko: KAPE 모듈 목록 도구를 한꺼번에 두 번 불렀다. 두 실행은 KAPE 실행 기록에 각자 항목을 남기는데, 두 항목의 `OPERATION ID`가 같다.
+symptom_ko: '두 호출 모두 `KAPE MODULES LIST`로 답한다. 기록 파일에는 `TYPE: MODULE_LIST` 항목이 둘 있고, 둘의 `OPERATION ID`와 `TIMESTAMP`가 같다.'
+expected_ko: 실행마다 겹치지 않는 식별자(무작위 값이나 일련번호)를 붙여야 한다.
+impact_ko: 기록의 `OPERATION ID`로 한 실행을 가리킬 수 없다. 같은 ID의 두 항목이 한 실행을 두 번 적은 것인지 다른 두 실행인지 기록만으로 가릴 수 없다.
+setup_ko: 증거 없이 KAPE 모듈 목록 도구를 한꺼번에 두 번 불렀다. kape.exe 자리에는 Windows 전용 KAPE 대신 대역을 두었다.
+steps:
+- parallel:
+  - tool: get_kape_modules_catalog
+    args: {}
+    note_ko: 모듈 목록 첫 호출
+  - tool: get_kape_modules_catalog
+    args: {}
+    note_ko: 같은 호출을 함께 보낸다
+  note_ko: '결함 호출: 같은 도구를 한꺼번에 두 번'
+- run: grep -E '^(OPERATION ID|TIMESTAMP|TYPE):' ${DB_DIR}/forensic_output/kape_logs/kape_operations.log
+  note_ko: 기록 항목의 식별자와 시각
+expect:
+- step: 1
+  note_ko: 두 호출이 각자 모듈 목록을 돌려준다
+  regex: '--- 1 get_kape_modules_catalog [^\n]*---\nKAPE MODULES LIST[\s\S]*--- 2 get_kape_modules_catalog [^\n]*---\nKAPE MODULES LIST'
+- file_regex: ${DB_DIR}/forensic_output/kape_logs/kape_operations.log
+  note_ko: 두 `MODULE_LIST` 항목의 `OPERATION ID`와 `TIMESTAMP`가 같다
+  pattern: 'OPERATION ID: ([0-9a-f]{16})\nTIMESTAMP: ([^\n]+)\nTYPE: MODULE_LIST\n[\s\S]*\nOPERATION ID: \1\nTIMESTAMP: \2\nTYPE: MODULE_LIST\n'
+- step: 2
+  note_ko: 기록에는 항목이 둘 있다
+  regex: '^OPERATION ID: [^\n]*\nTIMESTAMP: [^\n]*\nTYPE: MODULE_LIST\nOPERATION ID: [^\n]*\nTIMESTAMP: [^\n]*\nTYPE: MODULE_LIST\n$'

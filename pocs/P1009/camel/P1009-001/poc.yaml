@@ -1,0 +1,94 @@
+# The run uses variant camel-63f4cb2-short-idle: the same Camel commit with only the idle
+# session sweeper's eviction time cut from 4 hours to 3 minutes (servers/camel/patches/
+# short-idle-evict.patch), so the wait is minutes. The eviction itself is unchanged; on
+# the real server the same happens after 4 hours without a call.
+# Matrix case P1009-001: SetCaseId (MCPServer.cs 51-67) stores the case
+# name in the session's SessionContext. IdleSessionSweeper (Sessions.cs
+# 188-209) runs SweepIdle every minute with evictTtl = 4 hours (Sessions.cs
+# 191, 196) and ends a session idle longer than that (Sessions.cs 151-169).
+# In stdio every call uses the session id "default" (MCPServer.cs 531-532),
+# so the next call on the same connection gets a new context from
+# GetOrCreate whose CaseId is the session id, "default" (Sessions.cs
+# 110-126). Each Execute then records its commands in
+# <case-dir>/logs/audit-default.clef instead of the case's file (Runtime.cs
+# 161-174, Program.cs 70-73), and nothing in the response says the case
+# association was lost: the only trace is the "[audit] case=..." line the
+# server appends to each Execute result (MCPServer.cs 492-493).
+# Here the analyst sets the case id, hashes the DC01 triage ZIP, waits 4
+# hours and 3 minutes, and unzips it into a working folder.
+case_id: P1009-001
+problem: P1009
+server: camel
+variant: camel-63f4cb2-short-idle
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석가는 밤새 세션을 열어 둔 채 자리를 비우거나, 긴 수집을 기다리며 몇 시간 동안 서버를 부르지 않는다. 다음 날 같은 세션으로 이어 가면 이 조건이 된다."
+coverage: full
+summary: >-
+  After SetCaseId names the case szechuan-dc01, an Execute call is recorded
+  in audit-szechuan-dc01.clef; after 4 hours and 3 minutes with no call on
+  the same session, the next Execute is recorded in audit-default.clef
+  under case "default", and the response gives no notice that the case was
+  reset.
+summary_ko: "`SetCaseId`로 사건을 szechuan-dc01로 정하면 `Execute` 호출은 `audit-szechuan-dc01.clef`에 기록된다. 같은 세션에서 4시간 3분 동안 호출이 없으면 다음 `Execute`는 `default` 사건으로 `audit-default.clef`에 기록된다. 응답에는 사건이 바뀌었다는 안내가 없다."
+symptom_ko: "4시간 넘게 쉬자 서버가 세션을 지웠다. 같은 연결의 다음 호출은 사건 ID가 `default`인 새 문맥을 받았다. 그 호출의 명령은 `audit-default.clef`에 기록되었고 사건 기록 파일에는 없다. 응답 끝의 `[audit] case=default` 한 줄 말고는 사건 연결이 풀렸다는 안내가 없다."
+expected_ko: "사건 ID는 세션의 쉬는 시간과 관계없이 유지되어야 한다. 세션을 지웠다면 다음 호출에서 사건 연결이 풀렸다고 분명히 알리고, 사건을 다시 정하기 전에는 기록 대상을 바꾸지 않아야 한다."
+impact_ko: "분석가가 사건 기록 파일로 작업을 되짚으면 쉬고 난 뒤의 명령이 빠져 있다. 그 명령은 다른 사건 이름의 파일에 남는다."
+setup_ko: "사건의 증거 폴더에 DC01의 수집 ZIP(hosts 파일과 PowerShell 기록) 하나를 두었다. 사건 ID를 정하고 ZIP의 SHA-256을 구한 뒤, 4시간 3분 동안 서버를 부르지 않았다. 그다음 같은 세션에서 ZIP을 작업 폴더에 풀었다. 세션 정리 시간만 4시간에서 3분으로 줄인 variant(`camel-63f4cb2-short-idle`)로 돌렸다. 정리 동작은 실제 서버와 같다."
+fixture:
+  # A triage collection ZIP: the DC01 hosts file and the Administrator's
+  # PSReadLine history, deflated, member times 2020-09-19 03:30.
+  - path: dc01/DC01-triage.zip
+    base64: "UEsDBBQAAAAIAMAbM1EINrujNAEAABYCAAAkAAAAQy9XaW5kb3dzL1N5c3RlbTMyL2RyaXZlcnMvZXRjL2hvc3RzZZFNb1MxEEXXVOp/uFI2sOCRlAVKtwGJLgqREon1xJ4Xj3BmLI9fo/x75KQfAbyzr8/xHXmGlZVTlX1qeB8+YLFcfv54N58v8SihmtvYsLJahtub2e3NDNskDnEQnA4lM77/3Gw3GCUzJueI3emK3K7Wnx7WGK3il2i0o//lOVPBtJGooyXGgUoR3TtsxMMaFGNld3Y0QzJvUDqwD/hGIXUNa6sneLIpR+wYv7k0mIIUolGeJE6UkUV5wDbxlfMZ6pIdo2QKHCF6bjFK9YZgeTooRsvZjpfJehisVvZiGkX3b6X6YP8+QRrPyOulq6bOhSq1i5caMpP36tw9XiicjX2TLVB+U1R2y1MT0/4PiTRmjjhKS6L4+mMDac557PS7xd2XYT7MhwUu61XVw/v7l+P/wj9QSwMEFAAAAAgAwBszUUo3TE5TAAAAUgAAAGUAAABDL1VzZXJzL0FkbWluaXN0cmF0b3IvQXBwRGF0YS9Sb2FtaW5nL01pY3Jvc29mdC9XaW5kb3dzL1Bvd2VyU2hlbGwvUFNSZWFkTGluZS9Db25zb2xlSG9zdF9oaXN0b3J5LnR4dAXBTQqAIBAG0L3gHWYdSGcQIne1kA6gw1cZ/oRNuw7few5i7LQ96GTmlAWdBvrII4PFrPECC/lQLHN7qyyhQCsHMb5Ef4YOrdLNre7poDHkrNUPUEsBAhQAFAAAAAgAwBszUQg2u6M0AQAAFgIAACQAAAAAAAAAAAAAAKQBAAAAAEMvV2luZG93cy9TeXN0ZW0zMi9kcml2ZXJzL2V0Yy9ob3N0c1BLAQIUABQAAAAIAMAbM1FKN0xOUwAAAFIAAABlAAAAAAAAAAAAAACkAXYBAABDL1VzZXJzL0FkbWluaXN0cmF0b3IvQXBwRGF0YS9Sb2FtaW5nL01pY3Jvc29mdC9XaW5kb3dzL1Bvd2VyU2hlbGwvUFNSZWFkTGluZS9Db25zb2xlSG9zdF9oaXN0b3J5LnR4dFBLBQYAAAAAAgACAOUAAABMAgAAAAA="
+setup:
+  - "mkdir -p ${DB_DIR}/work"
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 ID를 정한다"
+    args: {caseId: szechuan-dc01}
+  - tool: Execute
+    note_ko: "비교: 사건 ID를 정한 직후 ZIP의 SHA-256을 구한다"
+    args:
+      script: |
+        const h = await UnixToolsToolkit.Sha256SumAsync("${EVIDENCE}/dc01/DC01-triage.zip");
+        log("sha256=" + h);
+    timeout_s: 120
+  - run: "sleep 300"
+    note_ko: "4시간 3분 동안 서버를 부르지 않는다(세션 정리 4시간, 점검 1분 간격)"
+    timeout_s: 600
+  - tool: Execute
+    note_ko: "결함 호출: 같은 세션에서 ZIP을 작업 폴더에 푼다"
+    args:
+      script: |
+        const r = await UnixToolsToolkit.UnzipAsync("${EVIDENCE}/dc01/DC01-triage.zip", "${DB_DIR}/work/dc01");
+        log(JSON.stringify(r));
+    timeout_s: 120
+  - run: "ls ${DB_DIR}/logs"
+    note_ko: "서버가 만든 기록 파일을 본다"
+expect:
+  - step: 1
+    contains: "Case id set to 'szechuan-dc01'"
+    note_ko: "사건 ID가 정해졌다"
+  - step: 2
+    contains: "[audit] case=szechuan-dc01 "
+    note_ko: "사건 ID를 정한 직후의 호출은 그 사건으로 기록된다"
+  - step: 4
+    contains: "[audit] case=default "
+    note_ko: "4시간 넘게 쉰 뒤의 호출은 `default` 사건으로 기록된다"
+  - step: 4
+    contains: "ConsoleHost_history.txt"
+    note_ko: "쉬고 난 뒤의 압축 풀기는 정상으로 끝났다"
+  - step: 4
+    not_regex: "(?i)session (was )?(expired|evicted|reset)|case id (was )?(reset|lost)|SetCaseId"
+    note_ko: "응답에는 사건 연결이 풀렸다는 안내가 없다"
+  - file_regex: "${DB_DIR}/logs/audit-szechuan-dc01.clef"
+    pattern: "\"Command\":\"/usr/bin/sha256sum\""
+    note_ko: "쉬기 전의 명령은 사건 기록 파일에 있다"
+  - file_not_contains: "${DB_DIR}/logs/audit-szechuan-dc01.clef"
+    text: "/usr/bin/unzip"
+    note_ko: "쉬고 난 뒤의 명령은 사건 기록 파일에 없다"
+  - file_regex: "${DB_DIR}/logs/audit-default.clef"
+    pattern: "\"Command\":\"/usr/bin/unzip\""
+    note_ko: "쉬고 난 뒤의 명령은 `default` 사건 기록 파일에 들어갔다"

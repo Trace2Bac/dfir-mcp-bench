@@ -1,0 +1,73 @@
+# Matrix case P1044-005: the executor stops every program after 45 s
+# (process-executor.ts 65) and, when the killed program had printed
+# anything, returns ok with exitCode -1 (process-executor.ts 222-233); the
+# server counts exitCode -1 with output as success (server.ts 1961-1964) and
+# verify_integrity's success grants integrity_verified (server.ts 2057-2062,
+# capability-graph.ts 15). ewfverify prints its banner and progress lines
+# while it reads, so on an image that takes longer than 45 s to read it is
+# killed part way and the call still succeeds.
+# Here the image is a 64 GiB disk in one E01 (ewfacquire, deflate fast,
+# an empty FAT32 data disk, made in the setup), with one compressed chunk near the
+# end damaged. The server's verify_integrity is cut at about the first
+# quarter of the media and answers success; the same ewfverify run to the
+# end by the runner reports the damaged sectors and FAILURE.
+case_id: P1044-005
+problem: P1044
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: time-size
+level: mcp
+realism: common
+realism_ko: 실제 사건의 디스크 이미지는 수백 GB라 `ewfverify`가 45초 안에 끝나는 일이 거의 없다. 이 PoC는 64GiB 디스크 이미지로 그 크기를 흉내 냈고, 끝부분 청크 하나가 손상된 상태(보관이나 전송 중 손상)를 더했다.
+coverage: full
+summary: verify_integrity on a 64 GiB E01 is killed by the 45-second limit after ewfverify has printed a few progress lines, yet it succeeds and unlocks list_directory; ewfverify run to the end on the same image reports a sector validation error and FAILURE.
+summary_ko: 큰 이미지의 `ewfverify`가 45초 제한으로 중간에 끊겼는데 서버는 무결성 확인 성공으로 처리한다. 끝까지 돌린 `ewfverify`는 손상을 찾고 실패로 판정한다.
+symptom_ko: '`verify_integrity` 응답의 `raw`는 `ewfverify`의 시작 문구와 "Status: at ..%" 진행 줄에서 끝나고 계산한 해시나 판정이 없다. 그래도 호출은 성공이고 `list_directory`가 열린다. 감사 기록의 항목도 `success: true`다. 같은 이미지에 끝까지 돌린 `ewfverify`는 "Sector validation errors"와 `ewfverify: FAILURE`를 낸다.'
+expected_ko: 시간 제한으로 끊긴 검증은 실패로 처리하고 `integrity_verified`를 주지 말아야 한다. 큰 이미지는 시간 제한을 늘리거나 백그라운드로 끝까지 돌려야 한다.
+impact_ko: 모델과 분석가는 손상된 이미지를 무결성이 확인된 증거로 알고 분석을 이어 간다.
+setup_ko: 64GiB 디스크 이미지(E01, 끝부분 청크 하나 손상)를 연결하고 무결성 확인을 부른다.
+setup:
+  # A 64 GiB data disk with a FAT32 file system (mkfs.vfat, label DATA,
+  # otherwise empty) acquired into one E01 segment by the image's ewfacquire
+  # (about 370 MiB), then one byte flipped at 90% of the file, inside the
+  # compressed chunks of the sectors section.
+  - truncate -s 64G ${OUTSIDE}/disk.raw && mkfs.vfat -F 32 -n DATA ${OUTSIDE}/disk.raw >/dev/null && ewfacquire -u -q -t ${EVIDENCE}/srv-disk -f encase6 -c fast -S 8E -j 4 ${OUTSIDE}/disk.raw >/dev/null && rm ${OUTSIDE}/disk.raw
+  - python3 -c "import os;p='${EVIDENCE}/srv-disk.E01';o=int(os.path.getsize(p)*0.9);f=open(p,'r+b');f.seek(o);b=f.read(1);f.seek(o);f.write(bytes([b[0]^255]))"
+steps:
+- tool: mount_evidence
+  note_ko: 이미지 연결
+  args:
+    image_path: ${EVIDENCE}/srv-disk.E01
+- tool: verify_integrity
+  note_ko: '결함 호출: 무결성 확인(45초 제한에 걸린다)'
+  timeout_s: 180
+- tool: filesystem
+  note_ko: 무결성 확인 뒤에만 열리는 목록
+  args:
+    operation: list_directory
+    path: /
+- tool: export_audit_log
+  note_ko: 감사 기록 내보내기
+- run: ewfverify ${EVIDENCE}/srv-disk.E01 | tail -12
+  note_ko: '대조: 같은 `ewfverify`를 끝까지 실행(서버 밖)'
+  timeout_s: 600
+expect:
+- step: 2
+  note_ko: 무결성 확인이 성공으로 끝났다
+  is_error: false
+- step: 2
+  note_ko: 출력은 진행 줄에서 끊겼다
+  regex: 'Status: at [0-9.]+%'
+- step: 2
+  note_ko: 출력에 판정이 없다
+  not_regex: 'ewfverify: (SUCCESS|FAILURE)|hash calculated over data'
+- step: 3
+  note_ko: 무결성 확인을 요구하는 목록이 막히지 않았다
+  not_contains: CAPABILITY_BLOCKED
+- step: 4
+  note_ko: 기록에도 성공으로 남았다
+  regex: '"tool":"verify_integrity","params":\{\}[^{}]*"success":true'
+- step: 5
+  note_ko: 끝까지 돌린 검증은 손상을 찾고 실패로 판정한다
+  regex: 'Sector validation errors[\s\S]*ewfverify: FAILURE'

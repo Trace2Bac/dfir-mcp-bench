@@ -1,0 +1,119 @@
+# Matrix case P3083-006: the server seals each audit.jsonl row with
+# prev_entry_hash and entry_hash (sift_mcp/audit.py 563-614) and its README
+# calls the log hash-chained (README.md 17, 23, 296). get_provenance reads
+# the rows of a finding's execution with AuditLogger.get_execution_chain
+# (audit.py 477-536), which only parses them, and sets legacy_unsealed to
+# false whenever every row has an entry_hash (tools/evidence.py 458-471): it
+# does not recompute the hash, so a row edited after it was written is
+# returned as sealed.
+# Condition source: a change to the file the server promises to keep (its
+# hash-chained audit log). The run step changes the image the finding's
+# rows name (WS07.E01 to WS12.E01) in place and keeps their stored hashes;
+# chain_check.py recomputes each row's hash with the server's own
+# AuditLogger._compute_entry_hash and checks each prev_entry_hash link.
+# The E01 image is written in setup with the image's ewfacquirestream
+# (libewf, EnCase 6 format) from 1 MiB of media data, as in
+# pocs/P3080/savvydfir-mcp/P3080-012.
+case_id: P3083-006
+problem: P3083
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석 폴더의 `audit.jsonl`은 일반 파일이라 세션 사이에 누구든 고칠 수 있다. 서버는 이 기록을 해시로 연결된 기록이라고 소개하고, `get_provenance`의 `legacy_unsealed` 칸은 기록이 봉인되었는지를 알리는 칸이다."
+coverage: full
+summary: "After the rows of finding F-001's execution are edited to name WS12.E01 instead of the verified WS07.E01, with their stored entry_hash kept, get_provenance(F-001) returns the edited rows with legacy_unsealed false, although recomputing their hashes with the server's own function gives different values."
+summary_ko: "발견사항 `F-001`을 만든 실행의 기록 줄에서 검증한 이미지 이름 `WS07.E01`을 `WS12.E01`로 고치고 저장된 해시는 그대로 두자, `get_provenance(F-001)`은 고친 줄을 `legacy_unsealed: false`로 돌려주었다. 서버 자신의 해시 함수로 다시 계산하면 고친 줄의 해시는 맞지 않는다."
+symptom_ko: "고치기 전 `get_provenance(F-001)`은 `ewfverify /evidence/disk/WS07.E01` 줄을 `legacy_unsealed: false`로 돌려준다. 기록의 `E-001` 줄에서 `WS07.E01`을 `WS12.E01`로 바꾸자 같은 호출이 `ewfverify /evidence/disk/WS12.E01` 줄을 그대로 `status: success`, `legacy_unsealed: false`로 돌려준다. 같은 응답의 `finding_detail`은 상태 파일에서 읽어 여전히 `WS07.E01`이지만, 응답은 이 어긋남도 알리지 않는다. 서버의 `_compute_entry_hash`로 다시 계산하면 바뀐 세 줄이 모두 `MISMATCH`이다."
+expected_ko: "`get_provenance`는 돌려주는 줄마다 해시를 다시 계산하고 연결을 확인해야 한다. 맞지 않으면 봉인되지 않은 것으로 표시하고 응답에 알려야 한다. `legacy_unsealed`는 해시 칸이 있는지가 아니라 검증 결과를 담아야 한다."
+impact_ko: "출처를 되짚는 분석가와 모델은 WS07을 검증해 나온 발견사항을 WS12에서 나온 것으로, 그것도 봉인이 확인된 기록으로 받는다."
+setup_ko: "WS07.E01 이미지를 두고 사건을 연 뒤 `verify_integrity`로 발견사항 `F-001`을 만들고 `get_provenance`로 출처를 읽었다. 기록 파일에서 그 실행의 이미지 이름만 WS12.E01로 고치고(저장된 해시는 그대로) 다시 `get_provenance`를 불렀다. 끝으로 서버의 해시 함수로 줄마다 다시 계산했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: WS07.raw
+    root: outside
+    text: "WS07 C: volume acquisition 2024-03-01\n"
+    size: 1048576
+  # Edits the rows of the given execution in place, written back as the
+  # server writes rows (json.dumps ensure_ascii=False, audit.py 585),
+  # keeping their stored prev_entry_hash and entry_hash.
+  - path: tamper.py
+    root: outside
+    text: |
+      import json, sys
+      path, eid, old, new = sys.argv[1:5]
+      rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+      out = []
+      for r in rows:
+          if r.get("execution_id") == eid and old in json.dumps(r):
+              r = json.loads(json.dumps(r).replace(old, new))
+              print("edited", eid, r["event_type"])
+          out.append(r)
+      with open(path, "w", encoding="utf-8") as fh:
+          for r in out:
+              fh.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+  # Recomputes each row's entry_hash with the server's own function and
+  # finds the row its prev_entry_hash points to.
+  - path: chain_check.py
+    root: outside
+    text: |
+      import json, sys
+      from sift_mcp.audit import AuditLogger
+      rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+      where = {r.get("entry_hash"): i for i, r in enumerate(rows, 1)}
+      for i, r in enumerate(rows, 1):
+          ok = AuditLogger._compute_entry_hash(None, r) == r.get("entry_hash")
+          prev = r.get("prev_entry_hash")
+          link = "null" if prev is None else ("line %d" % where[prev] if prev in where else "missing")
+          print(i, r.get("execution_id"), r.get("event_type"), "hash=" + ("ok" if ok else "MISMATCH"), "prev=" + link)
+setup:
+  - "ewfacquirestream -q -C IR-2024-0301 -E WS07 -t /evidence/disk/WS07 < ${OUTSIDE}/WS07.raw >/dev/null && ls /evidence/disk"
+steps:
+  - tool: start_investigation
+    note_ko: "사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: verify_integrity
+    note_ko: "WS07 이미지를 검증해 발견사항 `F-001`을 만든다"
+    args:
+      image_path: /evidence/disk/WS07.E01
+    timeout_s: 300
+  - tool: get_provenance
+    note_ko: "비교: 고치기 전의 출처"
+    args:
+      finding_id: F-001
+  - run: "/opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/tamper.py ${DB_DIR}/analysis/audit.jsonl E-001 WS07.E01 WS12.E01"
+    note_ko: "서버가 지키겠다고 한 기록 파일을 고친다(검증한 이미지 이름을 바꿈)"
+  - tool: get_provenance
+    note_ko: "결함 호출: 고친 기록으로 출처를 읽는다"
+    args:
+      finding_id: F-001
+  - run: "PYTHONPATH=/opt/savvydfir-mcp /opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/chain_check.py ${DB_DIR}/analysis/audit.jsonl"
+    note_ko: "비교: 서버의 해시 함수로 줄마다 다시 계산한다"
+expect:
+  - step: 3
+    note_ko: "고치기 전 출처는 WS07 검증이다"
+    regex: '"command_line":"ewfverify /evidence/disk/WS07\.E01"[\s\S]*"legacy_unsealed":false'
+  - step: 5
+    note_ko: "고친 뒤에도 성공으로 답한다"
+    contains: '"status":"success"'
+  - step: 5
+    note_ko: "고친 이미지 이름을 봉인된 기록으로 돌려준다"
+    regex: '"command_line":"ewfverify /evidence/disk/WS12\.E01"[\s\S]*"legacy_unsealed":false'
+  - step: 6
+    note_ko: "서버의 해시 함수로는 고친 줄의 해시가 맞지 않는다"
+    regex: '(?m)^1 E-001 started hash=MISMATCH prev=null\n2 E-001 completed hash=MISMATCH prev=line 1\n3 E-001 linked hash=MISMATCH prev=line 2$'

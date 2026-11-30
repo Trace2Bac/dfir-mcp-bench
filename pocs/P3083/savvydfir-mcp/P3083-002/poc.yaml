@@ -1,0 +1,120 @@
+# Matrix case P3083-002: the server seals each audit.jsonl row with
+# prev_entry_hash and entry_hash (sift_mcp/audit.py 597-614) and its README
+# calls the log hash-chained (README.md 17, 23, 296). When a server process
+# starts, AuditLogger reads the existing file once (audit.py 94, 616-658)
+# and takes only the last row's entry_hash as the head of its chain and the
+# highest E-NNN as its counter; it recomputes no hash and checks no link.
+# So after a row is edited and the last row removed between sessions, the
+# next session links its first row to whatever row is now last, and the
+# chain it extends looks whole from that point on.
+# Condition source: a change to the file the server promises to keep (its
+# hash-chained audit log). Between the sessions the run step edits the
+# first row's command_line (the case it ran on) and removes the last row
+# (the completed row of a failed sigma_hunt), keeping the other rows'
+# stored hashes; `restart: true` ends the server and starts it again on the
+# same analysis folder, as the next Claude Code session does.
+# chain_check.py recomputes each row's hash with the server's own
+# AuditLogger._compute_entry_hash and finds the row each prev_entry_hash
+# points to.
+case_id: P3083-002
+problem: P3083
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석 폴더의 `audit.jsonl`은 일반 파일이라 세션 사이에 누구든 고치거나 줄을 지울 수 있다. 서버는 이 기록을 해시로 연결된 기록이라고 소개하므로, 다음 세션이 기록을 이어 받을 때가 변경을 알아챌 자리다."
+coverage: full
+summary: "After the first audit row's command_line is edited and the last row (the failed sigma_hunt's completed row) removed between sessions, the restarted server gives no warning and its next call E-003 starts with prev_entry_hash pointing to the row that is now last, so the chain continues from the edited and shortened log; the server's own hash function shows the edited row no longer matches."
+summary_ko: "세션 사이에 첫 기록 줄의 `command_line`을 고치고 마지막 줄(실패한 `sigma_hunt`의 `completed` 줄)을 지우자, 다시 띄운 서버는 아무 경고 없이 다음 호출 `E-003`의 첫 줄을 지금 마지막 줄의 해시에 이어 썼다. 서버의 해시 함수로 다시 계산하면 고친 첫 줄은 맞지 않는다."
+symptom_ko: "첫 세션은 `compare_disk_and_memory`(`E-001`)와 실패한 `sigma_hunt`(`E-002`)를 기록한다. 세션 사이에 `E-001` started 줄의 `command_line`을 다른 사건 ID로 고치고 `E-002` completed 줄을 지운다. 다시 띄운 서버는 사건을 다시 열고 `compare_disk_and_memory`를 `E-003`으로 성공 처리하며, 응답 어디에도 기록 변경을 알리지 않는다. 기록 파일에서 `E-003` started 줄의 `prev_entry_hash`는 남은 마지막 줄인 `E-002` started를 가리키고, 고친 첫 줄은 해시가 맞지 않는다."
+expected_ko: "서버는 기록을 이어 받을 때 줄마다 해시와 연결을 확인하고, 마지막 해시와 줄 수 같은 기준을 기록 밖에 두어 끝이 잘린 것도 알아내야 한다. 맞지 않으면 이어 쓰기 전에 알리거나 끊긴 자리를 기록해야 한다."
+impact_ko: "이어진 기록을 해시 연결로 검사하는 분석가는 새 세션의 줄부터 끝까지 연결이 맞는 것을 보고 기록 전체가 온전하다고 믿기 쉽다. 지워진 실패 결과와 고친 첫 줄은 서버의 응답과 새 기록 어디에도 드러나지 않는다."
+setup_ko: "첫 세션에서 사건을 열고 `compare_disk_and_memory`와 마운트되지 않은 경로의 `sigma_hunt`(실패)를 불렀다. 세션 사이에 기록 파일의 첫 줄을 고치고 마지막 줄을 지운 뒤 서버를 다시 띄워, 사건을 열고 `compare_disk_and_memory`를 다시 불렀다. 끝으로 서버의 해시 함수로 줄마다 다시 계산했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Edits the first row's command_line and removes the last row, written
+  # back as the server writes rows (json.dumps ensure_ascii=False, audit.py
+  # 585), keeping every other stored prev_entry_hash and entry_hash.
+  - path: tamper.py
+    root: outside
+    text: |
+      import json, sys
+      path = sys.argv[1]
+      rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+      rows[0]["command_line"] = rows[0]["command_line"].replace("IR-2024-0301-WS07", "IR-2024-0301-WS12")
+      print("edited line 1", rows[0]["execution_id"], rows[0]["event_type"], rows[0]["command_line"])
+      gone = rows.pop()
+      print("removed line %d" % (len(rows) + 1), gone["execution_id"], gone["event_type"], gone["tool"], "exit_code=%s" % gone["exit_code"])
+      with open(path, "w", encoding="utf-8") as fh:
+          for r in rows:
+              fh.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+  # Recomputes each row's entry_hash with the server's own function and
+  # finds the row its prev_entry_hash points to.
+  - path: chain_check.py
+    root: outside
+    text: |
+      import json, sys
+      from sift_mcp.audit import AuditLogger
+      rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+      where = {r.get("entry_hash"): i for i, r in enumerate(rows, 1)}
+      for i, r in enumerate(rows, 1):
+          ok = AuditLogger._compute_entry_hash(None, r) == r.get("entry_hash")
+          prev = r.get("prev_entry_hash")
+          link = "null" if prev is None else ("line %d" % where[prev] if prev in where else "missing")
+          print(i, r.get("execution_id"), r.get("event_type"), "hash=" + ("ok" if ok else "MISMATCH"), "prev=" + link)
+steps:
+  - tool: start_investigation
+    note_ko: "첫 세션이 사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: compare_disk_and_memory
+    note_ko: "첫 세션의 첫 기록 호출(`E-001`)"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: sigma_hunt
+    note_ko: "마운트되지 않은 경로로 불러 실패 줄(`E-002`)을 남긴다"
+    args:
+      evtx_path: /mnt/disk/Windows/System32/winevt/Logs
+      case_id: IR-2024-0301-WS07
+    timeout_s: 300
+  - run: "/opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/tamper.py ${DB_DIR}/analysis/audit.jsonl"
+    note_ko: "세션 사이에 서버가 지키겠다고 한 기록 파일의 첫 줄을 고치고 마지막 줄을 지운다"
+  - restart: true
+    note_ko: "같은 분석 폴더로 서버를 다시 띄운다(다음 세션)"
+  - tool: start_investigation
+    note_ko: "다음 세션이 사건을 다시 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: compare_disk_and_memory
+    note_ko: "결함 호출: 다음 세션의 첫 기록 호출"
+    args:
+      case_id: IR-2024-0301-WS07
+  - run: "PYTHONPATH=/opt/savvydfir-mcp /opt/savvydfir-mcp/venv/bin/python3 ${OUTSIDE}/chain_check.py ${DB_DIR}/analysis/audit.jsonl"
+    note_ko: "비교: 서버의 해시 함수로 줄마다 다시 계산한다"
+expect:
+  - step: 4
+    note_ko: "첫 줄을 고치고 실패한 `sigma_hunt`의 `completed` 줄을 지웠다"
+    regex: 'edited line 1 E-001 started [^\n]*IR-2024-0301-WS12[^\n]*\nremoved line 5 E-002 completed detection\.sigma_hunt exit_code=1'
+  - step: 7
+    note_ko: "다시 띄운 서버는 경고 없이 다음 호출을 `E-003`으로 성공 처리한다"
+    regex: '\A\{"status":"ok"[\s\S]*"execution_id":"E-003"'
+  - step: 8
+    note_ko: "고친 첫 줄은 서버의 해시 함수로 다시 계산하면 맞지 않는다"
+    regex: '(?m)^1 E-001 started hash=MISMATCH prev=null$'
+  - step: 8
+    note_ko: "새 세션의 첫 줄은 지금 마지막 줄(`E-002` started)에 이어져, 지운 줄 자리가 드러나지 않는다"
+    regex: '(?m)^4 E-002 started hash=ok prev=line 3\n5 E-003 started hash=ok prev=line 4$'

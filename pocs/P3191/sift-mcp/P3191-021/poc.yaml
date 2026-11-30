@@ -1,0 +1,83 @@
+# Matrix case P3191-021: with Codex as the client, the repository's Stop
+# hook (claude-code/shared/hooks/codex-stdin-capture.sh, installed by
+# `vhir setup client --client=codex` as codex/requirements.toml's
+# [[hooks.Stop]]; Valhuntir codex_controls.py 36-38) reads the session's
+# transcript and appends one "event": "write_stdin" entry for every
+# write_stdin call not yet recorded (64-107). Each entry's ts is the time
+# the hook writes it (day = datetime.now(...), 83-85), not the transcript
+# line's own timestamp, so every call captured in one run gets the same
+# ts. The same happens when the audit hook runs the capture after a shell
+# call (forensic-audit.sh 204-208).
+# The hook is copied from the image's source tree into ~/.vhir/hooks as the
+# installer copies it and run with Codex's Stop hook input (hook_event_name,
+# session_id, cwd, transcript_path, stop_hook_active; the fields the
+# repository's own tests/test_claude_code/test_codex_audit.py sends, with
+# stop_hook_active from Codex's hook input), HOME the examiner's (the
+# gateway's HOME under launch.py). The transcript lines are in the shape
+# that test writes for Codex 0.158's rollout file (timestamp, type
+# response_item, payload function_call write_stdin with arguments and
+# call_id); the setup writes three of them 240, 150 and 60 seconds before
+# the Stop, as a session typing into sqlite3 over four minutes leaves them.
+case_id: P3191-021
+problem: P3191
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: time-size
+level: mcp
+realism: common
+realism_ko: "Codex로 조사할 때 대화형 프로그램(`sqlite3`, `python3`)에 여러 번 입력하고 세션을 끝내는 것은 흔하다. 셸 호출 없이 입력만 이어지면 모두 Stop에서 한꺼번에 적힌다."
+coverage: "partial: three calls captured by the Stop hook; the capture run by the audit hook after a shell call writes the same ts and is not run here"
+coverage_ko: "Stop hook이 한꺼번에 적은 호출 셋만 보였다. 셸 호출 뒤 기록 hook이 함께 돌리는 경우도 같은 시각을 적지만 여기서는 돌리지 않았다."
+summary: 'Three write_stdin calls made 240, 150 and 60 seconds before the session stopped, each with its own millisecond timestamp in the transcript, are written by the Stop hook as three audit entries with one and the same ts, the time the hook ran.'
+summary_ko: "세션이 끝나기 240초, 150초, 60초 전에 보낸 `write_stdin` 호출 셋은 transcript에 각자 밀리초까지 시각이 있지만, Stop hook은 이를 hook이 돈 때의 같은 `ts` 하나로 기록 세 줄에 적는다."
+symptom_ko: "Stop hook은 transcript에서 아직 적지 않은 `write_stdin` 호출을 한꺼번에 옮기면서 각 줄의 시각 대신 기록하는 때의 현재 시각을 모든 항목의 `ts`로 쓴다."
+expected_ko: "각 항목의 `ts`는 그 호출이 transcript에 적힌 시각이어야 한다. 기록한 시각을 함께 적으려면 다른 칸으로 나눠야 한다."
+impact_ko: "기록만 보는 검토자는 세 입력이 같은 순간에 들어갔다고 읽고, 실제로 몇 분에 걸쳐 언제 들어갔는지, 그 사이의 다른 호출과 어떤 순서였는지 알 수 없다."
+setup_ko: "사건을 만들고 MCP로 명령 하나를 실행했다. Codex 세션의 transcript에 `sqlite3`로 보낸 `write_stdin` 호출 세 줄을 4분에 걸친 시각으로 두고, 세션이 끝날 때의 Stop hook을 돌렸다."
+setup:
+  - "mkdir -p ${DB_DIR}/home/.vhir/hooks ${DB_DIR}/home/.codex/sessions && cp -p /opt/vhir/src/sift-mcp/claude-code/shared/hooks/codex-stdin-capture.sh ${DB_DIR}/home/.vhir/hooks/"
+fixture:
+  - path: stop.json
+    root: outside
+    fill: true
+    text: |
+      {"hook_event_name": "Stop", "session_id": "019a5c3e-7d21-7b40-9e8f-2c4a6b8d0e13", "cwd": "${DB_DIR}/home/cases/INC-2026-0302", "transcript_path": "${DB_DIR}/home/.codex/sessions/rollout-019a5c3e.jsonl", "stop_hook_active": false}
+  # Writes the rollout lines: one other item, then a write_stdin call per
+  # argument pair (seconds before now, then the text typed).
+  - path: rollout.py
+    root: outside
+    text: |
+      import datetime, json, sys
+      path, items = sys.argv[1], sys.argv[2:]
+      now = datetime.datetime.now(datetime.timezone.utc)
+      def at(sec):
+          return (now - datetime.timedelta(seconds=sec)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+      lines = [json.dumps({"type": "response_item", "payload": {"type": "message"}})]
+      for n, (sec, chars) in enumerate(zip(items[0::2], items[1::2]), 1):
+          args = json.dumps({"session_id": 41237, "chars": chars.replace("\\n", "\n"), "yield_time_ms": 800})
+          lines.append(json.dumps({"timestamp": at(int(sec)), "type": "response_item",
+                                   "payload": {"type": "function_call", "id": "fc_%d" % n, "name": "write_stdin",
+                                               "arguments": args, "call_id": "call_stdin_%d" % n}}))
+          print("transcript write_stdin", n, json.loads(lines[-1])["timestamp"])
+      with open(path, "w") as f:
+          f.write("\n".join(lines) + "\n")
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 browser history", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "같은 사건에서 MCP로 실행한 명령(서버가 기록한다)"
+    args: {command: [uname, "-a"], purpose: "Record the SIFT host kernel"}
+  - run: "python3 -I ${OUTSIDE}/rollout.py ${DB_DIR}/home/.codex/sessions/rollout-019a5c3e.jsonl 240 '.tables\\n' 150 'SELECT url, visit_count FROM moz_places ORDER BY visit_count DESC LIMIT 20;\\n' 60 '.quit\\n' && cd ${DB_DIR}/home/cases/INC-2026-0302 && HOME=${DB_DIR}/home ${DB_DIR}/home/.vhir/hooks/codex-stdin-capture.sh < ${OUTSIDE}/stop.json; echo \"exit=$?\"; date -u +%Y-%m-%dT%H:%M:%SZ; cut -c1-160 audit/claude-code.jsonl"
+    note_ko: "결함 단계: 4분에 걸친 `write_stdin` 세 번 뒤 세션이 끝날 때의 Stop hook"
+expect:
+  - step: 3
+    note_ko: "transcript의 세 호출은 시각이 모두 다르다"
+    regex: 'transcript write_stdin 1 (\S+)\ntranscript write_stdin 2 (?!\1\n)(\S+)\ntranscript write_stdin 3 (?!\1\n)(?!\2\n)\S+\n'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/claude-code.jsonl
+    note_ko: "세 기록은 모두 같은 `ts`를 받았다"
+    pattern: '(?m)^\{"ts": "([^"]+)", "source": "claude-code-hook", "client": "codex", "event": "write_stdin", "tool_use_id": "call_stdin_1",[^\n]*\n\{"ts": "\1", [^\n]*"tool_use_id": "call_stdin_2",[^\n]*\n\{"ts": "\1", [^\n]*"tool_use_id": "call_stdin_3",'
+  - step: 3
+    note_ko: "그 `ts`는 첫 호출의 시각이 아니라 hook이 돈 때의 시각이다"
+    regex: 'transcript write_stdin 1 (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d{3}Z\n[\s\S]*\nexit=0\n(?!\1Z)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n\{"ts": "(?!\1Z)'

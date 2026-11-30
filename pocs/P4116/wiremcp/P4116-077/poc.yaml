@@ -1,0 +1,241 @@
+# New case candidate P4116-077: check_threats runs `tshark -T fields -e
+# ip.src -e ip.dst` on its capture and splits each line on tabs only
+# (index.js 196-205). tshark joins the values of a field that occurs more
+# than once in a packet with "," (its default -E occurrence=a, aggregator
+# ","), so a packet with two IPv4 headers (a tunnel: VXLAN, GRE, IP-in-IP)
+# gives "outer,inner" as one entry. That string is compared with the URLhaus
+# IPs as a whole (index.js 224-225), so an address that is on the list but
+# appears only as the inner header never matches, and the verdict is "No
+# threats detected".
+# Two conditions with the same URLhaus stand-in: in one a sender puts plain
+# UDP datagrams from 203.0.113.66 on lo; in the other the same datagram is
+# carried in VXLAN (UDP 4789, as mirrored traffic is delivered, for example
+# by AWS VPC Traffic Mirroring) between 127.0.0.1 and 127.0.0.1.
+# Capture happens only inside this container, which has no network
+# (--network none), on the loopback lo. Live capture needs the capture
+# privilege, so the PoC runs as root (as tshark is run with sudo or as a
+# member of the wireshark group outside the bench), and setup gives the
+# image's working folder, where check_threats writes temp_capture.pcap, to
+# root (dumpcap, run as root, can write only into a folder root owns).
+# No request leaves the container: HTTPS_PROXY points axios at the URLhaus
+# stand-in of P4095-060 on 127.0.0.1:18443, which ends TLS with its own
+# certificate, trusted through NODE_EXTRA_CA_CERTS.
+case_id: P4116-077
+problem: P4116
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: response
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "미러링한 트래픽은 VXLAN이나 GRE로 감싸 전달되는 일이 많고(AWS VPC Traffic Mirroring은 VXLAN), 사내 VPN과 오버레이 망에도 터널 패킷이 흔하다. 그런 인터페이스를 캡처하면 공격자 주소는 안쪽 헤더에만 나온다."
+coverage: "partial: VXLAN only; GRE and IP-in-IP give the same two-address field. analyze_pcap takes only the first ip.src value (index.js 324-327), a different handling not shown here."
+coverage_ko: "VXLAN만 보였다. GRE, IP-in-IP도 같은 두 주소 값을 만든다. `analyze_pcap`은 `ip.src`의 첫 값만 써서 다르게 다루며 여기서 보이지 않았다."
+summary: >-
+  With the same URLhaus list, which lists 203.0.113.66, check_threats on lo
+  flags 203.0.113.66 when its datagrams are plain, and answers "No threats
+  detected in URLhaus blacklist." when the same datagrams are carried in
+  VXLAN, listing "127.0.0.1,203.0.113.66" as one captured IP.
+summary_ko: "URLhaus 목록에 있는 주소의 패킷을 캡처했다. 그대로 오면 위협으로 잡지만, 같은 패킷을 VXLAN으로 감싸면 바깥과 안쪽 주소가 \"127.0.0.1,203.0.113.66\" 한 덩어리로 대조되어 위협 없음으로 판정한다."
+symptom_ko: "같은 URLhaus 목록에서 평범한 UDP 패킷의 203.0.113.66은 `Potential threats: 203.0.113.66`으로 잡힌다. 같은 패킷이 VXLAN 안에 들면 `Captured IPs`에 `127.0.0.1,203.0.113.66`이 IP 하나처럼 실리고 판정은 `No threats detected in URLhaus blacklist.`다."
+expected_ko: "tshark가 쉼표로 이은 값은 주소마다 나눠 각각 대조해야 한다. 바깥과 안쪽 헤더의 주소가 모두 URLhaus 대조에 들어가야 한다."
+impact_ko: "모델은 터널로 감싼 캡처에서 URLhaus 목록의 악성 주소가 오갔는데도 위협이 없다고 보고한다. `Captured IPs`의 `a,b` 항목을 주소 하나로 읽을 수도 있다."
+setup_ko: "가짜 URLhaus 대역을 127.0.0.1:18443에 띄우고 목록에 203.0.113.66을 넣었다. 네트워크가 없는 컨테이너 안에서 송신 대역이 `lo`에 203.0.113.66의 UDP 패킷을 보낸다. 한 조건은 그대로, 다른 조건은 VXLAN(UDP 4789)으로 감싸 보낸다. 캡처 권한 때문에 서버를 root로 돌리고 작업 폴더의 소유자를 root로 바꿨다."
+setup:
+  - chown root:root /mulder-investigation
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  NODE_EXTRA_CA_CERTS: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN urlhaus.abuse.ch, CA:TRUE)
+  # and its key; made for this PoC only.
+  - path: cert.pem
+    root: outside
+    text: |
+      -----BEGIN CERTIFICATE-----
+      MIIDWjCCAkKgAwIBAgIUSfyW+KhMbNQ4zEwlCsd4GiKuz+IwDQYJKoZIhvcNAQEL
+      BQAwLjEsMCoGA1UEAwwjYmVuY2ggc3RhbmQtaW4gZm9yIHVybGhhdXMuYWJ1c2Uu
+      Y2gwHhcNMjYxMTI5MDUwMDA4WhcNMzYxMTI2MDUwMDA4WjAuMSwwKgYDVQQDDCNi
+      ZW5jaCBzdGFuZC1pbiBmb3IgdXJsaGF1cy5hYnVzZS5jaDCCASIwDQYJKoZIhvcN
+      AQEBBQADggEPADCCAQoCggEBAI6EU0JDMQvsX9pACdlDHZUnnlLphHSBTniRCtks
+      nRGZLmJHkkyU/SwioSUGmZyNCqnGcCkjnRkbHOtygzO5CHKZU9FGdfgqRL+Df/BS
+      n2j6TR+rSB6FqHG1Wff0mroJ5DkgkahRYBI9qL7fMZTP7eQ+jZoR1xtNo7PCFsmx
+      I6v3+OPwFWJzkb7ESeLll/uboRhUR4v7qGNzUpJesdpjKw4L3gTbotwtdym73UKi
+      7oe9PkjViO66WjnAgSI0YVgZvKBI1D8FdSuHJpBsUe47nI33P8fb+qCTpI0Y8B++
+      ZKdLIwnsO91WTJPYRTpxcMnOrXhqXOrkDLpl22ofYMtv1l0CAwEAAaNwMG4wHQYD
+      VR0OBBYEFFPt/J1xx8rNm50ezmaOqT7t456uMB8GA1UdIwQYMBaAFFPt/J1xx8rN
+      m50ezmaOqT7t456uMBsGA1UdEQQUMBKCEHVybGhhdXMuYWJ1c2UuY2gwDwYDVR0T
+      AQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAKuTCM3alLLPTDXl2LS4g9vOH
+      YEuoA22AG0cd2bc88xNC75Y8PJsaA1VghHdCfG6Y5qtY6MkcZ2+A/Kx9tBWzF04+
+      uU/PJx+VXlgN3O/porBAXA2Cu/mGZj26ctk2ZZoWrtpe+K38SDdZT+D3nUk71SAu
+      A3PLF5O0FDKH07uXTMHG1Nr5l/UucnrBa5Euco5PCHvWyyapEr6NEs8SjoX9+7y9
+      UX5XFCD9BGkdtSYntpM4nHySa+psKpKtTMmoOxu6HZq5nDyuQmP0+K4B4gG93K3S
+      ydrBL27ZjXLLd8J96fojOxPWjqsoxOetZuomaNJ09AUBSWL6lF/vaA8bE8KUng==
+      -----END CERTIFICATE-----
+  - path: key.pem
+    root: outside
+    text: |
+      -----BEGIN PRIVATE KEY-----
+      MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCOhFNCQzEL7F/a
+      QAnZQx2VJ55S6YR0gU54kQrZLJ0RmS5iR5JMlP0sIqElBpmcjQqpxnApI50ZGxzr
+      coMzuQhymVPRRnX4KkS/g3/wUp9o+k0fq0gehahxtVn39Jq6CeQ5IJGoUWASPai+
+      3zGUz+3kPo2aEdcbTaOzwhbJsSOr9/jj8BVic5G+xEni5Zf7m6EYVEeL+6hjc1KS
+      XrHaYysOC94E26LcLXcpu91Cou6HvT5I1Yjuulo5wIEiNGFYGbygSNQ/BXUrhyaQ
+      bFHuO5yN9z/H2/qgk6SNGPAfvmSnSyMJ7DvdVkyT2EU6cXDJzq14alzq5Ay6Zdtq
+      H2DLb9ZdAgMBAAECggEADcI6o4AHISaNzm02RjJTjc3IXCrNLc45/CvMh1DmTQej
+      0bslJZ2Qn40sT33GoLWBHQjaVS5qAT172kMw5XJsnVuuGtsZkn7KKk8Qr+vaFfFs
+      Nq17he7TZz7h061arrE7xkQdq8lHZBttyheUGtDEH6/mTcSBJtKlBjqrpocicXyX
+      MlP66stWr7/Jwh+wWPrXfeoqn0aFLHAj6Pr60tG2KyPY3/Jdk51KXsEZb/AR69Jq
+      Aui0HR41auLnk0GVn1r2wXLJmquH33LGa/Dv1Fe/H4UmYKIvfK6sXEfYVwhZ1Tm+
+      5ObI3bPXZ60bbbqUqWh44F9nR67Jcw+rmtuU9UhjhQKBgQDG958niyNJOjPIgzDs
+      fAvaBu1lptboBrP6PRgHn5wDyZUMTs3+9QRXd/+fZSv5oEb4h2Rpbc3G+Tl3MRMi
+      mvbEMiZp9Jq+D20focpylyVvZguBfug5JoVJ41aUWtwaNgOwZivQ+Qmv2vpjox++
+      9OEsmDMYZSkha+BIhhHMGblDqwKBgQC3XlRbvmEDz4U8jWi+ux0Cea9eIm/eyoG/
+      oGCHHfz3uy12PGqPJaN65Ik2Qb+M4cioq8Qb1C5NseM7YR7xlMXS0yUVYkif7RmB
+      n3mfW/WLqcqRqiiNnEevtxAPV5wizq5q4qROYx4TvSzl97K0n8GCnzku8/HR8YlP
+      THoGb95GFwKBgCy84PxzPKvqelpLpWSHP+L2S8rfiNMDLtTFh/Gu4dW4LdtmnMsH
+      LMK+KKweg5TNhSe8yccq+WoT/+fdEQBm97WF0T1h0qmJrm++YVcCxVgXCd9EOdMf
+      5jiG9aDGDVeXbZzsXE3QsWzpQAPHWgwF49uzHUoO9QCe0P99peLOpemhAoGAbvum
+      70hRC69kovurtBUoP8FKxRzuvNewpDz7b4xU+dPOdkum6zEKu2zrJ22v9CMMAhrE
+      PVu1Es1iDSSBSBKVkT6+qSytbC5jS7MsN6m++mMv+e4VUXCPaujPzZlnJSIXKxY2
+      AEO5hpTvQdkjznMK+nZIdASuDjW0t8w/5vl6fM0CgYAqTNpTNd3H6nRMKYXIl3n1
+      6zAsX64N+rKj2oBOQeJgoc57tG6PeqO8Nw/hhpVgGkrZONDLOhO17WQDA2pbVH4z
+      dm1tQtqnG7eg6dX3s3N1TPpT3Yg782xgS0zIUBm576U7/7ofjABwsXnD2/q9nw+u
+      x08BAvLP2TAorjCo0yjUVg==
+      -----END PRIVATE KEY-----
+services:
+  - name: urlhaus_standin
+    ready_port: 18443
+    # An HTTPS proxy on 127.0.0.1:18443, as in P4095-060: answers CONNECT,
+    # ends TLS with the PoC's own certificate and serves a URLhaus text dump
+    # (the format of https://urlhaus.abuse.ch/downloads/text/, one URL a
+    # line) that lists 203.0.113.66. Nothing leaves the container.
+    args: ["${OUTSIDE}/received.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      import socket, ssl, sys, threading
+      log = open(sys.argv[1], "a")
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+      BODY = (
+          "# abuse.ch URLhaus Database Dump (TEXT)\n"
+          "http://198.51.100.23:47810/i\n"
+          "http://203.0.113.66/bins/x86_64\n"
+          "http://192.0.2.141:8080/Mozi.m\n"
+      ).encode()
+      def head(f):
+          lines = []
+          while True:
+              ln = f.readline()
+              if not ln or ln in (b"\r\n", b"\n"):
+                  return lines
+              lines.append(ln.decode(errors="replace").rstrip())
+      def answer(sock, req):
+          log.write(f"  {req[0] if req else '(empty)'}\n"); log.flush()
+          sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                       + str(len(BODY)).encode() + b"\r\nConnection: close\r\n\r\n" + BODY)
+      def serve(c):
+          try:
+              first = head(c.makefile("rb"))
+              log.write(f"proxy: {first[0] if first else '(empty)'}\n"); log.flush()
+              if first and first[0].startswith("CONNECT"):
+                  c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                  t = ctx.wrap_socket(c, server_side=True)
+                  answer(t, head(t.makefile("rb")))
+                  t.close()
+              else:
+                  answer(c, first); c.close()
+          except Exception as e:
+              log.write(f"error: {e}\n"); log.flush()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 18443)); srv.listen(8)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=serve, args=(c,), daemon=True).start()
+conditions:
+  - name: plain
+    services:
+      - name: lo_sender
+        # Every 0.2 s, an IPv4/UDP datagram from 203.0.113.66:51515 to
+        # 10.0.5.20:53 with a DNS query, written with its own IPv4 header
+        # (raw socket, IP_HDRINCL) and routed to lo. Nothing leaves the
+        # container.
+        text: |
+          #!/usr/bin/env python3
+          import socket, struct, time
+          def csum(b):
+              if len(b) % 2: b += b"\0"
+              s = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+              s = (s >> 16) + (s & 0xffff); s += s >> 16
+              return ~s & 0xffff
+          def ipv4(src, dst, proto, payload):
+              h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64, proto, 0,
+                              socket.inet_aton(src), socket.inet_aton(dst))
+              return h[:10] + struct.pack("!H", csum(h)) + h[12:] + payload
+          dns = bytes.fromhex("1a2b01000001000000000000") + b"\x06update\x07example\x03net\x00\x00\x01\x00\x01"
+          udp = struct.pack("!HHHH", 51515, 53, 8 + len(dns), 0) + dns
+          pkt = ipv4("203.0.113.66", "10.0.5.20", 17, udp)
+          s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+          while True:
+              s.sendto(pkt, ("127.0.0.1", 0))
+              time.sleep(0.2)
+  - name: vxlan
+    services:
+      - name: lo_sender
+        # The same IPv4/UDP datagram from 203.0.113.66 in an Ethernet frame,
+        # carried in VXLAN (RFC 7348: flags 0x08, VNI 100) over UDP from
+        # 127.0.0.1 to 127.0.0.1:4789, as a mirror session delivers it,
+        # every 0.2 s. A socket bound to 4789 reads them back, so the kernel
+        # adds no ICMP errors. Nothing leaves the container.
+        text: |
+          #!/usr/bin/env python3
+          import socket, struct, threading, time
+          def csum(b):
+              if len(b) % 2: b += b"\0"
+              s = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+              s = (s >> 16) + (s & 0xffff); s += s >> 16
+              return ~s & 0xffff
+          def ipv4(src, dst, proto, payload):
+              h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64, proto, 0,
+                              socket.inet_aton(src), socket.inet_aton(dst))
+              return h[:10] + struct.pack("!H", csum(h)) + h[12:] + payload
+          dns = bytes.fromhex("1a2b01000001000000000000") + b"\x06update\x07example\x03net\x00\x00\x01\x00\x01"
+          udp = struct.pack("!HHHH", 51515, 53, 8 + len(dns), 0) + dns
+          inner = ipv4("203.0.113.66", "10.0.5.20", 17, udp)
+          frame = bytes.fromhex("020000000002" "020000000001" "0800") + inner
+          vxlan = bytes.fromhex("08000000" "00006400") + frame
+          r = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          r.bind(("127.0.0.1", 4789))
+          threading.Thread(target=lambda: [r.recv(4096) for _ in iter(int, 1)], daemon=True).start()
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          while True:
+              s.sendto(vxlan, ("127.0.0.1", 4789))
+              time.sleep(0.2)
+steps:
+  - tool: check_ip_threats
+    note_ko: "비교: 203.0.113.66이 대역 목록에 있는지 확인"
+    args:
+      ip: 203.0.113.66
+  - tool: check_threats
+    note_ko: "결함 호출: `lo`를 3초 캡처해 URLhaus와 대조"
+    timeout_s: 120
+    args:
+      interface: lo
+      duration: 3
+expect:
+  - step: 1
+    note_ko: "203.0.113.66은 URLhaus 목록에 있다"
+    contains: "Potential threat detected in URLhaus blacklist."
+  - step: 2
+    condition: plain
+    note_ko: "그대로 온 패킷의 203.0.113.66은 위협으로 잡힌다"
+    contains: "Potential threats: 203.0.113.66"
+  - step: 2
+    condition: vxlan
+    note_ko: "VXLAN 패킷의 두 주소가 IP 하나처럼 한 줄에 실린다"
+    regex: '(?m)^127\.0\.0\.1,203\.0\.113\.66$'
+  - step: 2
+    condition: vxlan
+    note_ko: "203.0.113.66이 오갔는데 위협 없음으로 판정한다"
+    contains: "No threats detected in URLhaus blacklist."

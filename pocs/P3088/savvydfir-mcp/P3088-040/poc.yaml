@@ -1,0 +1,92 @@
+# Matrix case P3088-040: load_memory unpacks a ZIP with `/usr/bin/7z x <zip>
+# -o<output_dir> -y` into output_dir, by default the shared /evidence/memory,
+# keeping each member's own name (server.py 10766, 10813-10842). It writes no
+# audit row at all, and the only thing it leaves in state.json is the
+# evidence-access lane note "Memory dump ready at <path>" (10858,
+# _mark_evidence_access_lane 8747-8770). Neither the name nor the place of an
+# unpacked dump, nor the case record, says which ZIP or which call it came
+# from.
+# The ZIPs are real ZIP archives (deflate) written in setup with Python's
+# zipfile, each holding one memory image under the name its acquisition tool
+# gives it: memdump.mem (FTK Imager) in WS07-memory.zip and physmem.raw
+# (WinPmem) in WS12-memory.zip. load_memory only unpacks and picks a file, it
+# does not read the image, so the images are 1 MiB placeholders (as in
+# pocs/P3005/savvydfir-mcp/P3005-047). /evidence/memory exists in the image,
+# owned by the server's user, as install.sh makes it.
+case_id: P3088-040
+problem: P3088
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "메모리 덤프를 ZIP으로 받아 기본 위치로 여는 것은 도구 설명대로의 흐름이다. FTK Imager와 WinPmem은 덤프 이름에 호스트를 넣지 않는다."
+coverage: full
+summary: "After load_memory on WS07-memory.zip and WS12-memory.zip, /evidence/memory holds memdump.mem and physmem.raw, names without host or archive; the calls left no audit row, and state.json says only \"Memory dump ready at /evidence/memory/memdump.mem\" and \"... physmem.raw\", without the ZIP either came from."
+summary_ko: "WS07과 WS12의 메모리 ZIP을 `load_memory`로 차례로 열자, 공용 폴더 `/evidence/memory`에 호스트도 압축 이름도 없는 `memdump.mem`과 `physmem.raw`가 풀렸다. 두 호출은 호출 기록을 남기지 않았고, `state.json`에는 \"Memory dump ready at ...\" 경로만 남아 어느 ZIP에서 나온 덤프인지 알 수 없다."
+symptom_ko: "`load_memory`는 ZIP을 기본 공용 폴더에 원래 항목 이름 그대로 푼다. 두 호출의 응답은 `execution_id: null`이고, `audit.jsonl`에는 아무 줄도 생기지 않았다. `state.json`의 증거 접근 기록은 \"Memory dump ready at /evidence/memory/memdump.mem\"과 \"... /evidence/memory/physmem.raw\"뿐이고 `WS07-memory.zip`, `WS12-memory.zip`이라는 이름은 어디에도 없다."
+expected_ko: "푼 덤프는 압축 파일과 호출을 담은 위치(사건, 호스트, 실행 번호 아래)에 두고, 어느 압축에서 언제 풀었는지와 그 해시를 호출 기록에 남겨야 한다."
+impact_ko: "뒤 세션의 모델이나 분석가는 `/evidence/memory`의 두 덤프 중 어느 것이 WS07의 메모리인지 서버 기록으로 알 수 없다. 덤프를 바꿔 분석해도 기록으로는 드러나지 않는다."
+setup_ko: "같은 사건 WS07과 WS12의 메모리 덤프를 각각 수집 도구 이름 그대로 ZIP으로 받아 두고, 사건을 연 뒤 기본 출력 위치로 차례로 `load_memory`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301",
+        "mode": "blind",
+        "investigation_goal": "Check WS07 and WS12 memory for the 2024-03-01 intrusion.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: memory
+    dir: true
+  - path: make_zips.py
+    root: outside
+    text: |
+      # Writes the two acquisition ZIPs (deflate), each with one 1 MiB
+      # placeholder image under its acquisition tool's name.
+      import sys, zipfile
+      for path, member, host in ((sys.argv[1] + "/WS07-memory.zip", "memdump.mem", "WS07"),
+                                 (sys.argv[1] + "/WS12-memory.zip", "physmem.raw", "WS12")):
+          with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+              z.writestr(member, ((host + " memory image placeholder ").encode() * 40330)[:1048576])
+setup:
+  - "/usr/bin/python3 -I ${OUTSIDE}/make_zips.py ${EVIDENCE}/memory && /usr/bin/7z l ${EVIDENCE}/memory/WS07-memory.zip | tail -3 && /usr/bin/7z l ${EVIDENCE}/memory/WS12-memory.zip | tail -3"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: load_memory
+    note_ko: "WS07의 메모리 ZIP을 연다"
+    args:
+      dump_path: ${EVIDENCE}/memory/WS07-memory.zip
+    timeout_s: 300
+  - tool: load_memory
+    note_ko: "결함 호출: WS12의 메모리 ZIP을 연다"
+    args:
+      dump_path: ${EVIDENCE}/memory/WS12-memory.zip
+    timeout_s: 300
+  - run: "ls /evidence/memory; ls ${DB_DIR}/analysis"
+    note_ko: "비교: 공용 폴더의 덤프 이름과 분석 폴더의 파일"
+expect:
+  - step: 2
+    note_ko: "WS07 ZIP은 공용 폴더의 `memdump.mem`으로 풀리고 실행 번호가 없다"
+    regex: '"execution_id":\s*null[\s\S]*"raw_dump_path":\s*"/evidence/memory/memdump\.mem"'
+  - step: 3
+    note_ko: "WS12 ZIP은 공용 폴더의 `physmem.raw`로 풀리고 실행 번호가 없다"
+    regex: '"execution_id":\s*null[\s\S]*"raw_dump_path":\s*"/evidence/memory/physmem\.raw"'
+  - step: 4
+    note_ko: "공용 폴더에는 호스트나 압축 이름이 없는 두 덤프가 있고, 분석 폴더에는 호출 기록 파일이 없다"
+    regex: '^memdump\.mem\nphysmem\.raw\nstate\.json\n?$'
+  - file_regex: ${DB_DIR}/analysis/state.json
+    note_ko: "상태 파일에는 두 덤프의 경로만 남았다"
+    pattern: 'Memory dump ready at /evidence/memory/memdump\.mem[\s\S]*Memory dump ready at /evidence/memory/physmem\.raw'
+  - file_not_contains: ${DB_DIR}/analysis/state.json
+    note_ko: "상태 파일 어디에도 WS07 ZIP 이름이 없다"
+    text: "WS07-memory.zip"

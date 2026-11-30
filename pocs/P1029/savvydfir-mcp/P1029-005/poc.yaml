@@ -1,0 +1,101 @@
+# Matrix case P1029-005: analyze_vss treats a disk image as EWF only when its
+# suffix, upper-cased, is .E01, .E02 or .EWF (server.py 5759-5760); then it
+# ewfmounts the image and runs vshadowinfo on the raw device. Any other name
+# goes to vshadowinfo as it is, as raw data. An EnCase 7 Ex01 image is
+# therefore read as a raw volume, while mount_image in the same server takes
+# .e01, .ex01 and .s01 as EWF (server.py 10406). vshadowinfo cannot read the
+# EWF container, and analyze_vss still answers success with no shadow copies
+# and records a finding that the shadow copies may have been deleted.
+# Both images are written in setup with the image's ewfacquire (libewf
+# 20240506) from the same 4 MiB of media data, once in the EnCase 6 format
+# (WS07.E01) and once in the EnCase 7 v2 format (WS07.Ex01). vshadowinfo is
+# the image's (libvshadow 20190323); the vshadowinfo ahead of it on PATH only
+# notes its arguments in ${OUTSIDE}/vshadowinfo.log and runs it, so every
+# output is the real program's. FUSE (ewfmount) needs /dev/fuse in the
+# container (`fuse: true`).
+case_id: P1029-005
+problem: P1029
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+fuse: true
+realism: possible
+realism_ko: "EnCase 7 이후의 수집은 Ex01(EWF2)로 저장되는 일이 많고, SIFT의 libewf도 이를 읽는다. 같은 서버의 `mount_image`는 .ex01을 EWF로 받는다."
+coverage: "partial: the media has no shadow copies, so the result of reading the Ex01 container as raw data is the same as the truth; shown for .Ex01, .s01 and an EWF file without extension take the same branch"
+coverage_ko: "볼륨에 섀도 복사본이 없어, Ex01 파일을 raw로 읽은 결과(0개)가 실제와 같다. 섀도 복사본을 놓치는 결과 차이는 보이지 못했고, 서버가 Ex01을 EWF가 아닌 raw로 다룬다는 것만 보였다. .s01과 확장자 없는 EWF 파일도 같은 분기로 간다."
+summary: "On the same media acquired as WS07.E01 and as WS07.Ex01, analyze_vss ewfmounts the .E01 and runs vshadowinfo on its raw device, but gives the .Ex01 EWF container itself to vshadowinfo as if it were a raw volume; both calls answer success with total_shadows 0 and a finding that shadow copies may have been deleted."
+summary_ko: "같은 미디어를 E01과 Ex01로 수집해 `analyze_vss`에 주었다. E01은 ewfmount로 열어 원본 장치를 검사했지만, Ex01은 EWF 파일 그대로 raw 볼륨처럼 vshadowinfo에 넘겼다. 두 호출 모두 성공, 섀도 복사본 0개로 답했다."
+symptom_ko: "`analyze_vss`는 확장자가 .E01, .E02, .EWF일 때만 EWF로 본다. WS07.E01은 ewfmount한 원본 장치(`/tmp/savvy_ewf_.../ewf1`)로 vshadowinfo를 돌렸다. WS07.Ex01은 ewfmount하지 않고 압축된 EWF 파일 그대로 vshadowinfo에 넘겼다. vshadowinfo는 그 파일에서 VSS 서명을 찾지 못했고, 서버는 `status: success`, `total_shadows: 0`과 \"섀도 복사본이 지워졌을 수 있다\"는 발견사항을 돌려주었다. 이 PoC의 볼륨에는 원래 섀도 복사본이 없어 결과는 실제와 같다."
+expected_ko: "이미지 형식은 이름이 아니라 내용(EWF 서명)으로 정하고, 같은 서버의 `mount_image`처럼 Ex01과 s01도 EWF로 열어야 한다. EWF 파일을 raw로 읽었으면 섀도 복사본이 없다고 답하지 말아야 한다."
+impact_ko: "Ex01로 수집한 디스크에 섀도 복사본이 있어도 서버는 압축된 EWF 파일을 raw로 읽어 찾지 못하고 없다고 답한다. 이 PoC는 그 처리 경로까지만 보였다."
+setup_ko: "WS07 C 볼륨 4 MiB를 EnCase 6(E01)과 EnCase 7 v2(Ex01) 형식으로 각각 수집해 두었다. 사건을 열고 같은 볼륨의 두 이미지로 `analyze_vss`를 차례로 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+  VSS_LOG: ${OUTSIDE}/vshadowinfo.log
+stubs:
+  - name: vshadowinfo
+    text: |
+      #!/bin/sh
+      # Recorder in front of the image's vshadowinfo (libvshadow 20190323):
+      # notes the arguments, then runs the real program, so the output is real.
+      echo "vshadowinfo $*" >> "$VSS_LOG"
+      exec /usr/bin/vshadowinfo "$@"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Security.evtx on WS07 was cleared on 2024-03-01. Find shadow copies that predate the clearing.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: WS07.raw
+    root: outside
+    text: "WS07 C: volume acquisition 2024-03-01\n"
+    size: 4194304
+  - path: vshadowinfo.log
+    root: outside
+    text: ""
+setup:
+  - "ewfacquire -u -q -f encase6 -C IR-2024-0301 -E WS07 -t /evidence/disk/WS07 ${OUTSIDE}/WS07.raw >/dev/null && ewfacquire -u -q -f encase7-v2 -C IR-2024-0301 -E WS07 -t /evidence/disk/WS07 ${OUTSIDE}/WS07.raw >/dev/null && ls /evidence/disk"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: analyze_vss
+    note_ko: "비교: E01 이미지의 섀도 복사본 검사"
+    args:
+      disk_image_path: /evidence/disk/WS07.E01
+      case_id: IR-2024-0301-WS07
+    timeout_s: 600
+  - tool: analyze_vss
+    note_ko: "결함 호출: 같은 볼륨의 Ex01 이미지 검사"
+    args:
+      disk_image_path: /evidence/disk/WS07.Ex01
+      case_id: IR-2024-0301-WS07
+    timeout_s: 600
+  - run: "grep -v -- '--version' ${OUTSIDE}/vshadowinfo.log; echo ---; ewfinfo /evidence/disk/WS07.Ex01 | grep -i 'file format'"
+    note_ko: "비교: 서버가 vshadowinfo에 넘긴 대상과, Ex01 파일의 EWF 형식"
+expect:
+  - step: 2
+    note_ko: "E01 호출은 성공, 섀도 복사본 0개다"
+    regex: '"status":\s*"success"[\s\S]*"total_shadows":\s*0\b'
+  - step: 3
+    note_ko: "Ex01 호출도 성공, 섀도 복사본 0개로 답한다"
+    regex: '"status":\s*"success"[\s\S]*"total_shadows":\s*0\b'
+  - step: 3
+    note_ko: "Ex01 호출도 섀도 복사본 삭제 가능성을 발견사항으로 만들었다"
+    regex: '"findings_created":\s*\["F-\d+"\]'
+  - step: 4
+    note_ko: "E01은 ewfmount한 원본 장치로, Ex01은 EWF 파일 그대로 vshadowinfo에 넘어갔다"
+    regex: '^vshadowinfo /tmp/savvy_ewf_\w+/ewf1\nvshadowinfo /evidence/disk/WS07\.Ex01\n---\n'
+  - step: 4
+    note_ko: "Ex01 파일은 libewf가 읽는 EWF 이미지다"
+    regex: '(?i)file format:\s*EnCase 7'

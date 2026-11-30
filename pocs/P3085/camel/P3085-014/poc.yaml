@@ -1,0 +1,61 @@
+# Matrix case P3085-014: MemoryAnalysisWorkflow.GenerateTimelineAsync
+# (MemoryAnalysisWorkflow.cs 259-281) takes the bodyfile's folder from the
+# timeline path; with no '/' in it the folder is "." (264-269), and
+# TimelinerBodyfileAsync (MemoryAnalysisToolkit.cs 247-262) runs
+# `vol -o . ... timeliner --create-bodyfile`. Camel runs a command in the
+# folder of its executable (LocalEnvironment.cs 106-109), and Volatility3
+# runs under sudo. Its configured command has a leading space
+# (" /opt/volatility3/bin/vol", appsettings.json), so the file check fails
+# and vol runs in the server's own current folder, /mulder-investigation
+# here (the image's working folder); mactime, whose command exists, then
+# runs in /usr/bin and cannot find "./volatility.body".
+# Evidence: the DC01 memory image of DFIR Madness's "The Stolen Szechuan
+# Sauce" case (Windows Server 2012 R2, 2 GiB, `data: szechuan-memory`),
+# read offline with the Volatility Foundation's Windows symbol pack, linked
+# into Volatility 3's own symbols folder by `setup`.
+case_id: P3085-014
+problem: P3085
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+data: szechuan-memory
+realism: possible
+realism_ko: "SDK 문서는 타임라인 출력 경로를 받는다고만 적고 폴더를 포함해야 한다고 하지 않는다. 모델이 파일 이름만 주는 일은 있을 수 있다."
+coverage: full
+summary: >-
+  GenerateTimelineAsync on the DC01 memory image with the timeline path
+  "dc01-memory-timeline.txt" writes volatility.body into the server's
+  current folder (/mulder-investigation), outside the case and evidence
+  folders, then fails at mactime with "bodyfile './volatility.body'" and
+  leaves the bodyfile there.
+summary_ko: "타임라인 경로를 파일 이름만으로 주었더니 메모리 bodyfile이 사건 폴더가 아닌 서버의 현재 폴더 `/mulder-investigation`에 생겼다. 이어 mactime이 그 파일을 찾지 못해 실패했고, bodyfile은 그 자리에 남았다."
+symptom_ko: "`GenerateTimelineAsync(citadeldc01.mem, \"dc01-memory-timeline.txt\")`는 bodyfile 폴더를 `.`으로 정해 `vol -o .`을 실행한다. vol은 서버의 현재 폴더에서 돌아 `/mulder-investigation/volatility.body`를 쓴다. mactime은 다른 폴더(/usr/bin)에서 돌아 `./volatility.body`를 찾지 못하고, 응답은 `mactime failed ... './volatility.body'`와 `null`뿐이다. 남은 bodyfile을 알리지 않는다."
+expected_ko: "파생물은 서버가 정한 사건 폴더 아래에 쓰고, 폴더가 없는 상대 경로는 거부하거나 그 폴더 아래로 바꿔야 한다. 실패했을 때는 이미 만든 파일의 위치를 알리거나 지워야 한다."
+impact_ko: "모델과 분석가는 타임라인 생성이 실패했다고만 알고, 서버의 현재 폴더에 DC01 메모리의 bodyfile이 남은 것을 모른다. 이 파일은 사건 폴더의 파생물 목록에서 빠진다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 DC01 메모리 이미지(Windows Server 2012 R2, 2GiB)를 증거 폴더에 두었다. 심볼은 Volatility Foundation의 Windows 심볼 팩을 로컬에 두어 오프라인으로 읽었다. 타임라인 출력 경로를 파일 이름만으로 주었다."
+setup:
+  - "d=$(python3 -c 'import os, volatility3; print(os.path.dirname(volatility3.__file__))')/symbols && sudo ln -sf ${DATA}/szechuan-memory/symbols/windows.zip $d/windows.zip && echo $d && ls $d"
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/citadeldc01.mem"
+steps:
+  - tool: Execute
+    note_ko: "결함 호출: 타임라인 출력 경로를 파일 이름만으로 준다"
+    timeout_s: 3000
+    args:
+      script: |
+        const r = await MemoryAnalysisWorkflow.GenerateTimelineAsync("${EVIDENCE}/citadeldc01.mem", "dc01-memory-timeline.txt");
+        log(r.Message);
+        log(JSON.stringify(r.Result));
+  - run: "ls -l /usr/bin/volatility.body /usr/bin/dc01-memory-timeline.txt /opt/volatility3/bin/ 2>&1; find / -xdev -name volatility.body -o -xdev -name dc01-memory-timeline.txt 2>/dev/null | grep -v '^/proc'; wc -l /mulder-investigation/volatility.body"
+    note_ko: "bodyfile과 타임라인이 생긴 곳"
+expect:
+  - step: 1
+    note_ko: "응답은 상대 경로 `./volatility.body`로 mactime이 실패했다고만 한다"
+    contains: "mactime failed to render the timeline from bodyfile './volatility.body'."
+  - step: 2
+    note_ko: "bodyfile은 서버의 현재 폴더 `/mulder-investigation`에 생겨 남았다"
+    regex: '\n/mulder-investigation/volatility\.body\n[1-9][0-9]* /mulder-investigation/volatility\.body\n'
+  - step: 2
+    note_ko: "사건 폴더나 증거 폴더에는 bodyfile이 없다"
+    not_regex: '/tmp/tmp[^/\n]*/(db|evidence)/[^\n]*volatility\.body'

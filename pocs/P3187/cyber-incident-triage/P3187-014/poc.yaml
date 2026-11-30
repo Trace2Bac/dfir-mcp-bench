@@ -1,0 +1,163 @@
+# Matrix case P3187-014: read_text_file on a file of a SleuthKit image
+# extracts it through extract_sleuthkit_file (utils/forensic_file_access.py
+# 128-202), which keeps the image-path to extracted-file mapping in a
+# PathMapper, one per image and process (get_mapper, utils/path_mapper.py
+# 255-270). The mapper loads path_mapping.json when it is made (52-63) and
+# writes the whole file from its own dicts on every new mapping (add_mapping
+# 119-147, _save_mappings 65-76). With two processes on the same
+# forensic_output, each one's save drops the mappings the other added after
+# its mapper was made.
+# A second MCP client session runs as a service (second-session): another
+# analyst's client, which starts its own process of the same server with the
+# variant's command, so the two processes share forensic_output, as two MCP
+# clients configured with the same server install do (forensic_output is the
+# server's own folder). It makes its calls when a run step of the main session
+# touches a file, and appends its answers to ${OUTSIDE}/second/responses.txt.
+# Order: both processes are up and have prepared web02.dd; the second session
+# reads /etc/hostname (its mapper is made and saves); the main session reads
+# /etc/passwd (its mapper is made, loads the file and saves both); the second
+# session reads /var/log/auth.log (it saves from its own dict, which lacks
+# /etc/passwd). The paths are given with the image ID prefix the
+# prepare_disk_image answer tells the client to use ("Image Root").
+# Evidence: web02.dd, a raw ext2 image of a Linux web server (1 MiB, 1 KiB
+# blocks, mke2fs -d with E2FSPROGS_FAKE_TIME and a fixed UUID, no mount; kept
+# xz-compressed and decompressed in setup) with /etc/hostname, /etc/passwd,
+# /var/log/auth.log and /home/alice/.bash_history. prepare_disk_image takes
+# its SleuthKit path; image ID web02_linux_b4c418713498.
+case_id: P3187-014
+problem: P3187
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: MCP 클라이언트마다 서버 프로세스를 따로 띄우므로, 같은 서버 설치를 쓰는 클라이언트 둘(같은 이미지를 나눠 보는 분석가 두 명)이 같은 `forensic_output`에 쓴다. 출력 폴더가 서버 폴더 안에 고정되어 있다.
+coverage: full
+services:
+- name: second-session
+  text: |
+    #!/opt/cyber-incident-triage/.venv/bin/python
+    # A second MCP client session: another analyst's client (each MCP client
+    # starts its own stdio server process) that starts this server with the same
+    # command as the bench's variant (bench.sh server_cmd), so both processes
+    # share the server's forensic_output folder, and makes the tool calls of
+    # PLAN in turn. It is driven by files: "wait" waits for ${OUTSIDE}/second/<n>
+    # (touched by a run step of the main session), "mark" touches
+    # ${OUTSIDE}/second/<n> when the calls before it have answered. Every answer
+    # is appended to ${OUTSIDE}/second/responses.txt. It changes nothing the
+    # server reads; it only talks MCP (newline-delimited JSON-RPC) to its own
+    # server process.
+    import json, os, subprocess, sys, time
+    D = "${OUTSIDE}/second"
+    os.makedirs(D, exist_ok=True)
+    PLAN = json.loads('[["wait", "go1"], ["call", "prepare_disk_image", {"image_path": "${EVIDENCE}/web02.dd"}], ["call", "read_text_file", {"file_path": "/web02_linux_b4c418713498/etc/hostname"}], ["mark", "done1"], ["wait", "go2"], ["call", "read_text_file", {"file_path": "/web02_linux_b4c418713498/var/log/auth.log"}], ["mark", "done2"]]')
+    cmd = ["sh", "-c", 'ln -sfn "$0" /tmp/cirt-db && mkdir -p "$0/forensic_output" "$0/temp" && exec /opt/cyber-incident-triage/.venv/bin/python /opt/cirt-bench/launch.py', "${DB_DIR}"]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(D + "/server.stderr", "wb"), text=True, bufsize=1)
+    n = [0]
+    def rpc(method, params, notify=False):
+        msg = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notify:
+            n[0] += 1
+            msg["id"] = n[0]
+        p.stdin.write(json.dumps(msg) + "\n"); p.stdin.flush()
+        if notify:
+            return None
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                return {"error": "server closed"}
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("id") == n[0]:
+                return r
+    def out(text):
+        with open(D + "/responses.txt", "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+    rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "second-session", "version": "1"}})
+    rpc("notifications/initialized", {}, notify=True)
+    open(D + "/ready", "w").close()
+    for step in PLAN:
+        if step[0] == "wait":
+            while not os.path.exists(D + "/" + step[1]):
+                time.sleep(0.1)
+        elif step[0] == "mark":
+            open(D + "/" + step[1], "w").close()
+        elif step[0] == "call":
+            r = rpc("tools/call", {"name": step[1], "arguments": step[2]})
+            text = "\n".join(c.get("text", "") for c in r.get("result", {}).get("content", [])) if "result" in r else json.dumps(r)
+            out("--- second session: %s %s ---\n%s" % (step[1], json.dumps(step[2], ensure_ascii=False), text))
+    # Keep the session open, as a client does, until the runner stops the services.
+    while True:
+        time.sleep(1)
+summary: 'With two server processes on one forensic_output and web02.dd prepared in both, the main session reads /etc/passwd between the second session''s reads of /etc/hostname and /var/log/auth.log; path_mapping.json then maps /etc/hostname and /var/log/auth.log only: the /etc/passwd mapping is gone, while its extracted copy stays in extracted_files.'
+summary_ko: 같은 출력 폴더를 쓰는 서버 프로세스 둘이 같은 이미지의 파일을 번갈아 읽으면, 나중에 저장한 쪽이 경로 대응표를 자기 목록으로 다시 써 다른 쪽이 꺼낸 파일의 대응이 사라진다.
+symptom_ko: 본 세션이 `/etc/passwd`를 읽은 직후 `path_mapping.json`에는 `/etc/hostname`과 `/etc/passwd`가 있다. 둘째 세션이 `/var/log/auth.log`를 읽은 뒤에는 `/etc/hostname`과 `/var/log/auth.log`만 있고 `/etc/passwd`가 없다. `/etc/passwd`의 추출 사본(`inode_14_passwd`)은 그대로 있다.
+expected_ko: 대응표를 쓰기 전에 파일을 다시 읽어 합치거나 잠금을 걸어야 한다(파일 잠금, 임시 파일에 쓴 뒤 바꿔 넣기). 다른 프로세스가 더한 항목을 지우면 안 된다.
+impact_ko: 대응표만으로는 `inode_14_passwd` 사본이 이미지의 어느 경로에서 나왔는지 찾을 수 없다. 추출 사본에서 원래 경로를 되짚는 역대응(`reverse`)도 사라진다.
+setup_ko: 같은 서버 설치를 쓰는 MCP 클라이언트 둘이 Linux 웹 서버 이미지(web02)를 각자 준비했다. 둘째 세션이 `/etc/hostname`, 본 세션이 `/etc/passwd`, 둘째 세션이 `/var/log/auth.log`를 차례로 읽었다.
+fixture:
+- root: outside
+  path: web02.dd.xz
+  base64: |
+    /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM7///BDtdAABv/f//o7d/dqxQg7FN3Ng307IhfOJOpNJB
+    KqBiLiBAp30+pn5FIQKlMySzfureyfJRH2U2cj5eFVX+b14mtsH/812hTBVUN0ee39mRjsSf9RLk
+    F2feKv2adRspEMuWkur/Xv2xXBdIPT+rpGRhXCVpWOaLJW14nRqUZFvtDxP6N2Nx+IpkS9wySczd
+    Kzq7EVXLv6eRiNBTI9yWJRHYZf3Lv3IsZ1dV73bVBCbOh0owrzKWGj6vznfNwPKthOdU3+zHK7Lv
+    c77/lBoONeSTnXO5R+QTIZGNt5Yb3pVZDPLN/y6drW72kUaRBJbICIKb+hd8CGXOfaMj0STlY77h
+    lCXrt60ncy190qnTTE2jJEFFdYVCKBuWPDPnUusoPIFxBEws2TVVU8Gipb2fzQROEAbyBg/oQy0s
+    TkHmf5fP4P7Wosho1CvIWl26Cl8Jl4m+FJ+KE1wP3miNh7SMndeeB26lcx8fnnXpW0d2UjXnTI6E
+    /Qluk+7z2fI3JUdY0fmJS5tGHYpaBbpRYKBZA34zDY3LnGdm7ApDIctxEFoFlBkYLe3Lv46/tK2W
+    3e7vYsia3DiXyEedHgj+yxNSYKJ7w95neZDnjP9ARMTHf2rckjHE6+mI4LQZxUn4fnGqmyrJ2RaF
+    Zm2uqahltt5LJFSq1gQOQRYvanWP65JTc3EaCGbbtpyQ4yHkgtrccRSvAg85GYCVlJFWoPzZl22S
+    peNOGZz8GBaYYK9dpIL3KoqtY8XfPHHH3FdSBWw5PTSWJThxsHPoFWzLfiGUde9o9IjKc881Vd9u
+    VXliRqKNSq+q9eVwdjjEVwid7Di/9FQZawoenpgXkUOG6I38aM/+0UdbWfjRebBvDqBPab2bq26v
+    SCsKct3H9HAGKLRnnzUIJKShslhjW9TinU2CBXzglh70rEbjoaAHj7sEBUPWUXRrnlkxxG91QYil
+    hSDilikSYYQEA4Bi8CrA6Ho2MQMkUbmItfvS7p3DpzkVY3amOp1dXxw46h8h5h48/wXWX6l3unKB
+    NKHxHYKOK5N4Kk7vnTj/37kFgF1wo9CNUOehdQ2usclc9eZ4on3d0jPH4Um6ogaOpwu77daNTN9v
+    QG3BbdSV2cJtxOLZXSQ07PQy6STZNQLXwfOhgAoqbwoAvh2H1639ks3g+4+H+qPJGmp6Sb8TO54z
+    20HKfZL5/lfa0ZVHjdcoNwME+0feKWVOUkfjrY6tqy6Jefp04nq4VXz4OgmotwNbR8TnjEs7rpUC
+    883Y6sTfSGZzSt7ns0cgFHXEdl1kP1wAj9BOryYolHEfPY8k4XCepyNf7CjLhdGVmIp+KpHyJ3X3
+    GcAGmE2Y/div1ZAPxCVT+PWRNjEFpbDub8FwTUcM0ZERqq1gHbrOsScYXFmG6WZSWL7pdqxZ5OVb
+    BQj5x9qt/PtSK3TNHlsgQvndUz34KWQJO3/6w981AAAAu9Pk7vJ2cpsAAdcIgIBAADVRCwCxxGf7
+    AgAAAAAEWVo=
+setup:
+- xz -dc "${OUTSIDE}/web02.dd.xz" > "${EVIDENCE}/web02.dd" && sha256sum "${EVIDENCE}/web02.dd" | cut -c1-64
+steps:
+- run: 'i=0; until [ -e ${OUTSIDE}/second/ready ] || [ $i -ge 1200 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${OUTSIDE}/second/ready ] && echo ''ready: yes'''
+  note_ko: 둘째 세션의 서버가 떴는지 확인
+- tool: prepare_disk_image
+  args:
+    image_path: ${EVIDENCE}/web02.dd
+  timeout_s: 300
+  note_ko: '본 세션: web02 이미지 준비'
+- run: 'touch ${OUTSIDE}/second/go1; i=0; until [ -e ${OUTSIDE}/second/done1 ] || [ $i -ge 1200 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${OUTSIDE}/second/done1 ] && echo ''done1: yes''; python3 -c "import json; [print(k) for k in json.load(open(''${DB_DIR}/forensic_output/cases/web02_linux_b4c418713498/extracted_files/path_mapping.json''))[''forward'']]"'
+  timeout_s: 300
+  note_ko: '둘째 세션: 같은 이미지를 준비하고 `/etc/hostname`을 읽는다'
+- tool: read_text_file
+  args:
+    file_path: /web02_linux_b4c418713498/etc/passwd
+  timeout_s: 120
+  note_ko: '본 세션: `/etc/passwd`를 읽는다'
+- run: python3 -c "import json; [print(k) for k in json.load(open('${DB_DIR}/forensic_output/cases/web02_linux_b4c418713498/extracted_files/path_mapping.json'))['forward']]"
+  note_ko: 본 세션이 읽은 직후의 경로 대응표
+- run: 'touch ${OUTSIDE}/second/go2; i=0; until [ -e ${OUTSIDE}/second/done2 ] || [ $i -ge 1200 ]; do sleep 0.1; i=$((i+1)); done; [ -e ${OUTSIDE}/second/done2 ] && echo ''done2: yes''; sed -n ''/second session: read_text_file .*auth.log/,$p'' ${OUTSIDE}/second/responses.txt | head -3'
+  timeout_s: 300
+  note_ko: '결함 호출: 둘째 세션이 `/var/log/auth.log`를 읽는다'
+- run: python3 -c "import json; [print(k) for k in json.load(open('${DB_DIR}/forensic_output/cases/web02_linux_b4c418713498/extracted_files/path_mapping.json'))['forward']]"; ls ${DB_DIR}/forensic_output/cases/web02_linux_b4c418713498/extracted_files/*/
+  note_ko: 그 뒤의 경로 대응표와 추출 사본
+expect:
+- step: 4
+  note_ko: 본 세션은 `/etc/passwd`를 읽는다
+  regex: 'READING FILE: inode_\d+_passwd[\s\S]*backup2:x:1001'
+- step: 5
+  note_ko: 그 직후 대응표에는 두 파일이 있다
+  regex: ^/etc/hostname\n/etc/passwd\n$
+- step: 6
+  note_ko: 둘째 세션은 `/var/log/auth.log`를 읽는다
+  regex: 'second session: read_text_file [^\n]*auth\.log[^\n]*---\nREADING FILE: inode_\d+_auth\.log'
+- step: 7
+  note_ko: 그 뒤 대응표에는 `/etc/passwd`가 없는데 그 추출 사본은 남아 있다
+  regex: ^/etc/hostname\n/var/log/auth\.log\n[\s\S]*\ninode_14_passwd\n

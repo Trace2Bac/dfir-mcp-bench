@@ -1,0 +1,117 @@
+# New case P3082-025: AuditLog.append (services/agent/findevil_agent/crypto/
+# audit_log.py 172-190) writes line + newline with one f.write on a file
+# opened "ab"; when the write fails (ENOSPC on a full case disk), the part
+# already written stays in audit.jsonl and nothing truncates it (184-187).
+# The next AuditLog(path) on that file runs _load_tail (137-166), which
+# raises AuditLogError "last line is not valid JSON" for the fragment, so
+# every later call that opens the log fails, also after space is freed.
+# memory_remember (services/agent_mcp/findevil_agent_mcp/tools/
+# memory_remember.py 51-75) commits its memory.sqlite row in MemoryStore
+# first and only then opens AuditLog(audit_log_path): each call after the
+# torn write leaves a row with no record of it and answers a handler error.
+# The torn write is real, as in P4103-024 (same 32-value payload): the case
+# disk is an 8 KiB folder that also holds an earlier 4 KiB export, so the
+# second audit_append fails after part of its line is on disk; the export
+# is then deleted, so the later failures are not for want of space.
+# The memory store is in the DB folder, on another disk.
+case_id: P3082-025
+problem: P3082
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+tmpfs: 8k
+realism: possible
+realism_ko: 사건 디스크가 분석 출력으로 가득 차면 기록 한 줄이 일부만 쓰인다. 분석가가 다른 출력을 지워 자리를 만든 뒤 조사를 이어 가는 것은 보통의 대응이다. 도구 설명도 끊긴 쓰기(torn writes)를 검사 대상으로 든다.
+coverage: 'partial: audit_append and memory_remember after the torn write; manifest_finalize and memory_recall with audit_log_path open the same AuditLog and are not called here'
+coverage_ko: 끊긴 쓰기 뒤 `audit_append`와 `memory_remember`가 막히는 것을 보였다. 같은 `AuditLog`를 여는 `manifest_finalize`, `audit_log_path`를 준 `memory_recall`은 부르지 않았다.
+summary: After an audit_append fails on a full case disk and leaves part of its line in audit.jsonl, the server leaves that fragment; once space is freed, every later call that opens the log fails with AuditLogError (last line is not valid JSON), and memory_remember with audit_log_path still commits its memory row before failing, so memory_recall returns two rows that the log never records.
+summary_ko: 사건 디스크가 가득 차 `audit_append`가 실패하면 `audit.jsonl`에 쓰다 만 줄이 남는다. 자리를 비운 뒤에도 이 기록을 여는 호출은 모두 `AuditLogError`(마지막 줄이 JSON이 아님)로 실패한다. `audit_log_path`를 준 `memory_remember`는 실패하기 전에 기억 저장소 행을 커밋하므로, 기록에 없는 행 두 개가 `memory_recall`에 나온다.
+symptom_ko: '결과 기록을 쓰다 `OSError: [Errno 28] No space left on device`로 실패한 뒤 서버는 `audit.jsonl` 끝의 쓰다 만 줄을 지우지 않는다. 다른 파일을 지워 자리를 만든 뒤 부른 `audit_append`와 `memory_remember` 두 번은 모두 `AuditLogError: ... last line is not valid JSON`으로 끝난다. 그런데 `memory_recall`은 그 `memory_remember` 두 번이 넣은 행 두 개를 돌려주고, 기록 파일에는 `memory_remember` 기록이 하나도 없다.'
+expected_ko: 기록 쓰기가 실패하면 쓰다 만 줄을 잘라 내 기록 파일을 앞 상태로 되돌리고, 실패를 기록 쓰기 실패로 알려야 한다. `memory_remember`는 기록을 남길 수 없으면 저장소 행을 남기지 않거나, 행은 남았고 기록은 없다는 것을 알려야 한다.
+impact_ko: 끊긴 쓰기 한 번 뒤로 이 사건의 기록에는 어떤 호출도 더 남지 않는다. 기억 저장소에는 기록에 없는 행이 남아, 기록만으로는 이 사건에서 무엇을 기억 저장소에 넣었는지 되짚을 수 없다.
+setup_ko: 사건의 `audit.jsonl`을 8 KiB 사건 디스크에 두었다. 그 디스크에는 앞서 내보낸 4 KiB 파일이 있다. 도구 호출 시작 기록 하나를 남긴 뒤 Run 키 값 32개가 든 결과 기록을 남기려다 디스크가 가득 찬다. 그 뒤 내보낸 파일을 지워 4 KiB를 비운다. 기억 저장소는 다른 디스크(`${DB_DIR}`)에 있다.
+setup: ['head -c 4096 /dev/zero > ${FULL}/registry_run_export.bin && ls -l ${FULL}']
+steps:
+- tool: audit_append
+  note_ko: '준비: 도구 호출 시작 기록(들어간다)'
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_start
+    ts: '2026-11-29T09:00:01Z'
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      args: {hive_path: /cases/WS-0142/C/Users/jsmith/NTUSER.DAT}
+- tool: audit_append
+  note_ko: '준비: 결과 기록(사건 디스크가 가득 차 줄 일부만 쓰고 실패한다)'
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_output
+    ts: '2026-11-29T09:00:03Z'
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      values:
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run, name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run, name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+      - {key: HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce, name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+- {run: 'rm ${FULL}/registry_run_export.bin; df -k ${FULL} | tail -1; tail -n +2 ${FULL}/audit.jsonl | head -c 60; echo; tail -c 60 ${FULL}/audit.jsonl; echo; echo lines=$(wc -l < ${FULL}/audit.jsonl) bytes=$(wc -c < ${FULL}/audit.jsonl)', note_ko: '내보낸 파일을 지워 디스크에 자리를 만들고, 기록 파일의 끝과 크기를 본다'}
+- tool: audit_append
+  note_ko: '결함 호출: 자리가 생긴 뒤 같은 기록 파일에 다음 도구 호출 시작 기록'
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_start
+    ts: '2026-11-29T09:00:20Z'
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0002
+      args: {hive_path: /cases/WS-0142/C/Windows/System32/config/SYSTEM}
+- tool: memory_remember
+  note_ko: '결함 호출: 기억 저장소에 지표를 넣고 같은 기록 파일에 남기게 한다'
+  args: {store_path: '${DB_DIR}/memory.sqlite', case_id: WS-0142, kind: ioc, key: UpdSvc, value: 'Run value UpdSvc starts C:\Users\Public\upd.exe -k netsvcs', sha256: 'sha256:5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b', ts: '2026-11-29T09:00:30Z', audit_log_path: /full/audit.jsonl}
+- tool: memory_remember
+  note_ko: '결함 호출: 두 번째 지표도 같은 방식으로 넣는다'
+  args: {store_path: '${DB_DIR}/memory.sqlite', case_id: WS-0142, kind: ioc, key: UpdSvc path, value: 'UpdSvc binary C:\Users\Public\upd.exe', sha256: 'sha256:5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b5f2b', ts: '2026-11-29T09:00:31Z', audit_log_path: /full/audit.jsonl}
+- tool: memory_recall
+  note_ko: '대조: 기억 저장소에 남은 행을 기록 없이 읽는다'
+  args: {store_path: '${DB_DIR}/memory.sqlite', query: UpdSvc}
+- {run: 'echo lines=$(wc -l < ${FULL}/audit.jsonl); grep -c memory_remember ${FULL}/audit.jsonl; df -k ${FULL} | tail -1', note_ko: '기록 파일에 남은 줄 수와 memory_remember 기록 수, 디스크 여유'}
+expect:
+- {step: 2, note_ko: 결과 기록은 디스크가 가득 차 쓰다가 실패했다, regex: No space left on device}
+- {step: 3, note_ko: '기록 파일은 줄바꿈으로 끝난 한 줄과 쓰다 만 줄로 4096바이트이고, 쓰다 만 둘째 줄은 결과 기록(`tool_call_output`)의 앞부분이다', regex: '\n\{"kind":"tool_call_output","payload":\{"tool":"registry_query[\s\S]*\nlines=1 bytes=4096'}
+- {step: 4, note_ko: 자리가 생긴 뒤에도 다음 기록은 쓰다 만 줄 때문에 AuditLogError로 막힌다, regex: '^\{"error":\{"kind":"handler","message":"AuditLogError: audit log /full/audit\.jsonl: last line is not valid JSON'}
+- {step: 5, note_ko: memory_remember도 같은 AuditLogError로 실패한다, regex: '^\{"error":\{"kind":"handler","message":"AuditLogError: audit log /full/audit\.jsonl: last line is not valid JSON'}
+- {step: 6, note_ko: 두 번째 memory_remember도 같은 AuditLogError로 실패한다, regex: '^\{"error":\{"kind":"handler","message":"AuditLogError: audit log /full/audit\.jsonl: last line is not valid JSON'}
+- {step: 7, note_ko: 그런데 실패한 두 memory_remember의 행은 기억 저장소에 남아 있다, regex: '"key":"UpdSvc"[\s\S]*"key":"UpdSvc path"|"key":"UpdSvc path"[\s\S]*"key":"UpdSvc"'}
+- {step: 8, note_ko: 기록 파일에는 줄바꿈으로 끝난 첫 기록 한 줄만 있고 memory_remember 기록은 없다, regex: ^lines=1\n0\n}

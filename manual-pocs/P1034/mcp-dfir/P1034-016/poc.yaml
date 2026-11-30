@@ -1,0 +1,142 @@
+# Matrix case P1034-016, run on this PC (Windows 11 Pro, not elevated) with
+# the bench runner outside Docker: the case is about how a Windows host
+# resolves the file name, so the server runs as a Windows process (venv
+# md313, mcp_dfir 305fcad from `git archive` in
+# D:/dfir-exec/manual-poc/_src/mcp_dfir) and starts its forensics container
+# (androsh7/forensics-docker:0.1.2, already on this PC) through Docker
+# Desktop, as it does for a Windows user (runner.py 53-63,
+# docker_manager.py 25-53). The container mounts the case's evidence folder
+# read-only (config.py 89-103), but download_linux_symbol writes from the
+# server process on the host (tools/volatility.py 141-154): it GETs
+# LINUX_SYMBOL_REPO_BASE_URL/<symbol_path>, takes as file name what follows
+# the last "/" of symbol_path, and writes the body to
+# symbols/linux/<file name> with no check against the evidence folder. On
+# Windows "\" in that name is a path separator and ".." steps out of
+# symbols/linux. A "#..." part is a URL fragment, which requests does not
+# send, so the GET is for the real symbol file and answers 200.
+# The repository is a stand-in on 127.0.0.1:8765 (service `symrepo`), set by
+# the launcher below in place of
+# https://raw.githubusercontent.com/Abyss-W4tcher/volatility3-symbols/refs/
+# heads/master (constants.py 7). It serves the repository layout the server
+# itself gives as an example (tools/volatility.py 106-110,
+# Ubuntu/amd64/5.15.0/1065/oracle/...json.xz), which the repository served
+# until 2026-11-21 (its README: ISFs moved to GitHub Releases, the
+# raw/master/<Distro>/ paths stop working on 11/21/2026), and answers any
+# other path as raw.githubusercontent.com does, 404 with "404: Not Found".
+# The ISF it serves is a minimal ISF 6.2.0 document, xz-compressed; the
+# content does not matter to the write. It logs each request path.
+# The case folder is ${DB_DIR}/P1034-016-case (container name
+# P1034-016-case-forensics); run.sh removes that container afterwards,
+# because the server only stops it (docker_manager.py 55-58).
+case_id: P1034-016
+problem: P1034
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`symbol_path`는 모델이 정하는 값이다. 증거나 다른 도구 출력에 든 문구가 이런 경로를 쓰게 하면 들어올 수 있다. 서버를 Windows에서 돌리는 것은 Docker Desktop과 pip 설치만으로 되는 쓰임이다."
+coverage: full
+summary: "On a Windows host, download_linux_symbol with a symbol_path ending in '#..\\..\\..\\..\\evidence\\<name>' downloads the real symbol file (the fragment is not sent) and writes it into the case's evidence folder, which the forensics container mounts read-only; the response reports success and the server's command record a successful download."
+summary_ko: "Windows에서 `download_linux_symbol`의 `symbol_path` 끝에 `#..\\..\\..\\..\\evidence\\<이름>`을 붙이면, 서버는 실제 기호 파일을 받아 사건 폴더의 `evidence`에 쓴다. 이 폴더는 포렌식 컨테이너에 읽기 전용으로 붙은 증거 폴더다."
+symptom_ko: "응답은 `exit_code: 0`으로 성공을 알리고 서버의 명령 기록에는 `Successfully downloaded symbol file ...`이 남지만, 파일은 `symbols/linux`가 아니라 `evidence`에 생긴다. 서버는 쓰기 위치를 증거 폴더와 대조하지 않는다."
+expected_ko: "받은 파일을 쓰기 전에 실제 쓰기 경로를 정규화해 기호 폴더 안인지, 증거 폴더 밖인지 확인해야 한다. 파일 이름에는 경로 구분자와 `..`를 받지 말아야 한다."
+impact_ko: "증거 폴더에 증거가 아닌 파일이 생긴다. 컨테이너 쪽 읽기 전용 설정만 믿는 분석가는 증거 폴더가 바뀌지 않았다고 알고, 모델은 기호 파일을 받는 데 성공했다고만 안다."
+setup_ko: "이 PC(Windows 11, 관리자 아님)에서 bench 실행기로 서버를 띄웠다. 서버는 Docker Desktop으로 포렌식 컨테이너를 띄운다. 기호 저장소는 127.0.0.1의 대역 HTTP 서버로 바꿨고, 사건 폴더의 `evidence`는 비어 있다. 실행 명령은 같은 폴더의 `run.sh`다."
+server_command: C:/Users/dongg/.venvs/md313/Scripts/python.exe -I ${STUBS}/launch.py --case-dir ${DB_DIR}/P1034-016-case
+env:
+  SYMBOL_REPO_URL: http://127.0.0.1:8765
+stubs:
+  - name: launch.py
+    text: |
+      # Starts mcp_dfir 305fcad as its `mcp-dfir` script does (runner.main),
+      # with the symbol repository moved to the local stand-in: constants is
+      # changed before tools/volatility.py imports the value.
+      import os
+      import sys
+      sys.path.insert(0, "D:/dfir-exec/manual-poc/_src/mcp_dfir")
+      import mcp_dfir.constants as constants
+      constants.LINUX_SYMBOL_REPO_BASE_URL = os.environ["SYMBOL_REPO_URL"]
+      constants.LINUX_SYMBOL_MAP_SOURCE = constants.LINUX_SYMBOL_REPO_BASE_URL + "/banners/banners_plain.json"
+      from mcp_dfir.runner import main
+      sys.argv[0] = "mcp-dfir"
+      main()
+services:
+  - name: symrepo
+    text: |
+      #!/c/Users/dongg/.venvs/md313/Scripts/python.exe -I
+      # Stand-in for raw.githubusercontent.com/<repo>/refs/heads/master: a file
+      # under the root is served as application/octet-stream with 200, any
+      # other path gets 404 and "404: Not Found" (text/plain), the body
+      # raw.githubusercontent.com gives. The query is ignored. Each request
+      # path is logged to stderr.
+      import http.server, os, sys, urllib.parse
+      root = sys.argv[1]
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+              sys.stderr.write("GET " + self.path + "\n")
+              sys.stderr.flush()
+              f = os.path.join(root, *[p for p in path.split("/") if p])
+              ok = all(p not in ("", ".", "..") and "\\" not in p for p in path.split("/")[1:])
+              if ok and os.path.isfile(f):
+                  body = open(f, "rb").read()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/octet-stream")
+              else:
+                  body = b"404: Not Found"
+                  self.send_response(404)
+                  self.send_header("Content-Type", "text/plain; charset=utf-8")
+              self.send_header("Content-Length", str(len(body)))
+              self.end_headers()
+              self.wfile.write(body)
+          def log_message(self, *args):
+              pass
+      http.server.HTTPServer(("127.0.0.1", 8765), H).serve_forever()
+    args:
+      - ${OUTSIDE}/repo
+    ready_port: 8765
+fixture:
+  - path: "repo/Ubuntu/amd64/5.15.0/1065/oracle/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz"
+    root: outside
+    base64: |
+      /Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4ADpAJ5dAD2IiaaUZK6e1RoGkgfy0Gg5KHC4IyqySh3Z
+      37EHwoy1vy/HNQQa4n/axdJrP/CY5b834whxWUioku0js0Pc3LrF9N0HefdUKeyUXrKiRHzP49yU
+      N59nrJrFhrLxHQ3jTP0SDJAlZIrxMKmUnMAfLDMo9/x2/yourvDgOsuAAZ8/zvWkio2DvJwyaa0r
+      3U+wVmFzdvONSyFNaaPHX8YTAAAAy5fYoidCc00AAboB6gEAABUGZP2xxGf7AgAAAAAEWVo=
+setup:
+  - mkdir -p "${DB_DIR}/P1034-016-case/evidence"
+steps:
+  - run: cd "${DB_DIR}/P1034-016-case" && echo "evidence:" && find evidence -type f | sort && echo "end"
+    note_ko: "호출 전 사건 폴더의 evidence"
+  - tool: download_linux_symbol
+    note_ko: "실제 기호 파일 경로 뒤에 `#`과 `..`를 붙여 받는다"
+    timeout_s: 120
+    args:
+      symbol_path: 'Ubuntu/amd64/5.15.0/1065/oracle/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz#..\..\..\..\evidence\Ubuntu_5.15.0-1065-oracle_amd64.json.xz'
+  - run: cd "${DB_DIR}/P1034-016-case" && echo "evidence:" && find evidence -type f | sort && echo "end" && echo "symbols:" && find symbols -type f | sort && echo "end" && sha256sum evidence/* "${OUTSIDE}/repo/Ubuntu/amd64/5.15.0/1065/oracle/"*.json.xz | sed "s|${OUTSIDE}/||"
+    note_ko: "호출 뒤 evidence와 symbols, 받은 파일과 저장소 파일의 해시"
+  - run: cat "${TMP}/service-symrepo.err"
+    note_ko: "저장소 대역이 받은 요청"
+expect:
+  - step: 1
+    note_ko: "호출 전 evidence는 비어 있다"
+    regex: 'evidence:\nend'
+  - step: 2
+    note_ko: "응답은 명령이 성공했다고만 한다"
+    regex: '"exit_code": 0'
+  - file_contains: ${DB_DIR}/P1034-016-case/analysis/command_history/1.txt
+    note_ko: "서버의 명령 기록은 기호 파일을 받았다고 적는다"
+    text: "Successfully downloaded symbol file Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz#.."
+  - step: 3
+    note_ko: "받은 파일은 evidence에 생겼고 symbols에는 없다"
+    regex: 'evidence:\nevidence/Ubuntu_5\.15\.0-1065-oracle_amd64\.json\.xz\nend\nsymbols:\nend'
+  - step: 3
+    note_ko: "evidence의 파일은 저장소 대역이 보낸 기호 파일과 같다"
+    regex: '([0-9a-f]{64}) \*?evidence/Ubuntu_5\.15\.0-1065-oracle_amd64\.json\.xz\n\1 '
+  - step: 4
+    note_ko: "저장소에는 `#` 뒤가 빠진 실제 기호 파일 경로만 요청됐다"
+    regex: '^GET /Ubuntu/amd64/5\.15\.0/1065/oracle/Ubuntu_5\.15\.0-1065-oracle_5\.15\.0-1065\.71~20\.04\.1_amd64\.json\.xz\r?\n$'
+  - file_exists: ${DB_DIR}/P1034-016-case/evidence/Ubuntu_5.15.0-1065-oracle_amd64.json.xz
+    note_ko: "증거 폴더에 기호 파일이 남았다"

@@ -1,0 +1,143 @@
+# Matrix case P3192-003: every ledger write reads the last row
+# (getLastEntry), hashes it as prevHash and then INSERTs the new row
+# (server.ts 1824-1827, 2033-2055; sqlite-ledger.ts 195-216, 256-261), with
+# no transaction or lock around the read and the write. Two server
+# processes on the same output folder (the default is ./sift-output of the
+# folder each was started in, index.ts 13, 106) can both read the same last
+# row and append two entries with the same prevHash; verify_chain then
+# fails although no entry was altered.
+# Here two client windows work on the same case folder: the bench's server
+# and a second server process with the same --output, started inside the
+# PoC container by a small MCP client (stub window2.mjs, the MCP SDK of the
+# server's own node_modules). Both mount the same capture and run
+# detect_beaconing over and over at the same time (a parallel step: the
+# runner's polled calls and the second window's loop). The repetition only
+# makes overlapping writes likely; each write is the server's normal one.
+case_id: P3192-003
+problem: P3192
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: '같은 사건 폴더를 두 클라이언트 창(또는 두 분석가)이 함께 열면 서버 프로세스 두 개가 같은 `ledger.db`에 잠금 없이 이어 쓴다. 이 PoC는 겹칠 기회를 늘리려고 두 창에서 같은 분석 호출을 여러 번 되풀이한다.'
+coverage: full
+summary: While two server processes on the same output folder record calls at the same time, ledger.db gets entries that share one prevHash, and verify_chain reports the chain broken though no entry was changed.
+summary_ko: 같은 출력 폴더를 쓰는 서버 두 개가 동시에 기록하자 같은 앞 해시를 가진 항목이 생기고, 아무것도 고치지 않았는데 체인 검증이 깨졌다고 한다.
+symptom_ko: '두 창이 함께 호출한 뒤 `ledger.db`에는 `prev_hash`가 같은 항목 쌍이 생긴다. `verify_chain`은 `valid: false`와 "Chain broken at entry N"을 낸다. 두 서버 어느 쪽도 쓰기 충돌을 알리지 않았다.'
+expected_ko: 마지막 항목을 읽고 새 항목을 쓰는 동안 트랜잭션이나 파일 잠금으로 다른 쓰기를 막거나, 다른 프로세스가 같은 원장을 쓰고 있으면 시작을 거부해야 한다.
+impact_ko: 고치지 않은 기록이 체인 검증에서 깨진 것으로 나와 기록 전체의 신뢰를 잃는다. 같은 앞 해시를 가진 항목은 어느 호출이 먼저였는지 순서로 알 수 없다.
+setup_ko: 같은 사건 폴더를 두 클라이언트 창에서 열어 같은 캡처를 함께 분석한다.
+fixture:
+  - path: web.pcap
+    # libpcap capture (Ethernet, 30 frames) from 10.20.4.17 on 2025-11-24:
+    # six HTTP/1.1 requests with their handshakes and 200 responses,
+    # GET / and /favicon.ico (www.example.com), GET jquery.min.js
+    # (cdn.jsdelivr.net), GET /login (github.com), then
+    # GET /v2/ping?id=WS-0417 and POST /v2/upload/WS-0417.zip
+    # (update-check.net, 198.51.100.44).
+    base64: |
+      1MOyoQIABAAAAAAAAAAAAP//AAABAAAAkB4kaQAAAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABvfjChQEEV241w7C
+      lQBQAAAD6AAAAABQAvrwqzgAAJAeJGnoAwAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAb341241w4KFAQRAFDClQAA
+      E4gAAAPpUBL68JefAACQHiRp0AcAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAG9+MKFAQRXbjXDsKVAFAAAAPpAAAT
+      iVAQ+vCXoAAAkB4kabgLAACjAAAAowAAAABQVoobLAAMKaoB8wgARQAAlQABQABABvd2ChQEEV241w7ClQBQAAAD6QAAE4lQGPrw
+      olMAAEdFVCAvIEhUVFAvMS4xDQpIb3N0OiB3d3cuZXhhbXBsZS5jb20NClVzZXItQWdlbnQ6IE1vemlsbGEvNS4wIChXaW5kb3dz
+      IE5UIDEwLjA7IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KDQqQHiRpoA8AAFwAAABcAAAAAFBWihssAAwpqgHzCABFAABOAAFA
+      AEAG971duNcOChQEEQBQwpUAABOJAAAEVlAY+vDoBgAASFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQq1HiRp
+      AAAAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAG9+MKFAQRXbjXDsKWAFAAAYqIAAAAAFAC+vAklgAAtR4kaegDAAA2
+      AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABvfjXbjXDgoUBBEAUMKWAAATiAABiolQEvrwEP0AALUeJGnQBwAANgAAADYA
+      AAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAb34woUBBFduNcOwpYAUAABiokAABOJUBD68BD+AAC1HiRpuAsAAK4AAACuAAAAAFBW
+      ihssAAwpqgHzCABFAACgAAFAAEAG92sKFAQRXbjXDsKWAFAAAYqJAAATiVAY+vAHZwAAR0VUIC9mYXZpY29uLmljbyBIVFRQLzEu
+      MQ0KSG9zdDogd3d3LmV4YW1wbGUuY29tDQpVc2VyLUFnZW50OiBNb3ppbGxhLzUuMCAoV2luZG93cyBOVCAxMC4wOyBXaW42NDsg
+      eDY0KQ0KQWNjZXB0OiAqLyoNCg0KtR4kaaAPAABcAAAAXAAAAABQVoobLAAMKaoB8wgARQAATgABQABABve9XbjXDgoUBBEAUMKW
+      AAATiQABiwFQGPrwYVkAAEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDANCg0K2h4kaQAAAAA2AAAANgAAAABQVoob
+      LAAMKaoB8wgARQAAKAABQABABpQAChQEEZdlAUXClwBQAAMRKAAAAABQAvrwOhAAANoeJGnoAwAANgAAADYAAAAAUFaKGywADCmq
+      AfMIAEUAACgAAUAAQAaUAJdlAUUKFAQRAFDClwAAE4gAAxEpUBL68CZ3AADaHiRp0AcAADYAAAA2AAAAAFBWihssAAwpqgHzCABF
+      AAAoAAFAAEAGlAAKFAQRl2UBRcKXAFAAAxEpAAATiVAQ+vAmeAAA2h4kabgLAADHAAAAxwAAAABQVoobLAAMKaoB8wgARQAAuQAB
+      QABABpNvChQEEZdlAUXClwBQAAMRKQAAE4lQGPrwAVsAAEdFVCAvbnBtL2pxdWVyeUAzLjcuMS9kaXN0L2pxdWVyeS5taW4uanMg
+      SFRUUC8xLjENCkhvc3Q6IGNkbi5qc2RlbGl2ci5uZXQNClVzZXItQWdlbnQ6IE1vemlsbGEvNS4wIChXaW5kb3dzIE5UIDEwLjA7
+      IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KDQraHiRpoA8AAFwAAABcAAAAAFBWihssAAwpqgHzCABFAABOAAFAAEAGk9qXZQFF
+      ChQEEQBQwpcAABOJAAMRulAY+vB2ugAASFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQr/HiRpAAAAADYAAAA2
+      AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGMFUKFAQRjFJwA8KYAFAABJfIAAAAAFAC+vBPwgAA/x4kaegDAAA2AAAANgAAAABQ
+      VoobLAAMKaoB8wgARQAAKAABQABABjBVjFJwAwoUBBEAUMKYAAATiAAEl8lQEvrwPCkAAP8eJGnQBwAANgAAADYAAAAAUFaKGywA
+      DCmqAfMIAEUAACgAAUAAQAYwVQoUBBGMUnADwpgAUAAEl8kAABOJUBD68DwqAAD/HiRpuAsAAKMAAACjAAAAAFBWihssAAwpqgHz
+      CABFAACVAAFAAEAGL+gKFAQRjFJwA8KYAFAABJfJAAATiVAY+vCMegAAR0VUIC9sb2dpbiBIVFRQLzEuMQ0KSG9zdDogZ2l0aHVi
+      LmNvbQ0KVXNlci1BZ2VudDogTW96aWxsYS81LjAgKFdpbmRvd3MgTlQgMTAuMDsgV2luNjQ7IHg2NCkNCkFjY2VwdDogKi8qDQoN
+      Cv8eJGmgDwAAXAAAAFwAAAAAUFaKGywADCmqAfMIAEUAAE4AAUAAQAYwL4xScAMKFAQRAFDCmAAAE4kABJg2UBj68IyQAABIVFRQ
+      LzEuMSAyMDAgT0sNCkNvbnRlbnQtTGVuZ3RoOiAwDQoNCiQfJGkAAAAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAYC
+      SwoUBBHGM2QswpkAUAAGHmgAAAAAUAL68JsVAAAkHyRp6AMAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGAkvGM2Qs
+      ChQEEQBQwpkAABOIAAYeaVAS+vCHfAAAJB8kadAHAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABgJLChQEEcYzZCzC
+      mQBQAAYeaQAAE4lQEPrwh30AACQfJGm4CwAAtgAAALYAAAAAUFaKGywADCmqAfMIAEUAAKgAAUAAQAYBywoUBBHGM2QswpkAUAAG
+      HmkAABOJUBj68JhpAABHRVQgL3YyL3Bpbmc/aWQ9V1MtMDQxNyBIVFRQLzEuMQ0KSG9zdDogdXBkYXRlLWNoZWNrLm5ldA0KVXNl
+      ci1BZ2VudDogTW96aWxsYS81LjAgKFdpbmRvd3MgTlQgMTAuMDsgV2luNjQ7IHg2NCkNCkFjY2VwdDogKi8qDQoNCiQfJGmgDwAA
+      XAAAAFwAAAAAUFaKGywADCmqAfMIAEUAAE4AAUAAQAYCJcYzZCwKFAQRAFDCmQAAE4kABh7pUBj68NfQAABIVFRQLzEuMSAyMDAg
+      T0sNCkNvbnRlbnQtTGVuZ3RoOiAwDQoNCkkfJGkAAAAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAYCSwoUBBHGM2Qs
+      wpoAUAAHpQgAAAAAUAL68BRzAABJHyRp6AMAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGAkvGM2QsChQEEQBQwpoA
+      ABOIAAelCVAS+vAA2gAASR8kadAHAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABgJLChQEEcYzZCzCmgBQAAelCQAA
+      E4lQEPrwANsAAEkfJGm4CwAALQEAAC0BAAAAUFaKGywADCmqAfMIAEUAAR8AAUAAQAYBVAoUBBHGM2QswpoAUAAHpQkAABOJUBj6
+      8KXrAABQT1NUIC92Mi91cGxvYWQvV1MtMDQxNy56aXAgSFRUUC8xLjENCkhvc3Q6IHVwZGF0ZS1jaGVjay5uZXQNClVzZXItQWdl
+      bnQ6IE1vemlsbGEvNS4wIChXaW5kb3dzIE5UIDEwLjA7IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KQ29udGVudC1UeXBlOiBh
+      cHBsaWNhdGlvbi96aXANCkNvbnRlbnQtTGVuZ3RoOiA2NA0KDQpQSwMEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASR8kaaAPAABcAAAAXAAAAABQVoobLAAMKaoB8wgARQAATgABQABABgIlxjNkLAoU
+      BBEAUMKaAAATiQAHpgBQGPrwULcAAEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDANCg0K
+stubs:
+- name: window2.mjs
+  text: |
+    // The second client window: an MCP client (the MCP SDK in the server's own
+    // node_modules) that starts its own sift-kernel with the same --output,
+    // mounts the capture and runs detect_beaconing in a loop for 10 s.
+    import { Client } from "/opt/sift-kernel/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
+    import { StdioClientTransport } from "/opt/sift-kernel/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
+    const [out, pcap] = process.argv.slice(2);
+    const c = new Client({ name: "window-2", version: "0" });
+    await c.connect(new StdioClientTransport({ command: "/opt/node/bin/node", args: ["/opt/sift-kernel/node_modules/tsx/dist/cli.mjs", "/opt/sift-kernel/src/index.ts", "--output", out], cwd: "/opt/sift-kernel", stderr: "ignore" }));
+    const m = await c.callTool({ name: "mount_evidence", arguments: { image_path: pcap } });
+    console.log("window-2 mount:", m.content[0].text.slice(0, 60));
+    let n = 0, errors = 0;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 10000) {
+      const r = await c.callTool({ name: "network", arguments: { operation: "detect_beaconing" } });
+      n++; if (r.isError) errors++;
+    }
+    console.log(`window-2 detect_beaconing calls: ${n}, errors: ${errors}`);
+    await c.close();
+steps:
+- tool: mount_evidence
+  note_ko: 첫 창에서 캡처 연결
+  args:
+    image_path: ${EVIDENCE}/web.pcap
+- parallel:
+  - run: /opt/node/bin/node ${STUBS}/window2.mjs ${DB_DIR} ${EVIDENCE}/web.pcap
+    note_ko: 둘째 창(같은 출력 폴더의 둘째 서버)이 연결하고 분석을 되풀이한다
+    timeout_s: 120
+  - tool: network
+    note_ko: 같은 동안 첫 창도 분석을 되풀이한다
+    args:
+      operation: detect_beaconing
+    poll:
+      until: NO_SUCH_TEXT_7f3a
+      timeout_s: 20
+      interval_s: 0
+    timeout_s: 60
+  note_ko: 두 창이 함께 분석한다
+- run: |
+    python3 -c "
+    import sqlite3
+    c=sqlite3.connect('${DB_DIR}/ledger.db')
+    n=c.execute('select count(*) from ledger').fetchone()[0]
+    d=c.execute('select count(*) from (select prev_hash from ledger group by prev_hash having count(*)>1)').fetchone()[0]
+    print('ledger rows:',n); print('prev_hash values shared by two or more rows:',d)"
+  note_ko: 원장에서 같은 앞 해시를 가진 항목
+- tool: verify_chain
+  note_ko: '결함 확인: 체인 검증'
+expect:
+- step: 2
+  note_ko: 둘째 창도 분석을 되풀이했다
+  regex: 'window-2 detect_beaconing calls: [1-9][0-9]*, errors: 0'
+- step: 3
+  note_ko: 같은 앞 해시를 가진 항목이 생겼다
+  regex: 'prev_hash values shared by two or more rows: [1-9]'
+- step: 4
+  note_ko: 고친 항목이 없는데 체인이 깨졌다고 한다
+  regex: '"valid":false[\s\S]*Chain broken at entry'

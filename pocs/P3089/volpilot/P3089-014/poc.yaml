@@ -1,0 +1,71 @@
+# Matrix case P3089-014: dump plugins write through VolPilot's file handler,
+# a BytesIO whose close() writes whatever it holds to
+# VOL_DUMP_DIR/<preferred_filename> (the "-N" suffix on a clash), with no
+# temporary name and no check that the plugin filled it
+# (plugins/_file_handler.py 62-77). Volatility 3's dumpfiles opens the
+# handler and then reads the file's pages; when that fails (no page
+# available, or an unreadable address) it returns None without closing the
+# handler and reports "Error dumping file". The handler is closed when it is
+# collected (io.BytesIO's finaliser calls close()), so the file is written
+# anyway, under the name a finished dump has
+# (plugins/file.py 66-71; mcp_server.py 2189-2196).
+# Evidence: the memory image of DESKTOP-SDN1RPT from DFIR Madness's "The
+# Stolen Szechuan Sauce" case (Windows 10 build 19041, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, with the symbol table for its
+# kernel made at prepare time; setup places it in volatility3's symbol
+# folder, as in the server's other PoCs (P4116-059). Dumps go to
+# ${DB_DIR}/dumps (bench.sh's VOL_DUMP_DIR), outside the repository; the
+# last step lists that folder in place.
+case_id: P3089-014
+problem: P3089
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "메모리 이미지에서 이벤트 로그를 꺼내는 것은 흔한 절차이고, 파일의 매핑된 구역(DataSectionObject) 페이지가 메모리에 없는 일은 실제 이미지에서 흔하다."
+coverage: "partial: dumpfiles over the event logs of one real Windows 10 image; pedump's failed reconstructions are not shown"
+coverage_ko: "실제 Windows 10 이미지 하나의 이벤트 로그에 대한 `windows_dumpfiles`만 보였다. `windows_pedump`의 재구성 실패는 돌리지 않았다."
+data: szechuan-memory
+summary: >-
+  On a real Windows 10 memory image, windows_dumpfiles for the .evtx files
+  answers 208 rows, 74 of them "Error dumping file", yet VOL_DUMP_DIR holds
+  208 files: every failed dump left a file under the usual dump name
+  (file.<FileObject>.<section>.DataSectionObject.<log>.evtx.dat), 71 of
+  them empty and three cut part-way, such as the AppXDeploymentServer
+  Operational log's at 3,350,528 bytes, so the folder shows failed and
+  finished dumps alike.
+summary_ko: "실제 Windows 10 메모리 이미지에서 `.evtx` 파일을 `windows_dumpfiles`로 꺼내면 208행 가운데 74행이 \"Error dumping file\"인데, `VOL_DUMP_DIR`에는 파일이 208개 있다. 실패한 덤프마다 보통 덤프와 같은 이름(`file.<FileObject>.<구역>.DataSectionObject.<로그>.evtx.dat`)의 파일이 남았고, 71개는 0바이트, 3개는 AppXDeploymentServer Operational 로그의 3,350,528바이트처럼 쓰다 만 채다."
+symptom_ko: "덤프가 실패해도 파일 처리기가 그때까지 버퍼에 든 것(빈 내용이거나 앞부분)을 최종 이름으로 쓰고, 서버는 그 파일을 지우거나 일부라고 표시하지 않는다. 응답의 오류 행은 남은 파일의 경로를 말하지 않는다."
+expected_ko: "덤프가 실패하면 쓰다 만 파일을 지우거나 임시 이름에 남겨야 하고, 덤프마다 크기와 해시를 응답에 적어 완성 여부를 가릴 수 있게 해야 한다."
+impact_ko: "덤프 폴더를 보는 모델이나 분석가는 0바이트나 쓰다 만 `.dat`를 그 로그의 매핑 구역을 다 꺼낸 결과로 알고, 빠진 뒷부분의 이벤트를 모른 채 분석한다. 어느 파일이 실패한 덤프인지 이름으로는 가릴 수 없다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 Windows 10 PC(DESKTOP-SDN1RPT) 메모리 이미지(2GiB)를 증거 폴더에 두고, 이 커널의 기호 표를 로컬에 두어 오프라인으로 읽었다. `.evtx`로 끝나는 파일을 모두 꺼냈다."
+setup:
+  - "mkdir -p /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows && cp -r ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows/"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+steps:
+  - tool: windows_dumpfiles
+    note_ko: "결함 호출: 이벤트 로그 꺼내기"
+    args: {filter: '\.evtx$', filter_ignore_case: true}
+    timeout_s: 1800
+  - run: "cd ${DB_DIR}/dumps && echo files $(ls | wc -l) empty $(find . -type f -size 0 | wc -l); for f in file.0xbe8e767df600.*.DataSectionObject.* file.0xbe8e767de980.*.DataSectionObject.* file.0xbe8e777204b0.*.DataSectionObject.*; do echo $(wc -c < \"$f\") $f; done"
+    note_ko: "확인: 덤프 폴더의 파일 수와 0바이트 파일 수, 실패로 답한 세 로그의 매핑 구역 덤프 크기"
+expect:
+  - step: 1
+    note_ko: "AppXDeploymentServer%4Restricted 로그의 매핑 구역 덤프는 실패로 답한다"
+    regex: '"Cache": "DataSectionObject",\s*"FileObject": "0xbe8e767df600",\s*"FileName": "Microsoft-Windows-AppXDeploymentServer%4Restricted\.evtx",\s*"Result": "Error dumping file"'
+  - step: 2
+    note_ko: "그 실패한 덤프는 보통 덤프 이름의 0바이트 파일로 남았다"
+    regex: '(?m)^0 file\.0xbe8e767df600\.0x[0-9a-f]+\.DataSectionObject\.Microsoft-Windows-AppXDeploymentServer%4Restricted\.evtx\.dat$'
+  - step: 1
+    note_ko: "AppXDeploymentServer%4Operational 로그의 매핑 구역 덤프도 실패로 답한다"
+    regex: '"Cache": "DataSectionObject",\s*"FileObject": "0xbe8e767de980",\s*"FileName": "Microsoft-Windows-AppXDeploymentServer%4Operational\.evtx",\s*"Result": "Error dumping file"'
+  - step: 2
+    note_ko: "그 실패한 덤프는 보통 덤프 이름으로 3350528바이트까지 쓰다 만 채 남았다"
+    regex: '(?m)^3350528 file\.0xbe8e767de980\.0x[0-9a-f]+\.DataSectionObject\.Microsoft-Windows-AppXDeploymentServer%4Operational\.evtx\.dat$'
+  - step: 2
+    note_ko: "덤프 폴더의 파일 수는 응답의 행 수(208)와 같고, 0바이트 파일이 71개다"
+    regex: '^files 208 empty 71\n'

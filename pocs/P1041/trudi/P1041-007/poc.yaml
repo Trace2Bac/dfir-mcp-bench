@@ -1,0 +1,137 @@
+# Matrix case P1041-007: tsk_icat (tools/sleuthkit.py 85-109) runs icat
+# through run_with_output_file (core/executor.py 367-430), which writes icat's
+# stdout to output_path and judges the call by the exit code alone. Nothing
+# compares the written copy with the inode it came from (its size from istat,
+# or a hash).
+# First tried: an acquisition cut off before the file's data. The Sleuth Kit
+# notices that itself ("Address missing in partial image"), icat exits 1 and
+# trudi returns success false, so that condition does not show the case.
+# Shown here: the case's exports/ folder is on a drive that is nearly full
+# (`tmpfs: 64k` at ${FULL}, linked as exports/ in `setup`). icat writes
+# through stdio; the last part of the file is still in its buffer when the
+# drive is full, and that last flush fails at exit without changing the exit
+# code, so icat exits 0 with a copy shorter than the inode.
+# usb.dd is a real FAT12 volume made in `setup` by ${STUBS}/mkfat12.py
+# (boot sector, two FATs, root directory with LEDGER.CSV, its clusters in one
+# chain): a 67,536-byte CSV export of payments whose last row is the
+# transfer the case is about. icat is the real one; trudi runs it as
+# "sudo icat ..." and the image has no sudo, so ${STUBS}/sudo runs the
+# command as is.
+case_id: P1041-007
+problem: P1041
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: source-vs-result
+level: mcp
+tmpfs: 64k
+realism: possible
+realism_ko: "분석 출력(이미지 마운트 사본, 타임라인, 추출 파일)으로 사건 디스크가 거의 찬 상태에서 파일을 더 꺼내는 일은 있다. 디스크가 차도 icat은 마지막 버퍼를 쓰지 못한 채 종료 코드 0으로 끝날 수 있다."
+coverage: "partial: a copy cut short by a full output drive; a truncated acquisition is caught by The Sleuth Kit itself (icat exits 1) and is not this case"
+coverage_ko: "출력 디스크가 차서 짧아진 사본만 보였다. 수집이 끊긴 이미지는 The Sleuth Kit이 스스로 알아채 icat이 종료 코드 1로 끝나므로 이 사례로 보이지 않았다."
+summary: tsk_icat of LEDGER.CSV (67,536 bytes by istat) into an exports folder on a nearly full drive returns success with "Output written to", and the copy is 65,536 bytes without the last payment row; trudi does not compare the copy with the inode's size.
+summary_ko: "istat로 67,536바이트인 LEDGER.CSV를 거의 찬 디스크의 `exports/`로 `tsk_icat`하면 \"Output written to\"와 함께 성공으로 돌아오지만, 사본은 65,536바이트이고 마지막 송금 행이 없다. trudi는 사본을 inode 크기와 대조하지 않는다."
+symptom_ko: "이 서버는 `tsk_icat`의 종료 코드만 보고 성공을 돌려준다. 쓰인 사본이 inode 크기보다 2,000바이트 짧아도 응답에는 아무 표시가 없다."
+expected_ko: "추출이 끝나면 사본의 크기(가능하면 해시)를 원래 inode와 대조하고, 다르면 실패로 돌리거나 사본이 원래 파일과 다르다고 밝혀야 한다."
+impact_ko: "모델은 짧아진 사본을 LEDGER.CSV 전체로 알고, 마지막 행의 송금 기록이 장부에 없다고 본다."
+setup_ko: "`evidence/usb.dd`에 FAT12 USB 이미지를 만들고, 그 안의 LEDGER.CSV(67,536바이트, 마지막 행이 사건의 송금)를 둔다. 사건의 `exports/`는 64 KiB만 남은 디스크에 있다. istat로 크기를 본 뒤 icat으로 `exports/`에 꺼낸다."
+env:
+  PATH: ${STUBS}:${PATH}
+stubs:
+- name: sudo
+  text: |
+    #!/bin/sh
+    # Stand-in for passwordless sudo on SIFT: run the command as is.
+    exec "$@"
+- name: mkfat12.py
+  text: |
+    #!/usr/bin/env python3
+    # Writes a FAT12 volume (512-byte sectors, 1 sector per cluster, 1
+    # reserved sector, 2 FATs of 2 sectors, 16 root entries, 400 sectors) as
+    # MS-DOS formats one, with one file LEDGER.CSV in the root directory
+    # stored in one cluster chain from cluster 2.
+    import struct, sys
+    out = sys.argv[1]
+    rows = ["date,from_account,to_iban,amount_usd,reference"]
+    i = 0
+    while True:
+        row = f"2026-11-{1 + i % 17:02d},ACME-OPS-0417,DE89370400440532013{i % 1000:03d},{1000 + (i * 37) % 9000}.00,INV-{40000 + i}"
+        rows.append(row)
+        i += 1
+        if len("\r\n".join(rows)) > 67400:
+            break
+    last = "2026-11-18,ACME-OPS-0417,DE44500105175407324931,48500.00,URGENT-RK-APPROVED"
+    body = "\r\n".join(rows + [last]) + "\r\n"
+    pad = 67536 - len(body)
+    rows[1] = rows[1] + " " * pad
+    data = ("\r\n".join(rows + [last]) + "\r\n").encode()
+    assert len(data) == 67536, len(data)
+    bps, total = 512, 400
+    boot = bytearray(512)
+    boot[0:3] = b"\xeb\x3c\x90"
+    boot[3:11] = b"MSDOS5.0"
+    struct.pack_into("<HBHBHHBHHHI", boot, 11, bps, 1, 1, 2, 16, total, 0xF8, 2, 32, 2, 0)
+    struct.pack_into("<IBBBI11s8s", boot, 32, 0, 0x80, 0, 0x29, 0x5A3C1E07, b"USBSTICK   ", b"FAT12   ")
+    boot[510:512] = b"\x55\xaa"
+    nclus = (len(data) + bps - 1) // bps
+    ent = [0xFF8, 0xFFF] + [c + 1 for c in range(2, 2 + nclus - 1)] + [0xFFF]
+    fat = bytearray(1024)
+    for n, v in enumerate(ent):
+        off = n * 3 // 2
+        if n % 2 == 0:
+            fat[off] = v & 0xFF
+            fat[off + 1] = (fat[off + 1] & 0xF0) | (v >> 8)
+        else:
+            fat[off] = (fat[off] & 0x0F) | ((v & 0x0F) << 4)
+            fat[off + 1] = v >> 4
+    t = (14 << 11) | (22 << 5) | 5          # 14:22:10
+    d = ((2026 - 1980) << 9) | (11 << 5) | 18  # 2026-11-18
+    de = struct.pack("<11sBBBHHHHHHHI", b"LEDGER  CSV", 0x20, 0, 0, t, d, d, 0, t, d, 2, len(data))
+    root = de + bytes(512 - len(de))
+    img = bytes(boot) + bytes(fat) + bytes(fat) + root
+    img += data + bytes(total * bps - len(img) - len(data))
+    open(out, "wb").write(img)
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+setup:
+- python3 ${STUBS}/mkfat12.py ${EVIDENCE}/usb.dd
+- ln -s ${FULL} ${DB_DIR}/exports
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: P1041-007
+    output_path: ${DB_DIR}/analysis/P1041-007_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: tsk_istat
+  note_ko: "LEDGER.CSV inode의 크기를 본다"
+  args:
+    image: ${EVIDENCE}/usb.dd
+    inode: 3
+- tool: tsk_icat
+  note_ko: "결함 호출: LEDGER.CSV를 거의 찬 디스크의 exports/로 꺼낸다"
+  args:
+    image: ${EVIDENCE}/usb.dd
+    inode: "3"
+    output_path: ${DB_DIR}/exports/LEDGER.CSV
+- run: wc -c ${DB_DIR}/exports/LEDGER.CSV; tail -c 120 ${DB_DIR}/exports/LEDGER.CSV; echo; echo ---; icat ${EVIDENCE}/usb.dd 3 | tail -c 120
+  note_ko: "대조: 사본의 크기와 끝, 이미지 속 파일의 끝을 본다"
+expect:
+- step: 2
+  note_ko: "istat는 LEDGER.CSV의 크기를 67,536바이트로 말한다"
+  contains: "Size: 67536"
+- step: 3
+  note_ko: "icat은 성공으로 돌아온다"
+  regex: '"success": true, "stdout": "Output written to [^"]*/exports/LEDGER\.CSV", "stderr": "", "exit_code": 0'
+- step: 4
+  note_ko: "사본은 65,536바이트로 inode보다 짧다"
+  regex: '^65536 [^\n]*/exports/LEDGER\.CSV'
+- step: 4
+  note_ko: "이미지 속 파일의 마지막 행은 사건의 송금이다"
+  regex: '---\n[\s\S]*DE44500105175407324931,48500\.00,URGENT-RK-APPROVED'
+- file_not_contains: ${DB_DIR}/exports/LEDGER.CSV
+  note_ko: "사본에는 그 송금 행이 없다(위 항목과 대조)"
+  text: "DE44500105175407324931"

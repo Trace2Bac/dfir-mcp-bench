@@ -1,0 +1,118 @@
+# Matrix case P1041-021: extract_file_by_inode takes icat's output as the file
+# whenever icat exits 0 (tools/tsk.py 439-495) and returns its size and
+# SHA-256, without comparing the length with the inode's size, which the same
+# server reports through get_file_metadata (istat).
+# Evidence: the volume image of a USB stick (FAT16, made in setup with
+# mkfs.fat and mcopy) that holds a ZIP archive written with Python's zipfile.
+# The stick's FAT is damaged as unsafe removal leaves it: the archive's
+# cluster chain ends after 10 of its clusters while the directory entry keeps
+# the full size (fsck.fat -n reports the mismatch). icat and istat are the
+# image's own The Sleuth Kit; icat then exits 0 with the first 20,480 bytes.
+case_id: P1041-021
+problem: P1041
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "안전하게 제거하지 않은 USB 메모리에는 디렉터리 항목의 크기와 클러스터 체인 길이가 다른 FAT 손상이 흔히 남는다(`fsck.fat`, chkdsk가 고치는 오류). 그런 매체의 볼륨 이미지는 실제 사건에 들어온다."
+coverage: full
+summary: >-
+  On a USB volume image whose FAT ends the archive's cluster chain early,
+  extract_file_by_inode answers success with size_bytes 20480 and the SHA-256
+  of those bytes, while get_file_metadata on the same inode reports Size
+  122128 and the archive's real SHA-256 differs; nothing in the response
+  says the copy is short.
+summary_ko: "FAT의 클러스터 체인이 짧게 끊긴 USB 볼륨 이미지에서 `extract_file_by_inode`는 `size_bytes` 20480과 그 바이트의 SHA-256으로 성공을 돌려준다. 같은 inode의 `get_file_metadata`는 원래 크기를 보고하고, 압축 파일의 실제 SHA-256은 다르다. 응답에는 사본이 짧다는 말이 없다."
+symptom_ko: "이 서버는 icat이 0으로 끝나면 출력을 그 파일로 받아 크기와 해시를 돌려주고, inode의 크기와 대조하지 않는다."
+expected_ko: "꺼낸 내용의 길이를 inode의 크기와 대조하고, 다르면 응답에 불완전한 사본이라고 밝혀야 한다."
+impact_ko: "모델과 분석가는 앞 20 KiB의 해시를 그 압축 파일의 SHA-256으로 기록해, 다른 곳에서 찾은 같은 파일과 맞춰 보지 못하거나 해시를 IOC로 잘못 퍼뜨린다."
+setup_ko: "`C/Users/jlee/Downloads/Q3-payroll.zip`이 든 FAT16 USB 볼륨 이미지를 만들고, 그 파일의 클러스터 체인을 10번째 클러스터에서 끝낸다. 파일 목록을 적재한 뒤 같은 inode에 `get_file_metadata`와 `extract_file_by_inode`를 부른다."
+fixture:
+  # A tool of this PoC, not evidence: ends one file's FAT16 cluster chain
+  # early, the damage fsck.fat reports as "File size is N bytes, cluster
+  # chain length is M bytes".
+  - path: tools/fatcut.py
+    root: outside
+    text: |
+      # End a file's FAT16 cluster chain after KEEP clusters (end-of-chain mark in
+      # every FAT copy), as a damaged FAT leaves it: the directory entry keeps the
+      # full size, the chain is shorter. The file's inode comes from TSK fls and
+      # its sectors from TSK istat.
+      import re, struct, subprocess, sys
+      img, path, keep = sys.argv[1], sys.argv[2], int(sys.argv[3])
+      fls = subprocess.run(['fls', '-r', '-p', img], capture_output=True, text=True, check=True).stdout
+      inode = next(l.split()[1].rstrip(':') for l in fls.splitlines() if l.endswith('	' + path))
+      with open(img, 'rb') as f:
+          bs = f.read(512)
+      bps, spc, rsv, nfats, rootents, _, _, spf = struct.unpack_from('<HBHBHHBH', bs, 11)
+      data0 = rsv + nfats * spf + (rootents * 32 + bps - 1) // bps
+      out = subprocess.run(['istat', img, inode], capture_output=True, text=True, check=True).stdout
+      secs = [int(x) for x in re.findall(r'\d+', out.split('Sectors:', 1)[1])]
+      clusters = []
+      for s in secs:
+          c = (s - data0) // spc + 2
+          if not clusters or clusters[-1] != c:
+              clusters.append(c)
+      last = clusters[keep - 1]
+      with open(img, 'r+b') as f:
+          for t in range(nfats):
+              f.seek((rsv + t * spf) * bps + 2 * last)
+              f.write(b'\xff\xff')
+      print(f'inode {inode}: {len(clusters)} clusters, chain ended after {keep} (cluster {last})')
+setup:
+  - |
+    python3 - "${OUTSIDE}/Q3-payroll.zip" <<'PY'
+    # A ZIP archive (stored) of a spreadsheet-sized document.
+    import os, sys, zipfile
+    with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+        z.writestr("Q3-payroll.xlsx", os.urandom(122000))
+    PY
+  - mkdir -p ${EVIDENCE}/disk && dd if=/dev/zero of=${EVIDENCE}/disk/USB01.dd bs=1M count=16 2>/dev/null && mkfs.fat -F 16 -n USB01 ${EVIDENCE}/disk/USB01.dd && mmd -i ${EVIDENCE}/disk/USB01.dd ::/C ::/C/Users ::/C/Users/jlee ::/C/Users/jlee/Downloads && mcopy -i ${EVIDENCE}/disk/USB01.dd ${OUTSIDE}/Q3-payroll.zip ::/C/Users/jlee/Downloads/
+  - python3 ${OUTSIDE}/tools/fatcut.py ${EVIDENCE}/disk/USB01.dd C/Users/jlee/Downloads/Q3-payroll.zip 10
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: usb01
+  - tool: run_fls
+    note_ko: "준비: 파일 목록 적재"
+    args:
+      image_path: ${EVIDENCE}/disk/USB01.dd
+    timeout_s: 300
+  - tool: get_raw_output
+    note_ko: "압축 파일의 inode"
+    args:
+      source_name: tsk.filelist
+  - tool: get_file_metadata
+    note_ko: "비교 호출: 같은 inode의 크기(istat)"
+    args:
+      inode: 711
+  - tool: get_raw_output
+    note_ko: "비교 호출: 메타데이터 원문"
+    args:
+      source_name: tsk.metadata.711
+  - tool: extract_file_by_inode
+    note_ko: "결함 호출: 같은 inode의 내용"
+    args:
+      inode: 711
+  - run: sha256sum ${OUTSIDE}/Q3-payroll.zip | cut -c1-64; stat -c %s ${OUTSIDE}/Q3-payroll.zip; fsck.fat -n ${EVIDENCE}/disk/USB01.dd 2>&1 | grep -i -A1 q3-payroll
+    note_ko: "볼륨에 넣은 원래 압축 파일의 SHA-256과 크기, `fsck.fat`이 보는 손상"
+expect:
+  - step: 3
+    note_ko: "압축 파일의 inode는 711이다"
+    regex: 'r/r 711:..?C/Users/jlee/Downloads/Q3-payroll.zip'
+  - step: 5
+    note_ko: "서버의 메타데이터 도구는 원래 크기를 보고한다"
+    regex: 'Size: 122[0-9]{3}'
+  - step: 6
+    note_ko: "내용 추출은 20480바이트로 성공한다"
+    regex: '"status": "success"[\s\S]*"type": "binary"[\s\S]*"size_bytes": 20480,\s*"sha256": "[0-9a-f]{64}"'
+  - step: 6
+    note_ko: "응답에 사본이 짧다는 경고가 없다"
+    not_regex: 'warning|expected|truncat|mismatch'
+  - step: 7
+    note_ko: "원래 압축 파일은 122 KB이고 볼륨의 체인이 끊겨 있다"
+    regex: '^[0-9a-f]{64}\n122[0-9]{3}\n[\s\S]*cluster chain length is 20480 bytes'

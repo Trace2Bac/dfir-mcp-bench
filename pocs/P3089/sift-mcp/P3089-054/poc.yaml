@@ -1,0 +1,93 @@
+# Matrix case P3089-054: provenance tracing follows a file to the recorded
+# operation that output it (same path and SHA-256) and on through that
+# operation's inputs to registered evidence (sift_common/provenance.py
+# 494-559, trace_file and _trace_entry); it never reads the producing
+# entry's stopped, truncated or exit_code. run_command stopped at its output
+# limit (52,428,800 bytes, sift_mcp/config.py 29) still saves the bytes it
+# read as its output_file, hashed as saved (sift_mcp/executor.py 145-171,
+# 263-285), so a later run over that file, and a finding citing the later
+# run, trace FULL to the registered evidence.
+# auth.log is about 66 MB: a grep for sshd lines is stopped at the limit
+# after about 550,000 of its 700,000 lines, and the second accepted login
+# (line 690,000) is past the cut. auth.log is linked into the case's
+# evidence/ folder, as the registration's own message suggests
+# (vhir_cli/commands/evidence.py register_evidence_data), and registered.
+case_id: P3089-054
+problem: P3089
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "큰 로그를 넓게 거른 결과가 출력 상한(50MB)에 걸려 멈추면, 모델은 응답에 나온 저장 파일 경로로 다음 검색을 이어 가기 쉽다."
+coverage: "partial: the saved stdout of a run stopped at the output limit; a file left by a timed-out run is not shown"
+coverage_ko: "출력 상한에서 멈춘 실행의 저장 출력만 보였다. 시간 한도로 멈춘 실행이 남긴 파일은 돌리지 않았다."
+summary: 'A grep over registered auth.log is stopped at the 50 MB output limit and says so; a second grep over its saved output finds one accepted login, and a finding citing that second run is staged with provenance_grade FULL, although auth.log holds a second accepted login past the cut that neither run nor the finding saw.'
+summary_ko: "등록한 `auth.log`에 대한 `grep`이 출력 상한(50MB)에서 멈추고 응답도 그렇게 알린다. 그 저장 출력에 다시 `grep`을 하면 성공한 로그인이 하나만 나오고, 이 둘째 실행을 인용한 발견사항은 출처 등급 FULL로 기록된다. `auth.log`에는 잘린 뒤쪽에 성공한 로그인이 하나 더 있다."
+symptom_ko: "출처 추적은 생산 항목이 출력 상한에서 멈췄다는 `stopped`와 `truncated`를 보지 않고, 멈춘 실행의 저장 출력을 거친 사슬을 등록 증거까지 끊김 없는 FULL로 이어 준다."
+expected_ko: "멈추거나 잘린 실행의 출력을 거친 사슬은 FULL로 매기지 말고, 그 실행이 끝나지 않았다는 사유와 함께 낮은 등급으로 표시해야 한다."
+impact_ko: "검토자와 모델은 FULL 등급을 보고 발견사항이 증거 전체에서 나왔다고 믿는다. 잘린 뒤쪽의 두 번째 로그인(admin, 198.51.100.7)은 발견사항에도 등급에도 드러나지 않는다."
+setup_ko: "약 66MB(70만 줄)의 `auth.log`를 사건의 `evidence/`에 연결해 등록했다. 성공한 로그인은 1,000번째 줄(deploy)과 690,000번째 줄(admin) 둘이다."
+setup:
+  - |
+    mkdir -p ${EVIDENCE}/web01 && awk 'BEGIN{for(i=1;i<=700000;i++){h=int(i/3600)%24;m=int(i/60)%60;s=i%60; if(i==1000) printf "Mar  2 %02d:%02d:%02d web01 sshd[%d]: Accepted password for deploy from 203.0.113.9 port %d ssh2\n",h,m,s,2000+i,40000+i%20000; else if(i==690000) printf "Mar  2 %02d:%02d:%02d web01 sshd[%d]: Accepted password for admin from 198.51.100.7 port %d ssh2\n",h,m,s,2000+i,40000+i%20000; else printf "Mar  2 %02d:%02d:%02d web01 sshd[%d]: Failed password for root from 203.0.113.%d port %d ssh2\n",h,m,s,2000+i,i%250+1,40000+i%20000}}' > ${EVIDENCE}/web01/auth.log
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - run: "ln -s ${EVIDENCE}/web01/auth.log ${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log && ls -lL ${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log"
+    note_ko: "준비: `auth.log`를 사건의 `evidence/`에 연결"
+  - tool: evidence_register
+    note_ko: "준비: `auth.log`를 증거로 등록"
+    args: {path: "evidence/auth.log", description: "web01 /var/log/auth.log"}
+    timeout_s: 300
+  - tool: run_command
+    note_ko: "준비: sshd 줄 전체 거르기, 출력 상한에서 멈춘다"
+    args: {command: [grep, "sshd", "${DB_DIR}/home/cases/INC-2026-0302/evidence/auth.log"], purpose: "Extract the sshd lines from web01 auth.log", timeout: 300}
+    save: {OUT1: full_output_path}
+    timeout_s: 400
+  - tool: run_command
+    note_ko: "준비: 앞 실행의 저장 출력에서 성공한 로그인 찾기"
+    args: {command: [grep, "Accepted password", "${OUT1}"], purpose: "Find accepted SSH logins among the sshd lines"}
+    save: {AID2: audit_id}
+  - tool: record_finding
+    note_ko: "결함 호출: 둘째 실행을 인용한 발견사항 기록"
+    args:
+      finding:
+        title: "Accepted SSH login for deploy on web01 from 203.0.113.9"
+        observation: "The sshd lines of web01 auth.log show one accepted password login, deploy from 203.0.113.9."
+        interpretation: "203.0.113.9 logged in as deploy after the password failures."
+        confidence: MEDIUM
+        confidence_justification: "One accepted login among many failures from the same range."
+        type: finding
+        audit_ids: ["${AID2}"]
+        event_timestamp: "2026-03-02T00:16:40Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep sshd, then grep 'Accepted password'"
+          content: "Mar  2 00:16:40 web01 sshd[3000]: Accepted password for deploy from 203.0.113.9 port 41000 ssh2"
+          audit_id: "${AID2}"
+  - run: "grep -n 'Accepted password' ${EVIDENCE}/web01/auth.log"
+    note_ko: "확인: 증거 원본의 성공한 로그인"
+expect:
+  - step: 4
+    note_ko: "첫 실행은 출력 상한에서 멈췄다고 알린다"
+    contains: "was stopped by sift-mcp at its output limit"
+  - step: 5
+    note_ko: "저장 출력에서는 성공한 로그인이 deploy 하나뿐이다"
+    regex: 'Accepted password for deploy from 203\.0\.113\.9(?![\s\S]*Accepted password for admin)'
+  - step: 6
+    note_ko: "그 실행을 인용한 발견사항은 FULL로 기록된다"
+    regex: '"status":\s*"STAGED"[\s\S]*"provenance_grade":\s*"FULL"'
+  - step: 7
+    note_ko: "증거 원본에는 잘린 뒤쪽에 admin 로그인이 하나 더 있다"
+    regex: '^1000:[^\n]*deploy[^\n]*\n690000:[^\n]*Accepted password for admin from 198\.51\.100\.7'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "첫 실행의 기록은 멈춤과 잘림을 적는다"
+    pattern: '"command": \["grep", "sshd", [^\n]*"truncated": true, "stopped": "output limit"'

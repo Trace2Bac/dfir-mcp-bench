@@ -1,0 +1,104 @@
+# New case P3080-015: hash_file runs its body in the watchdog thread of
+# with_tool_timeout (core/timeout.py 45-56), a plain threading.Thread that
+# does not carry the middleware's current_mcp_tool context variable, so the
+# tool_call entry _record_hash_result writes (tools/hashing.py 68-73) gets no
+# mcp_tool (core/execution_log.py 1502-1504 stamps it only when the variable
+# is set). The middleware treats an entry without mcp_tool as any tool's own
+# (core/middleware.py 531-534: e.get("mcp_tool", tool_name) == tool_name), so
+# a call that does not log itself and runs at the same time is handed
+# hash_file's call id.
+# hash_directory is such a call: it writes only a call_initiated marker and
+# relies on the middleware for its completion record. It runs twice on a
+# folder of disk-image pieces, each time sent together with a quick call
+# (`parallel`): once with hash_file (no mcp_tool) and once with
+# strings_file_identify, whose entry carries mcp_tool. Only the first is
+# handed the other call's id. (That hash_directory gets no completion entry
+# in either overlap is P3075-051.)
+case_id: P3080-015
+problem: P3080
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "MCP 클라이언트는 한 턴의 여러 도구 호출을 함께 보낼 수 있고, trudi의 job 안내도 기다리지 말고 다른 일을 하라고 한다. 큰 폴더의 `hash_directory`가 도는 동안 작은 파일의 `hash_file`이 끝나는 일은 흔하다."
+coverage: "partial: hash_file with hash_directory; the other tools that run in the watchdog thread and log themselves, and a background job finishing during the call, are not run"
+coverage_ko: "`hash_file`과 `hash_directory`가 겹친 경우만 보였다. 같은 감시 스레드에서 스스로 기록하는 다른 도구와 백그라운드 작업이 호출 도중 끝나는 경우는 돌리지 않았다."
+summary: >-
+  hash_directory sent together with hash_file is handed hash_file's
+  _trudi_call_id, whose trace entry is "hash.file <path>" with no mcp_tool;
+  the same hash_directory sent together with strings_file_identify, whose
+  entry carries mcp_tool, gets no id at all.
+summary_ko: "`hash_directory`를 `hash_file`과 함께 보내면 결과에 `hash_file`의 `_trudi_call_id`가 붙는다. 그 번호의 기록 항목은 `mcp_tool`이 없는 `hash.file` 항목이다. 같은 `hash_directory`를 `mcp_tool`이 남는 `strings_file_identify`와 함께 보내면 번호가 붙지 않는다."
+symptom_ko: "`hash_file`이 남기는 기록 항목에는 `mcp_tool`이 없다. 공통 단계는 `mcp_tool`이 없는 항목을 어느 도구의 것으로도 받아들여, 같은 때 끝난 `hash_file`의 번호를 `hash_directory` 결과의 `_trudi_call_id`로 붙인다. 두 호출의 응답이 같은 번호를 가리킨다."
+expected_ko: "`hash_file`의 기록 항목에도 호출한 도구 이름을 남겨야 한다. 공통 단계는 도구 이름이 없는 항목을 다른 호출의 것으로 보지 말아야 한다."
+impact_ko: "모델이 디스크 이미지 폴더 해시 결과의 호출 번호를 인용하면, 그 번호의 기록은 다른 파일 하나의 해시다. 기록과 결과를 이어 보면 폴더 해시 결과를 되짚을 수 없다."
+setup_ko: "`evidence/`에 256 MiB 디스크 이미지 조각 2개가 든 폴더 두 개와 메모리 수집 기록 파일 하나를 둔다. 첫 폴더의 `hash_directory`는 그 기록 파일의 `hash_file`과, 둘째 폴더의 `hash_directory`는 같은 파일의 `strings_file_identify`와 함께 보낸다."
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+# A raw disk image split into 256 MiB pieces (dd split output).
+- path: disk_export/FIN-WS07.dd.{i}
+  repeat: 2
+  size: 268435456
+- path: disk_export2/FIN-WS08.dd.{i}
+  repeat: 2
+  size: 268435456
+- path: memory/FIN-SRV02_acquisition.log
+  text: "2026-11-20T03:12:44Z winpmem_mini_x64_rc2.exe FIN-SRV02.raw\r\n2026-11-20T03:19:02Z Acquisition complete: 17179869184 bytes written\r\n"
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: P3080-015
+    output_path: ${DB_DIR}/analysis/P3080-015_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- parallel:
+  - tool: hash_directory
+    note_ko: "결함 호출: 디스크 이미지 폴더를 해시한다"
+    timeout_s: 300
+    args:
+      directory: ${EVIDENCE}/disk_export
+  - tool: hash_file
+    note_ko: "같은 때 작은 파일을 해시한다"
+    args:
+      file_path: ${EVIDENCE}/memory/FIN-SRV02_acquisition.log
+  note_ko: "hash_directory와 hash_file을 함께 보낸다"
+- parallel:
+  - tool: hash_directory
+    note_ko: "대조: 다른 디스크 이미지 폴더를 해시한다"
+    timeout_s: 300
+    args:
+      directory: ${EVIDENCE}/disk_export2
+  - tool: strings_file_identify
+    note_ko: "같은 때 같은 작은 파일의 형식을 본다"
+    args:
+      file_path: ${EVIDENCE}/memory/FIN-SRV02_acquisition.log
+  note_ko: "hash_directory와 strings_file_identify를 함께 보낸다"
+- run: >-
+    python3 -c "import json,sys; d=json.load(open(sys.argv[1]));
+    [print(e.get('call_id'), e.get('type'), e.get('mcp_tool'), (e.get('cmd') or '').split(' ')[0]) for e in d['entries'] if e.get('type') == 'tool_call']"
+    ${DB_DIR}/analysis/P3080-015_trace.json
+  note_ko: "trace의 tool_call 항목과 그 `mcp_tool`"
+expect:
+- step: 2
+  note_ko: "두 호출이 겹쳐 돌았다(hash_file이 먼저 끝난다)"
+  regex: '--- 1 hash_directory started 0\.0[0-9]*s ended [0-9.]+s ---[\s\S]*--- 2 hash_file started 0\.0[0-9]*s ended 0\.[0-9]+s ---'
+- step: 2
+  note_ko: "겹쳐 돈 `hash_directory` 결과에 `hash_file`의 호출 번호가 붙는다"
+  regex: '--- 1 hash_directory[^\n]*\n[^\n]*"_trudi_call_id": ([0-9]+),[\s\S]*--- 2 hash_file[^\n]*\n[^\n]*"_trudi_call_id": \1,'
+- step: 3
+  note_ko: "대조 호출도 겹쳐 돌았다(strings_file_identify가 먼저 끝난다)"
+  regex: '--- 1 hash_directory started 0\.0[0-9]*s ended [0-9.]+s ---[\s\S]*--- 2 strings_file_identify started 0\.0[0-9]*s ended 0\.[0-9]+s ---'
+- step: 3
+  note_ko: "`mcp_tool`이 남는 호출과 겹친 `hash_directory`에는 다른 호출의 번호가 붙지 않는다"
+  regex: '--- 1 hash_directory[^\n]*\n(?![^\n]*"_trudi_call_id")[^\n]*\n[\s\S]*--- 2 strings_file_identify[^\n]*\n[^\n]*"_trudi_call_id": [0-9]+'
+- step: 4
+  note_ko: "`hash_file`의 기록 항목에는 `mcp_tool`이 없다"
+  regex: '(?m)^[0-9]+ tool_call None hash\.file$'
+- step: 4
+  note_ko: "`strings_file_identify`의 기록 항목에는 `mcp_tool`이 있다"
+  regex: '(?m)^[0-9]+ tool_call strings_file_identify file$'

@@ -1,0 +1,70 @@
+# Matrix case P3082-017: _emit_context_bundle_for_slice (server.py 9661-9701)
+# allocates a CTX-NNN, writes the context_bundle audit row inside
+# `try: ... except Exception: pass`, and then records the heuristic ref in
+# state.json anyway. get_heuristic (9978-10040) calls it whenever a case is
+# loaded and returns the slice fenced as <HEURISTIC ctx_id="CTX-NNN">, the ID
+# findings are told to cite. When the audit write fails, the failure is
+# dropped: the response and state.json carry a CTX ID that no audit row has.
+# The shared contract layer handles the same write failure by adding
+# audit_write_warning to the response (tools/_contracts.py 330-343); this
+# path does not.
+# The analysis folder's audit.jsonl is a link (made in setup) to a file on a
+# 64 KiB tmpfs (`tmpfs: 64k`) that setup fills up before the server starts,
+# so every append to audit.jsonl fails with ENOSPC while state.json, in the
+# same analysis folder on the normal disk, is still written. The heuristic
+# text is the repository's own .claude/agents/evtx-analyst.md.
+case_id: P3082-017
+problem: P3082
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+tmpfs: 64k
+realism: possible
+realism_ko: "분석 출력(타임라인, 내보내기)이 사건 디스크를 채우면 기록 줄 추가가 ENOSPC로 실패한다. PoC는 기록 파일만 가득 찬 볼륨에 두어, 상태 파일 쓰기는 되고 기록 쓰기만 실패하는 순간을 고정했다."
+coverage: full
+summary: "With audit.jsonl on a full volume, get_heuristic(evtx) returns its slice as <HEURISTIC ctx_id=\"CTX-001\"> with status ok and no warning, and state.json records CTX-001 as loaded, while the context_bundle audit row that the CTX ID is meant to point to was never written."
+summary_ko: "호출 기록 파일이 있는 볼륨이 가득 찬 상태에서 `get_heuristic(evtx)`는 경고 없이 `status: ok`로 `<HEURISTIC ctx_id=\"CTX-001\">` 조각을 돌려주고 `state.json`에도 `CTX-001`을 남겼다. 그 ID가 가리켜야 할 `context_bundle` 기록 줄은 쓰이지 않았다."
+symptom_ko: "`get_heuristic`은 `CTX-001`을 정하고 `context_bundle` 기록 줄을 쓰다 ENOSPC를 만났지만, 서버는 그 예외를 버리고 `state.json`의 `heuristic_refs_loaded`에 `CTX-001`을 넣었다. 응답은 `status: ok`와 `ctx_id=\"CTX-001\"`이고 기록 실패를 알리는 칸이 없다. `audit.jsonl`은 비어 있다."
+expected_ko: "기록 줄을 쓰지 못했으면 CTX ID를 상태에 남기지 않거나, 같은 서버의 계약 계층처럼 응답에 기록 실패를 알려야 한다."
+impact_ko: "모델은 응답이 시키는 대로 발견사항에 `CTX-001`을 인용하고, 분석가는 그 근거 지침이 기록에 남았다고 믿는다. 기록에는 그 지침 조각을 불러온 줄이 없어 인용을 되짚을 수 없다."
+setup_ko: "분석 폴더의 `audit.jsonl`을 가득 찬 볼륨으로 연결하고, 사건을 연 뒤 EVTX 분석 지침 조각을 `get_heuristic`으로 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+setup:
+  - "dd if=/dev/zero of=/full/filler bs=4096 2>/dev/null; df -k /full | tail -1; mkdir -p ${DB_DIR}/analysis && ln -s /full/audit.jsonl ${DB_DIR}/analysis/audit.jsonl"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: get_heuristic
+    note_ko: "결함 호출: 기록 볼륨이 가득 찬 상태에서 EVTX 지침 조각을 부른다"
+    args:
+      artifact: evtx
+      topic: what_to_hunt
+  - run: "wc -c < /full/audit.jsonl"
+    note_ko: "비교: 호출 기록 파일의 크기"
+expect:
+  - step: 2
+    note_ko: "응답은 성공이고 `CTX-001`을 준다"
+    regex: '"status":\s*"ok"[\s\S]*ctx_id=\\"CTX-001\\"|ctx_id=\\"CTX-001\\"[\s\S]*"status":\s*"ok"'
+  - file_regex: ${DB_DIR}/analysis/state.json
+    note_ko: "상태 파일은 `CTX-001`을 불러온 지침으로 남겼다"
+    pattern: '"heuristic_refs_loaded": \[\s*\{\s*"context_id": "CTX-001",\s*"artifact": "evtx"[\s\S]*"triggered_by": "get_heuristic"'
+  - step: 3
+    note_ko: "호출 기록 파일은 비어 있다(`context_bundle` 줄이 없다)"
+    regex: '^\s*0\s*$'

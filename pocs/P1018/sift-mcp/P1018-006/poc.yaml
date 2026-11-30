@@ -1,0 +1,228 @@
+# Matrix case P1018-006: the threat-intel backend (opencti_mcp) queries
+# OpenCTI on each search_threat_intel call. With response caching on
+# (FF_RESPONSE_CACHING; off by default, feature_flags.py 33, 62) a result is
+# kept 60 s (client.py 360-361); when a later query fails, graceful
+# degradation (on by default, feature_flags.py 36) returns the cached result
+# with get_stale, whatever its age (client.py 408-429, 1161-1180, 1214-1227;
+# cache.py 129-143). The client notes it in _last_response_from_cache and
+# _last_response_degraded (client.py 438-449), but the server never reads
+# get_last_response_metadata: the answer and the audit entry
+# (server.py 686-739) carry the call's own time only.
+# Caching is turned on the way the backend reads it, as an env entry of the
+# threat-intel backend in ~/.vhir/gateway.yaml (the env the gateway gives a
+# stdio backend, stdio_backend.py 116-141); the rest of the file is as
+# launch.py writes it (write_config), which uses an existing file as it is.
+# OpenCTI is a stand-in on 127.0.0.1:8080 (the URL in that file): POST
+# /graphql answers the `about` probe with a version, the `indicators` root
+# with one indicator node carrying the fields of the client's selection
+# (graphql.py 20, 61-64) in OpenCTI's {"data": {<root>: {"edges": [{"node":
+# ...}]}}} form, and every other root with no edges. After the first search
+# the run makes the stand-in answer the indicators query (the heaviest
+# search) with 504 Gateway Time-out, as an OpenCTI behind its nginx proxy
+# does when a query outlasts the proxy, and waits past the 60 s TTL. Only
+# search_indicators has the cache and the fallback (client.py 1118-1230);
+# the other searches of search_threat_intel (unified_search, client.py
+# 1823-1915) go to OpenCTI each time, so a full outage fails the whole call
+# (seen in a first run) and the fallback shows when the indicators query
+# alone fails.
+case_id: P1018-006
+problem: P1018
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "응답 캐시는 대량 조회의 부하를 줄이려 켜는 설정이다. 큰 OpenCTI에서 무거운 지표 검색만 프록시 시간 한도를 넘겨 504로 끝나는 일은 흔하다."
+coverage: "partial: search_threat_intel with caching turned on and only the indicators query failing; with the default (caching off) nothing is cached, and when OpenCTI is down altogether the other searches fail the call"
+coverage_ko: "응답 캐시를 켠 설치에서 지표 검색만 실패한 `search_threat_intel`만 보였다. 기본값(캐시 꺼짐)에서는 캐시가 없고, OpenCTI가 통째로 내려가면 다른 검색이 실패해 호출 전체가 오류로 끝난다."
+summary: 'With response caching on, search_threat_intel for 203.0.113.77 is answered with an indicator from OpenCTI; after the 60 s cache life, when OpenCTI answers the indicators query with 504, the same search returns the same indicator from the expired cache, with no word of the cache, of its age or of the failed query, and its audit entry carries only the second call''s time.'
+summary_ko: "응답 캐시를 켠 설치에서 `search_threat_intel`로 203.0.113.77을 찾으면 OpenCTI의 지표가 돌아온다. 캐시 수명(60초)이 지난 뒤 OpenCTI가 지표 검색에 504로 답하는데도, 같은 검색은 만료된 캐시의 같은 지표를 캐시라는 말도, 언제 조회한 것인지도, 조회가 실패했다는 말도 없이 돌려준다. 호출 기록에도 둘째 호출의 시각만 있다."
+symptom_ko: "조회가 실패하자 서버는 기한이 지난 캐시 결과를 나이 제한 없이 돌려주고, 응답과 기록에 그 결과의 조회 시각이나 캐시에서 나왔다는 표시를 남기지 않는다."
+expected_ko: "결과마다 언제 조회했는지와 캐시에서 나왔는지를 응답과 기록에 남기고, 기한이 지난 캐시를 쓸 때는 그렇다고 알려야 한다."
+impact_ko: "모델과 분석가는 둘째 응답을 방금 OpenCTI에서 확인한 결과로 알고 판정 근거로 쓴다. 기록으로도 그 결과가 언제 조회된 것인지 되짚을 수 없다."
+setup_ko: "위협 정보 백엔드의 응답 캐시를 켠 설치에서, OpenCTI 자리에 대역을 띄우고 203.0.113.77을 검색했다. 그 뒤 대역이 지표 검색에만 504로 답하게 하고 65초 기다려 같은 검색을 했다."
+env:
+  OPENCTI_TOKEN: 3d1f6b2a-8c4e-4f7a-9b05-e6a2c9d4f180
+fixture:
+  - path: home/.vhir/gateway.yaml
+    root: db
+    mode: "600"
+    text: |
+      gateway:
+        host: 127.0.0.1
+        port: 4508
+        log_level: INFO
+      api_keys:
+        vhir_gw_5c1e0a7d93b24f68e10d2a4b:
+          examiner: examiner
+          role: lead
+      backends:
+        forensic-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - forensic_mcp
+          - --deferred-tools
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        sift-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - sift_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        case-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - case_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        report-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - report_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        windows-triage-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - windows_triage
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        forensic-rag-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - rag_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            ANONYMIZED_TELEMETRY: 'False'
+          enabled: true
+        threatintel-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - opencti_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            OPENCTI_URL: http://localhost:8080
+            OPENCTI_TOKEN: 3d1f6b2a-8c4e-4f7a-9b05-e6a2c9d4f180
+            FF_RESPONSE_CACHING: 'true'
+          enabled: true
+services:
+  - name: opencti
+    ready_port: 8080
+    args: ["${OUTSIDE}/opencti.log", "${OUTSIDE}/indicators-504"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for an OpenCTI 6.9 server on 127.0.0.1:8080. POST /graphql:
+      # `about` gets a version; the `indicators` root gets one indicator node
+      # with the fields the client selects (graphql.py COMMON and the
+      # indicator selection); any other root gets no edges, as OpenCTI answers
+      # a search that finds nothing. While the file argv[2] exists, the
+      # indicators root is answered with nginx's 504 Gateway Time-out page.
+      # Each request's roots, variables and status are logged with the time.
+      import json, os, re, sys, time
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+      log = open(sys.argv[1], "a", buffering=1)
+      NODE = {"id": "8c1e5f0a-6b2d-4a7e-9f31-2d4c6b8a0e15", "entity_type": "Indicator",
+              "created": "2026-02-27T08:12:44.000Z", "modified": "2026-02-27T08:12:44.000Z",
+              "confidence": 80, "objectLabel": [{"value": "cobalt-strike"}, {"value": "c2"}],
+              "name": "203.0.113.77", "description": "Cobalt Strike team server, active",
+              "pattern": "[ipv4-addr:value = '203.0.113.77']", "pattern_type": "stix",
+              "valid_from": "2026-02-27T08:12:44.000Z", "valid_until": "2026-05-28T08:12:44.000Z"}
+      class H(BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+          def do_POST(self):
+              body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+              q = body.get("query", "")
+              roots = re.findall(r"[{]\s*(\w+)\s*\(", q) or re.findall(r"[{]\s*(\w+)\s*[{]", q)[:1]
+              if "indicators" in roots and os.path.exists(sys.argv[2]):
+                  log.write(f"{time.strftime('%H:%M:%S')} POST {self.path} roots={roots} -> 504\n")
+                  page = b"<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+                  self.send_response(504)
+                  self.send_header("Content-Type", "text/html")
+                  self.send_header("Content-Length", str(len(page)))
+                  self.end_headers()
+                  self.wfile.write(page)
+                  return
+              log.write(f"{time.strftime('%H:%M:%S')} POST {self.path} roots={roots} -> 200\n")
+              data = {}
+              for r in roots:
+                  data[r] = {"edges": [{"node": NODE}]} if r == "indicators" else {"edges": []}
+              if "about" in q:
+                  data["about"] = {"version": "6.9.0", "dependencies": []}
+              out = json.dumps({"data": data}).encode()
+              self.send_response(200)
+              self.send_header("Content-Type", "application/json")
+              self.send_header("Content-Length", str(len(out)))
+              self.end_headers()
+              self.wfile.write(out)
+      HTTPServer(("127.0.0.1", 8080), H).serve_forever()
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: search_threat_intel
+    note_ko: "첫 검색: OpenCTI가 답한다"
+    args: {query: "203.0.113.77"}
+  - run: "for p in $(pgrep -f 'm opencti_mcp'); do tr '\\000' '\\n' < /proc/$p/environ | grep '^FF_'; done; touch ${OUTSIDE}/indicators-504; sleep 65; date -u +%H:%M:%S"
+    note_ko: "OpenCTI가 지표 검색에 504로 답하기 시작하고 캐시 수명(60초)이 지난다(백엔드가 받은 캐시 설정도 보인다)"
+    timeout_s: 120
+  - tool: search_threat_intel
+    note_ko: "결함 호출: 같은 검색"
+    args: {query: "203.0.113.77"}
+    timeout_s: 300
+  - run: "cat ${OUTSIDE}/opencti.log"
+    note_ko: "확인: OpenCTI 대역이 받은 요청"
+expect:
+  - step: 2
+    note_ko: "첫 검색은 OpenCTI의 지표를 돌려준다"
+    contains: "Cobalt Strike team server, active"
+  - step: 4
+    note_ko: "지표 검색이 504로 끝난 뒤의 검색도 같은 지표를 돌려준다"
+    contains: "Cobalt Strike team server, active"
+  - step: 4
+    note_ko: "둘째 응답에는 캐시, 조회 시각, 조회 실패의 표시가 없다"
+    not_regex: '(?i)cache|stale|degraded|unavailable|fetched|retrieved_at|as of'
+  - step: 5
+    note_ko: "OpenCTI는 첫 지표 검색에 답했고, 둘째 호출의 지표 검색에는 504로만 답했다"
+    regex: 'roots=\[.indicators.\] -> 200(?:(?!roots=\[.indicators.\] -> 200)[\s\S])*roots=\[.indicators.\] -> 504'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/opencti-mcp.jsonl
+    note_ko: "둘째 호출의 기록에도 결과의 조회 시각이나 캐시 표시가 없다"
+    pattern: '(?m)^(?![^\n]*(?i:cache|stale|degraded))[^\n]*"tool": "search_threat_intel"[^\n]*Cobalt Strike team server, active[^\n]*\n(?![^\n]*(?i:cache|stale|degraded))[^\n]*"tool": "search_threat_intel"[^\n]*Cobalt Strike team server, active'

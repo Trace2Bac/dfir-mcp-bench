@@ -1,0 +1,87 @@
+# Matrix case P3191-017: the server writes every audit.jsonl row with an
+# ISO 8601 UTC string of millisecond precision (sift_mcp/audit.py 157-173,
+# 666-672). The Stop hook the repository registers for Claude Code
+# (.claude/settings.json -> .claude/hooks/stop.py) appends its waiver rows
+# to the same audit.jsonl with `timestamp` = int(time.time()), whole
+# seconds as a number (stop.py 193-209, 242-247), so one log holds two
+# kinds of time value.
+# The waiver flow is the hook's own: after more than MAX_BLOCKS blocks its
+# reason tells the operator to create analysis/.savvydfir_waiver with a
+# one-line reason (stop.py 437-445), and settings.json allows removing it.
+# The repository folder is ${OUTSIDE}/repo, made in setup from links to the
+# image's clone (/opt/savvydfir-mcp, root's). The server is started in it as
+# .mcp.json does (README's single-host flow: state in ./analysis); the hook
+# is run there as Claude Code runs a command hook: the settings.json
+# command, the Stop hook input JSON on stdin (Claude Code hooks reference).
+case_id: P3191-017
+problem: P3191
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "필수 도구를 다 돌릴 수 없는 사건(디스크 일부만 확보 등)을 끝내려면 Stop hook이 안내하는 대로 waiver 파일을 만들어야 한다. 그때마다 hook이 같은 기록에 정수 초 줄을 덧붙인다."
+coverage: full
+summary: "After the Stop hook's waiver is used, audit.jsonl holds the server's rows with timestamp as ISO 8601 UTC strings with milliseconds and the hook's two rows with timestamp as integers of whole seconds (1795...), and export_trace returns both kinds side by side."
+summary_ko: "Stop hook의 waiver를 쓰면 서버의 기록 줄은 밀리초 ISO 8601 문자열 `timestamp`를, 같은 파일에 덧붙은 hook의 두 줄은 정수 초 `timestamp`를 갖는다. `export_trace`도 두 형식을 섞어 돌려준다."
+symptom_ko: "서버가 쓴 `compare_disk_and_memory`의 줄은 `\"timestamp\": \"2026-11-30T05:24:10.747Z\"` 꼴이다. Stop hook이 waiver를 쓰며 덧붙인 `stop_hook_waiver_consumption_attempted`와 `stop_hook_waiver_consumed` 줄은 `\"timestamp\": 1795...` 정수다. `export_trace`의 `entries`에 두 형식이 그대로 함께 나온다."
+expected_ko: "같은 기록 파일의 모든 줄은 하나의 시각 형식(시간대와 충분한 정밀도가 있는 ISO 8601 등)을 써야 한다. hook은 서버와 같은 형식으로 시각을 적어야 한다."
+impact_ko: "기록을 시각으로 정렬하거나 비교하는 분석가와 도구는 문자열과 정수가 섞인 칸을 그대로 다룰 수 없고, hook 줄은 초 단위라 같은 초 안의 서버 줄과 순서를 가릴 수 없다."
+setup_ko: "저장소 폴더에서 서버를 띄워 사건을 열고 `compare_disk_and_memory`를 불렀다. Stop hook을 세 번 실행해 waiver 안내를 받은 뒤, 안내대로 `analysis/.savvydfir_waiver`에 사유를 적고 Stop hook을 다시 실행했다. 끝으로 `export_trace`로 기록을 받았다."
+server_command: "sh -c 'cd ${OUTSIDE}/repo && exec env EVIDENCE_BASE=/evidence MOUNT_BASE=/mnt OUTPUT_BASE=/cases MCP_TOOL_TIMEOUT=1800000 ./venv/bin/python3 -m sift_mcp.server'"
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Stop hook input JSON as Claude Code sends it.
+  - path: stop.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13", "transcript_path": "/home/mulder/.claude/projects/repo/5f0c2a1e-7b3d-4e8a-9c61-2d4f8b0e7a13.jsonl", "cwd": "${OUTSIDE}/repo", "permission_mode": "default", "hook_event_name": "Stop", "stop_hook_active": true}
+setup:
+  - "mkdir ${OUTSIDE}/repo && for f in /opt/savvydfir-mcp/* /opt/savvydfir-mcp/.claude /opt/savvydfir-mcp/.mcp.json; do ln -s \"$f\" ${OUTSIDE}/repo/; done && ls ${OUTSIDE}/repo | wc -l"
+steps:
+  - tool: start_investigation
+    note_ko: "사건을 연다"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: compare_disk_and_memory
+    note_ko: "서버가 기록 줄을 쓰는 호출"
+    args:
+      case_id: IR-2024-0301-WS07
+  - run: "cd ${OUTSIDE}/repo && for i in 1 2 3; do ./venv/bin/python3 .claude/hooks/stop.py < ${OUTSIDE}/stop.json; done"
+    note_ko: "모델이 끝내려 할 때마다 Stop hook이 막고, 세 번째에 waiver 파일을 안내한다"
+  - run: "cd ${OUTSIDE}/repo && echo 'image_lacks_disk_image' > analysis/.savvydfir_waiver && ./venv/bin/python3 .claude/hooks/stop.py < ${OUTSIDE}/stop.json; echo \"exit=$?\""
+    note_ko: "결함 hook: 안내대로 waiver 파일을 만든 뒤의 Stop hook"
+  - tool: export_trace
+    note_ko: "기록을 내보낸다"
+    args:
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 3
+    note_ko: "세 번째 차단에서 hook이 waiver 파일을 만들라고 안내한다"
+    regex: 'block 3\)[^\n]*To exit without completing, create [^\n]*analysis/\.savvydfir_waiver'
+  - step: 4
+    note_ko: "waiver로 종료가 허용된다"
+    contains: '{"decision": "approve"}'
+  - file_regex: ${OUTSIDE}/repo/analysis/audit.jsonl
+    note_ko: "서버 줄의 시각은 밀리초 ISO 8601 문자열이다"
+    pattern: '\{"timestamp": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", "execution_id": "E-001", "event_type": "started", "tool": "correlation\.compare_disk_and_memory"'
+  - file_regex: ${OUTSIDE}/repo/analysis/audit.jsonl
+    note_ko: "같은 파일의 hook 줄의 시각은 정수 초다"
+    pattern: '"timestamp": \d{10}, "pid": \d+, "event_type": "stop_hook_waiver_consumption_attempted"\}\n[^\n]*"timestamp": \d{10}, "pid": \d+, "event_type": "stop_hook_waiver_consumed"'
+  - step: 5
+    note_ko: "`export_trace`도 두 형식을 함께 돌려준다"
+    regex: '"timestamp":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"[\s\S]*"timestamp":\d{10},'

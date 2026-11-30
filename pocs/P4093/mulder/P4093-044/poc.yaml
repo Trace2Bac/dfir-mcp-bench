@@ -1,0 +1,103 @@
+# New case P4093-044: extract_file_by_inode runs icat on the inode it is given
+# and, when icat exits 0, takes its output as the file (tools/tsk.py 468-510).
+# With no bytes it answers success with a "text" result of size_bytes 0 and a
+# get_raw_output hint for a source it never indexed (extract_and_index is
+# skipped for empty text, 498-509). Nothing checks that the inode is a file:
+# on FAT, TSK numbers every directory slot, and icat on a long file name
+# (LFN) slot exits 0 with no output. An inode that is no entry at all makes
+# icat exit 1, which the server does report (469-487).
+# Evidence: the volume image of a USB stick (FAT16, made in setup with
+# mkfs.fat and mcopy) with one document, payroll-notes.txt; its long name
+# takes the root directory slots of inodes 4 and 5 (LFN entries) and its
+# short entry is inode 6. icat and istat are the image's own The Sleuth Kit.
+# image_path is left out: the server's own lookup for it needs a
+# tsk.partitions source (tools/tsk.py 176-189), which a volume image without
+# a partition table never gets, and the single image is the one used.
+case_id: P4093-044
+problem: P4093
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "모델이 다른 이미지의 목록이나 앞선 출력에서 번호를 옮겨 적거나 이웃 번호를 주면 파일이 아닌 디렉터리 칸의 inode가 들어갈 수 있다. `image_path`를 빼면 서버는 첫 이미지를 쓰므로, 여러 이미지 사건에서 다른 이미지의 파일 번호가 이 이미지의 다른 칸을 가리킬 수 있다."
+coverage: "partial: shown on FAT, where icat exits 0 with no output for a long file name slot; an inode that is no entry at all is reported as an error"
+coverage_ko: "FAT의 긴 파일 이름 칸에서만 보였다. 아무 항목도 아닌 inode는 icat이 1로 끝나 서버가 오류로 답한다."
+summary: >-
+  On a FAT16 USB image, extract_file_by_inode on inode 4, a long file name
+  slot that fls does not list, answers success with a text result of
+  size_bytes 0 and the hint to read tsk.extracted.4 with get_raw_output,
+  which returns no text; icat exits 0 with no output. Inode 10, a slot with
+  no entry, is answered with an icat error, and inode 6, the document, with
+  its 50 bytes.
+summary_ko: "FAT16 USB 이미지에서 `fls` 목록에 없는 긴 파일 이름 칸 inode 4에 `extract_file_by_inode`를 부르면 `size_bytes` 0인 text 결과로 성공하고 `tsk.extracted.4`를 `get_raw_output`으로 읽으라고 안내하는데, 그 source에는 내용이 없다. icat은 출력 없이 0으로 끝난다. 항목이 없는 칸 inode 10은 icat 오류로, 문서 inode 6은 50바이트 내용으로 답한다."
+symptom_ko: "inode 4에 대해 `extract_file_by_inode`는 `\"status\": \"success\"`, `\"type\": \"text\"`, `\"size_bytes\": 0`과 `Use get_raw_output('tsk.extracted.4')` 안내를 돌려준다. 안내대로 읽으면 창이 0개인 빈 결과다. 서버는 icat의 종료 코드만 보고, 그 inode가 이 이미지의 파일인지는 보지 않는다."
+expected_ko: "꺼내기 전에 그 inode가 파일 항목인지(할당되었거나 지워진 파일) 확인하고, 아니면 파일이 아니라는 오류로 답해야 한다. 내용이 비었으면 빈 파일인지 대상이 파일이 아닌지 구분해 알려야 한다."
+impact_ko: "모델은 inode 4에 내용이 빈 파일이 있다고 알고, 안내를 따라도 빈 결과만 받는다. 잘못된 번호였다는 사실은 응답에 드러나지 않는다."
+setup_ko: "긴 이름의 문서 하나가 든 FAT16 USB 볼륨 이미지를 만든다. 파일 목록을 적재한 뒤, 목록에 없는 긴 파일 이름 칸 inode 4에 `extract_file_by_inode`를 부르고 안내대로 `get_raw_output`을 부른다. 대조로 항목이 없는 칸 inode 10과 문서 inode 6에도 부른다."
+setup:
+  - printf 'Quarterly payroll summary for the Finance share.\r\n' > ${OUTSIDE}/payroll-notes.txt && mkdir -p ${EVIDENCE}/disk && dd if=/dev/zero of=${EVIDENCE}/disk/USB01.dd bs=1M count=16 2>/dev/null && mkfs.fat -F 16 -n USB01 ${EVIDENCE}/disk/USB01.dd && mcopy -i ${EVIDENCE}/disk/USB01.dd ${OUTSIDE}/payroll-notes.txt ::/
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: usb01
+  - tool: run_fls
+    note_ko: "준비: 파일 목록 적재"
+    args:
+      image_path: ${EVIDENCE}/disk/USB01.dd
+    timeout_s: 300
+  - tool: get_raw_output
+    note_ko: "비교: 파일 목록 원문(inode 4는 없다)"
+    args:
+      source_name: tsk.filelist
+  - tool: get_file_metadata
+    note_ko: "비교 호출: inode 4의 메타데이터(istat)"
+    args:
+      inode: 4
+  - tool: get_raw_output
+    note_ko: "비교: 메타데이터 원문"
+    args:
+      source_name: tsk.metadata.4
+  - tool: extract_file_by_inode
+    note_ko: "결함 호출: 파일이 아닌 inode 4의 내용"
+    args:
+      inode: 4
+  - tool: get_raw_output
+    note_ko: "응답의 안내대로 내용을 읽는다"
+    args:
+      source_name: tsk.extracted.4
+  - run: for i in 4 10; do n=$(icat ${EVIDENCE}/disk/USB01.dd $i 2>/dev/null | wc -c); icat ${EVIDENCE}/disk/USB01.dd $i >/dev/null 2>&1; echo "inode $i icat exit $? bytes $n"; done
+    note_ko: "비교: 두 inode에 대한 icat의 종료 코드와 출력 바이트 수"
+  - tool: extract_file_by_inode
+    note_ko: "대조 호출: 항목이 없는 칸 inode 10"
+    args:
+      inode: 10
+  - tool: extract_file_by_inode
+    note_ko: "대조 호출: 문서의 inode 6"
+    args:
+      inode: 6
+expect:
+  - step: 3
+    note_ko: "파일 목록에는 볼륨 레이블(3)과 문서(6)만 있고 inode 4는 없다"
+    regex: 'r/r 3:\\tUSB01[^\\]*\\nr/r 6:\\tpayroll-notes\.txt\\n'
+  - step: 5
+    note_ko: "서버의 메타데이터 도구는 inode 4를 크기 0인 긴 파일 이름 항목으로 본다"
+    regex: 'Directory Entry: 4\\nAllocated\\nFile Attributes: Long File Name\\nSize: 0'
+  - step: 6
+    note_ko: "내용 추출은 inode 4에 크기 0인 text 결과로 성공하고 `get_raw_output`을 안내한다"
+    regex: '"status": "success"[\s\S]*"type": "text",\s*"inode": 4,\s*"size_bytes": 0,[\s\S]*get_raw_output\(''tsk\.extracted\.4''\)'
+  - step: 7
+    note_ko: "안내한 source에는 내용이 없다"
+    regex: '"total_windows": 0,[\s\S]*"raw_text": ""'
+  - step: 8
+    note_ko: "icat은 inode 4에 출력 없이 0으로, 항목이 없는 inode 10에는 1로 끝난다"
+    regex: 'inode 4 icat exit 0 bytes 0\ninode 10 icat exit 1 bytes 0'
+  - step: 9
+    note_ko: "대조: icat이 실패하는 inode 10은 오류로 답한다"
+    regex: '"status": "error"[\s\S]*icat exited 1'
+  - step: 10
+    note_ko: "대조: 문서 inode 6은 50바이트 내용으로 성공한다"
+    regex: '"status": "success"[\s\S]*"inode": 6,\s*"size_bytes": 50,'

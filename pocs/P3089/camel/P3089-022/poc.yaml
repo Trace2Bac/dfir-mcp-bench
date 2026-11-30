@@ -1,0 +1,106 @@
+# Matrix case P3089-022: MemoryAnalysisToolkit.ExtractStringsAsync
+# (MemoryAnalysisToolkit.cs 227-238) runs `strings ... > 'outputFile'`
+# through the shell. When the Execute call is cancelled, the MCP server
+# cancels the environment's commands (MCPServer.cs 306-309), the local
+# environment kills the process tree and lets OperationCanceledException
+# propagate (LocalEnvironment.cs 221-224, 242-247; the SSH environment does
+# the same at SshAuditEnvironment.cs 326-331), and nothing deletes or marks
+# the file the shell redirect already started writing.
+# Evidence: the DC01 memory image of The Stolen Szechuan Sauce (2 GiB,
+# data: szechuan-memory). The client gives up on the strings call after a
+# few seconds; the SDK sends notifications/cancelled, which the server's
+# stdin copy (tee into ${DB_DIR}) shows.
+case_id: P3089-022
+problem: P3089
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+data: szechuan-memory
+realism: common
+realism_ko: "메모리 이미지 문자열 추출은 몇 분 걸린다. MCP 클라이언트는 응답이 늦으면 호출을 끊고, 사용자도 도중에 멈춘다. 그때 취소 알림이 서버로 간다."
+coverage: partial
+coverage_ko: "로컬 모드만 돌렸다. SSH 모드(`SshAuditEnvironment.cs` 326-331)는 같은 취소 처리지만 실행하지 않았다."
+summary: >-
+  An Execute call that extracts strings from a 2 GiB memory image is
+  cancelled by the client; Camel kills strings, but the output file it was
+  writing stays at the requested path with only part of the strings, with
+  nothing that marks it as incomplete.
+summary_ko: "2GiB 메모리 이미지의 문자열을 뽑던 `Execute` 호출이 취소되자 Camel은 `strings`를 끝냈다. 쓰던 출력 파일은 일부만 담긴 채 요청한 경로에 그대로 남고, 미완성이라는 표시도 없다."
+symptom_ko: "취소 알림을 받은 서버는 `strings` 프로세스를 끝냈다. 셸 재지정으로 쓰던 `citadeldc01.strings.txt`는 지우지 않았다. 파일은 같은 이름으로 남았다. 내용은 이미지 앞부분(2GiB 가운데 64MiB 안쪽)의 문자열 출력과 같고 거기서 끊겨, 이미지 끝 16MiB의 문자열 대부분이 없다. 파일 이름이나 옆 파일 어디에도 미완성 표시가 없다."
+expected_ko: "취소나 실패로 끝난 명령의 출력 파일은 지우거나 임시 이름으로 쓰다가 끝난 뒤에만 제 이름으로 옮겨야 한다. 남겨야 한다면 미완성이라고 표시해야 한다."
+impact_ko: "뒤에 이 파일을 읽는 분석은 이미지 뒷부분의 문자열이 빠진 것을 모른다. 그 결과 없는 문자열을 메모리에 없었다고 판단한다."
+setup_ko: "Stolen Szechuan Sauce 사건의 DC01 메모리 이미지(2GiB)를 증거 폴더에 두었다. 작은 텍스트 파일로 문자열 추출을 한 번 끝까지 돌린 뒤, 메모리 이미지의 문자열 추출을 몇 초 만에 취소했다."
+# tee keeps a copy of what the client sends the server, to show the
+# notifications/cancelled message reached it.
+server_command: "sh -c 'tee ${DB_DIR}/mcp-stdin.log | /opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --local --case-dir ${DB_DIR}'"
+setup:
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/citadeldc01.mem"
+fixture:
+  - path: notes/intake.txt
+    text: |
+      Case: Stolen Szechuan Sauce
+      Host: CITADEL-DC01 (10.42.85.10), Windows Server 2012 R2
+      Memory acquired 2020-09-19 by the on-site responder
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 ID를 정한다"
+    args: {caseId: szechuan-dc01}
+  - tool: Execute
+    note_ko: "비교: 작은 파일의 문자열 추출은 끝까지 돈다"
+    args:
+      script: |
+        const ok = await MemoryAnalysisToolkit.ExtractStringsAsync("${EVIDENCE}/notes/intake.txt", "${DB_DIR}/exports/intake.strings.txt");
+        log("ok=" + ok);
+    timeout_s: 120
+  - tool: Execute
+    note_ko: "결함 호출: 메모리 이미지의 문자열 추출을 몇 초 만에 취소한다"
+    args:
+      script: |
+        const ok = await MemoryAnalysisToolkit.ExtractStringsAsync("${EVIDENCE}/citadeldc01.mem", "${DB_DIR}/exports/citadeldc01.strings.txt");
+        log("ok=" + ok);
+    timeout_s: 8
+  - run: |
+      sleep 5
+      o=${DB_DIR}/exports/citadeldc01.strings.txt
+      echo "strings left running: $(ps -eo args | grep -c '^[s]trings -a')"
+      ls ${DB_DIR}/exports/
+      p=$(stat -c %s $o)
+      echo "left file bytes=$p"
+      n=16
+      while :; do
+        head -c ${n}M ${EVIDENCE}/citadeldc01.mem | strings -a -n 8 > ${TMP}/head.txt
+        [ $(stat -c %s ${TMP}/head.txt) -gt "$p" ] || [ $n -ge 2048 ] && break
+        n=$((n * 2))
+      done
+      if [ "$p" -gt 0 ] && head -c "$p" ${TMP}/head.txt | cmp -s - $o; then echo "left file is the strings output of the first part of the image only (within the first ${n} MiB of 2048 MiB)"; fi
+      tail -c 16M ${EVIDENCE}/citadeldc01.mem | strings -a -n 8 | sort -u > ${TMP}/end.txt
+      echo "distinct strings in the last 16 MiB of the image: $(wc -l < ${TMP}/end.txt), missing from left file: $(grep -vxF -f $o ${TMP}/end.txt | wc -l)"
+      rm -f ${TMP}/head.txt ${TMP}/end.txt
+    note_ko: "취소 뒤 남은 파일 크기를 같은 명령의 전체 출력과 비교한다"
+    timeout_s: 600
+expect:
+  - file_contains: "${DB_DIR}/mcp-stdin.log"
+    text: "notifications/cancelled"
+    note_ko: "취소 알림이 서버에 닿았다"
+  - step: 3
+    timed_out: true
+    note_ko: "문자열 추출 호출은 끝나기 전에 취소되었다"
+  - step: 2
+    contains: "ok=true"
+    note_ko: "작은 파일의 추출은 정상으로 끝난다"
+  - step: 4
+    contains: "strings left running: 0"
+    note_ko: "서버는 취소된 `strings`를 끝냈다"
+  - step: 4
+    contains: "left file is the strings output of the first part of the image only"
+    note_ko: "남은 파일은 이미지 앞부분의 문자열 출력과 같고 거기서 끝난다"
+  - step: 4
+    regex: 'distinct strings in the last 16 MiB of the image: (\d+), missing from left file: [1-9]\d*'
+    note_ko: "이미지 끝부분의 문자열 가운데 남은 파일에 없는 것이 있다"
+  - step: 4
+    regex: "(?m)^citadeldc01\\.strings\\.txt\\nintake\\.strings\\.txt\\n"
+    note_ko: "출력 폴더에는 완성본과 같은 이름의 파일만 있고 미완성 표시 파일이 없다"
+  - file_exists: "${DB_DIR}/exports/citadeldc01.strings.txt"
+    note_ko: "일부만 담긴 출력 파일이 남았다"

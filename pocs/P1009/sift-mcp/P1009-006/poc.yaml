@@ -1,0 +1,75 @@
+# Matrix case P1009-006: evidence_register resolves the active case once
+# (case_dir = _resolve_case_dir()) and registers the file there, hashing it
+# first (case_mcp/server.py 497-511; vhir_cli/commands/evidence.py
+# register_evidence_data). Its audit.log call passes no case_dir, so the
+# writer resolves the case again when it writes the entry, through
+# _audit_case_dir and ~/.vhir/active_case (sift_common/audit.py 98-99, 183,
+# 196-199): a switch of the active case while the file hashes puts the
+# registration in the first case and its audit entry, with the second
+# case's case_id, in the second.
+# The evidence is a real 2 GiB memory image (DC01 of DFIR Madness's "The
+# Stolen Szechuan Sauce", from `./bench.sh prepare szechuan-memory`), linked
+# into the case's evidence/ folder as the registration's own message
+# suggests. While it hashes, the examiner switches the active case in a
+# terminal with `vhir case activate`, which every session sharing the
+# pointer follows (Valhuntir main.py 1186-1187); the parallel step sends
+# the registration and that command together.
+case_id: P1009-006
+problem: P1009
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+data: szechuan-memory
+realism: possible
+realism_ko: "큰 메모리 이미지의 해시는 수십 초 걸린다. 그동안 분석가가 터미널이나 다른 세션에서 다른 사건으로 바꾸는 일은 여러 사건을 함께 다루는 조사에서 생긴다."
+coverage: "partial: a switch by the vhir CLI during a single-file registration; a switch through another MCP session and a folder registration's background hashing are not shown"
+coverage_ko: "단일 파일 등록 중 `vhir` 명령으로 사건을 바꾼 경우만 보였다. 다른 MCP 세션에서 바꾸는 경우와 폴더 등록의 백그라운드 해시는 돌리지 않았다."
+summary: 'While evidence_register hashes a 2 GiB memory image for case INC-2026-0302, the active case is switched to INC-2026-0303: the image is registered in INC-2026-0302''s evidence.json, but the call''s audit entry is written to INC-2026-0303''s audit/case-mcp.jsonl with case_id INC-2026-0303, and the answer says nothing of the switch.'
+summary_ko: "`evidence_register`가 사건 INC-2026-0302의 2GiB 메모리 이미지를 해시하는 동안 활성 사건을 INC-2026-0303으로 바꾸면, 이미지는 INC-2026-0302의 `evidence.json`에 등록되지만 그 호출 기록은 `case_id` INC-2026-0303으로 INC-2026-0303의 `audit/case-mcp.jsonl`에 남는다. 응답은 사건이 바뀐 것을 말하지 않는다."
+symptom_ko: "등록은 시작할 때 고른 사건에 하고, 기록은 쓰는 순간의 활성 사건에 쓴다. 응답에는 등록한 사건도 기록한 사건도 나오지 않는다."
+expected_ko: "호출이 시작할 때 고른 사건을 기록에도 그대로 써야 한다(`audit.log`에 `case_dir`을 넘긴다). 처리 도중 활성 사건이 바뀌었으면 응답에 알려야 한다."
+impact_ko: "INC-2026-0302의 기록에는 이 증거를 등록한 호출이 없고, INC-2026-0303의 기록에는 그 사건에 없는 증거의 등록이 남는다. 검토자는 기록으로 증거가 언제 누구에 의해 등록됐는지 되짚을 수 없다."
+setup_ko: "사건 둘을 만들고 첫 사건을 활성으로 둔 뒤, 2GiB 메모리 이미지를 첫 사건의 `evidence/`에 연결했다. 등록을 보내고 3초 뒤 터미널 명령으로 둘째 사건을 활성으로 바꿨다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "준비: 첫 사건 만들기"
+    args: {name: "dc01 intrusion", case_id: "INC-2026-0302"}
+  - tool: case_init
+    note_ko: "준비: 둘째 사건 만들기(활성 사건이 된다)"
+    args: {name: "wks02 phishing", case_id: "INC-2026-0303"}
+  - tool: case_activate
+    note_ko: "준비: 첫 사건을 다시 활성으로"
+    args: {case_id: "INC-2026-0302"}
+  - run: "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${DB_DIR}/home/cases/INC-2026-0302/evidence/citadeldc01.mem && ls -lL ${DB_DIR}/home/cases/INC-2026-0302/evidence/"
+    note_ko: "준비: 메모리 이미지를 첫 사건의 `evidence/`에 연결"
+  - parallel:
+      - tool: evidence_register
+        note_ko: "결함 호출: 메모리 이미지 등록(해시에 시간이 걸린다)"
+        args: {path: "evidence/citadeldc01.mem", description: "DC01 memory image"}
+        timeout_s: 900
+      - run: "sleep 3 && HOME=${DB_DIR}/home VHIR_CASES_DIR=${DB_DIR}/home/cases VHIR_EXAMINER=examiner /opt/vhir/venv/bin/vhir case activate INC-2026-0303"
+        note_ko: "등록 도중 터미널에서 둘째 사건으로 바꾸기"
+    timeout_s: 900
+  - run: "cat ${DB_DIR}/home/.vhir/active_case"
+    note_ko: "확인: 지금 활성 사건"
+expect:
+  - step: 5
+    note_ko: "터미널의 사건 전환은 3초쯤에 끝났고, 등록은 그 뒤(4초 넘어)에 끝났다"
+    regex: '--- 1 evidence_register started [0-9.]+s ended ([4-9]|[1-9][0-9]+)\.[0-9]+s ---[\s\S]*--- 2 run started [0-9.]+s ended 3\.[0-9]+s ---\nActive case: INC-2026-0303'
+  - step: 5
+    note_ko: "등록 응답은 등록한 경로와 해시만 돌려주고 사건이 바뀐 것을 말하지 않는다"
+    regex: '--- 1 evidence_register [^\n]*---\n\{\n  "path": "/data/szechuan-memory/citadeldc01\.mem",(?:(?!\n--- 2 )[\s\S])*"registered_via": "mcp",\n  "host_list_hint": "[^"]*"\n\}'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/evidence.json
+    note_ko: "이미지는 첫 사건의 증거로 등록됐다"
+    pattern: '"path": "/data/szechuan-memory/citadeldc01\.mem",\s*"sha256": "[0-9a-f]{64}"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0303/audit/case-mcp.jsonl
+    note_ko: "그 등록의 호출 기록은 둘째 사건의 기록 파일에 둘째 사건 번호로 남았다"
+    pattern: '"tool": "evidence_register", [^\n]*"case_id": "INC-2026-0303", [^\n]*"params": \{"path": "evidence/citadeldc01\.mem"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "첫 사건의 기록에는 그 등록이 없다"
+    text: '"tool": "evidence_register"'

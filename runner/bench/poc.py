@@ -305,38 +305,153 @@ async def _call_once(session: ClientSession, step: dict[str, Any], env: dict[str
     return {"call": name, "args": args, "response": response, "seconds": round(time.monotonic() - started, 3)}
 
 
-async def _session(command: str, steps: list[dict[str, Any]], env: dict[str, str], errlog: TextIO) -> dict[str, Any]:
+def _apply_save(record: dict[str, Any], step: dict[str, Any], env: dict[str, str]) -> None:
+    for name, path in (step.get("save") or {}).items():
+        # A value of this response, as ${name} in the later steps.
+        try:
+            env[name] = str(_json_path(record["response"]["text"], path))
+            record.setdefault("saved", {})[name] = env[name]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            record.setdefault("save_errors", {})[name] = f"{path}: {type(exc).__name__}: {exc}"
+
+
+async def _parallel(session: ClientSession, step: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    """`parallel: [step, ...]`: the steps sent together on one session, without waiting for each other.
+
+    One record: the response text has each step's response under a line with its
+    number, call and start and end time (seconds from the start of the group), and
+    `calls` keeps each step's own record.
+    """
+    started = time.monotonic()
+
+    async def one(sub: dict[str, Any]) -> dict[str, Any]:
+        begin = time.monotonic() - started
+        record = await _call(session, sub, env)
+        record["started_s"] = round(begin, 3)
+        record["ended_s"] = round(time.monotonic() - started, 3)
+        return record
+
+    subs = list(step["parallel"])
+    records = await asyncio.gather(*(one(sub) for sub in subs))
+    for sub, record in zip(subs, records, strict=True):
+        _apply_save(record, sub, env)
+    parts = []
+    for n, r in enumerate(records, 1):
+        flags = (" error" if r["response"]["is_error"] else "") + (
+            " timed out" if r["response"].get("timed_out") else ""
+        )
+        parts.append(
+            f"--- {n} {r['call']} started {r['started_s']}s ended {r['ended_s']}s{flags} ---\n{r['response']['text']}"
+        )
+    return {
+        "call": "parallel",
+        "args": [{"call": r["call"], "args": r["args"]} for r in records],
+        "response": {
+            "text": "\n".join(parts),
+            "is_error": any(r["response"]["is_error"] for r in records),
+            "timed_out": any(r["response"].get("timed_out") for r in records),
+        },
+        "seconds": round(time.monotonic() - started, 3),
+        "calls": records,
+    }
+
+
+async def _session(
+    command: str,
+    steps: list[dict[str, Any]],
+    env: dict[str, str],
+    errlog: TextIO,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     argv = shlex.split(command)
     # The server gets the container's environment (the image's ENV such as tool
     # paths), as it would when started from a shell; the SDK default passes only
-    # a few variables.
-    params = StdioServerParameters(command=argv[0], args=argv[1:], env=dict(os.environ))
-    async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
-        init = await session.initialize()
-        info = getattr(init, "serverInfo", None)
-        tools = (await session.list_tools()).tools
-        given = {
-            "server": {"name": getattr(info, "name", ""), "version": getattr(info, "version", "")},
-            "instructions": getattr(init, "instructions", None) or "",
-            "tools": [t.model_dump(mode="json", exclude_none=True) for t in tools],
-        }
-        env = dict(env)
-        calls = []
-        for s in steps:
-            record = await _call(session, s, env)
-            for name, path in (s.get("save") or {}).items():
-                # A value of this response, as ${name} in the later steps.
-                try:
-                    env[name] = str(_json_path(record["response"]["text"], path))
-                    record.setdefault("saved", {})[name] = env[name]
-                except (ValueError, KeyError, IndexError, TypeError) as exc:
-                    record.setdefault("save_errors", {})[name] = f"{path}: {type(exc).__name__}: {exc}"
-            calls.append(record)
+    # a few variables. On Windows (os.name == "nt") the PoC's env comes here as
+    # extra_env instead of an `env K=V` prefix (_server_command).
+    params = StdioServerParameters(command=argv[0], args=argv[1:], env={**os.environ, **(extra_env or {})})
+    env = dict(env)
+    calls: list[dict[str, Any]] = []
+    given: dict[str, Any] | None = None
+    i = 0
+    stopped = 0.0
+    while True:
+        # `restart: true` ends this server process (as the client closing it does)
+        # and starts the same command again, on the same folders, for the later steps.
+        restart = False
+        started = False
+        try:
+            async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
+                init = await session.initialize()
+                info = getattr(init, "serverInfo", None)
+                tools = (await session.list_tools()).tools
+                started = True
+                now = {
+                    "server": {"name": getattr(info, "name", ""), "version": getattr(info, "version", "")},
+                    "instructions": getattr(init, "instructions", None) or "",
+                    "tools": [t.model_dump(mode="json", exclude_none=True) for t in tools],
+                }
+                if given is None:
+                    given = now
+                else:
+                    # The restart step's response: what the started server says it is.
+                    calls[-1]["response"]["text"] = json.dumps(
+                        {"server": now["server"], "tools": [t["name"] for t in now["tools"]]}, ensure_ascii=False
+                    )
+                    calls[-1]["seconds"] = round(time.monotonic() - stopped, 3)
+                while i < len(steps):
+                    s = steps[i]
+                    i += 1
+                    if s.get("restart"):
+                        calls.append(
+                            {
+                                "call": "restart",
+                                "args": {},
+                                "response": {"text": "", "is_error": False, "timed_out": False},
+                                "seconds": 0,
+                            }
+                        )
+                        restart = True
+                        break
+                    record = await (_parallel(session, s, env) if "parallel" in s else _call(session, s, env))
+                    _apply_save(record, s, env)
+                    calls.append(record)
+        except Exception as exc:  # a restarted server that does not start is the step's result
+            if given is None or started:
+                raise
+            # The server started again by `restart` ended before it answered: that is
+            # the restart step's response, and the later steps are recorded as not run.
+            while getattr(exc, "exceptions", None):
+                exc = exc.exceptions[0]  # the error itself, not the task group around it
+            calls[-1]["response"] = {"text": f"{type(exc).__name__}: {exc}", "is_error": True, "timed_out": False}
+            calls[-1]["seconds"] = round(time.monotonic() - stopped, 3)
+            for s in steps[i:]:
+                name = (
+                    "restart"
+                    if s.get("restart")
+                    else s.get("tool") or ("run" if "run" in s else "parallel" if "parallel" in s else "")
+                )
+                calls.append(
+                    {
+                        "call": name,
+                        "args": {},
+                        "response": {
+                            "text": "not run: the server did not start again",
+                            "is_error": True,
+                            "timed_out": False,
+                        },
+                        "seconds": 0,
+                    }
+                )
+            break
+        if not restart:
+            break
+        stopped = time.monotonic()
     return {"model_given": given, "steps": calls}
 
 
 def _server_command(base: str, extra_env: dict[str, str]) -> str:
-    if not extra_env:
+    if not extra_env or os.name == "nt":
+        # On Windows the env is given to the process itself (_session's extra_env).
         return base
     return "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in extra_env.items()) + " " + base
 
@@ -486,7 +601,8 @@ def _start_services(specs: list[dict[str, Any]], env: dict[str, str], tmp: str) 
         out, err = Path(tmp, f"service-{name}.out"), Path(tmp, f"service-{name}.err")
         with open(out, "wb") as fo, open(err, "wb") as fe:
             proc = subprocess.Popen(
-                [str(script), *args],
+                # Windows cannot run a script by its #! line; Git Bash's sh does.
+                (["sh", "-c", 'exec "$0" "$@"', str(script), *args] if os.name == "nt" else [str(script), *args]),
                 cwd=tmp,
                 env={**os.environ, **_fill(spec.get("env", {}), env)},
                 stdin=subprocess.DEVNULL,
@@ -510,6 +626,10 @@ def _stop_services(started: list[dict[str, Any]]) -> list[dict[str, Any]]:
     records = []
     for svc in started:
         proc = svc["proc"]
+        if proc.poll() is None and os.name == "nt":
+            # No process groups on Windows: end the service's process tree.
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+            proc.wait()
         if proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -560,20 +680,25 @@ def _prepare(
     roots = {name: Path(tmp, name) for name in ("evidence", "db", "outside", "stubs")}
     for p in roots.values():
         p.mkdir()
+    # On Windows the folders are given with / (D:/...), which both Windows programs and sh accept.
+    _s = (lambda p: Path(p).as_posix()) if os.name == "nt" else str
     env = {
-        "EVIDENCE": str(roots["evidence"]),
-        "DB_DIR": str(roots["db"]),
-        "OUTSIDE": str(roots["outside"]),
-        "STUBS": str(roots["stubs"]),
+        "EVIDENCE": _s(roots["evidence"]),
+        "DB_DIR": _s(roots["db"]),
+        "OUTSIDE": _s(roots["outside"]),
+        "STUBS": _s(roots["stubs"]),
         # prepared datasets that bench.sh mounts read-only for `data:` (data/evidence/<dataset>)
         "DATA": "/data",
         "PATH": os.environ.get("PATH", ""),
         # the user the server runs as, for fixtures that record file owners (a baseline)
-        "UID": str(os.getuid()),
-        "GID": str(os.getgid()),
+        "UID": str(os.getuid()) if hasattr(os, "getuid") else "",
+        "GID": str(os.getgid()) if hasattr(os, "getgid") else "",
         # the run's temporary folder (the working folder of `setup` and `run` commands)
-        "TMP": tmp,
+        "TMP": _s(tmp),
     }
+    if Path("/full").is_dir():
+        # `tmpfs: <size>` in poc.yaml (bench.sh): a folder of that size, for a write that fails for want of space
+        env["FULL"] = "/full"
     base: dict[str, str] = {}
     if stub:
         # The server's own model backend; the PoC's env can still override or rename these.
@@ -612,11 +737,14 @@ def _read_after(path: Path) -> str | None:
 
 
 def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory() as tmp:
+    nt = os.name == "nt"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=nt) as tmp:
         with _prepared(tmp, poc, cond, server_cmd) as prep:
             env = prep["env"]
-            with open(Path(tmp, "server.log"), "w") as errlog:
-                record = asyncio.run(_session(prep["command"], poc["steps"], env, errlog))
+            with open(Path(tmp, "server.log"), "w", **({"encoding": "utf-8"} if nt else {})) as errlog:
+                record = asyncio.run(
+                    _session(prep["command"], poc["steps"], env, errlog, prep["extra"] if nt else None)
+                )
         # Read once the services have stopped, so a recorder has written everything.
         files = {}
         texts: dict[str, str | None] = {}
@@ -627,7 +755,7 @@ def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -
             key = next((r[k] for k in _FILE_TEXT_RULES if k in r), None)
             if key and key not in texts:
                 texts[key] = _read_after(Path(_fill(key, env)))
-        log = Path(tmp, "server.log").read_text(errors="replace")
+        log = Path(tmp, "server.log").read_text(errors="replace", **({"encoding": "utf-8"} if nt else {}))
     run = {
         "condition": cond.get("name", "default"),
         "env": prep["extra"],

@@ -1,0 +1,185 @@
+# Matrix case P1042-013: scan_evidence's classifier returns an iOS backup and
+# a log directory as one item each, the directory itself
+# (extractors/classifier.py 279-286), and _hash_and_register_evidence skips
+# every manifest item that is not a file (tools/case.py 148-184), so neither
+# folder's files are hashed or registered; the message still says "Evidence
+# hashing complete for chain of custody" (250-259). A file that fails to hash
+# would be reported; a skipped folder is not. The registry is what the report
+# shows as its Evidence Hashes.
+# The iOS backup is laid out as iTunes and Finder write one: Info.plist,
+# Manifest.plist, Status.plist, a Manifest.db with the Files and Properties
+# tables, and the SMS database under its fileID
+# (SHA-1 of "HomeDomain-Library/SMS/sms.db"). The log folder holds syslog
+# auth.log lines.
+case_id: P1042-013
+problem: P1042
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "휴대폰 백업 폴더와 서버의 `/var/log` 폴더를 증거 폴더에 함께 넣는 일은 흔하다. 분류기가 두 폴더를 폴더 하나로 다루는 것은 서버의 정상 동작이다."
+coverage: full
+summary: >-
+  On an evidence folder with an iOS backup, a var/log folder and one
+  memory image, scan_evidence lists four items (the backup folder, its
+  Manifest.db, the memory image, the log folder) and says "Evidence hashing
+  complete for chain of custody", but the report finalize_report writes later
+  records SHA-256 hashes for two files, Manifest.db and the memory image, and
+  says "SHA-256 hashes recorded for all evidence"; Info.plist, Status.plist,
+  the SMS database and both log files are not hashed.
+summary_ko: "iOS 백업, `var/log` 폴더, 메모리 이미지 하나가 있는 증거 폴더에서 `scan_evidence`는 네 항목(백업 폴더, 그 안의 `Manifest.db`, 메모리 이미지, 로그 폴더)을 들며 \"Evidence hashing complete for chain of custody\"라고 하지만, 뒤에 `finalize_report`가 쓴 보고서는 `Manifest.db`와 메모리 이미지 두 파일의 SHA-256만 싣고 \"SHA-256 hashes recorded for all evidence\"라고 적는다. `Info.plist`, `Status.plist`, SMS DB, 로그 파일 둘은 해시되지 않았다."
+symptom_ko: "이 서버는 폴더로 분류한 증거 항목을 해시 등록에서 건너뛰고도, 증거 해시가 끝났다고 알리고 보고서에도 모든 증거의 해시를 기록했다고 적는다."
+expected_ko: "폴더 항목은 안의 파일을 모두 해시해 등록하거나, 해시하지 않은 항목을 응답과 보고서에 범위 밖으로 밝혀야 한다."
+impact_ko: "모델과 분석가는 iOS 백업과 로그 파일도 기준값이 기록되어 보관 연속성이 확보됐다고 알지만, 그 파일이 나중에 바뀌어도 대조할 값이 없다."
+setup_ko: "iOS 백업 폴더(`Manifest.db`, `Info.plist`, `Status.plist`, SMS DB), 인증 로그가 든 `var/log` 폴더, 메모리 이미지 하나를 둔다. 사건을 만들고 발견사항 셋, 보고서 본문, 두 점검을 마친 뒤 마감한다."
+fixture:
+  - path: iphone-jlee/Info.plist
+    text: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+      	<key>Device Name</key>
+      	<string>jlee iPhone</string>
+      	<key>Display Name</key>
+      	<string>jlee iPhone</string>
+      	<key>Product Type</key>
+      	<string>iPhone14,5</string>
+      	<key>Product Version</key>
+      	<string>17.1.2</string>
+      	<key>Last Backup Date</key>
+      	<date>2026-11-19T22:41:07Z</date>
+      </dict>
+      </plist>
+  - path: iphone-jlee/Status.plist
+    text: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+      	<key>BackupState</key>
+      	<string>new</string>
+      	<key>IsFullBackup</key>
+      	<false/>
+      	<key>SnapshotState</key>
+      	<string>finished</string>
+      	<key>Version</key>
+      	<string>3.3</string>
+      </dict>
+      </plist>
+  - path: iphone-jlee/Manifest.plist
+    text: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+      	<key>IsEncrypted</key>
+      	<false/>
+      	<key>Version</key>
+      	<string>10.0</string>
+      </dict>
+      </plist>
+  - path: var/log/auth.log
+    text: |
+      Nov 20 03:12:44 web01 sshd[2211]: Accepted password for deploy from 198.51.100.23 port 51822 ssh2
+      Nov 20 03:12:44 web01 sshd[2211]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Nov 20 03:14:09 web01 sudo:   deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/crontab -e
+  - path: var/log/auth.log.1
+    text: |
+      Nov 13 08:02:10 web01 sshd[1874]: Accepted publickey for ops from 192.0.2.10 port 40122 ssh2
+  - path: memory/WKS-0142.mem
+    size: 1048576
+setup:
+  - |
+    python3 - "${EVIDENCE}/iphone-jlee" <<'PY'
+    # Manifest.db and sms.db as an iTunes/Finder backup has them (Files table:
+    # fileID, domain, relativePath, flags, file; Properties table).
+    import hashlib, os, sqlite3, sys
+    root = sys.argv[1]
+    rel = "Library/SMS/sms.db"
+    fid = hashlib.sha1(f"HomeDomain-{rel}".encode()).hexdigest()
+    os.makedirs(os.path.join(root, fid[:2]), exist_ok=True)
+    s = sqlite3.connect(os.path.join(root, fid[:2], fid))
+    s.execute("CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT UNIQUE NOT NULL, text TEXT, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0)")
+    s.execute("INSERT INTO message (guid, text, handle_id, date, is_from_me) VALUES ('6F1C2B44-1E2D-4A57-9C1E-2B7A4D9E0F11', 'VPN code 448291', 1, 785284867000000000, 0)")
+    s.commit(); s.close()
+    m = sqlite3.connect(os.path.join(root, "Manifest.db"))
+    m.execute("CREATE TABLE Files (fileID TEXT PRIMARY KEY, domain TEXT, relativePath TEXT, flags INTEGER, file BLOB)")
+    m.execute("CREATE TABLE Properties (key TEXT PRIMARY KEY, value BLOB)")
+    m.execute("INSERT INTO Files VALUES (?, 'HomeDomain', ?, 1, NULL)", (fid, rel))
+    m.commit(); m.close()
+    PY
+steps:
+  - tool: scan_evidence
+    note_ko: "결함 호출: 사건 만들기와 증거 해시"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: jlee-2026
+    save:
+      TC: tool_call_id
+  - tool: submit_finding
+    note_ko: "준비: 발견사항 1"
+    args:
+      title: "SSH password logon of deploy from 198.51.100.23"
+      description: "deploy logged on with a password from 198.51.100.23."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["var/log/auth.log"]
+      event_time_start: "2026-11-20T03:12:44Z"
+  - tool: submit_finding
+    note_ko: "준비: 발견사항 2"
+    args:
+      title: "deploy edited root's crontab with sudo"
+      description: "deploy ran crontab -e as root."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["var/log/auth.log"]
+      event_time_start: "2026-11-20T03:14:09Z"
+  - tool: submit_finding
+    note_ko: "준비: 발견사항 3"
+    args:
+      title: "iOS backup of jlee's iPhone in evidence"
+      description: "An unencrypted backup of jlee's iPhone is part of the evidence."
+      severity: info
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["iphone-jlee"]
+  - tool: submit_narrative
+    note_ko: "준비: 보고서 본문"
+    args:
+      narrative: "## Background\nweb01 logs, a memory image of WKS-0142 and jlee's iPhone backup were examined.\n\n## Conclusion\nThe deploy account was used to change root's crontab."
+  - tool: audit_evidence_coverage
+    note_ko: "준비: 마감 관문의 점검 1"
+  - tool: audit_tool_coverage
+    note_ko: "준비: 마감 관문의 점검 2"
+  - tool: finalize_report
+    note_ko: "확인 호출: 보고서의 증거 해시"
+expect:
+  - step: 1
+    note_ko: "분류기는 iOS 백업과 로그 폴더를 증거 항목으로 든다"
+    regex: '"ios_backup": 1[\s\S]*"log_directory": 1|"log_directory": 1[\s\S]*"ios_backup": 1'
+  - step: 1
+    note_ko: "백업 안의 `Manifest.db`만 따로 분류된다"
+    contains: "Manifest.db  [phone_database]"
+  - step: 1
+    note_ko: "응답은 증거 해시가 끝났다고 한다"
+    contains: "Evidence hashing complete for chain of custody"
+  - step: 1
+    note_ko: "해시하지 못한 파일이 있다는 경고가 없다"
+    not_contains: "failed to hash"
+  - step: 8
+    note_ko: "마감은 보고서를 쓴다"
+    regex: '"report_path": "[^"]+jlee-2026\.report\.md"'
+  - file_contains: ${DB_DIR}/jlee-2026.report.md
+    note_ko: "보고서는 증거 파일 둘만 해시했다고 적는다"
+    text: "SHA-256 hashes were computed at ingestion for 2\noriginal evidence files"
+  - file_contains: ${DB_DIR}/jlee-2026.report.md
+    note_ko: "그러면서 모든 증거의 해시를 기록했다고 적는다"
+    text: "SHA-256 hashes recorded for all evidence."
+  - file_regex: ${DB_DIR}/jlee-2026.report.md
+    note_ko: "증거 해시 표에는 백업의 `Manifest.db`와 메모리 이미지만 있고, `Info.plist`, `Status.plist`, SMS DB, 로그 파일은 없다"
+    pattern: '\| File \| SHA-256 \| Size \|\n\|[-|]+\|\n\| Manifest\.db \| `[0-9a-f]{64}` \| [^|]+ \|\n\| WKS-0142\.mem \| `[0-9a-f]{64}` \| [^|]+ \|\n\n'

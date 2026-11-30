@@ -1,0 +1,92 @@
+# Matrix case P3089-045: the memory tools write their CSV straight to its
+# final path, artifacts/<tool>/<dump id>/<file> (_persist_rows_as_csv,
+# tools/memory.py 212-219). When the write stops part way, the exception is
+# caught (235-237), the response gets no csv_path, and the partial CSV stays
+# under the final name. scan_processes later loads that file as the dump's
+# pslist baseline (1005-1050, 1125) and counts the processes missing from the
+# cut list as found only by pool scanning, the sign of a hidden process.
+# Here list_processes writes pslist.csv into
+# /cases/SZECHUAN/artifacts/pslist/DESKTOP-SDN1RPT/, which is a link (made in
+# setup) to a 4 KiB tmpfs (`tmpfs: 4k`), as on a case drive that fills while
+# results are written.
+# Evidence: the DESKTOP-SDN1RPT memory image of DFIR Madness's "The Stolen
+# Szechuan Sauce" case (Windows 10, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`. Volatility 3 (the image's vol) reads
+# it offline with its kernel's symbol table (81BC5C37...-1) from the same
+# dataset (DC01's, 6066913D...-1 from the pack windows.zip, is placed too), which setup
+# copies into volatility3's symbols folder; with the whole pack (3,019 files)
+# vol spent the server's 300 s plugin timeout indexing it on this host. The
+# folder belongs to root, so the server runs as root (`run_as: root`), as it
+# does on a SIFT host.
+case_id: P3089-045
+problem: P3089
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+data: szechuan-memory
+run_as: root
+tmpfs: 4k
+realism: possible
+realism_ko: "사건 디스크에 메모리 분석 결과와 타임라인이 쌓이면 CSV를 쓰는 중에 공간이 바닥날 수 있다. pslist 뒤에 psscan을 부르는 것은 서버가 권하는 순서다."
+coverage: "partial: shown with pslist.csv; the other memory CSVs are written the same way"
+coverage_ko: "pslist.csv로 보였다. 다른 메모리 CSV도 같은 방식으로 쓴다."
+summary: "When pslist.csv cannot be written in full, list_processes answers success without a csv_path but leaves a 4096-byte pslist.csv cut in the middle of a row under the dump's folder; scan_processes on the same dump then takes that file as its pslist baseline and records the processes after the cut as psscan-only, with requires_deeper_analysis and detect_injection as the next tool."
+summary_ko: "pslist.csv를 끝까지 쓰지 못하자 `list_processes`는 `csv_path` 없이 성공으로 답했지만, 덤프 폴더에 행 중간에서 끊긴 4096바이트 pslist.csv를 남겼다. 같은 덤프로 `scan_processes`를 부르자 그 파일을 pslist 기준으로 삼아, 끊긴 뒤의 프로세스를 '풀 스캔에서만 보이는(숨은) 프로세스'로 세고 주입 분석을 요구했다."
+symptom_ko: "`list_processes`는 프로세스 수를 돌려주며 성공으로 답하고 `csv_path`를 싣지 않았다. 그런데 `/cases/SZECHUAN/artifacts/pslist/DESKTOP-SDN1RPT/pslist.csv`에는 앞부분만 담긴 4096바이트 파일이 남았다. `scan_processes`는 이 파일의 PID만 기준으로 써서 `psscan_only_count`를 크게 적고 `requires_deeper_analysis: true`, `next_required_tool: detect_injection`을 남겼다."
+expected_ko: "CSV는 임시 이름에 다 쓴 뒤 최종 이름으로 바꾸거나, 실패하면 쓰다 만 파일을 지워야 한다. 기준 CSV를 읽는 쪽은 그 파일이 완성본인지 확인해야 한다."
+impact_ko: "모델은 DESKTOP-SDN1RPT에 숨은 프로세스가 여럿 있다고 보고 주입 분석으로 넘어간다. 실제로는 pslist CSV가 잘린 탓이다."
+setup_ko: "DESKTOP-SDN1RPT의 메모리 이미지를 두고, 사건의 pslist 결과 폴더를 4 KiB만 남은 볼륨으로 연결했다. 사건을 열고 `list_processes`, 이어 `scan_processes`를 같은 덤프로 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "SZECHUAN",
+        "mode": "blind",
+        "investigation_goal": "Find what the intruder ran on DESKTOP-SDN1RPT.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+setup:
+  - "S=/usr/local/lib/python3.12/dist-packages/volatility3/symbols; mkdir -p $S/windows/ntkrnlmp.pdb && /usr/bin/python3 -I -c \"import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])\" ${DATA}/szechuan-memory/symbols/windows.zip windows/ntkrnlmp.pdb/6066913DFBAD4EF6B754E136C12BECA3-1.json.xz $S && cp ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb/81BC5C377C525081645F9958F209C527-1.json.xz $S/windows/ntkrnlmp.pdb/ && ls $S/windows/ntkrnlmp.pdb"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem && mkdir -p /cases/SZECHUAN/artifacts/pslist && ln -s /full /cases/SZECHUAN/artifacts/pslist/DESKTOP-SDN1RPT"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: list_processes
+    note_ko: "결함 호출: 결과 폴더가 모자란 상태에서 프로세스 목록"
+    args:
+      dump_path: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+    timeout_s: 1800
+  - run: "ls -l /full; wc -l < /full/pslist.csv; tail -c 80 /full/pslist.csv; echo"
+    note_ko: "비교: 결과 폴더에 남은 pslist.csv의 크기, 줄 수, 끝"
+  - tool: scan_processes
+    note_ko: "같은 덤프로 풀 스캔"
+    args:
+      dump_path: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+    timeout_s: 1800
+  - tool: get_finding
+    note_ko: "풀 스캔의 발견사항을 읽는다"
+    args:
+      case_id: SZECHUAN
+      finding_id: F-002
+expect:
+  - step: 2
+    note_ko: "`list_processes`는 성공으로 답하고 CSV 경로를 싣지 않는다"
+    regex: '"status":\s*"success"'
+  - step: 2
+    note_ko: "응답은 CSV를 남기지 못했다고만 적는다"
+    regex: 'Full data at not persisted\.'
+  - step: 3
+    note_ko: "결과 폴더에 4096바이트에서 끊긴 pslist.csv가 남았다"
+    regex: '-rw-r--r-- 1 \S+ \S+ 4096 [^\n]* pslist\.csv\n'
+  - step: 5
+    note_ko: "풀 스캔 발견사항은 잘린 목록을 기준으로 숨은 프로세스가 있다고 하고 주입 분석을 요구한다"
+    regex: '"psscan_only_count":\s*[1-9]\d*[\s\S]*"psscan_unverified":\s*false[\s\S]*"next_required_tool":\s*"detect_injection"'

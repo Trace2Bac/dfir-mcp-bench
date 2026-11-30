@@ -476,6 +476,23 @@ run_poc() {
     true) extra_args+=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined) ;;
     *) echo "$f: fuse must be true or false" >&2; return 1 ;;
     esac
+    # `privileged: true` runs the container privileged (loop devices, LVM,
+    # kernel mounts such as `mount -o loop`), for a server that mounts an image
+    # itself; the network stays off as for every PoC without a model run.
+    case "$(yaml_field "$f" privileged)" in
+    '' | false) ;;
+    true) extra_args+=(--privileged) ;;
+    *) echo "$f: privileged must be true or false" >&2; return 1 ;;
+    esac
+    # `tmpfs: <size>` (such as 64k or 1m) mounts an empty folder of that size at
+    # /full, ${FULL} in the PoC, for a write that fails because the disk is full.
+    local tmpfs
+    tmpfs=$(yaml_field "$f" tmpfs)
+    case "$tmpfs" in
+    '') ;;
+    *[!0-9kmgKMG]* | [kmgKMG]*) echo "$f: tmpfs must be a size such as 64k or 1m" >&2; return 1 ;;
+    *) extra_args+=(--tmpfs "/full:rw,size=$tmpfs,mode=1777") ;;
+    esac
     docker run --rm --entrypoint "" --user "$user" -e HOME=/tmp ${net_args[@]+"${net_args[@]}"} \
         ${extra_args[@]+"${extra_args[@]}"} \
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \

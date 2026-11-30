@@ -1,0 +1,125 @@
+# Matrix case P1041-020: index_app_files reads each matching file with icat
+# and indexes the output as the file's content whenever icat exits 0 with
+# some output (_extract_and_read_file, tools/extract/app_files.py 175-199),
+# without comparing its length with the inode's size.
+# Evidence: the volume image of a USB stick (FAT16, made in setup with
+# mkfs.fat, mmd and mcopy) holding a triage copy of C:\ProgramData\ssh\logs
+# with a Windows OpenSSH sshd.log (its "<pid> <date> <time> <message>"
+# lines): failed password attempts, then the accepted logon at the end. The
+# stick's FAT is damaged as unsafe removal leaves it: the log's cluster chain
+# ends after 10 clusters while the directory entry keeps the full size
+# (fsck.fat -n reports the mismatch). fls and icat are the image's own.
+case_id: P1041-020
+problem: P1041
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "수집한 로그를 USB 메모리에 담아 오는 일은 흔하고, 안전하게 제거하지 않은 USB 메모리에는 디렉터리 항목의 크기와 클러스터 체인 길이가 다른 FAT 손상이 흔히 남는다."
+coverage: full
+summary: >-
+  On a USB image whose FAT ends sshd.log's cluster chain after 20 KiB,
+  index_app_files reports the log extracted and indexed, and a search for
+  "Accepted password" in the case finds nothing, while the log on the stick
+  ends with the accepted logon from 198.51.100.23; the response does not
+  say the copy is short.
+summary_ko: "`sshd.log`의 FAT 클러스터 체인이 20 KiB에서 끝난 USB 이미지에서 `index_app_files`는 그 로그를 꺼내 적재했다고 하고, 사건에서 \"Accepted password\"를 찾으면 아무것도 나오지 않는다. 매체의 로그 끝에는 198.51.100.23의 로그인 성공이 있다. 응답에는 사본이 짧다는 말이 없다."
+symptom_ko: "이 서버는 icat이 0으로 끝나면 출력을 그 파일의 내용으로 받아 적재하고, inode의 크기와 대조하지 않는다."
+expected_ko: "꺼낸 내용의 길이를 inode의 크기와 대조하고, 다르면 적재 결과에 불완전한 사본이라고 밝혀야 한다."
+impact_ko: "모델은 비밀번호 대입 시도만 있고 성공한 로그인은 없다고 알아, 침입이 실패한 것으로 보고한다."
+setup_ko: "비밀번호 실패 줄 뒤에 로그인 성공 줄이 있는 Windows OpenSSH `sshd.log`를 FAT16 USB 볼륨 이미지에 두고, 그 파일의 클러스터 체인을 10번째 클러스터에서 끝낸다. 파일 목록을 적재한 뒤 `index_app_files`와 `search`를 부른다."
+fixture:
+  # A tool of this PoC, not evidence: ends one file's FAT16 cluster chain
+  # early, the damage fsck.fat reports as "File size is N bytes, cluster
+  # chain length is M bytes".
+  - path: tools/fatcut.py
+    root: outside
+    text: |
+      # End a file's FAT16 cluster chain after KEEP clusters (end-of-chain mark in
+      # every FAT copy), as a damaged FAT leaves it: the directory entry keeps the
+      # full size, the chain is shorter. The file's inode comes from TSK fls and
+      # its sectors from TSK istat.
+      import re, struct, subprocess, sys
+      img, path, keep = sys.argv[1], sys.argv[2], int(sys.argv[3])
+      fls = subprocess.run(['fls', '-r', '-p', img], capture_output=True, text=True, check=True).stdout
+      inode = next(l.split()[1].rstrip(':') for l in fls.splitlines() if l.endswith('	' + path))
+      with open(img, 'rb') as f:
+          bs = f.read(512)
+      bps, spc, rsv, nfats, rootents, _, _, spf = struct.unpack_from('<HBHBHHBH', bs, 11)
+      data0 = rsv + nfats * spf + (rootents * 32 + bps - 1) // bps
+      out = subprocess.run(['istat', img, inode], capture_output=True, text=True, check=True).stdout
+      secs = [int(x) for x in re.findall(r'\d+', out.split('Sectors:', 1)[1])]
+      clusters = []
+      for s in secs:
+          c = (s - data0) // spc + 2
+          if not clusters or clusters[-1] != c:
+              clusters.append(c)
+      last = clusters[keep - 1]
+      with open(img, 'r+b') as f:
+          for t in range(nfats):
+              f.seek((rsv + t * spf) * bps + 2 * last)
+              f.write(b'\xff\xff')
+      print(f'inode {inode}: {len(clusters)} clusters, chain ended after {keep} (cluster {last})')
+setup:
+  - |
+    python3 - "${OUTSIDE}/sshd.log" <<'PY'
+    # Windows OpenSSH sshd.log lines: "<pid> <yyyy-mm-dd hh:mm:ss.mmm> <message>".
+    import sys
+    lines = []
+    for i in range(330):
+        m, s = divmod(i * 2, 60)
+        t = f"2026-11-20 02:{m:02d}:{s:02d}.{(i * 37) % 1000:03d}"
+        user = ("administrator", "admin", "backup", "svc_sql")[i % 4]
+        lines.append(f"{6400 + i} {t} Failed password for {user} from 198.51.100.23 port {50000 + i} ssh2")
+    lines.append("7311 2026-11-20 03:12:44.120 Accepted password for svc_sql from 198.51.100.23 port 51822 ssh2")
+    lines.append("7311 2026-11-20 03:12:44.188 User child is on pid 7340")
+    open(sys.argv[1], "w", newline="\r\n").write("\n".join(lines) + "\n")
+    PY
+  - mkdir -p ${EVIDENCE}/disk && dd if=/dev/zero of=${EVIDENCE}/disk/USB01.dd bs=1M count=16 2>/dev/null && mkfs.fat -F 16 -n USB01 ${EVIDENCE}/disk/USB01.dd && mmd -i ${EVIDENCE}/disk/USB01.dd ::/C ::/C/ProgramData ::/C/ProgramData/ssh ::/C/ProgramData/ssh/logs && mcopy -i ${EVIDENCE}/disk/USB01.dd ${OUTSIDE}/sshd.log ::/C/ProgramData/ssh/logs/
+  - python3 ${OUTSIDE}/tools/fatcut.py ${EVIDENCE}/disk/USB01.dd C/ProgramData/ssh/logs/sshd.log 10
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: usb01
+  - tool: run_fls
+    note_ko: "준비: 파일 목록 적재"
+    args:
+      image_path: ${EVIDENCE}/disk/USB01.dd
+    timeout_s: 300
+  - tool: index_app_files
+    note_ko: "결함 호출: OpenSSH 로그 폴더의 파일 적재"
+    args:
+      case_id: usb01
+      image_path: ${EVIDENCE}/disk/USB01.dd
+      directory_pattern: C/ProgramData/ssh/logs
+    timeout_s: 300
+  - tool: search
+    note_ko: "확인 호출: 로그인 성공 줄 찾기"
+    args:
+      query: Accepted password
+  - tool: search
+    note_ko: "비교 호출: 실패 줄 찾기"
+    args:
+      query: Failed password
+  - run: stat -c %s ${OUTSIDE}/sshd.log; grep -c 'Accepted password' ${OUTSIDE}/sshd.log; fsck.fat -n ${EVIDENCE}/disk/USB01.dd 2>&1 | grep -i -A1 'sshd.log'
+    note_ko: "비교: 매체에 넣은 원래 로그의 크기와 로그인 성공 줄, `fsck.fat`이 보는 손상"
+expect:
+  - step: 3
+    note_ko: "로그는 꺼내져 적재된다"
+    regex: '"files_extracted": 1,\s*"files_indexed": 1,'
+  - step: 3
+    note_ko: "응답에 사본이 짧다는 말이 없다"
+    not_regex: 'warning|truncat|mismatch|partial'
+  - step: 4
+    note_ko: "적재된 사본에서는 로그인 성공 줄이 찾아지지 않는다"
+    regex: '"total_matches": 0|"result_count": 0'
+  - step: 5
+    note_ko: "같은 사본에서 실패 줄은 찾아진다"
+    regex: 'Failed password for'
+  - step: 6
+    note_ko: "원래 로그는 더 크고 로그인 성공 줄이 있으며 볼륨의 체인이 끊겨 있다"
+    regex: '^[3-9][0-9]{4}\n1\n[\s\S]*cluster chain length is 20480 bytes'
