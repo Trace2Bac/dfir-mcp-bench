@@ -1,0 +1,83 @@
+# Matrix case P3086-007: manifest_finalize (manifest_finalize.py 75, 180,
+# 196) writes the manifest to output_path with write_manifest
+# (manifest.py 264-271), path.write_text, with no check against the audit
+# log it reads (audit_log_path) or other files the server keeps. Here three
+# records are appended to a case's audit.jsonl, and manifest_finalize is
+# given that same file as output_path: it answers success with
+# audit_log_record_count 3, and audit.jsonl is now the manifest JSON. The
+# three chained records are gone, and audit_verify on the file ends in a
+# handler error (AuditLog's constructor reads the last line before verify).
+case_id: P3086-007
+problem: P3086
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`audit_log_path`와 `output_path`는 같은 사건 폴더의 두 경로를 받는 이웃한 인자다. 모델이 두 인자에 같은 경로를 넣는 실수는 있을 수 있고, 서버는 그 경우를 따로 막지 않는다."
+coverage: full
+summary: "manifest_finalize with output_path equal to its audit_log_path answers success (audit_log_record_count 3, manifest_path the audit log) and replaces the hash-chained audit.jsonl with the manifest JSON; the three tool-call records are gone and audit_verify on the file then ends in a handler error (last line is not valid JSON)."
+summary_ko: "`manifest_finalize`의 `output_path`에 호출 기록 `audit.jsonl`을 주면 기록을 manifest JSON으로 덮어쓰고 성공으로 답한다. 앞선 세 기록이 사라진다."
+symptom_ko: "기록 세 건이 있는 `audit.jsonl`을 `audit_log_path`와 `output_path`에 함께 주자 `audit_log_record_count: 3`, `manifest_path`가 그 기록 파일인 성공 응답이 나온다. 이어 `audit_verify`를 부르면 마지막 줄이 JSON이 아니라는 처리기 오류가 난다."
+expected_ko: "`output_path`가 서버가 관리하는 기록 파일이나 상태 파일을 가리키면 거부해야 한다. 적어도 `audit_log_path`와 같은 경로는 막아야 한다."
+impact_ko: "호출 기록이 사라져 어떤 도구를 불러 무엇을 얻었는지 되짚을 수 없다. 남은 manifest의 해시를 대조할 원래 기록도 없다."
+setup_ko: "사건 폴더의 `audit.jsonl`에 도구 호출 시작, 결과, 승인된 발견사항 세 건을 `audit_append`로 남겼다."
+fixture:
+- path: findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+  root: db
+  dir: true
+steps:
+- tool: audit_append
+  note_ko: "준비: 도구 호출 시작 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: tool_call_start
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      args:
+        hive_path: /cases/WS-0142/C/Windows/System32/config/SYSTEM
+- tool: audit_append
+  note_ko: "준비: 도구 호출 결과 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: tool_call_output
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      output_hash: 6b3d98e52aef511431aef870ac1a42280e85e58eb10d02f437fc463dd29807d2
+- tool: audit_append
+  note_ko: "준비: 승인된 발견사항 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: finding_approved
+    payload:
+      finding_id: f-A-svc-persist
+      tool_call_id: tc-0001
+      description: Service UpdSvc runs C:\Users\Public\upd.exe at boot
+- tool: manifest_finalize
+  note_ko: "결함 호출: output_path에 호출 기록 파일"
+  args:
+    case_id: 4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+    run_id: 01JDR4S7K2M8Q9V3X5Y6Z7A8B9
+    started_at: "2026-11-29T09:00:00Z"
+    audit_log_path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    output_path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+- tool: audit_verify
+  note_ko: "비교 호출: 같은 기록 파일 검증"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+expect:
+- step: 4
+  note_ko: "기록 세 건을 읽고 그 기록 파일에 manifest를 썼다고 성공으로 답한다"
+  regex: '"audit_log_record_count":3,.*"manifest_path":"[^"]+/audit\.jsonl"'
+- step: 5
+  note_ko: "덮어쓴 뒤의 기록 파일은 기록 줄로 읽히지 않아 검증이 처리기 오류로 끝난다"
+  regex: 'AuditLogError: audit log [^"]+/audit\.jsonl: last line is not valid JSON'
+- file_contains: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+  text: '"merkle_root_hex"'
+  note_ko: "audit.jsonl의 내용이 manifest JSON이다"
+- file_not_contains: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+  text: '"kind":"tool_call_start"'
+  note_ko: "도구 호출 시작 기록 줄이 남아 있지 않다"

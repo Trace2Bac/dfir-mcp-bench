@@ -1,0 +1,55 @@
+# Matrix case P3191-029: pool_handoff (pool_handoff.py 39-46) records its
+# envelope with ts from ACPMessage (handoff.py 30, 47):
+# datetime.now(tz=UTC).isoformat() with "+00:00" replaced by "Z", which keeps
+# microseconds. audit_append without ts uses _utc_iso (audit_log.py
+# 272-275), "%Y-%m-%dT%H:%M:%SZ", whole seconds. Here both write to the same
+# audit.jsonl, which then holds two time formats.
+case_id: P3191-029
+problem: P3191
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "설명대로 쓰면 한 사건 기록 파일에 `audit_append` 기록과 `pool_handoff` 기록이 함께 쌓인다. 별다른 조건 없이 늘 생긴다."
+coverage: full
+summary: "In one audit.jsonl, audit_append records carry second-precision ts (YYYY-MM-DDTHH:MM:SSZ) and the pool_handoff record a microsecond ts (YYYY-MM-DDTHH:MM:SS.ffffffZ); the log mixes two precisions, and records written in the same second cannot be ordered by ts."
+summary_ko: "한 기록 파일에 `audit_append`는 초 단위 시각을, `pool_handoff`는 마이크로초 시각을 적는다. 정밀도가 다른 두 형식이 섞인다."
+symptom_ko: "`audit_append` 두 줄의 `ts`는 초까지 적은 `...:SSZ` 꼴이다. 그 사이의 `pool_handoff` 줄은 마이크로초까지 적은 `...:SS.ffffffZ` 꼴이다."
+expected_ko: "한 기록 파일의 시각은 같은 형식과 같은 정밀도로 적어야 한다. 같은 초 안의 순서를 가릴 수 있을 만큼 정밀해야 한다."
+impact_ko: "시각을 글자로 정렬하거나 비교하는 도구는 두 형식을 섞어 순서를 잘못 정할 수 있다. 같은 초에 남은 `audit_append` 기록끼리는 시각으로 순서를 정할 수 없다."
+setup_ko: "한 사건 기록 파일에 도구 호출 결과, pool A에서 judge로의 전달, 발견사항 승인을 차례로 남겼다."
+steps:
+- tool: audit_append
+  note_ko: "준비: 도구 호출 결과 기록"
+  args:
+    path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+    kind: tool_call_output
+    payload:
+      tool: evtx_query
+      tool_call_id: tc-0007
+- tool: pool_handoff
+  note_ko: "결함 호출: 같은 파일에 전달 기록"
+  args:
+    audit_path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+    from_role: pool_a
+    to_role: judge
+    payload:
+      finding_id: f-A-rdp-logon
+      tool_call_id: tc-0007
+- tool: audit_append
+  note_ko: "준비: 발견사항 승인 기록"
+  args:
+    path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+    kind: finding_approved
+    payload:
+      finding_id: f-A-rdp-logon
+      tool_call_id: tc-0007
+expect:
+- step: 2
+  note_ko: "전달 응답의 시각은 마이크로초까지다"
+  regex: '"ts":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z"'
+- file_regex: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+  pattern: '"seq":0,"ts":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"\}\n\{"kind":"acp_handoff",[^\n]*"seq":1,"ts":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z"\}\n\{"kind":"finding_approved",[^\n]*"seq":2,"ts":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"\}'
+  note_ko: "한 파일 안에 초 단위, 마이크로초, 초 단위 시각이 차례로 섞여 있다"

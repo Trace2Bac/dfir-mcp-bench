@@ -1,0 +1,146 @@
+# Matrix case P3080-002: CommandHistoryManager loads command_history.json
+# once, when the process starts (data_manager.py 17-21, 39-42), and numbers a
+# new command len(command_summary_list) + 1 from its own list in memory
+# (44-49); dump rewrites the list file and <number>.txt (23-37), and
+# get_command_result finds the entry in memory but reads the body from
+# <number>.txt on disk (51-61; history.py 16-45). exec_stream adds the
+# record after the command (docker_manager.py 82-88). Two server processes
+# started on the same case folder therefore both hand out number 1, and the
+# body one process reads under it is the one the other wrote.
+# The second process is started by a run step with stubs/session.py, as a
+# second MCP client (another Claude session) on the same --case-dir would
+# start it; both share the docker stand-in's state, as both would share the
+# one forensics container.
+case_id: P3080-002
+problem: P3080
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "사건 폴더는 `--case-dir` 하나로 정해지므로, 같은 사건을 Claude Code 창 두 개나 Claude Code와 Claude Desktop에서 함께 열면 서버 프로세스가 둘 뜬다. 서버는 이를 막거나 알리지 않는다."
+coverage: full
+summary: With two server processes on one case folder, this process's grep of auth.log and the other process's grep -c of the nginx log are both recorded as number 1; afterwards this process's history still lists number 1 as the auth.log grep, but get_command_result(1) returns "24", the other process's count.
+summary_ko: "같은 사건 폴더에 서버 프로세스가 둘 뜨면 두 프로세스의 명령이 모두 1번이 된다. 이 프로세스의 기록은 1번을 auth.log grep이라고 하는데, `get_command_result(1)`은 다른 프로세스의 결과(24)를 돌려준다."
+symptom_ko: "이 프로세스의 `run_grep`과 다른 프로세스의 `run_grep`이 모두 `number: 1`을 받는다. 그 뒤 이 프로세스의 `get_command_history` 1번은 `grep 198.51.100.23 /evidence/var/log/auth.log`인데, `get_command_result(1)`은 auth.log 줄이 아니라 `24`를 돌려준다."
+expected_ko: "번호를 정할 때 디스크의 기록과 대조하고 파일 잠금으로 겹치지 않게 하거나, 프로세스마다 겹치지 않는 ID를 써야 한다. 결과를 돌려줄 때 그 번호의 명령과 본문이 같은 실행에서 나왔는지 확인해야 한다."
+impact_ko: "모델은 auth.log에서 공격 IP를 찾은 결과로 `24`를 받는다. 번호만으로는 어느 실행의 결과인지 알 수 없고, 앞서 본 로그인 줄은 다시 읽을 수 없다."
+setup_ko: "웹 서버의 `auth.log`와 nginx 접근 로그를 두었다. 같은 사건 폴더로 두 번째 서버 프로세스를 먼저 띄워 둔 뒤, 이 프로세스에서 auth.log를 grep하고, 두 번째 프로세스에서 nginx 로그의 wp-login.php POST를 센 다음, 이 프로세스에서 기록과 1번 결과를 읽었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:51:40 web01 sshd[3371]: Failed password for svc_backup from 198.51.100.23 port 40870 ssh2
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+  - path: var/log/nginx/access.log
+    text: |
+      198.51.100.23 - - [14/Mar/2026:02:00:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:01:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:02:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:03:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:04:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:05:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:06:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:07:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:08:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:09:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:10:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:11:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:12:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:13:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:14:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:15:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:16:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:17:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:18:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:19:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:20:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:21:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:22:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [14/Mar/2026:02:23:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+stubs:
+  - name: session.py
+    text: |
+      #!/opt/mcp-dfir/.venv/bin/python
+      # Another MCP client of mcp-dfir on a case folder, as a second Claude
+      # session (another Claude Code window, or Claude Desktop) configured
+      # with mcp-dfir and a --case-dir would be. It starts the server as
+      # bench.sh does (mcp-dfir --case-dir <case-dir>, same docker state
+      # folder), initializes, writes <out>.ready, waits for <go> if given,
+      # makes the calls in <calls.json> in order, writes the responses to
+      # <out> and closes, which ends that server process.
+      # Usage: session.py <case-dir> <calls.json> <out> [<go>]
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+
+      case, calls, out = sys.argv[1], sys.argv[2], sys.argv[3]
+      go = sys.argv[4] if len(sys.argv) > 4 else None
+
+      async def main():
+          params = StdioServerParameters(
+              command="/opt/mcp-dfir/.venv/bin/mcp-dfir", args=["--case-dir", case], env=dict(os.environ)
+          )
+          async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              open(out + ".ready", "w").close()
+              if go:
+                  while not os.path.exists(go):
+                      await asyncio.sleep(0.1)
+              done = []
+              for c in json.load(open(calls)):
+                  res = await s.call_tool(c["tool"], c.get("args", {}))
+                  done.append({"tool": c["tool"], "args": c.get("args", {}), "is_error": res.isError,
+                               "text": "\n".join(getattr(x, "text", "") for x in res.content)})
+          with open(out, "w") as f:
+              json.dump(done, f, ensure_ascii=False, indent=1)
+
+      asyncio.run(main())
+  - name: b_calls.json
+    text: |
+      [{"tool": "run_grep", "args": {"arguments": ["-c", "POST /wp-login.php", "/evidence/var/log/nginx/access.log"]}}]
+steps:
+  - run: |
+      nohup env MCP_DFIR_DOCKER_STATE="${DB_DIR}/docker" /opt/mcp-dfir/.venv/bin/python "${STUBS}/session.py" "${DB_DIR}/case" "${STUBS}/b_calls.json" "${TMP}/b.json" "${TMP}/go" > "${TMP}/b.log" 2>&1 &
+      i=0; while [ ! -e "${TMP}/b.json.ready" ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done
+      [ -e "${TMP}/b.json.ready" ] && echo "second session ready"
+    note_ko: "준비: 같은 사건 폴더로 두 번째 서버 프로세스 띄우기"
+  - tool: run_grep
+    note_ko: "결함 호출: 이 프로세스에서 auth.log grep"
+    args:
+      arguments: ["198.51.100.23", "/evidence/var/log/auth.log"]
+  - tool: get_command_result
+    note_ko: "비교: 이때는 auth.log 줄이 나온다"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - run: |
+      touch "${TMP}/go"
+      i=0; while [ ! -e "${TMP}/b.json" ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done
+      cat "${TMP}/b.json"
+    note_ko: "결함 호출: 두 번째 프로세스에서 nginx 로그의 wp-login.php POST 세기"
+  - tool: get_command_history
+    note_ko: "확인: 이 프로세스의 기록"
+  - tool: get_command_result
+    note_ko: "확인: 같은 1번 결과를 다시 읽기"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+expect:
+  - step: 1
+    note_ko: "두 번째 프로세스가 떴다"
+    contains: "second session ready"
+  - step: 2
+    note_ko: "이 프로세스의 grep이 1번이다"
+    regex: '"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log"'
+  - step: 3
+    note_ko: "처음 읽은 1번은 auth.log 줄이다"
+    contains: "Accepted password for svc_backup from 198.51.100.23"
+  - step: 4
+    note_ko: "다른 프로세스의 grep -c도 1번을 받는다"
+    regex: '\\"number\\": 1,\\n\s*\\"command\\": \\"grep -c POST /wp-login.php /evidence/var/log/nginx/access.log\\"'
+  - step: 5
+    note_ko: "이 프로세스의 기록은 여전히 1번을 auth.log grep이라고 한다"
+    regex: '\A\{\s*"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log"[^}]*\}\s*\Z'
+  - step: 6
+    note_ko: "그런데 1번 결과는 다른 프로세스의 출력(24)이다"
+    regex: '\A24\n?\Z'
+  - file_regex: ${DB_DIR}/case/analysis/command_history.json
+    note_ko: "디스크의 기록에는 다른 프로세스의 1번만 있다"
+    pattern: '\A\[\s*\{\s*"number": 1,\s*"command": "grep -c POST /wp-login\.php /evidence/var/log/nginx/access\.log",[^}]*\}\s*\]\Z'

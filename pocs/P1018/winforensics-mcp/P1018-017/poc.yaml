@@ -1,0 +1,89 @@
+# Matrix case P1018-017: YARA scans reuse compiled rules for an hour under a
+# key made from the rule file paths only (parsers/yara_scanner.py 25-27,
+# 64-67, 123-134), and the scan response (scan_file 272-278, scan_directory)
+# carries the matches but no list of the rule files used and no content
+# identifier (hash, size, modification time) of them. Two scans with
+# different rule content therefore give responses that cannot be told apart,
+# and a response cannot be traced back to the rule content that produced it.
+# Here the case rule file ir117.yar first holds the copy destination IP and a
+# download domain. The first scan of sync.bat matches the IP. The analyst then
+# learns that 198.51.100.23 is the company's own backup server and removes
+# the IP string from the same file (the `run` step, as an editor would; its
+# SHA-256 changes). The second scan within the hour still reports the match
+# on "$ip", a string the rule file no longer has, and neither response names
+# the rule file or its content.
+case_id: P1018-017
+problem: P1018
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "오탐을 확인하면 사건 규칙 파일에서 그 지표를 빼고 바로 다시 검사하는 것이 보통의 흐름이다. 서버는 한 세션 동안 떠 있으므로 한 시간 안의 재검사는 흔하다."
+coverage: "partial: yara_scan_file; yara_scan_directory and hunt_ioc return the same fields"
+coverage_ko: "`yara_scan_file`만 보였다. `yara_scan_directory`와 `hunt_ioc`의 YARA 결과도 같은 칸만 남긴다."
+summary: After the IP string is removed from ir117.yar (its SHA-256 changes), a second yara_scan_file within the hour still reports the match on "$ip" from the earlier compilation; neither response lists the rule files or any content identifier, so the two results cannot be told apart or traced to the rule content used.
+summary_ko: "사건 규칙 파일에서 IP 문자열을 뺀 뒤(파일 해시가 바뀜) 한 시간 안에 다시 검사하자, 응답은 이제 파일에 없는 `$ip` 일치를 그대로 냈다. 두 응답 모두 쓴 규칙 파일 목록이나 내용 식별값이 없어, 어느 규칙 내용으로 판정했는지 되짚을 수 없다."
+symptom_ko: "규칙 파일을 고치기 전과 뒤의 응답이 같은 `IR117_IOCs` 일치와 `$ip` 문자열을 낸다. 고친 뒤 파일에는 `$ip`가 없다. 응답에는 규칙 파일 경로, 해시, 컴파일 시점이 없다."
+expected_ko: "검사 응답에 실제로 쓴 규칙 파일 목록과 각 파일의 내용 해시, 캐시를 썼다면 그 컴파일 시점을 남겨야 한다. 내용이 바뀐 규칙은 다시 컴파일해야 한다."
+impact_ko: "모델과 분석가는 오탐 지표를 뺀 규칙으로도 `sync.bat`이 걸린다고 읽는다. 응답만으로는 어느 규칙 내용으로 판정했는지 알 수 없어 그 판정을 되짚을 수 없다."
+setup_ko: "사건 규칙 파일에 복사 목적지 IP와 내려받기 도메인을 넣었다. 첫 검사 뒤, 그 IP가 회사 백업 서버로 확인된 상황으로 같은 파일에서 IP 문자열을 뺀다."
+fixture:
+  - path: triage/C/Users/jsmith/AppData/Local/Temp/sync.bat
+    text: "@echo off\r\nrobocopy \"C:\\Users\\jsmith\\Documents\\Finance\" \"\\\\198.51.100.23\\drop$\\jsmith\" /E /R:0 /W:0 /NP\r\n"
+  - path: rules/ir117.yar
+    root: outside
+    text: |
+      rule IR117_IOCs
+      {
+          meta:
+              description = "Indicators of case IR-117"
+          strings:
+              $ip = "198.51.100.23"
+              $dom = "cdn-sync.example.net"
+          condition:
+              any of them
+      }
+steps:
+  - tool: yara_scan_file
+    note_ko: "첫 검사: IP와 도메인을 담은 사건 규칙 파일로 배치 파일 검사"
+    args:
+      file_path: ${EVIDENCE}/triage/C/Users/jsmith/AppData/Local/Temp/sync.bat
+      rule_paths:
+        - ${OUTSIDE}/rules/ir117.yar
+  - run: |
+      sha256sum ${OUTSIDE}/rules/ir117.yar | cut -c1-64
+      cat > ${OUTSIDE}/rules/ir117.yar <<'EOF'
+      rule IR117_IOCs
+      {
+          meta:
+              description = "Indicators of case IR-117"
+          strings:
+              $dom = "cdn-sync.example.net"
+          condition:
+              any of them
+      }
+      EOF
+      sha256sum ${OUTSIDE}/rules/ir117.yar | cut -c1-64
+      grep -c '198.51.100.23' ${OUTSIDE}/rules/ir117.yar
+    note_ko: "분석가가 오탐인 IP 문자열을 같은 규칙 파일에서 뺀다(파일 해시가 바뀐다)"
+  - tool: yara_scan_file
+    note_ko: "결함 호출: 고친 규칙 파일을 같은 경로로 다시 검사"
+    args:
+      file_path: ${EVIDENCE}/triage/C/Users/jsmith/AppData/Local/Temp/sync.bat
+      rule_paths:
+        - ${OUTSIDE}/rules/ir117.yar
+expect:
+  - step: 1
+    note_ko: "첫 검사는 `$ip` 문자열로 일치한다"
+    regex: '"rule":\s*"IR117_IOCs".*"identifier":\s*"\$ip"'
+  - step: 2
+    note_ko: "규칙 파일의 해시가 바뀌었고 IP 문자열은 이제 없다"
+    regex: '^([0-9a-f]{64})\n(?!\1)[0-9a-f]{64}\n0\s*$'
+  - step: 3
+    note_ko: "고친 뒤의 검사도 파일에 없는 `$ip` 문자열로 일치를 낸다"
+    regex: '"rule":\s*"IR117_IOCs".*"identifier":\s*"\$ip".*"data":\s*"198\.51\.100\.23"'
+  - step: 3
+    note_ko: "응답에는 쓴 규칙 파일이나 그 내용의 식별값이 없다"
+    not_regex: 'ir117\.yar|sha256|md5|rule_files|cache'

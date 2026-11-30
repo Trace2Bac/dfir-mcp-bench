@@ -1,0 +1,169 @@
+# Matrix case P3088-053: lookup_behavior with triage_dir (parsers/
+# virustotal_client.py 339-344; server.py 2826-2838) writes the full
+# VirusTotal response to <triage_dir>/vt-behavior-{file_hash[:12]}.json
+# with write_text, which replaces any file of that name. The name holds only
+# the hash prefix, not the time of the lookup, so a second lookup of the same
+# hash replaces the saved response of the first without notice.
+# VirusTotal is the stand-in of P4153-004 (www.virustotal.com mapped to
+# 127.0.0.1 in /etc/hosts, TLS with its own certificate trusted through
+# SSL_CERT_FILE; root is needed for both, so run_as root). Its behaviour
+# summary for the SHA-256 of Invoice_88213.pdf.exe is first that of one
+# sandbox run and, on the next request, also holds a second sandbox run
+# (a scheduled task and the domain update-check.example.org). Both calls
+# report the same persisted_results path. A `run` step copies the first
+# saved file aside (a recorder only, it changes nothing the server uses);
+# after the second call the folder holds one file, now with the second
+# summary, and the first saved response exists only in that copy.
+case_id: P3088-053
+problem: P3088
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: side-effect
+level: mcp
+run_as: root
+realism: common
+realism_ko: "행위 요약은 샌드박스 보고가 더해지며 바뀌므로, 조사 중 같은 해시를 다시 조회해 저장하는 일은 흔하다. 보고서나 메모가 앞 저장본을 근거로 가리키는 일도 흔하다."
+coverage: "partial: VirusTotal is a local stand-in; the change between the two summaries is set by the stand-in"
+coverage_ko: "VirusTotal은 로컬 대역이다. 두 행위 요약 사이의 변화는 대역이 정했다."
+summary: Two vt_lookup_behavior calls for the same hash with the same triage_dir both persist to vt-behavior-6f3a1c0e9b2d.json; the second replaces the first saved response without notice, so the folder holds only the later summary and nothing of what the first answer was based on.
+summary_ko: "같은 해시와 같은 `triage_dir`로 `vt_lookup_behavior`를 두 번 부르자 두 응답 모두 `vt-behavior-6f3a1c0e9b2d.json`에 저장했다고 답했다. 두 번째 저장이 첫 저장본을 알림 없이 바꿔, 폴더에는 나중 요약만 남고 첫 응답의 근거는 사라졌다."
+symptom_ko: "두 응답의 `persisted_results`가 같은 경로다. 두 번째 호출 뒤 저장 폴더에는 파일 하나만 있고, 그 내용은 첫 저장본과 다르며 둘째 샌드박스의 `update-check.example.org`를 담는다. 서버는 덮어썼다고 알리지 않았다."
+expected_ko: "저장 파일 이름에 조회 시각이나 실행 구별값을 넣어 따로 남기거나, 같은 이름의 파일이 있으면 덮어쓰지 말고 알려야 한다."
+impact_ko: "첫 조회를 근거로 쓴 메모나 보고는 이제 다른 내용의 파일을 가리킨다. 분석가는 첫 판단이 어떤 VirusTotal 응답에 근거했는지 그 저장본으로 되짚을 수 없다."
+setup_ko: "가짜 VirusTotal 키를 넣고 www.virustotal.com을 로컬 대역으로 돌렸다. 대역은 같은 해시의 행위 요약을 처음과 다음에 다르게 답한다. 첫 호출 뒤 저장 파일을 기록용으로 따로 복사해 두었다."
+env:
+  VIRUSTOTAL_API_KEY: 0bench0fake0virustotal0key00000000000000000000000000000000000000
+  SSL_CERT_FILE: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN www.virustotal.com) and its
+  # key: the pair of P4153-003 and P4153-004.
+  - path: "cert.pem"
+    root: outside
+    base64: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURkVENDQWwyZ0F3SUJBZ0lVVTFxbVhjUW1ZMGNRcWNqSmkyZDMyUGZjQlpJd0RRWUpLb1pJaHZjTkFRRUwKQlFBd01ERXVNQ3dHQTFVRUF3d2xZbVZ1WTJnZ2MzUmhibVF0YVc0Z1ptOXlJSGQzZHk1MmFYSjFjM1J2ZEdGcwpMbU52YlRBZUZ3MHlOakV4TWpjeU1EVXhNVFphRncwek5qRXhNalF5TURVeE1UWmFNREF4TGpBc0JnTlZCQU1NCkpXSmxibU5vSUhOMFlXNWtMV2x1SUdadmNpQjNkM2N1ZG1seWRYTjBiM1JoYkM1amIyMHdnZ0VpTUEwR0NTcUcKU0liM0RRRUJBUVVBQTRJQkR3QXdnZ0VLQW9JQkFRREROWU1lZko1V0FPdWZOUWd2M2gxVFo0RzA4bVRoMVgzdQppZXJ4K0pzN3VCSnlGVE0zWTNqSldGdTZwcXI4Z2xRTHVubXdOUFc2UmhvaHNXa2E4OE14TmdBaVdGcFQ5Vm1RCklIUWhOcGxjTC9NQURsL2NQYUcxclRWVTFHOFNYV0NYd1piTjQ2NldxQUFIRHVKWU16bEZIaUxiN3l3dTd5TkIKc3VCVEEwYURmOVA5eUlaMzQwdEl1K255N2NtZnBnOWhRMVEvVUdTSmNEU0tPTWpWVlpuNDJqU1NjUXBKWVptNwpiTkMxbExmc25zMzRha1BmQU5uY3Nvcit3TDFhclJ1M0hjaU91S2JHWTdhTjVoSHRqWGdTUWFGaVVJdjRFYzl1ClZ3SkJ1UmRoTkVMRzd3K0RISUN6UjdYN1BwSGZRdGp0K3h5TzlEbXdLUXAvenZiaXBZRUhBZ01CQUFHamdZWXcKZ1lNd0hRWURWUjBPQkJZRUZDci8wU0lvRFVrVUxXQ0FXWkoybFpVWDU5SnJNQjhHQTFVZEl3UVlNQmFBRkNyLwowU0lvRFVrVUxXQ0FXWkoybFpVWDU5SnJNREFHQTFVZEVRUXBNQ2VDRW5kM2R5NTJhWEoxYzNSdmRHRnNMbU52CmJZSVJZWEJwTG1GaWRYTmxhWEJrWWk1amIyMHdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEIKQVFzRkFBT0NBUUVBdGNCbncwaTVnVnZZd09ucHg0SE5lc2dSbnh2ZTFzam1CYUFIc2pDd2Y4ZTc3KzdXRUprbApNWDZGdFFkRkpSNDBJVUxPSGQyYkZ2ZnQ4VktoOXhVLzlzbVh3TjRJak9lV0o4ajNXT2JJWXFUZnZ4MTlXeEJKCklKaVFhNmJLcVlCVis2QzNXNkc5UUI3N1cweFZvSlNDNDJkQS8wZWNyQmVDSWY0c0NHeEJudHdPYlB3S0VJWksKQXlGTmhtWnZpT0ZhQkF3ZlVyUk91a21qa2Y1ZCtxRnkwVlFUVTZJNDB4RHlWdTE5aFpYQkxYUDlvOUZDcGJkMwpZMGxqWUNiT2xXdkhoaVVGd2drNE9TTHhORmFnaHB6TEswcWczMlV4Z0picXIrRVcxU3NhVVB5VVNERVhVeCtuCmFmR0ltTDlzMmNsY1F1UXp0bzNUTjlJVWErbm5wVXRRM0E9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+  - path: "key.pem"
+    root: outside
+    base64: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2QUlCQURBTkJna3Foa2lHOXcwQkFRRUZBQVNDQktZd2dnU2lBZ0VBQW9JQkFRREROWU1lZko1V0FPdWYKTlFndjNoMVRaNEcwOG1UaDFYM3VpZXJ4K0pzN3VCSnlGVE0zWTNqSldGdTZwcXI4Z2xRTHVubXdOUFc2UmhvaApzV2thODhNeE5nQWlXRnBUOVZtUUlIUWhOcGxjTC9NQURsL2NQYUcxclRWVTFHOFNYV0NYd1piTjQ2NldxQUFICkR1SllNemxGSGlMYjd5d3U3eU5Cc3VCVEEwYURmOVA5eUlaMzQwdEl1K255N2NtZnBnOWhRMVEvVUdTSmNEU0sKT01qVlZabjQyalNTY1FwSllabTdiTkMxbExmc25zMzRha1BmQU5uY3Nvcit3TDFhclJ1M0hjaU91S2JHWTdhTgo1aEh0alhnU1FhRmlVSXY0RWM5dVZ3SkJ1UmRoTkVMRzd3K0RISUN6UjdYN1BwSGZRdGp0K3h5TzlEbXdLUXAvCnp2YmlwWUVIQWdNQkFBRUNnZ0VBVXZ4S1Ara2hWSlZ5bFUxeHJBdkVNc016WUUyVmRtNFFhWnBHLzFPOUJrK3oKdzd6Z2Q0RDVoYnJpei8vdmU0WWFIWnhLQkE4WGtYY2d2OGNRVkExaG91ZCtlaHRPVnhmYjJjbjZKRzUyRnJzcApsaElHVFhZRDYxeDFhaGtmR05NS2I2azBKMVhOMEMwZVNlSFpkajVjYjlZbVlwSVVHZVcrZXIwRTRUVm93aGlVCjJ1MmlFN1VHTGV2aXAyQUtqWElLNzl3Y1BkNjZ3WjNMQTZxWm5Pb2pidCtzNW9VNWg4S3F5Nk5jQlBaNUZnc3cKMGVsMmtjdkQ1SzBMeGhCL09HWTdveXByZGJZU0wzbkIzcmpldUp3NDhyQWxzYU5zUUxvRktnWnNjSGRZcVFzYgprZ204eURDRzRDTC9mOGx6S2ZJZFBNNmJIMkwreTlWZnBRSXRUSEloNlFLQmdRRGkrUy9PU3h6aHcrdkNXZU9UClJiRjZ6N3FNQW5EajlLM21HUitTTSsxblVqQUFna1JzR3B0dGd0Ty9UMkhCM2tQWDNud0dKWDA0VUIyNERBc00KTWxiSzNGbFVpSDlWVkUyRFhNOU8xRWlDVUxMZ2NEZ1BjMDFVSlB0cnhZV3BRL2s0anFTM2NMUUhuOGtoOHFodQpvbkRpZExicDdXVGhsdldFQUxZVklpZG0zd0tCZ1FEY0xHYmUvQTBtNWFmNDJsTEh2UnZ0V3NZeGlQOGZzV1B0CndUYVJpdkJCWVZ2TFVmTXltUUxsTkRNaDQ4MmVobVNqWWwzY09MOEQ5Y0ZKelZVY3ZBYk1DdjVSUitkcnVGcE4KandreUV4dmhzK1NzVWJUNWR0My8ydTJNdFo5bWFSZ1pYYkw0MnZjekRxYzM1WDdiMHcrZDZoSjNCYTJnMGFKTwo4V3lCT3BCeTJRS0JnRFhPUExiNnQyNE5zK1h1eVRRd1lWSnJ6QjFFdHQ1VE1xWkpibUtLVE0waGZwK2dRZmdlCmxwbnZXYU1RZm13bTlJNUgvNzYxUkdvRkZBWjlWR0VmemROcFNRUHhGNzV5cmExbVl2NmM5Rk53TGZkbW91T0cKd2Q0Z3BqbDJLYWxtbzczMGtyZXAwQU8rclQrTzlyN0RZMTlMcTlEb3BmR1VoNzh6Sy9iMmtjQ2hBb0dBTDZ6UgpyYkVvYStiSXc0TUs3OE5NTzg0dkltVEcwYWNJdTEvZUlBL1V6R04zakFRM3hCb0wzWE83S3JoNE9yNWhKbHZUCmRTODRkWFFPb1p0N3RaZ2xaS053eEVyc21vKzF4aHVWNHlqdUhhWmxlc2JLaUVZcjlnNEM2RGdmeHY0MHdMRmcKWXJDUFhKZnNyNWJiTEdCOGZqWkVQMCtVZEVGUWd3V1YrRG1sTTZrQ2dZQVlQcmhkaUpaZXBtSnJpNXBkSWdGRwpacHhtRDhWMUxkaTdMRHZTRXd2ancvL3hlK3c3NXNBN3lsKzI3ZGV1bFRod3pSK1NnSHNQWnJVVi9SeDFyeStBCjQvZmRab2lLekJPeUhvN2RETmR0ZWprUEJIc2NObjlmMUdUZUJ4V0lRK2EvbFg0azd5SSs3VkJhZlFNV2NhN0EKdTUxRHR1NkN1TTZIZDFwV21QUFVmQT09Ci0tLS0tRU5EIFBSSVZBVEUgS0VZLS0tLS0K
+  - path: vt_routes.json
+    root: outside
+    text: |
+      {"/api/v3/files/6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e": [
+        [200, {"data": {"type": "file", "id": "6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e",
+                        "links": {"self": "https://www.virustotal.com/api/v3/files/6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e"},
+                        "attributes": {"last_analysis_date": 1710583200, "first_submission_date": 1710579600,
+                                       "last_analysis_stats": {"harmless": 0, "malicious": 41, "suspicious": 0, "undetected": 30, "timeout": 0},
+                                       "last_analysis_results": {"ExampleAV": {"category": "malicious", "engine_name": "ExampleAV", "result": "Trojan.Agent.Invoice", "method": "blacklist"}},
+                                       "type_description": "Win32 EXE", "size": 412160, "names": ["Invoice_88213.pdf.exe"], "tags": ["peexe"],
+                                       "sha256": "6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e"}}}]
+      ],
+       "/api/v3/files/6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e/behaviour_summary": [
+        [200, {"data": {
+          "command_executions": ["\"C:\\Users\\jsmith\\Downloads\\Invoice_88213.pdf.exe\""],
+          "dns_lookups": [{"hostname": "cdn-sync.example.net", "resolved_ips": ["203.0.113.50"]}],
+          "files_written": ["C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\cfg.dat"],
+          "registry_keys_set": [],
+          "memory_pattern_domains": [], "memory_pattern_urls": [],
+          "processes_tree": [{"process_id": "2716", "name": "Invoice_88213.pdf.exe"}],
+          "mitre_attack_techniques": [{"id": "T1071.001", "signature_description": "Uses HTTP to communicate", "severity": "IMPACT_SEVERITY_INFO"}],
+          "tags": [], "verdicts": []}}],
+        [200, {"data": {
+          "command_executions": ["\"C:\\Users\\jsmith\\Downloads\\Invoice_88213.pdf.exe\"", "cmd.exe /c schtasks /create /tn SyncAgent /tr C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\agent.exe /sc onlogon"],
+          "dns_lookups": [{"hostname": "cdn-sync.example.net", "resolved_ips": ["203.0.113.50"]}, {"hostname": "update-check.example.org", "resolved_ips": ["203.0.113.77"]}],
+          "files_written": ["C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\cfg.dat", "C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\agent.exe"],
+          "registry_keys_set": [{"key": "HKCU\\Software\\SyncAgent\\id", "value": "a41f09"}],
+          "memory_pattern_domains": ["update-check.example.org"], "memory_pattern_urls": ["https://update-check.example.org/v2/checkin"],
+          "processes_tree": [{"process_id": "2716", "name": "Invoice_88213.pdf.exe"}, {"process_id": "3120", "name": "cmd.exe"}],
+          "mitre_attack_techniques": [{"id": "T1071.001", "signature_description": "Uses HTTP to communicate", "severity": "IMPACT_SEVERITY_INFO"}, {"id": "T1053.005", "signature_description": "Creates a scheduled task", "severity": "IMPACT_SEVERITY_MEDIUM"}],
+          "tags": ["PERSISTENCE"], "verdicts": ["MALWARE"]}}]
+      ]}
+  - path: triage
+    root: outside
+    dir: true
+services:
+  - name: vt
+    ready_port: 443
+    args: ["${OUTSIDE}/vt_routes.json", "${OUTSIDE}/vt_requests.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for www.virustotal.com (API v3), the way P4153-004 reaches it:
+      # run as root, it maps the name to 127.0.0.1 in /etc/hosts and ends TLS
+      # on 127.0.0.1:443 with its own certificate, which the server trusts
+      # through SSL_CERT_FILE (aiohttp's default context). vt-py always calls
+      # https://www.virustotal.com and ignores proxy settings. Answers come from
+      # vt_routes.json: for each request path a list of (status, body); the
+      # n-th request to a path gets the n-th entry and the last one repeats, as
+      # VirusTotal's answer for an object changes when it is analysed again or
+      # first submitted. Bodies are in the API v3 format: {"data": {"type",
+      # "id", "links", "attributes"}} for an object, the bare {"data": {...}}
+      # for a behaviour summary, and {"error": {"code": "NotFoundError", ...}}
+      # with 404 for an unknown object. Each request is logged with its time,
+      # path and the status given. Nothing is forwarded; the API key is fake.
+      import json, socket, ssl, sys, threading, time
+      if "www.virustotal.com" not in open("/etc/hosts").read():
+          open("/etc/hosts", "a").write("127.0.0.1 www.virustotal.com\n")
+      routes_path, log_path, cert, key = sys.argv[1:5]
+      routes = json.load(open(routes_path))
+      seen = {}
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(cert, key)
+      lock = threading.Lock()
+      def handle(c):
+          try:
+              t = ctx.wrap_socket(c, server_side=True)
+              f = t.makefile("rb")
+              first = f.readline().decode(errors="replace").rstrip()
+              while True:
+                  ln = f.readline()
+                  if ln in (b"", b"\r\n", b"\n"):
+                      break
+              path = first.split(" ")[1].split("?")[0] if " " in first else ""
+              with lock:
+                  n = seen.get(path, 0)
+                  seen[path] = n + 1
+                  answers = routes.get(path) or [[404, {"error": {"code": "NotFoundError", "message": "not found"}}]]
+                  status, body = answers[min(n, len(answers) - 1)]
+                  with open(log_path, "a") as lf:
+                      lf.write(f"{time.strftime('%H:%M:%S')} GET {path} -> {status}\n")
+              data = json.dumps(body).encode()
+              reason = {200: "OK", 404: "Not Found"}.get(status, "Error")
+              t.sendall(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+              t.close()
+          except Exception:
+              c.close()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 443)); srv.listen(16)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=handle, args=(c,), daemon=True).start()
+steps:
+  - tool: vt_lookup_behavior
+    note_ko: "첫 행위 조회를 저장 폴더에 저장"
+    args:
+      file_hash: 6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e
+      triage_dir: ${OUTSIDE}/triage
+  - run: 'cp ${OUTSIDE}/triage/vt-behavior-6f3a1c0e9b2d.json ${OUTSIDE}/first-saved-copy.json && sha256sum ${OUTSIDE}/triage/vt-behavior-6f3a1c0e9b2d.json | cut -c1-64'
+    note_ko: "기록용: 첫 저장본을 저장 폴더 밖에 복사하고 해시를 적는다"
+  - tool: vt_lookup_behavior
+    note_ko: "결함 호출: 같은 해시를 같은 저장 폴더로 다시 조회"
+    timeout_s: 60
+    args:
+      file_hash: 6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e
+      triage_dir: ${OUTSIDE}/triage
+  - run: 'ls -1 ${OUTSIDE}/triage; cmp -s ${OUTSIDE}/first-saved-copy.json ${OUTSIDE}/triage/vt-behavior-6f3a1c0e9b2d.json && echo same || echo replaced'
+    note_ko: "저장 폴더의 파일과, 첫 저장본과 같은지 보인다"
+expect:
+  - step: 1
+    note_ko: "첫 응답은 `vt-behavior-6f3a1c0e9b2d.json`에 저장했다고 답한다"
+    regex: '"persisted_results":\s*"[^"]*/triage/vt-behavior-6f3a1c0e9b2d\.json"'
+  - step: 3
+    note_ko: "두 번째 응답도 같은 경로에 저장했다고 답하고 덮어썼다는 말은 없다"
+    regex: '"persisted_results":\s*"[^"]*/triage/vt-behavior-6f3a1c0e9b2d\.json"\}$'
+  - step: 4
+    note_ko: "저장 폴더에는 파일 하나만 있고 첫 저장본과 내용이 다르다"
+    regex: '^vt-behavior-6f3a1c0e9b2d\.json\nreplaced\n$'
+  - file_contains: ${OUTSIDE}/triage/vt-behavior-6f3a1c0e9b2d.json
+    note_ko: "남은 저장 파일은 두 번째 요약(둘째 샌드박스의 도메인)을 담는다"
+    text: "update-check.example.org"
+  - file_not_contains: ${OUTSIDE}/first-saved-copy.json
+    note_ko: "첫 저장본(기록용 복사본)에는 그 도메인이 없었다"
+    text: "update-check.example.org"

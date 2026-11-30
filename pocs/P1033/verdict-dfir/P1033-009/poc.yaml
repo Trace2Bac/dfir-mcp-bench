@@ -1,0 +1,104 @@
+# Matrix case P1033-009: browser_history (browser_history.rs 132-155) opens
+# the history database as file:<path>?immutable=1, read-only. With
+# immutable=1 SQLite does not look at places.sqlite-wal, so visits still in
+# the write-ahead log are not read, and the answer says nothing about the
+# log. Here jsmith's Firefox places.sqlite holds two visits of 2026-03-13 in
+# the main file and the last session's two visits (mega.nz upload,
+# finance_q1.zip upload) only in places.sqlite-wal, as Firefox leaves it
+# when it is not closed cleanly. browser_history answers 2 rows; a copy of
+# the same two files opened with the WAL holds 4.
+# mkplaces.py (fixture, outside the evidence folder) writes the database
+# with Python's sqlite3 in WAL mode using Firefox's moz_places and
+# moz_historyvisits columns, and exits before SQLite's final checkpoint.
+case_id: P1033-009
+problem: P1033
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "Firefox는 places.sqlite를 WAL 모드로 쓰고, 실행 중이거나 비정상 종료된 브라우저의 최근 방문은 `places.sqlite-wal`에만 있다. 수집 도구는 보통 두 파일을 함께 가져온다."
+coverage: full
+summary: "browser_history on a Firefox places.sqlite whose last session is still in places.sqlite-wal answers rows_seen 2 (the 2026-03-13 visits) and leaves out the mega.nz and finance_q1.zip uploads of 2026-03-14 that the WAL holds, with no word about the WAL; the same two files opened with the WAL give 4 rows."
+summary_ko: "`browser_history`는 기록 DB를 `immutable=1`로 열어 `-wal`을 반영하지 않고, 응답에도 그 사실을 알리지 않는다."
+symptom_ko: "`places.sqlite`와 `places.sqlite-wal`이 함께 있는 프로필을 조회하자 `rows_seen: 2`로 3월 13일 방문 두 건만 나온다. WAL에만 있는 3월 14일 mega.nz 업로드와 finance_q1.zip 업로드는 없다. WAL을 읽지 않았다는 말도 없다."
+expected_ko: "옆에 `-wal`이 있으면 증거를 바꾸지 않는 사본에서 WAL을 반영해 읽거나, WAL을 반영하지 않았다는 사실과 그 파일을 응답에 알려야 한다."
+impact_ko: "모델은 마지막 세션의 업로드 방문이 없다고 보고, 자료 유출 시점의 브라우저 흔적을 놓친다."
+setup_ko: "jsmith의 Firefox 프로필에 `places.sqlite`와 `places.sqlite-wal`을 두었다. 3월 13일 방문 두 건은 본 파일에, 3월 14일 마지막 세션의 업로드 방문 두 건은 WAL에만 있다."
+fixture:
+- path: mkplaces.py
+  root: outside
+  text: |
+    # Writes a Firefox places.sqlite in WAL mode, as Firefox keeps it: the older
+    # visits are checkpointed into the main file, the last session's visits are
+    # still only in places.sqlite-wal (Firefox was not closed cleanly, so no
+    # final checkpoint ran). The process exits without closing the connection so
+    # SQLite does not checkpoint and remove the WAL. argv[1] = places.sqlite path.
+    import os
+    import sqlite3
+    import sys
+    
+    p = sys.argv[1]
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    c = sqlite3.connect(p, isolation_level=None)
+    c.execute("PRAGMA page_size=32768")
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA wal_autocheckpoint=0")
+    c.execute(
+        "CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR,"
+        " rev_host LONGVARCHAR, visit_count INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0 NOT NULL,"
+        " typed INTEGER DEFAULT 0 NOT NULL, frecency INTEGER DEFAULT -1 NOT NULL,"
+        " last_visit_date INTEGER, guid TEXT, foreign_count INTEGER DEFAULT 0 NOT NULL,"
+        " url_hash INTEGER DEFAULT 0 NOT NULL, description TEXT, preview_image_url TEXT,"
+        " site_name TEXT, origin_id INTEGER)"
+    )
+    c.execute(
+        "CREATE TABLE moz_historyvisits (id INTEGER PRIMARY KEY, from_visit INTEGER, place_id INTEGER,"
+        " visit_date INTEGER, visit_type INTEGER, session INTEGER, source INTEGER DEFAULT 0 NOT NULL,"
+        " triggeringPlaceId INTEGER)"
+    )
+    
+    
+    def visit(pid, url, title, us):
+        c.execute(
+            "INSERT INTO moz_places (id, url, title, rev_host, visit_count, last_visit_date, guid)"
+            " VALUES (?, ?, ?, ?, 1, ?, ?)",
+            (pid, url, title, url.split("/")[2][::-1] + ".", us, "g%011d" % pid),
+        )
+        c.execute(
+            "INSERT INTO moz_historyvisits (from_visit, place_id, visit_date, visit_type, session)"
+            " VALUES (0, ?, ?, 1, 0)",
+            (pid, us),
+        )
+    
+    
+    # 2026-03-13, checkpointed into the main file.
+    visit(1, "https://intranet.corp-example.com/payroll/", "Payroll portal", 1773399600000000)
+    visit(2, "https://mail.corp-example.com/owa/", "Outlook", 1773403200000000)
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    # 2026-03-14 02:0x UTC, the last session: only in places.sqlite-wal.
+    visit(3, "https://mega.nz/folder/Xk2fQ#upload", "MEGA", 1773453900000000)
+    visit(4, "https://transfer.example-share.net/u/finance_q1.zip", "Upload complete", 1773454260000000)
+    sys.stdout.flush()
+    os._exit(0)
+setup:
+- python3 -I ${OUTSIDE}/mkplaces.py ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release/places.sqlite && rm -f ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release/places.sqlite-shm && ls ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release
+steps:
+- tool: browser_history
+  note_ko: "결함 호출: Firefox 방문 기록 조회"
+  args:
+    case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+    history_path: ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release/places.sqlite
+- run: mkdir ${TMP}/copy && cp ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release/places.sqlite* ${TMP}/copy/ && ls ${TMP}/copy && python3 -c "import sqlite3,sys; print([r[0] for r in sqlite3.connect(sys.argv[1]).execute('SELECT url FROM moz_places ORDER BY last_visit_date DESC')])" ${TMP}/copy/places.sqlite
+  note_ko: "비교: 사본을 WAL과 함께 열었을 때의 방문"
+expect:
+- step: 1
+  note_ko: "본 파일의 두 건만 나온다"
+  regex: '"browser_family":"firefox",.*"rows_seen":2'
+- step: 1
+  note_ko: "WAL에 있는 업로드 방문과 WAL에 대한 말이 없다"
+  not_regex: 'mega\.nz|finance_q1|wal'
+- step: 2
+  note_ko: "같은 파일을 WAL과 함께 열면 업로드 방문 두 건이 더 있다"
+  regex: "places\\.sqlite-wal\\n\\['https://transfer\\.example-share\\.net/u/finance_q1\\.zip', 'https://mega\\.nz/folder/Xk2fQ#upload', 'https://mail\\.corp-example\\.com/owa/', 'https://intranet\\.corp-example\\.com/payroll/'\\]"

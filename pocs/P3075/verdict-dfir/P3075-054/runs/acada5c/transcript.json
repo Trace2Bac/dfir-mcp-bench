@@ -1,0 +1,3008 @@
+{
+  "attempts": [
+    {
+      "attempt": 1,
+      "runs": [
+        {
+          "condition": "default",
+          "env": {},
+          "fixtures": [
+            {
+              "path": "memory/case-folder-not-a-db",
+              "root": "db",
+              "size": 0,
+              "dir": true
+            }
+          ],
+          "model_given": {
+            "server": {
+              "name": "",
+              "version": ""
+            },
+            "instructions": "",
+            "tools": [
+              {
+                "name": "case_open",
+                "description": "FIRST tool to call when starting an investigation. Registers an evidence image (.e01, .raw, .dd, .mem) by computing its SHA-256, issuing a UUID4 case_id, and creating the case directory at $FINDEVIL_HOME/cases/<id>/. Idempotent per image hash — calling twice on the same file yields a new case_id but does not mutate evidence. Use the returned case_id in every subsequent tool call. ERRORS: ImageNotFound (check the path), ImageNotRegular (path is a directory; pass the file directly), ImageHashMismatch (only if expected_sha256 supplied — implies tampering or wrong file).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "CaseOpenInput",
+                  "description": "Agent-supplied input.\n\nOnly the image path is required today; Spec #2 §6 reserves\noptional fields (`expected_sha256`, `label`) for later additions.",
+                  "type": "object",
+                  "properties": {
+                    "image_path": {
+                      "description": "Absolute or relative path to the evidence image (`.e01`,\n`.raw`, `.dd`, `.mem`, or `.ova`). Path is resolved\nlexically; the tool does not follow symlinks outside the\ncaller's `cwd` tree.",
+                      "type": "string"
+                    },
+                    "expected_sha256": {
+                      "description": "Optional pinned SHA-256 (hex). When supplied, the computed\nhash must match byte-for-byte or `case_open` returns\n[`CaseOpenError::ImageHashMismatch`].",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "label": {
+                      "description": "Optional human-readable label propagated into `case.json`.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "image_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Open Evidence Case",
+                  "read_only_hint": false,
+                  "destructive_hint": false,
+                  "idempotent_hint": false,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "disk_mount",
+                "description": "Register a read-only disk mount session resource for a raw/E01 image. In auto mode, uses fixed subprocess wrappers (ewfmount or mount -o ro,loop) on SIFT/Unix; on Windows use mode='mock' for unit-testable behavior with an already-populated mount_point. Writes cases/<case_id>/session_resources.json. No raw command passthrough is exposed.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "DiskMountInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "type": "string"
+                    },
+                    "image_path": {
+                      "type": "string"
+                    },
+                    "mount_point": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "mode": {
+                      "$ref": "#/$defs/DiskMode",
+                      "default": "auto"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "image_path"
+                  ],
+                  "$defs": {
+                    "DiskMode": {
+                      "type": "string",
+                      "enum": [
+                        "auto",
+                        "mock"
+                      ]
+                    }
+                  }
+                },
+                "annotations": {
+                  "title": "Mount Disk Image Read-only",
+                  "read_only_hint": false,
+                  "destructive_hint": false,
+                  "idempotent_hint": false,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "disk_extract_artifacts",
+                "description": "Copy selected artifacts from a disk_mount fs_root into the case extraction area for existing typed parsers: $MFT, $UsnJrnl:$J exports, Prefetch, Registry hives, EVTX, and YARA target files. Updates the SessionResource ledger and returns extracted artifact paths for downstream mft_timeline/usnjrnl_query/prefetch_parse/registry_query/evtx_query/yara_scan calls. The optional max_artifact_bytes guard skips oversized files before copying them into the case workspace and reports artifacts_skipped_oversize.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "DiskExtractArtifactsInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "type": "string"
+                    },
+                    "mount_id": {
+                      "type": "string"
+                    },
+                    "artifact_kinds": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/ArtifactKind"
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "format": "uint",
+                      "minimum": 0,
+                      "default": 500
+                    },
+                    "max_artifact_bytes": {
+                      "type": "integer",
+                      "format": "uint64",
+                      "minimum": 0,
+                      "default": 536870912
+                    },
+                    "recover_deleted": {
+                      "description": "Also recover deleted-but-metadata-intact files (unallocated dirents\nwhose inode still resolves). Entries whose inode was reallocated to a\nlive file are always skipped — extracting them would return the reusing\nfile's bytes. Recovered files stage under `<class>/__deleted__/<inode>/`\nand never crowd allocated files out of the class budget.",
+                      "type": "boolean",
+                      "default": true
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "mount_id"
+                  ],
+                  "$defs": {
+                    "ArtifactKind": {
+                      "type": "string",
+                      "enum": [
+                        "mft",
+                        "usn_jrnl",
+                        "prefetch",
+                        "registry",
+                        "evtx",
+                        "yara_target",
+                        "amcache",
+                        "srum",
+                        "lnk",
+                        "jumplist",
+                        "scheduled_task",
+                        "recyclebin",
+                        "reg_txlog",
+                        "browser_db",
+                        "legacy_evt",
+                        "ie_history",
+                        "thumbnail",
+                        "linux_account",
+                        "linux_log",
+                        "linux_shell_history",
+                        "linux_ssh",
+                        "linux_cron",
+                        "macos_unifiedlog",
+                        "macos_activity",
+                        "macos_launchd",
+                        "macos_fsevents"
+                      ]
+                    }
+                  }
+                },
+                "annotations": {
+                  "title": "Extract Disk Artifacts",
+                  "read_only_hint": false,
+                  "destructive_hint": false,
+                  "idempotent_hint": false,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "disk_unmount",
+                "description": "Unmount a disk_mount session resource using a fixed umount subprocess on SIFT/Unix, or mode='mock' in tests/Windows. Marks the session resource unmounted in the ledger. Never deletes original evidence.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "DiskUnmountInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "type": "string"
+                    },
+                    "mount_id": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "$ref": "#/$defs/DiskMode",
+                      "default": "auto"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "mount_id"
+                  ],
+                  "$defs": {
+                    "DiskMode": {
+                      "type": "string",
+                      "enum": [
+                        "auto",
+                        "mock"
+                      ]
+                    }
+                  }
+                },
+                "annotations": {
+                  "title": "Unmount Disk Image",
+                  "read_only_hint": false,
+                  "destructive_hint": false,
+                  "idempotent_hint": false,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "bulk_extract",
+                "description": "Run bulk_extractor over a raw/E01 disk image to recover FEATURES from the whole byte stream — allocated files AND unallocated/free space, slack, and deleted regions the filesystem no longer references. THE tool for deleted-email / free-space feature recovery that the live-filesystem parsers (mft_timeline, disk_extract_artifacts) cannot reach: it recovers an email whose directory entry is gone. Use AFTER case_open; image_path is the image, scanners[] is an allow-listed set of real bulk_extractor scanners (email — which also emits the rfc822/url/domain recorders — accts, httplogs, gps, exif, json, net, zip, gzip, pdf, sqlite, utmp, winlnk, winprefetch, ntfsusn, ntfsmft, evtx, find). Keyword/regex hits come ONLY from find_regexes[] or an operator keyword_file (or $FINDEVIL_BULK_KEYWORD_FILE) — never image-specific literals. DETERMINISTIC for verify_finding replay: runs single-threaded (-j 1), sorts feature rows in-tool, records case-relative staged paths with per-file SHA-256, and includes the bulk_extractor version (never a wall-clock) in the hashed body. INSTALL-FIRST: degrades to bulk_extractor_available=false when the binary is absent (custody-only, not an error). Binary discovery: $FINDEVIL_BULK_EXTRACTOR_BIN then PATH. Returns bulk_extractor_available, engine_version, scanners_requested[], features[] (feature_type, offset, feature, context), features_seen, staged_files[] (feature_type, path, sha256, line_count), and stderr_tail. ERRORS: NotFound/NotRegular (verify image_path), CaseNotFound (run case_open), KeywordFileNotFound (verify keyword_file), InvalidRegex (a find_regexes entry has a newline/NUL), SubprocessFailed (bulk_extractor returned non-zero — check stderr).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "BulkExtractInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. The staged feature files\nland under this case's `extracted/bulk_extract/` area.",
+                      "type": "string"
+                    },
+                    "image_path": {
+                      "description": "Path to the raw/E01 disk image (or any byte stream) to scan.\n`bulk_extractor` reads the bytes directly, so unallocated space\nand deleted regions are in scope.",
+                      "type": "string"
+                    },
+                    "scanners": {
+                      "description": "Scanners to enable. Empty → `bulk_extractor`'s own defaults run.\nConstrained to the [`BulkScanner`] allowlist.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/BulkScanner"
+                      }
+                    },
+                    "find_regexes": {
+                      "description": "Operator-supplied keyword/regex patterns for the `find` scanner.\nPassed via a generated `-F` file, never interpolated into a\nshell. NEVER image-specific literals baked into this tool.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "keyword_file": {
+                      "description": "Path to an operator-maintained keyword/regex file (one entry per\nline) fed to `bulk_extractor -F`. Defaults to\n`$FINDEVIL_BULK_KEYWORD_FILE` when unset.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "limit": {
+                      "description": "Hard cap on feature rows returned. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "image_path"
+                  ],
+                  "$defs": {
+                    "BulkScanner": {
+                      "description": "The forensic feature scanners a `bulk_extract` caller may enable.\n\nA closed allowlist so an operator can never pass an arbitrary scanner\nname (or a shell metacharacter) into the `bulk_extractor` argv — the\nno-free-form-arg guarantee for this parameterized verb. Each variant\nmaps 1:1 to a real `bulk_extractor` scanner name (a valid `-e`\nargument) via [`BulkScanner::as_str`].\n\nNote: `email` emits the `email`, `rfc822`, `url`, and `domain`\nRECORDER files — those are outputs of the email scanner, not\nseparately enable-able scanners, so they are not enum variants; this\ntool parses every recorder file the enabled scanners produce.",
+                      "oneOf": [
+                        {
+                          "description": "Email/RFC-822/URL/domain recovery — the deleted-email surface.",
+                          "type": "string",
+                          "const": "email"
+                        },
+                        {
+                          "description": "Account numbers (credit-card / track2 / SSN-style).",
+                          "type": "string",
+                          "const": "accts"
+                        },
+                        {
+                          "description": "Web/proxy access-log lines.",
+                          "type": "string",
+                          "const": "httplogs"
+                        },
+                        {
+                          "description": "GPS coordinates (EXIF / track logs).",
+                          "type": "string",
+                          "const": "gps"
+                        },
+                        {
+                          "description": "EXIF metadata blocks.",
+                          "type": "string",
+                          "const": "exif"
+                        },
+                        {
+                          "description": "JSON fragments.",
+                          "type": "string",
+                          "const": "json"
+                        },
+                        {
+                          "description": "Ethernet/IP packet-carved network artifacts.",
+                          "type": "string",
+                          "const": "net"
+                        },
+                        {
+                          "description": "ZIP archive members (recovers deleted archived files).",
+                          "type": "string",
+                          "const": "zip"
+                        },
+                        {
+                          "description": "gzip streams.",
+                          "type": "string",
+                          "const": "gzip"
+                        },
+                        {
+                          "description": "PDF text.",
+                          "type": "string",
+                          "const": "pdf"
+                        },
+                        {
+                          "description": "`SQLite` database fragments.",
+                          "type": "string",
+                          "const": "sqlite"
+                        },
+                        {
+                          "description": "Unix login accounting (utmp/wtmp).",
+                          "type": "string",
+                          "const": "utmp"
+                        },
+                        {
+                          "description": "Windows shortcut (LNK) targets.",
+                          "type": "string",
+                          "const": "winlnk"
+                        },
+                        {
+                          "description": "Windows Prefetch execution evidence.",
+                          "type": "string",
+                          "const": "winprefetch"
+                        },
+                        {
+                          "description": "NTFS `$UsnJrnl` change records carved from free space.",
+                          "type": "string",
+                          "const": "ntfsusn"
+                        },
+                        {
+                          "description": "NTFS `$MFT` records carved from free space.",
+                          "type": "string",
+                          "const": "ntfsmft"
+                        },
+                        {
+                          "description": "Carved Windows Event Log (EVTX) records.",
+                          "type": "string",
+                          "const": "evtx"
+                        },
+                        {
+                          "description": "Keyword/regex hits (driven by `find_regexes` / `keyword_file`).",
+                          "type": "string",
+                          "const": "find"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "annotations": {
+                  "title": "Recover Free-space Features (bulk_extractor)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "evtx_query",
+                "description": "Parse a Windows Event Log (.evtx) file. Use AFTER case_open. Pass eids=[4624] for successful logons (Pool A persistence baseline), eids=[4688] for process creation, eids=[7045] for service install. Default limit 10000; lower it for dense system logs. Returns rows[] (event_id, ts, channel, record_id, data), parse_errors count (per-record failures swallowed, not aborted), and records_seen (pre-filter). ERRORS: EvtxNotFound (verify case_open succeeded and the path exists inside the mounted image), EvtxOpen (file is corrupt or not a real EVTX — check magic bytes 'ElfFile'), EvtxParseAllFailed (every record failed; the file is structurally broken — try a different copy of the log).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "EvtxQueryInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Not required at the\nRust layer today (the case dir resolver lives in the Python\nagent), but accepted so the agent can trace the call in the\naudit log.",
+                      "type": "string"
+                    },
+                    "evtx_path": {
+                      "description": "Absolute or relative path to the `.evtx` file to parse.",
+                      "type": "string"
+                    },
+                    "eids": {
+                      "description": "Optional `EventID` filter. When present, only matching records\nare returned.",
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    },
+                    "xpath": {
+                      "description": "Optional `XPath` filter. Reserved — not applied today.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "limit": {
+                      "description": "Optional limit. Defaults to `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "evtx_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Query Windows Event Log",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "prefetch_parse",
+                "description": "Extract execution evidence from a Windows Prefetch (.pf) file. THIS IS THE CANONICAL 'did this binary actually run' artifact — combine it with amcache/shimcache for the SOUL.md ≥2 artifact-class corroboration rule. Handles MAM compression (Win10+) and uncompressed SCCA (Win7-/8.1) transparently. Returns executable_name, version (17/23/26/30 → XP/7/8.1/10), run_count, last_run_times_iso (UTC ISO-8601Z, up to 8 most recent on Win10+), file_references (DLLs/EXEs the binary loaded), and volume_paths. CAVEAT (per agent-config/MEMORY.md): prefetch can be disabled on SSDs (EnablePrefetcher=0); absence is NOT evidence of absence — surface that caveat in any finding that relies on prefetch absence. ERRORS: NotFound (verify the path), Unreadable (permissions / device error), ParseFailed (corrupt header or unsupported version — try a fresh copy).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "PrefetchInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted so the agent\ncan trace the call in the audit log; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "prefetch_path": {
+                      "description": "Absolute or relative path to a `.pf` file.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "prefetch_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Windows Prefetch",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "mft_timeline",
+                "description": "Extract a timeline from an NTFS Master File Table ($MFT). Pair with prefetch_parse for the SOUL.md ≥2 artifact-class rule on execution claims: MFT proves the binary EXISTED on disk; Prefetch proves it RAN. Each row carries BOTH $SI (StandardInformation) and $FN (FileName) MAC times — the agent should compare them to detect timestomping ($SI is trivially stompable via SetFileTime; $FN updates only on rename/move and is tamper-evident). A binary whose $SI.modified is OLDER than $FN.modified is a strong tampering signal. Use since_iso/until_iso to focus on an incident window. Returns entries[] (record_number, parent_record, name, full_path, is_directory, is_allocated, logical_size, plus 4 $SI + 2 $FN times), parse_errors (per-record failures swallowed), and records_seen (pre-filter). ERRORS: MftNotFound (verify path), MftOpen (wrong magic — check the file is a real $MFT export, not a copy of the volume root), InvalidTimeFilter (since_iso/until_iso must be RFC 3339 / ISO-8601, e.g. 2026-04-25T00:00:00Z).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "MftInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "mft_path": {
+                      "description": "Absolute or relative path to the `$MFT` file (or a Velociraptor /\n`MFTECmd` export of it).",
+                      "type": "string"
+                    },
+                    "since_iso": {
+                      "description": "Optional inclusive lower bound on `$SI.modified`. UTC ISO-8601\n(e.g. `2026-04-25T00:00:00Z`). Entries older than this are\ndropped. Use to focus the timeline around an incident window.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "until_iso": {
+                      "description": "Optional inclusive upper bound on `$SI.modified`.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "limit": {
+                      "description": "Optional row cap. Default `10_000`. Returned `row_count` reports\nhow many matched the filter; `records_seen` reports total entries\nscanned including those filtered out.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "mft_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Build NTFS MFT Timeline",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "registry_query",
+                "description": "Read keys + values from an offline Windows Registry hive (NTUSER.DAT, SOFTWARE, SYSTEM, SECURITY, SAM, USRCLASS.DAT). PRIMARY POOL A persistence surface — Run / RunOnce / IFEO / Services / WMI subscription consumers / ScheduledTasks all live here. Use AFTER case_open with the hive_path pointing at the file inside the mounted image. key_path is RELATIVE TO THE HIVE ROOT (e.g. 'Microsoft\\Windows\\CurrentVersion\\Run' for a SOFTWARE hive). Optional 'HKLM\\\\' / 'HKCU\\\\' / 'HKU\\\\' prefixes are stripped. Use either '\\' or '/' as separator. recursive=true walks all descendants depth-first (capped at depth 16 + limit). Default limit 10000. Returns entries[] (key_path, last_write_time_iso, values[], subkeys[]), keys_visited, parse_errors. Each value is normalized: REG_SZ/EXPAND_SZ → text, REG_MULTI_SZ → '|'-joined, REG_DWORD/QWORD → decimal, REG_BINARY → lowercase hex (truncated at 4096 bytes with marker). An absent key path is NOT an error: it returns empty entries[] with key_present=false (read it as 'no such key here'). Make sure the prefix matches the hive type, e.g. SOFTWARE keys live under 'Microsoft\\…' not 'HKLM\\SOFTWARE\\Microsoft\\…'. ERRORS: HiveNotFound (verify path), HiveOpen (file is not a valid hive — wrong magic / corrupt header; try a fresh copy or a transaction-replayed version).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "RegistryInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "hive_path": {
+                      "description": "Absolute or relative path to the hive primary file (e.g. the\n`SOFTWARE` hive at `Windows/System32/config/SOFTWARE`, or a\nper-user `NTUSER.DAT`). Transaction logs (`.LOG1`, `.LOG2`) are\nnot loaded by this tool — agents that need transaction-replay\ncan pass a pre-merged hive.",
+                      "type": "string"
+                    },
+                    "key_path": {
+                      "description": "Key path relative to the hive root, using either `\\` or `/` as\nthe separator. Empty string returns the root key. Common values:\n`Microsoft\\Windows\\CurrentVersion\\Run` (Run keys), `Microsoft\\\nWindows\\CurrentVersion\\Image File Execution Options` (IFEO),\n`ControlSet001\\Services` (services). Optional `HKLM\\` /\n`HKCU\\` / `HKU\\` prefix is stripped.",
+                      "type": "string"
+                    },
+                    "recursive": {
+                      "description": "When true, recursively descend into all subkeys and emit one\nentry per key visited. Capped at depth 16 + the limit below.\nDefault false — non-recursive returns just the requested key.",
+                      "type": "boolean"
+                    },
+                    "limit": {
+                      "description": "Hard cap on total entries emitted. Default `10_000`. Use a smaller\nvalue (e.g. 100) for an interactive triage; larger when sweeping\na known-large path like `Services`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "hive_path",
+                    "key_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Read Windows Registry Hive",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "yara_scan",
+                "description": "Scan files against YARA rules in-process (yara-x, BSD-3, pure Rust). PRIMARY POOL B exfil + general malware-family hunting surface — works against YARA-Forge, Florian Roth's signature-base, internal IOC packs, anything in .yar/.yara format. Use AFTER case_open. target_path is a single file OR a directory; recursive=true walks all descendants (default false: top-level only). rules_path is a single rules file OR a directory of rules — directory mode walks recursively for .yar/.yara/.yarx and merges everything into one Rules instance with the file's basename as the namespace (so matches are attributable). Default limit 1000 matches across all files. Returns matches[] (file_path, rule_name, namespace, tags, pattern_matches[]) + files_scanned + rules_compiled + scan_errors. Each pattern match shows offset, length, and a 64-byte hex preview (full bytes are not returned to keep responses bounded). ERRORS: TargetNotFound / RulesNotFound (verify paths), NoRulesFiles (the rules directory contains no .yar/.yara/.yarx files), RulesCompileFailed (YARA syntax error or unsupported feature — yara-x is 99% libyara-compatible but the 1% that diverges shows up here; the error message names the file and line).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "YaraInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the scanner.",
+                      "type": "string"
+                    },
+                    "target_path": {
+                      "description": "Target to scan. May be a single file or a directory. When a\ndirectory, `recursive=true` walks all descendants (capped by\nthe limit below); `recursive=false` only scans top-level files.",
+                      "type": "string"
+                    },
+                    "rules_path": {
+                      "description": "Path to a YARA rules file (`.yar` / `.yara`) OR a directory of\nrules files. Directories are walked recursively for any file\nwith `.yar` / `.yara` / `.yarx` extension and all matched files\nare merged into one Rules instance before scanning.",
+                      "type": "string"
+                    },
+                    "recursive": {
+                      "description": "When `target_path` is a directory: walk all descendants. Default\nfalse (top-level only). Always false for a single-file target.",
+                      "type": "boolean"
+                    },
+                    "limit": {
+                      "description": "Hard cap on total matches emitted across all scanned files.\nDefault 1000. Smaller values keep the response under the\nMCP token budget when scanning a noisy ruleset.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "target_path",
+                    "rules_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Scan with YARA Rules",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "usnjrnl_query",
+                "description": "Stream change records from an NTFS USN Journal ($UsnJrnl:$J). Use AFTER case_open. The USN journal records EVERY file-system mutation (create, delete, rename, write, EA change, ACL change) in a circular buffer — far more complete than the MFT alone, which only shows current state. Pair with mft_timeline to corroborate 'this file existed and was modified at time T'. Filters: since_iso/until_iso (UTC ISO-8601Z) bracket an incident window; reasons[] takes named flags (FILE_CREATE, FILE_DELETE, RENAME_OLD_NAME, RENAME_NEW_NAME, DATA_EXTEND, etc. — see schema for full set, case-insensitive). Default limit 10000. Returns entries[] (usn, timestamp_iso, mft_entry, parent_mft_entry, filename, reason_flags[], file_attributes, major_version) + parse_errors + records_seen + row_count. CAVEAT (per agent-config/MEMORY.md): UsnJrnl is CIRCULAR — older records get overwritten as the buffer wraps. Gaps in the USN sequence or timestamps are normal, not suspicious by themselves. Always pair USN absence with MFT corroboration before claiming 'no activity at time T'. ERRORS: UsnJrnlNotFound (verify the path), UsnJrnlOpen (file is not a valid $J — check it's the carved data stream, not the metadata file or a copy of the $UsnJrnl directory), InvalidTimeFilter (since_iso/until_iso must be RFC 3339), InvalidReason (an entry in reasons[] isn't a known flag name).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "UsnJrnlInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "usnjrnl_path": {
+                      "description": "Absolute or relative path to the `$UsnJrnl:$J` data stream\n(carved with e.g. `MFTECmd --csv` or extracted by Velociraptor /\n`extractusn`). Plain raw `$J` data is what we expect; the\n8-byte page headers are tolerated.",
+                      "type": "string"
+                    },
+                    "since_iso": {
+                      "description": "Optional inclusive lower bound on `timestamp`. RFC 3339 / ISO-8601\n(e.g. `2026-04-25T00:00:00Z`). Records older than this are dropped.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "until_iso": {
+                      "description": "Optional inclusive upper bound on `timestamp`.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reasons": {
+                      "description": "Optional filter on `reason` flag names. Records where NONE of the\nrequested reasons are set are dropped. Recognized names (case-\ninsensitive): `FILE_CREATE`, `FILE_DELETE`, `RENAME_OLD_NAME`,\n`RENAME_NEW_NAME`, `DATA_EXTEND`, `DATA_OVERWRITE`,\n`DATA_TRUNCATION`, `EA_CHANGE`, `SECURITY_CHANGE`,\n`BASIC_INFO_CHANGE`, `HARD_LINK_CHANGE`, `INDEXABLE_CHANGE`,\n`NAMED_DATA_OVERWRITE`, `NAMED_DATA_EXTEND`,\n`NAMED_DATA_TRUNCATION`. Unknown names yield an `InvalidReason` error.",
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "limit": {
+                      "description": "Hard cap on emitted rows. Default `10_000`. `records_seen`\nreports the pre-filter total.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "usnjrnl_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Stream NTFS USN Journal",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "hayabusa_scan",
+                "description": "Run Hayabusa (Sigma rules engine for Windows EVTX) against a directory of .evtx files and parse its alerts. AGPL — invoked as a SUBPROCESS only per Spec #2 invariant. Pool A persistence detector: Hayabusa's bundled rule set surfaces suspicious logons, service installs, scheduled-task creates, persistence-classified events, and detection-rule patterns from the SIGMA project. Use AFTER case_open with evtx_dir pointing at the case's extracted EVTX directory. min_level filters Sigma severity (informational, low, medium, high, critical) — default 'low' (informational floods). Optional rule_set overrides the default rules dir; usually omit. Hayabusa binary discovery: $HAYABUSA_BIN env var first, then PATH lookup. Default limit 10000 alerts. Returns alerts[] (timestamp_iso, rule, level, channel, event_id, computer, details map) + alerts_seen + stderr_tail. The details map carries event-specific fields (SubjectUserName, TargetFilename, etc.) that vary by event type. ERRORS: EvtxDirNotFound / EvtxDirNotDirectory (verify path), RuleSetNotFound (path doesn't exist), BinaryNotFound (install Hayabusa from https://github.com/Yamato-Security/hayabusa/releases or set $HAYABUSA_BIN to its location), SubprocessFailed (Hayabusa returned non-zero — check stderr_tail), OutputParse (JSON malformed; rare and indicates a Hayabusa version mismatch — pin a known-good version), InvalidMinLevel (must be one of the 5 standard levels).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "HayabusaInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call.",
+                      "type": "string"
+                    },
+                    "evtx_dir": {
+                      "description": "Directory containing `.evtx` files to scan. Hayabusa walks the\ndirectory recursively. A typical value is the case dir's\n`Logs/` subdirectory after evidence extraction.",
+                      "type": "string"
+                    },
+                    "rule_set": {
+                      "description": "Optional path to a Hayabusa rules directory (override the\ndefault bundled rules). When omitted, Hayabusa uses whatever\nrules ship with its binary — this is what most analysts want.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "min_level": {
+                      "description": "Minimum Sigma severity to emit. One of `informational`, `low`,\n`medium`, `high`, `critical`. Default `low` (informational\nfloods the agent context with noise; low+ is the right\ntriage starting point).",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "limit": {
+                      "description": "Hard cap on alerts emitted. Default `10_000`. Hayabusa can\ngenerate tens of thousands of alerts on a busy DC; the limit\nkeeps responses bounded.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "evtx_dir"
+                  ]
+                },
+                "annotations": {
+                  "title": "Run Hayabusa Sigma Detection",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "sysmon_network_query",
+                "description": "Parse Sysmon network connection events (Event ID 3 by default) from an EVTX file. Use AFTER case_open on Microsoft-Windows-Sysmon/Operational logs. Optional filters include time window, image substring, destination IP, destination port, and event_ids. Returns normalized connection rows with source/destination IP/port, protocol, image, user, and raw Sysmon fields. ERRORS: sysmon evtx file not found / not regular (check path), invalid time filter (RFC3339/ISO-8601Z required), EVTX open failures for corrupt logs.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "SysmonNetworkInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "type": "string"
+                    },
+                    "evtx_path": {
+                      "type": "string"
+                    },
+                    "event_ids": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    },
+                    "since_iso": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "until_iso": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "image_contains": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "destination_ip": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "destination_port": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint16",
+                      "minimum": 0,
+                      "maximum": 65535
+                    },
+                    "limit": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "evtx_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Query Sysmon Network Events",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "zeek_summary",
+                "description": "Summarize Zeek TSV logs from a file or directory using pure Rust/standard parsing. Handles conn.log, dns.log, http.log, ssl.log, and tls.log when present, returning top hosts, DNS queries, HTTP hosts, notable connections, row counts, and parse_errors. Use AFTER case_open on extracted Zeek logs. ERRORS: zeek path not found/unreadable.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "ZeekSummaryInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "type": "string"
+                    },
+                    "zeek_path": {
+                      "type": "string"
+                    },
+                    "limit": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "zeek_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Summarize Zeek Logs",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "pcap_triage",
+                "description": "Triage a PCAP/PCAPNG via fixed tshark or Zeek subprocess invocations only. analyzer=auto prefers tshark when available, otherwise Zeek. Returns packet/row counts, top conversations, DNS queries, HTTP hosts, optional embedded Zeek summary, and stderr_tail. ERRORS: pcap file not found/not regular, invalid analyzer, binary not found (install tshark or Zeek / set $TSHARK_BIN or $ZEEK_BIN), subprocess failed.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "PcapTriageInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "type": "string"
+                    },
+                    "pcap_path": {
+                      "type": "string"
+                    },
+                    "analyzer": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "limit": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "pcap_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Triage PCAP Network Capture",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vol_pslist",
+                "description": "Run Volatility 3's `windows.pslist` plugin against a memory image and return the live process list. THIS IS THE FIRST MEMORY-FORENSICS TOOL the agent should call on a `.mem` / `.raw` / `.dmp` / `.vmem` image — it walks the kernel's PsActiveProcessHead and surfaces what's running. Pair with vol_malfind for code-injection detection (different artifact class on the same image satisfies SOUL.md cross-artifact rule). Use AFTER case_open. memory_path is the image file. pid_filter narrows to specific PIDs after a coarse first sweep. Default limit 10000 (typical Windows host has 100-500 live processes). Returns processes[] (pid, ppid, image_name, create_time_iso, exit_time_iso?, threads, handles, session_id, wow64) + processes_seen + stderr_tail. Volatility binary discovery: $VOLATILITY_BIN env var first, then PATH lookup for vol/vol.py/volatility3/volatility (in that order — SIFT VM ships vol.py; pip installs put vol/volatility3 on PATH). ERRORS: MemoryNotFound / MemoryNotRegular (verify path), BinaryNotFound (install via `pip install volatility3` or use the SIFT VM), SubprocessFailed (Volatility returned non-zero — check stderr_tail; common causes: corrupt image, unsupported OS profile), OutputParse (JSON malformed; rare, indicates a Vol3 version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VolPslistInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "memory_path": {
+                      "description": "Path to the memory image (`.mem`, `.raw`, `.dmp`, `.vmem`, `.img`).\nVolatility auto-detects the OS profile.",
+                      "type": "string"
+                    },
+                    "pid_filter": {
+                      "description": "Optional PID filter. When supplied, only processes whose PID\nis in this list are returned. Useful for drilling down after\na coarse first sweep.",
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000` (a typical Windows\nhost has 100-500 live processes, so the limit is mostly a\nsafety net for malformed images).",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "memory_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "List Memory Processes (Volatility)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vol_malfind",
+                "description": "Run Volatility 3's `windows.malfind` plugin against a memory image and return code-injection candidates. THE canonical code-injection detector: walks every process's VAD tree looking for memory regions that are RWX (read-write-execute, the classic injection footprint) AND/OR contain an MZ header in unexpected places — both strong indicators that something has been injected into a legitimate process. PAIR WITH vol_pslist for memory-context corroboration: pslist tells you WHAT processes exist, malfind tells you WHICH contain suspicious memory regions. This remains memory-only evidence; disk, event-log, or network artifacts are needed before execution or exfiltration claims. Use AFTER case_open. memory_path is the image. pid_filter narrows to specific PIDs (typically PIDs that vol_pslist flagged as suspicious — abnormal parent, unusual session, etc.). Default limit 10000 (a compromised host can have dozens of suspicious VADs per process). Returns injections[] (pid, image_name, vad_start_hex, vad_end_hex, protection, mz_match: bool, sample_hex of first 64 bytes) + injections_seen + stderr_tail. ERRORS: same as vol_pslist (MemoryNotFound, BinaryNotFound, SubprocessFailed, OutputParse). Same Volatility binary discovery ($VOLATILITY_BIN env var first, then PATH lookup).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VolMalfindInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call.",
+                      "type": "string"
+                    },
+                    "memory_path": {
+                      "description": "Path to the memory image (`.mem`, `.raw`, `.dmp`, `.vmem`, `.img`).",
+                      "type": "string"
+                    },
+                    "pid_filter": {
+                      "description": "Optional PID filter. When supplied, only injections in\nprocesses whose PID is in this list are returned.",
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`. malfind is much\nchattier than pslist on a compromised host (one process can\nhave dozens of suspicious VADs).",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "memory_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Find Code Injection (Volatility)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vol_psscan",
+                "description": "Run Volatility 3's `windows.psscan` plugin against a memory image — the cross-validation companion to vol_pslist. Where pslist walks the kernel's PsActiveProcessHead linked list, psscan scans the entire memory image for _EPROCESS signatures (much slower but catches DKOM-unlinked processes). PAIR WITH vol_pslist: divergence between the two outputs is itself the forensic finding. pslist=0 + psscan>0 is the textbook MITRE ATT&CK T1014 (Rootkit) signature — a kernel rootkit has unlinked malicious processes from the active list while leaving their _EPROCESS structures in pool memory. Use AFTER case_open. memory_path is the image. pid_filter narrows to specific PIDs. Default limit 10000. Returns processes[] (pid, ppid, image_name, create_time_iso, exit_time_iso?, threads, offset_v, session_id, wow64) + processes_seen + stderr_tail. The offset_v field is the _EPROCESS virtual offset where psscan recovered each object — useful for cross-referencing with manual analysis or psxview. Same Volatility binary discovery as vol_pslist ($VOLATILITY_BIN env var first, then PATH lookup). ERRORS: MemoryNotFound / MemoryNotRegular (verify path), BinaryNotFound (install via `pip install volatility3`), SubprocessFailed (check stderr_tail), OutputParse (rare; indicates a Vol3 version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VolPsscanInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call.",
+                      "type": "string"
+                    },
+                    "memory_path": {
+                      "description": "Path to the memory image (`.mem`, `.raw`, `.dmp`, `.vmem`, `.img`).",
+                      "type": "string"
+                    },
+                    "pid_filter": {
+                      "description": "Optional PID filter.",
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "memory_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Cross-validate Memory Process List (Volatility psscan)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vol_psxview",
+                "description": "Run Volatility 3's `windows.psxview` plugin against a memory image to cross-reference multiple process-enumeration methods. Use after vol_pslist + vol_psscan diverge: psxview shows which recovered processes are visible to pslist, psscan, thread/process, PspCid, CSRSS, session, and desktop-thread views. This is the direct corroborating tool for DKOM process hiding. Use AFTER case_open. memory_path is the image. pid_filter narrows to specific PIDs. Default limit 10000. Returns processes[] (pid, image_name, offset_v, pslist, psscan, thrdproc, pspcid, csrss, session, deskthrd, exit_time_iso?) + processes_seen + stderr_tail. Same Volatility binary discovery as vol_pslist ($VOLATILITY_BIN env var first, then PATH lookup). ERRORS: MemoryNotFound / MemoryNotRegular (verify path), BinaryNotFound (install via `pip install volatility3`), SubprocessFailed (check stderr_tail), OutputParse (rare; indicates a Vol3 version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VolPsxviewInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call.",
+                      "type": "string"
+                    },
+                    "memory_path": {
+                      "description": "Path to the memory image (`.mem`, `.raw`, `.dmp`, `.vmem`, `.img`).",
+                      "type": "string"
+                    },
+                    "pid_filter": {
+                      "description": "Optional PID filter.",
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "format": "uint32",
+                        "minimum": 0
+                      }
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "memory_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Cross-check Process Views (Volatility psxview)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vol_run",
+                "description": "Run ONE allow-listed Volatility 3 plugin against a memory image and return its raw rows. This is the generic memory verb: where vol_pslist / vol_psscan / vol_psxview / vol_malfind cover the high-value pivots with fully typed output, vol_run reaches the long tail of evil-hunting plugins through ONE verb instead of 40 bespoke tools. plugin MUST be a canonical Vol3 name on the allow-list — any other value (including a shell-injection-shaped string) is rejected with PluginNotAllowed BEFORE any subprocess runs, which is the no-shell guarantee for a parameterized verb. Allow-list (curated, evil-hunting): windows.cmdline/dlllist/ldrmodules/handles/getsids/privileges/sessions/envars (process+execution context), windows.svcscan/netscan/netstat (services+network), windows.consoles/cmdscan (attacker shell history), windows.registry.{hashdump,lsadump,cachedump} (credentials), windows.hollowprocesses/suspicious_threads/vadinfo (injection depth), windows.modules/modscan/driverscan/ssdt/callbacks (kernel rootkit surface), windows.filescan/mftscan.MFTScan, windows.registry.hivelist/userassist, linux.pslist/psscan/pstree/bash/malfind/lsmod/check_modules/check_syscall/hidden_modules, mac.pslist/psaux/lsmod/malfind/check_syscall. Use AFTER case_open. memory_path is the image; optional pid scopes per-process plugins (a u32, never a shell fragment). Default limit 10000. Returns plugin + rows[] (raw per-plugin JSON columns — output shape varies by plugin, so the agent gets the plugin's own schema) + rows_seen + stderr_tail. Linux/macOS images also need their ISF symbol table on the Vol3 symbol path. Same Volatility binary discovery as vol_pslist ($VOLATILITY_BIN first, then PATH for vol/vol.py/volatility3/volatility). ERRORS: PluginNotAllowed (use a canonical allow-listed name, or the bespoke vol_* tools), MemoryNotFound / MemoryNotRegular (verify path), BinaryNotFound (install via `pip install volatility3` or use the SIFT VM), SubprocessFailed (check stderr_tail — common causes: missing ISF symbols, unsupported profile), OutputParse (rare; Vol3 version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VolRunInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "memory_path": {
+                      "description": "Path to the memory image (`.mem`, `.raw`, `.dmp`, `.vmem`, `.lime`,\n`.img`). Volatility auto-detects the OS profile; Linux/macOS images also\nneed their ISF symbol table on the Vol3 symbol path.",
+                      "type": "string"
+                    },
+                    "plugin": {
+                      "description": "Volatility 3 plugin to run. MUST be one of the allow-listed canonical\nnames (see the tool description); any other value is rejected with\n`PluginNotAllowed` before a subprocess is spawned.",
+                      "type": "string"
+                    },
+                    "pid": {
+                      "description": "Optional `--pid` scope. When set, the plugin runs against only this PID\n(valid for the per-process plugins: handles, dlllist, ldrmodules,\nenvars, cmdline, etc.). A `u32` can never be a shell fragment.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint32",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "memory_path",
+                    "plugin"
+                  ]
+                },
+                "annotations": {
+                  "title": "Run Allow-listed Memory Plugin (Volatility)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "ez_parse",
+                "description": "Run ONE allow-listed Eric Zimmerman tool against a carved Windows artifact and return the decoded rows. This is the decoded-execution / persistence / anti-forensic verb: where registry_query and the raw parsers hand back bytes, ez_parse decodes them. ONE verb instead of seven bespoke wrappers. tool MUST be one of: lecmd (LNK target+MAC+volserial+args), jlecmd (JumpList recent-file MRU), amcacheparser (Amcache.hve program presence+SHA1 — NOTE Amcache LastModified != execution, it is catalog-registration time, so it is a >=2-artifact corroborator for Prefetch, never proof alone), appcompatcacheparser (ShimCache path+$SI; pre-Win8 exec flag), rbcmd (Recycle Bin $I: original path, deletion UTC, deleting SID), sbecmd (shellbags: folders browsed incl. deleted/external/UNC), wxtcmd (Win10 Timeline). Any other value is rejected with ToolNotAllowed BEFORE a subprocess runs — the no-shell guarantee for a parameterized verb. Use AFTER disk_extract_artifacts has carved the artifact. artifact_path is the carved file (for sbecmd, the directory of hives). Default limit 10000. Returns tool + rows[] (raw per-tool CSV columns — schema varies by tool) + rows_seen + csv_files[] (provenance) + stderr_tail. Binary discovery: $EZTOOLS_DIR first, then PATH (the tools ship on the SIFT VM and run native on Linux since the .NET port). ERRORS: ToolNotAllowed (use an allow-listed key), ArtifactNotFound (verify the carved path), BinaryNotFound (install the EZ tools or use the SIFT VM), SubprocessFailed (check stderr_tail), NoCsvProduced (tool ran but wrote no CSV — usually an unsupported/empty artifact), OutputRead (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "EzParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "tool": {
+                      "description": "Which EZ tool to run. MUST be one of: `lecmd` (LNK), `jlecmd`\n(jump-lists), `amcacheparser` (`Amcache.hve`), `appcompatcacheparser`\n(shim-cache in SYSTEM), `rbcmd` (Recycle Bin `$I`), `sbecmd` (shellbags),\n`wxtcmd` (Windows 10 Timeline). Any other value is rejected with\n`ToolNotAllowed` before a subprocess runs.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to the carved artifact (or, for `sbecmd`, the directory of hives).",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "tool",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Decode Windows Artifact (Eric Zimmerman Tools)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "plaso_parse",
+                "description": "Run ONE allow-listed plaso (log2timeline) parser against an artifact and return the normalized timeline events. plaso is itself a normalizer over dozens of log formats, so this ONE verb covers a wide cross-OS swath of text/binary logs: Linux syslog / auth.log, bash/zsh history, utmp/wtmp, dpkg, selinux; legacy Windows .evt (winevt — use evtx_query for modern .evtx), IE index.dat (msiecf), scheduled-task jobs (winjob), Recycle Bin, winfirewall; viminfo; macOS asl, appfirewall, wifi. parser MUST be an allow-listed plaso parser name (see below); any other value is rejected with ParserNotAllowed BEFORE a subprocess runs — the no-shell guarantee for a parameterized verb. Allow-list: syslog, bash_history, zsh_extended_history, utmp, dpkg, selinux, winevt, msiecf, winjob, recycle_bin, recycle_bin_info2, winfirewall, viminfo, asl_log, mac_appfirewall_log, macwifi. Use AFTER case_open / disk_extract_artifacts. artifact_path is the log file, a directory, or a mounted image root. Default limit 10000. Two-stage run (plaso's design): log2timeline.py builds a .plaso store, psort.py exports json_line; both are fixed-argv. Returns parser + events[] (normalized plaso event objects — schema varies by parser) + events_seen + stderr_tail. Binary discovery: $PLASO_DIR first, then PATH for log2timeline.py / psort.py (plaso ships on the SIFT VM). ERRORS: ParserNotAllowed (use an allow-listed name), ArtifactNotFound (verify the path), BinaryNotFound (install plaso or use the SIFT VM), SubprocessFailed (check stderr_tail — names the failing stage), OutputRead (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "PlasoParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "parser": {
+                      "description": "plaso parser to run. MUST be one of the allow-listed names (see the tool\ndescription); any other value is rejected with `ParserNotAllowed` before\na subprocess runs.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to the artifact (a log file, a directory, or a mounted image root).",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on events emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "parser",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Normalize Logs to Timeline (plaso/log2timeline)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "oe_dbx_parse",
+                "description": "Parse an Outlook Express .dbx message store (a mail or newsgroup folder). No other product tool reads .dbx (plaso has no DBX parser; browser_history is SQLite-only). Validates the OE signature, then returns the RFC822 Subject/From/Newsgroups headers the store carries, plus hacking_newsgroups (the subset of newsgroups that are hacking/cracking/piracy groups). Header-level reader, not a full message reconstructor; output is sorted/deterministic for verify_finding replay. Returns is_oe_dbx=false for non-DBX input. Use AFTER case_open / disk_mount; artifact_path is one .dbx file. ERRORS: ArtifactNotFound (verify the path), Read (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "OeDbxParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to an Outlook Express `.dbx` message store.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Outlook Express Mail/News Store (.dbx)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "email_parse",
+                "description": "Parse loose email on disk: a single RFC 5322 .eml message or an mbox archive of many. No other product tool reads mail files (browser_history is SQLite-only; oe_dbx_parse is Outlook Express .dbx). Returns per-message sender/recipient/subject/date and attachment FILENAMES (metadata only — never decodes or writes body/attachment payloads), plus deduped/sorted aggregates. Output is deterministic for verify_finding replay. Returns is_email=false for non-email input. Use AFTER case_open / disk_mount; artifact_path is one .eml or mbox file. ERRORS: ArtifactNotFound (verify the path), Read (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "EmailParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to a `.eml` message or an `mbox` archive.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Email (.eml / mbox)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "exif_parse",
+                "description": "Read EXIF metadata from a user-content image (JPEG/TIFF/HEIF and other EXIF containers): camera make/model, editing software, capture timestamps, and — most valuable — GPS coordinates as signed decimal degrees, surfacing geolocation and device-fingerprint leads otherwise invisible to the pipeline. Reads structured tag values only; no image pixel bytes leave the tool. Output is sorted/ deterministic for verify_finding replay. Returns has_exif=false for input with no EXIF. Use AFTER case_open / disk_mount (feeds on carved/extracted images); artifact_path is one image file. ERRORS: ArtifactNotFound (verify the path), Read (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "ExifParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to an image file (JPEG/TIFF/HEIF/PNG/WebP) to read EXIF from.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Read Image EXIF Metadata (GPS/camera/timestamps)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "bits_parse",
+                "description": "Parse a Windows BITS (Background Intelligent Transfer Service) state store — the legacy binary qmgr0.dat/qmgr1.dat queue, or DETECT the Win10 1709+ ESE qmgr.db (which needs esedbexport, a separate tool). BITS is abused for stealthy background download + persistence (MITRE T1197). Conservatively extracts the remote URLs and local destination paths embedded as UTF-16LE in the job store, flagging raw-IPv4 hosts and executable-extension payloads as leads — it reports strings actually present, not decoded job state, so a misparse cannot invent job semantics. Output is sorted/deterministic for verify_finding replay. Use AFTER case_open / disk_mount; artifact_path is one qmgr*.dat / qmgr.db file. ERRORS: ArtifactNotFound (verify the path), Read (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "BitsParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to a BITS state file (`qmgr0.dat` / `qmgr1.dat` / `qmgr.db`).",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Windows BITS Jobs (qmgr — T1197)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "srum_parse",
+                "description": "Parse the Windows SRUM (System Resource Usage Monitor) database (System32/sru/SRUDB.dat) — the network-usage provider records per-application BytesSent/BytesRecvd per hour, the closest thing Windows has to a built-in data-transfer-volume ledger, plus application execution provenance. Two-stage: esedbexport (libesedb) dumps the ESE tables, then the network table is decoded in Rust; degrades to esedbexport_available=false when libesedb is absent (the pipeline pivots). Byte volumes are an exfil-volume LEAD, never proof. Output is sorted/deterministic for verify_finding replay. Use AFTER case_open / disk_mount; artifact_path is SRUDB.dat. ERRORS: ArtifactNotFound (verify path).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "SrumParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Used to locate the per-case\nstaging directory under `$FINDEVIL_HOME/cases/<case_id>` and for\naudit correlation.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to the SRUM ESE database to decode — a `SRUDB.dat` extracted\nfrom the evidence image (read-only; never modified).",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Windows SRUM Network Usage (SRUDB.dat)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "pst_parse",
+                "description": "Parse an Outlook PST/OST mail store via pffexport (libpff). No other product tool reads PST/OST (email_parse is .eml/mbox; oe_dbx_parse is Outlook Express .dbx). pffexport -m all also RECOVERS deleted/orphaned messages from unallocated PST space. Returns per-message from/to/subject/delivery-time/folder and a recovered flag (metadata only — never message bodies), plus deduped aggregates. Degrades to pffexport_available=false when libpff is absent. Output is sorted/deterministic for verify_finding replay. Use AFTER case_open / disk_mount; artifact_path is one .pst/.ost. ERRORS: ArtifactNotFound (verify the path), plus typed staging/IO errors.",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "PstParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Used to locate the case dir\nthe export is staged under, and for audit correlation.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to the Outlook `.pst` / `.ost` store to export.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Outlook PST/OST (recovers deleted mail)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "wmi_persist_parse",
+                "description": "Surface WMI event-consumer persistence (MITRE T1546.003) from the CIM repository (wbem/Repository/OBJECTS.DATA). Conservatively scans the repository bytes for the persistence class-name signatures (__EventFilter, CommandLineEventConsumer/ActiveScriptEventConsumer, __FilterToConsumerBinding) and the command lines / script bodies adjacent to a consumer — reporting strings actually present, not decoded CIM objects, so a misparse cannot invent structure. Flags the consumer+filter+binding triad as a persistence LEAD (not proof the subscription is active). Output is sorted/deterministic for verify_finding replay. Use AFTER case_open / disk_mount; artifact_path is OBJECTS.DATA. ERRORS: ArtifactNotFound (verify the path), Read (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "WmiPersistParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "artifact_path": {
+                      "description": "Path to a WMI CIM repository `OBJECTS.DATA` file.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse WMI Persistence (OBJECTS.DATA — T1546.003)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vss_list",
+                "description": "Enumerate Windows Volume Shadow Copies in a volume image via vshadowinfo (libvshadow): the point-in-time snapshots that often still hold a file/registry value an attacker deleted or changed on the live volume. Returns the shadow stores (number, identifier, creation time). Degrades to vshadowinfo_available=false when libvshadow is absent. Output is sorted/ deterministic. Use AFTER case_open; image_path is a raw volume image or mounted volume device. ERRORS: ImageNotFound (verify the path).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VssListInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "image_path": {
+                      "description": "Path to a raw volume image or mounted volume device to enumerate shadow\ncopies from.",
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "image_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "List Volume Shadow Copies (VSS)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vss_mount",
+                "description": "Mount a volume image's Volume Shadow Copies via vshadowmount (libvshadow), exposing each snapshot as a vssN raw-volume file under a case-scoped mount that the normal disk tools then read unchanged — so a snapshot can be analyzed like any other volume and diffed against the live one (anti-forensics signal). Returns a mount_id + the exposed shadow-store paths. Read-only; degrades to vshadowmount_available=false when libvshadow is absent. Use AFTER case_open; image_path holds the shadow store. ERRORS: ImageNotFound, Case (case dir unusable), MountPoint (could not create mount dir).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VssMountInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call.",
+                      "type": "string"
+                    },
+                    "image_path": {
+                      "description": "Path to the raw volume image or mounted volume device holding the shadow\nstore.",
+                      "type": "string"
+                    },
+                    "mount_point": {
+                      "description": "Optional mount point; defaults under the case directory.",
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "default": null
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "image_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Mount Volume Shadow Copies (VSS)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": false,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "thumbcache_parse",
+                "description": "Parse a Windows thumbnail cache: an XP-era Thumbs.db (OLE/CFB compound file — Catalog stream + per-index thumbnail streams) or a Vista+ thumbcache_*.db / iconcache_*.db (flat CMMM records; Vista/Win7/Win8+ layouts). The thumbnail cache is the canonical 'an image file existed / was viewed here' artifact: a catalog row plus a cached thumbnail survives after the original image is deleted. Format is detected by magic bytes (D0CF11E0 OLE vs CMMM), never by filename. XP entries carry index + original_filename + modified_iso (the original file's FILETIME as ISO-8601Z) + data size + SHA-256 of the embedded thumbnail bytes; Vista+ entries carry the 64-bit cache_entry_hash (16-char lowercase hex) + data size + SHA-256 (the Vista+ format stores no filename or timestamp — the mapping lives in Windows.edb). Raw image bytes are NEVER returned — only sizes and digests, so a recovered thumbnail can be corroborated byte-for-byte. Output is sorted by (index, cache_entry_hash) and carries no wall-clock values — deterministic for verify_finding replay. Truncated/corrupt tails stop cleanly and are recorded in parse_errors. Use AFTER case_open / disk_mount / disk_extract_artifacts; thumbcache_path is one cache file. Default limit 500 entries. ERRORS: NotFound / NotRegular (verify the path), TooLarge (files over 512 MiB are refused), NotThumbcache (magic is neither OLE/CFB nor CMMM, or an OLE file with no Catalog stream — e.g. an Office document), Read (rare IO error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "ThumbcacheParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "thumbcache_path": {
+                      "description": "Path to one thumbnail cache file: an XP `Thumbs.db` or a Vista+\n`thumbcache_*.db` / `iconcache_*.db`. Format is detected by magic.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Maximum entries returned (post-sort). Defaults to 500.",
+                      "type": "integer",
+                      "format": "uint",
+                      "minimum": 0,
+                      "default": 500
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "thumbcache_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Windows Thumbnail Cache (Thumbs.db / thumbcache_*.db)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "mac_triage",
+                "description": "Run ONE allow-listed mac_apt module against a mounted macOS image and return the decoded rows. mac_apt is the macOS supertool — its modules parse Unified Logs, FSEvents, launchd autostart, KnowledgeC, Quarantine, TCC, Safari, Spotlight, install history, and shell sessions internally — so this ONE verb is the macOS analogue of disk_extract_artifacts and covers most of the macOS roadmap. module MUST be an allow-listed mac_apt module name (see below); any other value is rejected with ModuleNotAllowed BEFORE a subprocess runs — the no-shell guarantee for a parameterized verb. Allow-list: UNIFIEDLOGS (the macOS EVTX+Sysmon equivalent — process launches, network, auth, USB), FSEVENTS (filesystem change history), AUTOSTART (launchd persistence), KNOWLEDGEC (app-usage/activity timeline), QUARANTINE (download provenance), TCC (privacy grants abused by spyware), SAFARI (browsing/downloads), SPOTLIGHT (file metadata incl. where-from), INSTALLHISTORY, BASHSESSIONS (hands-on-keyboard), NOTIFICATIONS, USERS, NETWORKING, RECENTITEMS, SUDOLASTRUN. Use AFTER disk_mount has mounted the macOS image. image_path is the mounted volume root (a MOUNTED input for mac_apt). Default limit 10000. Returns module + rows[] (raw per-module CSV columns — schema varies by module) + rows_seen + csv_files[] (provenance) + stderr_tail. Binary discovery: $MAC_APT (path to mac_apt.py) first, then PATH (mac_apt ships on the SIFT VM). ERRORS: ModuleNotAllowed (use an allow-listed name), ImageNotFound (verify the mount path), BinaryNotFound (install mac_apt or use the SIFT VM), SubprocessFailed (check stderr_tail), NoCsvProduced (module ran but wrote no CSV — usually the artifact class is absent on this image), OutputRead (rare IO).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "MacTriageInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "module": {
+                      "description": "Which `mac_apt` module to run. MUST be one of the allow-listed names (see\nthe tool description); any other value is rejected with `ModuleNotAllowed`\nbefore a subprocess runs.",
+                      "type": "string"
+                    },
+                    "image_path": {
+                      "description": "Path to the mounted macOS image root (a `MOUNTED` input for `mac_apt`).",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "module",
+                    "image_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Triage macOS Image (mac_apt)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "cloud_audit",
+                "description": "Parse ONE allow-listed cloud/identity audit log into normalized events. The attacker center of gravity has shifted to identity and control-plane abuse (rogue IAM, OAuth consent, MFA fatigue, inbox-rule exfil, console takeover), and no SIFT binary parses cloud logs — this is pure-Rust new code, no subprocess. provider MUST be one of: cloudtrail (AWS API calls — rogue IAM, AssumeRole abuse, S3 exfil, CloudTrail disable), entra_signin (Azure AD sign-ins — impossible travel, MFA fatigue, new SP consent), entra_audit (Entra directory audit — role grants, app consent), m365_ual (M365 Unified Audit Log — BEC, inbox rules, mail-forwarding, mass download), gcp_audit, workspace, k8s_audit (exec-into-pod, privileged pod, RBAC escalation), vpc_flow (AWS flow logs — exfil volume, C2). Any other value is rejected with ProviderNotAllowed. Accepts a top-level JSON array, {Records:[...]} / {value:[...]} containers, JSONL (one object per line), or space-delimited VPC flow text. Use AFTER case_open. log_path is the exported log file. Default limit 10000. Returns provider + events[] — each a normalized envelope {timestamp, actor, source_ip, action, resource, outcome, raw} so the agent can reason across providers — plus events_seen. ERRORS: ProviderNotAllowed (use an allow-listed provider), LogNotFound (verify the path), ReadFailed (IO error), ParseFailed (content not the expected format for that provider).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "CloudAuditInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Audit correlation only.",
+                      "type": "string"
+                    },
+                    "provider": {
+                      "description": "Which cloud provider's log format to parse. MUST be one of: `cloudtrail`,\n`entra_signin`, `entra_audit`, `m365_ual`, `gcp_audit`, `workspace`,\n`k8s_audit`, `vpc_flow`. Any other value is rejected with\n`ProviderNotAllowed`.",
+                      "type": "string"
+                    },
+                    "log_path": {
+                      "description": "Path to the log file (JSON, JSONL, JSON-in-CSV, or space-delimited flow).",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on events emitted. Default `10_000`.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "provider",
+                    "log_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Cloud/Identity Audit Log",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "journalctl_query",
+                "description": "Read a binary systemd journal file via a fixed `journalctl --file <journal_path> -o json` subprocess and return its entries as generic rows. LINUX-HOST triage surface: systemd journals (/var/log/journal/<machine-id>/*.journal) are opaque binary blobs — journalctl is the only first-party reader. GPL — invoked as a SUBPROCESS only per the Spec #2 invariant, never linked. Use AFTER case_open on a journal extracted from the mounted image. Optional `since` / `until` bound the time window (passed to journalctl --since/--until; supply a UTC ISO-8601 timestamp). Default limit 10000 rows. journalctl binary discovery: $JOURNALCTL_BIN env var first, then PATH lookup. Returns rows[] (one free-form key/value map per journal entry — systemd field names like MESSAGE, _PID, _SYSTEMD_UNIT, __REALTIME_TIMESTAMP) + rows_seen + stderr_tail. The row shape is intentionally unstructured: systemd's field set varies per unit and per version, and pinning a typed shape would drop fields. ERRORS: NotFound / NotRegular (verify the journal path inside the mounted image), BinaryNotFound (install systemd or set $JOURNALCTL_BIN), SubprocessFailed (journalctl returned non-zero — check stderr_tail; common causes: not a journal file, incompatible journal version), OutputParse (a stdout line was not valid JSON; rare, indicates a journalctl version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "JournalctlQueryInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "journal_path": {
+                      "description": "Path to a binary systemd journal file (a `*.journal` file under\n`/var/log/journal/<machine-id>/` in the mounted image). Passed\nverbatim to `journalctl --file`.",
+                      "type": "string"
+                    },
+                    "since": {
+                      "description": "Optional lower time bound passed to `journalctl --since`. systemd\naccepts ISO-8601 (`2026-04-25 00:00:00`) among other formats; the\nagent should supply a UTC ISO-8601 timestamp.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "until": {
+                      "description": "Optional upper time bound passed to `journalctl --until`.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`. A busy host's journal\ncan hold millions of entries; the cap keeps responses bounded.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "journal_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Query systemd Journal (journalctl)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "login_accounting",
+                "description": "Parse a Linux login-accounting database (wtmp / btmp) via a fixed `last -f <accounting_path> -F -w -R` subprocess and return typed login records. LINUX-HOST triage surface: wtmp records successful logins/logouts/reboots, btmp records FAILED attempts — both are opaque binary utmp-format files that `last` (util-linux) reads. GPL — invoked as a SUBPROCESS only per the Spec #2 invariant, never linked. An interactive login from an unexpected host, an off-hours root session, or a burst of btmp failures are classic lateral-movement / brute-force signals (pair with journalctl_query / ausearch for corroboration). Use AFTER case_open on a wtmp/btmp extracted from the mounted image. Default limit 10000 rows. last binary discovery: $LAST_BIN env var first, then PATH lookup. Returns rows[] (user, line, host, login_iso?, logout_iso?, raw) + rows_seen + stderr_tail. The flags force full absolute times (-F), wide untruncated columns (-w), and suppress the DNS column (-R) so the table stays positional. Each row keeps the verbatim `last` line under `raw`. ERRORS: NotFound / NotRegular (verify the wtmp/btmp path inside the mounted image), BinaryNotFound (install util-linux or set $LAST_BIN), SubprocessFailed (last returned non-zero — check stderr_tail; common cause: not a utmp-format file).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "LoginAccountingInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "accounting_path": {
+                      "description": "Path to a binary login-accounting database — a `wtmp` (successful\nsessions) or `btmp` (failed attempts) file from the mounted\nimage. Passed verbatim to `last -f`.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`. A long-lived host's\n`wtmp` can hold tens of thousands of sessions; the cap keeps\nresponses bounded.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "accounting_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse Login Accounting (wtmp/btmp)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "ausearch",
+                "description": "Read a Linux audit log (auditd's audit.log) via a fixed `ausearch -i -if <audit_log_path>` subprocess and return its records as generic rows. LINUX-HOST triage surface: auditd is the authoritative syscall-level record (execve, connect, file access, USER_LOGIN) on a hardened host; ausearch (audit / audit-libs package) is the canonical reader and -i interprets numeric uids/syscalls into names. GPL — invoked as a SUBPROCESS only per the Spec #2 invariant, never linked. INSTALL-FIRST: ausearch is NOT present on the stock SANS SIFT VM, so a missing binary is an honest BinaryNotFound limitation, not a crash. Use AFTER case_open on an audit.log extracted from the mounted image. Default limit 10000 records. ausearch binary discovery: $AUSEARCH_BIN env var first, then PATH lookup. Returns rows[] (one free-form key/value map per type=... record — fields vary by record type: SYSCALL / EXECVE / PATH / USER_LOGIN; the verbatim line is kept under `raw`) + rows_seen + stderr_tail. A zero-match search is returned as an empty row set, not an error. ERRORS: NotFound / NotRegular (verify the audit.log path inside the mounted image), BinaryNotFound (install auditd / set $AUSEARCH_BIN — absent on the SIFT VM by default), SubprocessFailed (ausearch returned a real error — check stderr_tail; common cause: not an audit.log file).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "AusearchInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "audit_log_path": {
+                      "description": "Path to a Linux audit log (`/var/log/audit/audit.log` or a\nrotated `audit.log.N`) from the mounted image. Passed verbatim\nto `ausearch -if`.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows emitted. Default `10_000`. A busy hardened host's\naudit log can hold millions of records; the cap keeps responses\nbounded.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "audit_log_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Search Linux Audit Log (ausearch)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "nfdump_query",
+                "description": "Read NetFlow / IPFIX / sFlow records from a captured flow file via a FIXED `nfdump -r <flow_path> -o json` subprocess (BSD-3; subprocess-only). INSTALL-FIRST: `nfdump` is absent on the stock SIFT VM, so an un-installed host returns BinaryNotFound and the lane degrades honestly. POOL B exfil triage: large outbound byte counts, beaconing to a single destination, or connections to a known-bad IP show up in flow data without the full PCAP. Use AFTER case_open. flow_path is the captured flow dump (nfcapd-style). There is deliberately NO free-text filter field — nfdump's filter language would be an injection sink — so narrow with the typed limit and filter rows agent-side. Default limit 10000. Returns rows[] (generic flow-record column maps, exactly as nfdump emitted them — the column set varies with flow version), rows_seen (pre-limit), and stderr_tail. ERRORS: FlowNotFound / FlowNotRegular (verify the path points at a flow file), BinaryNotFound (install via `sudo apt-get install -y nfdump` or set $NFDUMP_BIN), SubprocessFailed (nfdump returned non-zero — check stderr_tail; common cause: not a valid flow file), OutputParse (stdout was not the expected JSON; rare, indicates an nfdump version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "NfdumpQueryInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "flow_path": {
+                      "description": "Path to the captured flow file (an `nfcapd`-style `NetFlow` / IPFIX\ndump). Passed verbatim to `nfdump -r`; read-only.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows returned. Default `10_000`. A busy collector can\nemit millions of flow records, so the cap keeps responses bounded.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "flow_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Query NetFlow/IPFIX (nfdump)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "suricata_eve",
+                "description": "Replay a PCAP through the Suricata network IDS via a FIXED `suricata -r <pcap_path> -l <outdir>` subprocess (GPL-2.0; subprocess-only per Spec #2 invariant), then read+parse the resulting eve.json. INSTALL-FIRST: `suricata` is absent on the stock SIFT VM, so an un-installed host returns BinaryNotFound and the lane degrades honestly. POOL B exfil + intrusion triage: alert, flow, dns, http, tls, and fileinfo events all land in eve.json keyed by event_type. Suricata writes into a per-call temp output directory that is cleaned up after the events are read. Use AFTER case_open. pcap_path is the capture to replay. Default limit 10000 events. Returns events[] (generic eve.json event maps, exactly as Suricata emitted them — the field set varies with event_type), events_seen (pre-limit), and stderr_tail. ERRORS: PcapNotFound / PcapNotRegular (verify the path points at a capture), BinaryNotFound (install via `sudo apt-get install -y suricata` or set $SURICATA_BIN), SubprocessFailed (Suricata returned non-zero — check stderr_tail), NoOutput (Suricata wrote no eve.json — empty or unreadable capture), OutputParse (an eve.json line was not valid JSON; rare, indicates a Suricata version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "SuricataEveInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "pcap_path": {
+                      "description": "Path to the PCAP / PCAPNG capture Suricata replays. Passed verbatim\nto `suricata -r`; read-only.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on events returned. Default `10_000`. A busy capture can\nproduce hundreds of thousands of `eve.json` events, so the cap keeps\nresponses bounded.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "pcap_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Run Suricata IDS (eve.json)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "indx_parse",
+                "description": "Parse an NTFS directory-index ($I30 / INDX) stream with Willi Ballenthin's INDXParse.py, including entries recovered from index slack space. The $I30 stream is the canonical 'this file used to live in this directory' artifact: even after a file is deleted and its $MFT record reused, its INDX entry can survive in slack carrying the $FN MAC times — an anti-forensic-deletion corroboration surface. INSTALL-FIRST: INDXParse.py is NOT on stock SIFT; install with `pip install INDXParse` (or `pipx install INDXParse`), which exposes the INDXParse.py console script. When absent this tool returns BinaryNotFound and every other tool keeps working. Use AFTER case_open with indx_path pointing at a carved $I30 / INDX file extracted from the image. Default limit 10000 rows. Invocation is fixed argv `INDXParse.py <indx_path>`; with no mode flag INDXParse.py defaults to CSV output of the dir index type. We parse its own `,\\t`-delimited table (header + rows) into generic rows[] mapping each column (FILENAME, PHYSICAL SIZE, LOGICAL SIZE, MODIFIED/ACCESSED/CHANGED/CREATED TIME) to its value, plus rows_seen and stderr_tail. Binary discovery: $INDXPARSE_BIN env var first, then PATH lookup for INDXParse.py. ERRORS: NotFound / NotRegular (verify the path is a carved INDX file, not a directory), BinaryNotFound (install INDXParse or set $INDXPARSE_BIN), SubprocessFailed (INDXParse.py returned non-zero — check stderr_tail; the file may not be a valid INDX stream), OutputParse (no header line in stdout; rare).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "IndxParseInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "indx_path": {
+                      "description": "Path to the NTFS directory-index stream to parse — a carved\n`$I30` / `INDX` file extracted from the evidence image.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows returned. Default `10_000`. A single directory\nindex rarely holds more, but slack-space recovery on a large\ndirectory can inflate the count.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "indx_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Parse NTFS Directory Index (INDXParse)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "vel_collect",
+                "description": "Run a Velociraptor artifact via `velociraptor artifacts collect` and stream the resulting rows. Generic trampoline over Velociraptor's 200+ built-in DFIR artifacts (Windows.Forensics.Prefetch, Windows.Persistence.Services, Generic.Forensic.LocalHashes, etc.) — the agent picks the artifact name and supplies any required parameters via `args` (e.g. {\"device\":\"C:\"}). Apache-2.0; subprocess-only per Spec #2. Use AFTER case_open. artifact must be a dotted-path name like `Windows.Forensics.Prefetch` (validated up-front to keep injection out of argv). args is an optional `key=value` map; keys must be `[A-Za-z_][A-Za-z0-9_]*`. Default limit 10000 rows. Velociraptor binary discovery: $VELOCIRAPTOR_BIN env var first, then PATH lookup for `velociraptor` (single-binary release; install from https://github.com/Velocidex/velociraptor/releases). Returns rows[] {artifact, fields: free-form column map} + rows_seen + stderr_tail. The fields map is intentionally unstructured — every artifact has its own column set, and pinning a typed shape would be hostile to the agent's flexibility. PAIR WITH yara_scan and registry_query for live-response corroboration: Velociraptor artifacts often surface persistence and execution evidence in a single row whose source artifacts also exist as standalone tools — cross-checking those tools confirms the Velociraptor row is not a parsing artefact. ERRORS: BinaryNotFound (install Velociraptor or set $VELOCIRAPTOR_BIN), InvalidArtifactName (artifact name failed dotted-path validation; check spelling against `velociraptor artifacts list`), InvalidArgName (an arg key contained shell-meaningful characters), SubprocessFailed (Velociraptor returned non-zero; check stderr_tail), OutputParse (stdout was neither JSONL nor a JSON array — usually a Velociraptor version mismatch).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "VelCollectInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "artifact": {
+                      "description": "Velociraptor artifact name (e.g. `Windows.Forensics.Prefetch`,\n`Generic.Forensic.LocalHashes`). Must match the dotted-path\npattern Velociraptor uses; rejected up-front to keep injection\nout of the subprocess argv.",
+                      "type": "string"
+                    },
+                    "args": {
+                      "description": "Optional `key=value` parameters passed to the artifact via\n`--args`. Velociraptor artifacts are heavily parameterized\n(target paths, glob patterns, max sizes, etc.) — the schema\nfor each artifact lives with Velociraptor, not here.",
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows returned. Default `10_000`. Some artifacts\n(e.g. `Generic.Forensic.LocalHashes`) can emit millions of\nrows on a fully-populated host — the cap is a safety net.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "artifact"
+                  ]
+                },
+                "annotations": {
+                  "title": "Collect Velociraptor Artifact",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": true
+                }
+              },
+              {
+                "name": "browser_history",
+                "description": "Read visited URLs from an offline browser-history SQLite database — Chrome/Edge `History` (…/User Data/Default/History) or Firefox `places.sqlite`. POOL B exfil + triage surface: a downloaded-payload URL, a credential-phishing visit, or a C2 panel opened in a browser lands here. Use AFTER case_open with history_path pointing at the file extracted from the mounted image (pass the extracted copy, not a live profile). Opened READ-ONLY + immutable, so it never writes a -wal/-journal next to the evidence. Auto-detects the browser by schema (Chrome urls/visits vs Firefox moz_places) and normalizes timestamps to UTC ISO-8601Z from each native epoch (Chrome WebKit µs-since-1601, Firefox µs-since-1970). Default limit 10000, newest last-visit first. Returns browser_family, rows[] {url, title, last_visit_time_iso, visit_count}, rows_seen. HONEST SCOPE: a row CONFIRMS a URL was RECORDED AS VISITED at time T (a browser-artifact fact) — it does NOT assert execution, so a single browser_history Finding is a legitimate CONFIRMED browser fact and never trips the ≥2-artifact-class execution rule; intent is a separate 'hypothesis:' layer. ERRORS: NotFound (verify path), Unreadable (not openable), ParseFailed (corrupt DB / unexpected column shape), UnknownSchema (a valid SQLite file that is neither a Chrome nor a Firefox history DB).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "BrowserHistoryInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the parser.",
+                      "type": "string"
+                    },
+                    "history_path": {
+                      "description": "Path to the history `SQLite` database: a Chrome/Edge `History` file\n(`.../User Data/Default/History`) or a Firefox `places.sqlite`.\nPass the file extracted from the mounted image, not a live profile.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Hard cap on rows returned, highest `last_visit_time` first.\nDefault 10000.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint",
+                      "minimum": 0
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "history_path"
+                  ]
+                },
+                "annotations": {
+                  "title": "Read Browser History",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "hashset_lookup",
+                "description": "Look up file hashes against operator-provisioned known-good and known-bad hash sets — Autopsy-class NSRL hash flagging behind a typed read-only tool. Use AFTER case_open. hashes[] takes 1-10000 hex MD5(32)/SHA-1(40)/SHA-256(64) digests (validated, lowercased, deduplicated). hashset_paths[] optionally names explicit set files {path, disposition: known_good|known_bad, name?}; when empty, the tool enumerates $FINDEVIL_HASHSET_DIR/known_good/** and known_bad/** (.txt/.hashes text sets, .db/.sqlite/.sqlite3 SQLite sets; disposition from the subdirectory, name = file stem). A missing env var/dir degrades honestly: empty sets_loaded, every hash unknown — never an error. Text sets (one hex hash per line, '#' comments) are STREAMED so multi-GB NSRL exports never load into memory. SQLite sets open READ-ONLY+immutable (never writes -wal/-journal next to the set) and support NSRL RDS v3 (FILE table, md5/sha1/sha256 columns) and generic hashes(hash) schemas via parameterized lookups only; an unrecognized schema records an error on that set's sets_loaded entry and is skipped. Returns results[] {hash, disposition: known_good|known_bad|unknown, matched_sets[]} sorted by hash — known_bad takes precedence over known_good when both match — plus sets_loaded[] {name, kind: text|sqlite_rds|sqlite_generic, disposition, path, error?} sorted by name, and hashes_checked (unique count). Deterministic: no wall-clock. HONEST SCOPE: a known_bad match is a LEAD until corroborated (hash sets can be stale or mislabeled); known_good means only 'present in a reference set' — NEVER proof a file is benign; unknown means only that the loaded sets did not contain the hash. ERRORS: BadHashCount / InvalidHash (fix the hashes array — set-level failures never error, they degrade into sets_loaded[].error).",
+                "input_schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "title": "HashsetLookupInput",
+                  "type": "object",
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior `case_open` call. Accepted for audit-log\ncorrelation; not consumed by the lookup.",
+                      "type": "string"
+                    },
+                    "hashes": {
+                      "description": "Hashes to look up: each must be hex MD5 (32 chars), SHA-1 (40) or\nSHA-256 (64). 1 to 10000 entries; normalized to lowercase and\ndeduplicated before matching.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "hashset_paths": {
+                      "description": "Explicit hash-set files to check. When empty (the default) the tool\nenumerates `$FINDEVIL_HASHSET_DIR/known_good/**` and\n`$FINDEVIL_HASHSET_DIR/known_bad/**` instead.",
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/HashsetRef"
+                      },
+                      "default": []
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "case_id",
+                    "hashes"
+                  ],
+                  "$defs": {
+                    "HashsetRef": {
+                      "description": "One explicit hash-set file reference.",
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "description": "Path to the hash-set file (text or `SQLite`; detected by content).",
+                          "type": "string"
+                        },
+                        "disposition": {
+                          "description": "Whether a match in this set marks the hash known-good (NSRL-style\nreference set) or known-bad (IOC / malware hash list).",
+                          "$ref": "#/$defs/SetDisposition"
+                        },
+                        "name": {
+                          "description": "Display name for the set. Defaults to the file stem.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": [
+                        "path",
+                        "disposition"
+                      ]
+                    },
+                    "SetDisposition": {
+                      "description": "Disposition an operator assigns to a whole hash set.",
+                      "type": "string",
+                      "enum": [
+                        "known_good",
+                        "known_bad"
+                      ]
+                    }
+                  }
+                },
+                "annotations": {
+                  "title": "Look Up Hash Sets (NSRL / Known-Bad)",
+                  "read_only_hint": true,
+                  "destructive_hint": false,
+                  "idempotent_hint": true,
+                  "open_world_hint": false
+                }
+              },
+              {
+                "name": "audit_append",
+                "description": "Append one event to the case's hash-chained JSONL audit log. Call this after EVERY tool invocation, finding emission, contradiction, plan change, and analyst decision — the chain is the M2 chain-of-custody backbone. Each line embeds prev_hash linking to SHA-256 of the previous line; rewriting history breaks the chain on verify and the manifest will fail FRE 902(14) authentication. Common kinds: 'tool_call_start', 'tool_call_output', 'finding_approved', 'agent_message', 'plan_proposed', 'contradiction'. The path argument is the absolute path to the case's audit.jsonl (created if missing). Returns the seq, ts, prev_hash, and line_hash so the caller can assert the chain link landed cleanly. On error: check the path is writable and that no concurrent process is appending.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "Absolute path to audit.jsonl. Created if missing.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "description": "Event kind, e.g. 'tool_call_start', 'tool_call_output', 'finding_approved'.",
+                      "minLength": 1,
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "payload": {
+                      "additionalProperties": true,
+                      "description": "Event body. Will be RFC-8785 canonicalized before hashing.",
+                      "title": "Payload",
+                      "type": "object"
+                    },
+                    "ts": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional UTC ISO-8601Z timestamp; defaults to now().",
+                      "title": "Ts"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "kind",
+                    "payload"
+                  ],
+                  "title": "AuditAppendInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "audit_verify",
+                "description": "Replay an audit-log hash chain and report whether it verifies cleanly. Use this before manifest_finalize (sanity check) and during offline replay by a third party validating the FRE 902(14) self-authenticating evidence chain. Detects: (1) prev_hash mismatch (tampering), (2) seq gaps (torn writes / append race), (3) non-canonical lines (a writer that didn't use canonicalize_json). Returns ok=True + record_count on success; ok=False + error string on the first break (the rest is unverified — the chain breaks at the first bad link). Missing-file is treated as an empty (valid) log and returns ok=True, count=0; use this to distinguish 'no events yet' from 'chain broken'.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "Absolute path to audit.jsonl.",
+                      "title": "Path",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "title": "AuditVerifyInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "manifest_finalize",
+                "description": "TERMINAL crypto-custody step (M2). Call this AFTER every finding is verified, every contradiction is resolved, and the audit chain is settled — once the manifest is written, no further tool calls should append to the audit log for this run. Builds run.manifest.json by: (1) iterating the audit log, (2) extracting tool_call_output digests + finding digests as Merkle leaves, (3) computing the SHA-256 root, (4) signing the canonicalized body. signer='ed25519' (default) is a REAL local-keypair signature that verifies offline; signer='sigstore' for production identity + transparency log (keyless Fulcio/Rekor — requires $SIGSTORE_ID_TOKEN); signer='stub' is an explicit dev placeholder. This is the terminal step — once the manifest is signed the run is closed. REFUSES to seal a run containing any finding_approved record without a tool_call_id recorded earlier in the audit chain — the 'every Finding cites a tool_call_id' invariant is enforced here in code, not just by prompts. On error: most common cause is the audit_log_path doesn't exist or has been tampered with — run audit_verify first to confirm the chain is clean.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_id": {
+                      "description": "UUID4 of the case.",
+                      "minLength": 1,
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "description": "Run identifier (UUID4 or ULID).",
+                      "minLength": 1,
+                      "title": "Run Id",
+                      "type": "string"
+                    },
+                    "started_at": {
+                      "description": "UTC ISO-8601Z timestamp of run start.",
+                      "minLength": 1,
+                      "title": "Started At",
+                      "type": "string"
+                    },
+                    "audit_log_path": {
+                      "description": "Absolute path to audit.jsonl.",
+                      "title": "Audit Log Path",
+                      "type": "string"
+                    },
+                    "output_path": {
+                      "description": "Where to write run.manifest.json.",
+                      "title": "Output Path",
+                      "type": "string"
+                    },
+                    "signer": {
+                      "default": "ed25519",
+                      "description": "ed25519 = REAL local-keypair signature, verifies offline (default); sigstore = keyless Fulcio+Rekor, identity + transparency log (Spec #2 §7.1 tier 1; the customer-release tier); stub = deterministic test placeholder (explicit opt-in, never proof).",
+                      "enum": [
+                        "stub",
+                        "ed25519",
+                        "sigstore"
+                      ],
+                      "title": "Signer",
+                      "type": "string"
+                    },
+                    "extra": {
+                      "additionalProperties": true,
+                      "description": "Free-form metadata embedded in the manifest (image_path, model, etc.).",
+                      "title": "Extra",
+                      "type": "object"
+                    },
+                    "anchor_transparency": {
+                      "default": false,
+                      "description": "OPT-IN: publish the audit Merkle root to a public Sigstore Rekor transparency log (RFC-3161 TSA fallback) so a third party can prove when the sealed root existed. Absent by default — when false the manifest is byte-identical and no network is touched. Requires the operator to also set FINDEVIL_REKOR_ENABLE=1; requesting it without that opt-in fails closed. Only the bare 32-byte SHA-256 root leaves the host (no evidence text). The anchor is attached AFTER signing and excluded from the signed body, so it never alters the signature.",
+                      "title": "Anchor Transparency",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "case_id",
+                    "run_id",
+                    "started_at",
+                    "audit_log_path",
+                    "output_path"
+                  ],
+                  "title": "ManifestFinalizeInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "manifest_verify",
+                "description": "Offline verify of run.manifest.json — the FRE 902(14) self-authentication step any third party can run without contacting our servers. Performs four independent checks: (1) audit_chain_ok — replays the linked audit.jsonl; (2) merkle_root_ok — rebuilds the tree from declared leaves and compares to merkle_root_hex; (3) leaf_count_ok — sanity check on the leaves array length; (4) signature_present — confirms a signer bundle is attached; signature_kind reports ed25519/sigstore/stub and signature_verified is True only when the manifest carries an offline-verified Ed25519 signature. Sigstore bundles are recorded for identity-policy-aware verification, while stub bundles are dev placeholders. overall=True only if the chain, Merkle, leaf-count, and signature-presence checks pass. transparency_ok is a separate non-gating side-signal: True when the optional Sigstore Rekor / RFC-3161 anchor of the Merkle root verifies offline, and vacuously True when a run carries no anchor (absent by default) — it never gates overall. If the manifest was moved/renamed, pass audit_log_path explicitly to override the path embedded in the manifest. On verify failure: the per-field detail string identifies which check failed and shows the specific mismatch (e.g. 'declared root abc... != rebuilt def...').",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "manifest_path": {
+                      "description": "Absolute path to run.manifest.json.",
+                      "title": "Manifest Path",
+                      "type": "string"
+                    },
+                    "audit_log_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Override audit_log_path embedded in the manifest. Useful when verifying a manifest copied to a different directory.",
+                      "title": "Audit Log Path"
+                    }
+                  },
+                  "required": [
+                    "manifest_path"
+                  ],
+                  "title": "ManifestVerifyInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "verify_finding",
+                "description": "M4 verifier stage — re-run the Rust DFIR tool call cited by a Finding's tool_call_id and decide approve / reject / downgrade. Run this AFTER both pools have emitted findings and BEFORE judge_findings. The verifier is the architectural guard for the 'every Finding cites a tool_call_id' invariant: rejected = no tool_call_id (Spec violation) or replay raised an MCP error; downgraded = output_sha256 drifted between original run and replay (still real evidence, just one tier less confident); approved = byte-for-byte match. Spawns a fresh findevil-mcp subprocess per call so replays are independent. tool_call_index must map every cited tool_call_id to its original {tool_name, arguments, output_sha256} from the audit log — build this index from your audit_verify pass before calling here. On error: if an MCP rpc error code surfaces, check that findevil_mcp_command is correct (default: ['cargo','run','--release','-p','findevil-mcp','--quiet']).",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "finding": {
+                      "additionalProperties": true,
+                      "description": "The Finding to re-verify, as a dict matching the Finding AgentEvent schema (case_id, finding_id, tool_call_id, artifact_path, confidence, description, etc.). A CONFIRMED/INFERRED finding SHOULD carry asserted_values [{path, expected, match, count?}] — the structured fact(s) it claims; after the cited output reproduces, the verifier re-extracts each from that output (entailment check) and rejects a misread. A wrong hard IDENTITY anchor (hash/IP) is rejected outright; a count claim (set count>1) backed by fewer entailed lines is demoted.",
+                      "title": "Finding",
+                      "type": "object"
+                    },
+                    "tool_call_index": {
+                      "additionalProperties": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "description": "Map tool_call_id -> {tool_name, arguments, output_sha256} from the audit log. The verifier looks up the cited tool_call_id here, then re-runs that exact call.",
+                      "title": "Tool Call Index",
+                      "type": "object"
+                    },
+                    "findevil_mcp_command": {
+                      "description": "Argv to launch findevil-mcp (the Rust DFIR tool server). Example: ['cargo', 'run', '--release', '-p', 'findevil-mcp', '--quiet'].",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Findevil Mcp Command",
+                      "type": "array"
+                    },
+                    "force_fresh_replay": {
+                      "default": false,
+                      "description": "Bypass replay cache when a caller supplies pooled verifier execution.",
+                      "title": "Force Fresh Replay",
+                      "type": "boolean"
+                    },
+                    "downgrade_on_drift": {
+                      "default": false,
+                      "description": "Terminal drift policy. False (first pass): sha256 drift on a CONFIRMED finding is rejected so the orchestrator re-dispatches once with a fresh replay. True (the re-dispatch attempt): persistent drift takes the terminal downgrade.",
+                      "title": "Downgrade On Drift",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "finding",
+                    "tool_call_index",
+                    "findevil_mcp_command"
+                  ],
+                  "title": "VerifyFindingInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "detect_contradictions",
+                "description": "M4 contradiction stage — surface Pool A vs Pool B disagreements BEFORE judge_findings reconciles them. This is the FIRST-CLASS OUTPUT of the ACH moat: most submissions hide contradictions inside a consensus answer; we show them to the analyst as their own event class. Run this AFTER both pools have emitted findings and AFTER verify_finding has triaged them. Four Pool-A-vs-Pool-B contradiction rules (in severity order): (1) same tool_call_id cited by both pools at opposite confidence ends (CONFIRMED vs HYPOTHESIS); (2) same artifact + same tool_call_id but different MITRE techniques; (3) same artifact_path with description token-overlap < 30%; (4) same named entity (binary/hash) asserted present-vs-absent or at mutually exclusive timestamps across disjoint citations. PLUS a cross-source ANTI-FORENSICS 'something is missing' family (scanned over the combined finding set, each a HYPOTHESIS-tier LEAD, never a conclusion): HIDDEN_SERVICE (service with no matching process), NETWORK_WITHOUT_PROCESS (connection with no owning process), INVISIBLE_CONNECTION (connection whose prose has no owner), LOG_WIPE (EID 1102 / explicit clear, optionally + a timeline gap), PREFETCH_WITHOUT (execution artifact with no corroborating trace). These ride the same resolution path with 'afl-' IDs. resolution_required=True for interactive runs (analyst must Trust A / Trust B / Flag before judge fires); =False for --unattended (auto-passes with the contradiction logged in the audit chain). Returns one record per contradiction/lead, the input pool counts, and antiforensics_count (how many records are 'afl-' leads). Empty contradictions list = no disagreements or missing-corroboration leads.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_id": {
+                      "description": "UUID4 of the case.",
+                      "minLength": 1,
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "pool_a": {
+                      "description": "Pool A findings as Finding-event dicts (pool_origin='A').",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Pool A",
+                      "type": "array"
+                    },
+                    "pool_b": {
+                      "description": "Pool B findings as Finding-event dicts (pool_origin='B').",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Pool B",
+                      "type": "array"
+                    },
+                    "resolution_required": {
+                      "default": true,
+                      "description": "True for interactive runs (analyst must Trust A / Trust B / Flag before the judge fires); False for --unattended.",
+                      "title": "Resolution Required",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "case_id",
+                    "pool_a",
+                    "pool_b"
+                  ],
+                  "title": "DetectContradictionsInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "judge_findings",
+                "description": "M4 judge stage — credibility-weighted merge of Pool A + Pool B findings into a single approved set. Run this AFTER verify_finding (so the verifier_actions are populated for prior_accuracy) and AFTER detect_contradictions (so the analyst's resolution decisions are baked in). Implements the Estornell ICML 2025 formula: each pool's score is its raw confidence *credibility, where credibility = prior_accuracy *(1 + corroboration_bonus). Findings sharing (tool_call_id, artifact_path) merge into one MergedFinding with chosen_pool='merged'; solo findings keep their pool letter. The merged_confidence then thresholds to a label: ≥0.80 → CONFIRMED, ≥0.50 → INFERRED, < 0.50 → HYPOTHESIS (HYPOTHESIS findings are still emitted — the epistemic hierarchy permits them). budget_seconds defaults to 120s (Spec #2 §8.1); a 0-second budget force-fails on the first iteration for tests. Returns merged[] (each entry has the full math: pool_a_score, pool_b_score, credibility_a, credibility_b, corroborated) plus budget_exceeded flag. Injection-escalation hook: pass injection_affected_tool_call_ids (correlated from the injection_alerts.jsonl sidecar ledger) and any merged finding citing -- or derived_from -- one of those tool calls is flagged needs_human_review and listed in human_review_finding_ids. This routes injection-affected evidence to a human; it never changes the merge math or the finding's confidence.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "pool_a_findings": {
+                      "description": "Pool A findings as Finding-event dicts.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Pool A Findings",
+                      "type": "array"
+                    },
+                    "pool_a_verifier_actions": {
+                      "description": "VerifierAction-event dicts for Pool A findings.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Pool A Verifier Actions",
+                      "type": "array"
+                    },
+                    "pool_b_findings": {
+                      "description": "Pool B findings as Finding-event dicts.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Pool B Findings",
+                      "type": "array"
+                    },
+                    "pool_b_verifier_actions": {
+                      "description": "VerifierAction-event dicts for Pool B findings.",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Pool B Verifier Actions",
+                      "type": "array"
+                    },
+                    "budget_seconds": {
+                      "default": 120.0,
+                      "description": "Wall-clock budget for the merge (Spec #2 §8.1 default 120s).",
+                      "exclusiveMinimum": 0.0,
+                      "title": "Budget Seconds",
+                      "type": "number"
+                    },
+                    "injection_affected_tool_call_ids": {
+                      "description": "tool_call_ids whose tool output was injection-neutralized at the MCP-output boundary (correlated from the injection_alerts.jsonl sidecar ledger). Any merged finding citing -- or derived from -- one of these is flagged needs_human_review; the merge math is unchanged.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Injection Affected Tool Call Ids",
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "pool_a_findings",
+                    "pool_b_findings"
+                  ],
+                  "title": "JudgeFindingsInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "correlate_findings",
+                "description": "FINAL ACH gate before manifest_finalize. Applies the agent-config/SOUL.md cross-artifact rule: an execution claim must be supported by ≥2 distinct artifact classes (disk + log + memory). Findings that cite execution (description tokens like 'executed', 'ran', 'launched', or MITRE prefixes T1059/T1106/T1129/T1203/T1543/T1547/T1053) are checked against the rule and DOWNGRADED one tier when corroboration is missing. The hard-coded special case from agent-config/MEMORY.md: Amcache-ONLY execution claims always downgrade because Amcache LastModified is catalog-registration time, NOT execution time. Strong corroboration (Prefetch + Amcache/Shimcache pair, OR Sysmon/Carbon Black/CrowdStrike telemetry mentioned in the description) keeps the original confidence. Pass the judge's merged output here (ideally; the tool also handles raw pool findings). Returns refined[] (same length as input; confidence may be lower) plus outcomes[] (one CorrelationOutcome per finding describing the action taken and why, including the structured gate/severity/required_pairs/missing_classes record when a per-technique corroboration gate fired).",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "findings": {
+                      "description": "Findings to correlate (typically the judge's merged output).",
+                      "items": {
+                        "additionalProperties": true,
+                        "type": "object"
+                      },
+                      "title": "Findings",
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "findings"
+                  ],
+                  "title": "CorrelateFindingsInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "memory_remember",
+                "description": "Write a (case_id, kind, key, value, sha256) row to the cross-case FTS5 memory store so that future investigations can recall this observation. Call when you encounter a noteworthy IOC, hash, TTP, hostname, or finding summary you'd want a future case to see. Hermes-pattern (A3 §2.2). The store_path argument is the absolute path to memory.sqlite — typically ~/.local/state/findevil/memory.sqlite or %LOCALAPPDATA%\\findevil\\memory.sqlite on Windows. Returns an echo of the key fields. On error: check the store_path parent directory is writable.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "store_path": {
+                      "description": "Absolute path to memory.sqlite. Created if missing.",
+                      "title": "Store Path",
+                      "type": "string"
+                    },
+                    "case_id": {
+                      "minLength": 1,
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "description": "One of: 'ioc', 'hash', 'ttp', 'hostname', 'finding_summary'.",
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "key": {
+                      "minLength": 1,
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "value": {
+                      "minLength": 1,
+                      "title": "Value",
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "description": "Lowercase hex SHA-256 with 'sha256:' prefix, e.g. 'sha256:ab12...'.",
+                      "pattern": "^sha256:[0-9a-f]{64}$",
+                      "title": "Sha256",
+                      "type": "string"
+                    },
+                    "ts": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "UTC ISO-8601Z; defaults to now().",
+                      "title": "Ts"
+                    },
+                    "case_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Case Path"
+                    },
+                    "audit_log_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional absolute path to the case audit.jsonl. When set, a 'memory_remember' record is appended so the run records THAT a write happened (process provenance). This is NOT evidence: the record is excluded from the Merkle root and carries no tool_call_id.",
+                      "title": "Audit Log Path"
+                    }
+                  },
+                  "required": [
+                    "store_path",
+                    "case_id",
+                    "kind",
+                    "key",
+                    "value",
+                    "sha256"
+                  ],
+                  "title": "MemoryRememberInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "memory_recall",
+                "description": "Query the cross-case FTS5 memory store for prior-case observations matching a search. Use this BEFORE proposing a finding to check whether you've seen this IOC/hash/TTP in a previous investigation — reduces re-investigation hallucination on patterns you already know. Hermes-pattern (A3 §2.2). **Query semantics: exact phrase match.** The query string is phrase-quoted before being passed to FTS5 MATCH (so 'evil.com' or 'T1059.001' match safely without tripping on the dot). Multi-word queries become exact-phrase searches: pass 'powershell' alone, NOT 'powershell encoded' (which would only hit rows containing that literal two-word phrase). Hits are returned ordered by BM25 relevance * 90-day exponential decay. The kind argument optionally filters to one of: 'ioc', 'hash', 'ttp', 'hostname', 'finding_summary'. Empty hits list means no prior cases matched — that's a useful signal too.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "store_path": {
+                      "description": "Absolute path to memory.sqlite.",
+                      "title": "Store Path",
+                      "type": "string"
+                    },
+                    "query": {
+                      "description": "FTS5 query string.",
+                      "minLength": 1,
+                      "title": "Query",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional filter: 'ioc'|'hash'|'ttp'|'hostname'|'finding_summary'.",
+                      "title": "Kind"
+                    },
+                    "limit": {
+                      "default": 10,
+                      "maximum": 100,
+                      "minimum": 1,
+                      "title": "Limit",
+                      "type": "integer"
+                    },
+                    "audit_log_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional absolute path to the case audit.jsonl. When set, a 'memory_recall' record is appended so the run records THAT recall happened (process provenance). This is NOT evidence: the record is excluded from the Merkle root and carries no tool_call_id.",
+                      "title": "Audit Log Path"
+                    }
+                  },
+                  "required": [
+                    "store_path",
+                    "query"
+                  ],
+                  "title": "MemoryRecallInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "pool_handoff",
+                "description": "Send an IBM-ACP-shaped agent-to-agent message between roles (pool_a → pool_b, verifier → judge, etc.) and record it as a kind='acp_handoff' line in the case audit JSONL. Use when one pool/role needs to formally hand structured findings or context to another, distinct from natural-language supervisor messaging. The correlation_id lets downstream roles thread replies. Returns the envelope echo so the caller can record the correlation_id for later replies. On error: verify audit_path's parent directory exists and is writable, and that no concurrent process is appending to the same file.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "audit_path": {
+                      "description": "Absolute path to the case's audit.jsonl.",
+                      "title": "Audit Path",
+                      "type": "string"
+                    },
+                    "from_role": {
+                      "enum": [
+                        "pool_a",
+                        "pool_b",
+                        "verifier",
+                        "judge",
+                        "correlator",
+                        "supervisor"
+                      ],
+                      "title": "From Role",
+                      "type": "string"
+                    },
+                    "to_role": {
+                      "enum": [
+                        "pool_a",
+                        "pool_b",
+                        "verifier",
+                        "judge",
+                        "correlator",
+                        "supervisor"
+                      ],
+                      "title": "To Role",
+                      "type": "string"
+                    },
+                    "payload": {
+                      "additionalProperties": true,
+                      "title": "Payload",
+                      "type": "object"
+                    },
+                    "correlation_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Correlation Id"
+                    }
+                  },
+                  "required": [
+                    "audit_path",
+                    "from_role",
+                    "to_role",
+                    "payload"
+                  ],
+                  "title": "PoolHandoffInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "expert_miss_capture",
+                "description": "Record a human expert's required correction to the auto-drafted report as a hash-chained kind='expert_miss' ledger entry. Use before shipping a corrected packet whenever the expert changes the PDF for connector, playbook, rule, QA, escalation, or language reasons. The ledger_path must be an absolute path to expert_misses.jsonl. If FINDEVIL_MISS_GH_ENABLED=1 and gh is on PATH, the tool also attempts to open a GitHub issue labeled miss/<edit_type>; GitHub failure does not fail the capture.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_id": {
+                      "minLength": 1,
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "finding_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Finding Id"
+                    },
+                    "edit_type": {
+                      "enum": [
+                        "connector",
+                        "playbook",
+                        "rule",
+                        "qa",
+                        "escalation",
+                        "language"
+                      ],
+                      "title": "Edit Type",
+                      "type": "string"
+                    },
+                    "edit_text": {
+                      "maxLength": 4000,
+                      "minLength": 1,
+                      "title": "Edit Text",
+                      "type": "string"
+                    },
+                    "expert_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Expert Name"
+                    },
+                    "ledger_path": {
+                      "description": "Absolute path to expert_misses.jsonl.",
+                      "title": "Ledger Path",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "case_id",
+                    "edit_type",
+                    "edit_text",
+                    "ledger_path"
+                  ],
+                  "title": "ExpertMissCaptureInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "accuracy_compare",
+                "description": "Read-only ground-truth ACCURACY DIAGNOSTIC for a finished Case. Scores the run's verdict.json against a curated golden (goldens/<id>/expected-findings.json) and returns TP/FP/FN counts, precision / recall / F1, hallucination_rate, verdict consistency, and negative-assertion coverage (the planted-bait claims a correct run must NOT assert). Matching is description-token coverage, not byte-equality, so a verbose-but-correct run finding still scores against a concise ground-truth claim. This is a DIAGNOSTIC, NEVER a Finding: it does not emit finding_approved and never satisfies a Finding citation (optional scoring sidecars are not evidence). When audit_log_path is given, it appends exactly one non-Finding 'accuracy_diagnostic' record (scalar scores only) to the hash chain so the score is attestable. Inputs: case_dir (required, has verdict.json), golden_path (optional override), audit_log_path (optional, to record the diagnostic). On error: verdict.json or the golden was not found — pass golden_path explicitly.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_dir": {
+                      "description": "Absolute path to a finished Case directory containing verdict.json (the run's scoped Verdict + Findings).",
+                      "title": "Case Dir",
+                      "type": "string"
+                    },
+                    "golden_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional explicit path to the ground-truth golden (goldens/<case-id>/expected-findings.json, or its parent dir). When omitted, the golden is resolved from the verdict.json case_id under the repo's goldens/ directory.",
+                      "title": "Golden Path"
+                    },
+                    "audit_log_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional absolute path to the Case audit.jsonl. When given, a single non-Finding 'accuracy_diagnostic' record (scalar scores only) is appended to the hash chain. This tool NEVER emits a finding_approved record — it is a diagnostic, not a Finding.",
+                      "title": "Audit Log Path"
+                    },
+                    "coverage_manifest_path": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional path to coverage_manifest.json. Reserved for cross-checking scored artifact classes against attempted/parsed coverage; not required for scoring.",
+                      "title": "Coverage Manifest Path"
+                    }
+                  },
+                  "required": [
+                    "case_dir"
+                  ],
+                  "title": "AccuracyCompareInput",
+                  "type": "object"
+                }
+              },
+              {
+                "name": "find_ai_signatures",
+                "description": "Scan supplied text and/or named text artifacts for AI / agent tradecraft signatures and return matches as HYPOTHESIS-tier LEADS. Read-only typed scanner (NOT a filesystem/shell surface): it touches only the inline 'text' and the explicit 'paths' you pass, opens files for read only, and never mutates evidence. The curated GENERAL signature list keys on LLM-assisted tooling and agent-framework fingerprints — LLM output boilerplate (refusals, 'as an AI language model'), agent-framework module names (LangChain/LangGraph, LlamaIndex, Auto-GPT/BabyAGI, CrewAI, AutoGen, Semantic Kernel), the ReAct scratchpad shape, LLM API-client fingerprints (api.openai.com, api.anthropic.com, SDK imports, system_fingerprint), prompt scaffolding, and general model-family identifiers (gpt-/claude-/llama-/mistral-/gemini-). Evidence-agnostic: no image-specific values. EPISTEMIC SCOPE: every match is a LEAD at the HYPOTHESIS tier (confidence_tier='HYPOTHESIS', lead_only=True) — it suggests AI/agent involvement, NEVER that anything executed and NEVER an attribution. A signature alone never satisfies the >=2-artifact-class execution gate; corroborate with an independent artifact class before raising confidence. Pass 'categories' to scope the scan; a file that cannot be read is reported in 'read_errors' and skipped.",
+                "input_schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_id": {
+                      "description": "Case ID from a prior case_open call, for audit correlation.",
+                      "minLength": 1,
+                      "title": "Case Id",
+                      "type": "string"
+                    },
+                    "text": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Inline text to scan (e.g. a recovered script, log slice, or note body). Scanned under the source label '<inline>'. At least one of 'text' or 'paths' must be provided.",
+                      "title": "Text"
+                    },
+                    "paths": {
+                      "description": "Absolute paths to text artifacts to read (open-for-read only) and scan. A path that cannot be read is reported in 'read_errors' and skipped; the scan still completes.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Paths",
+                      "type": "array"
+                    },
+                    "categories": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Optional filter restricting which signature categories are evaluated. Omit to evaluate every category. Unknown categories are rejected at validation.",
+                      "title": "Categories"
+                    },
+                    "limit": {
+                      "default": 500,
+                      "description": "Hard cap on total matches emitted across all sources.",
+                      "maximum": 10000,
+                      "minimum": 1,
+                      "title": "Limit",
+                      "type": "integer"
+                    },
+                    "preview_chars": {
+                      "default": 80,
+                      "description": "Approximate width of the whitespace-collapsed match preview.",
+                      "maximum": 400,
+                      "minimum": 0,
+                      "title": "Preview Chars",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "case_id"
+                  ],
+                  "title": "FindAiSignaturesInput",
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "call": "memory_remember",
+              "args": {
+                "store_path": "/tmp/tmpsdrmd29c/db/memory/memory.sqlite",
+                "case_id": "CASE-2026-0412",
+                "kind": "ioc",
+                "key": "185.220.101.47",
+                "value": "source of the RDP logon (4624 type 10) for CORP\\jsmith on WS-0142",
+                "sha256": "sha256:68072fcea9160d3bc15248f36071117997b72ece4c0ef3cbbabd59f716697466",
+                "audit_log_path": "/tmp/tmpsdrmd29c/db/cases/CASE-2026-0412/audit.jsonl"
+              },
+              "response": {
+                "text": "{\"case_id\":\"CASE-2026-0412\",\"key\":\"185.220.101.47\",\"kind\":\"ioc\",\"sha256\":\"sha256:68072fcea9160d3bc15248f36071117997b72ece4c0ef3cbbabd59f716697466\"}",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.017
+            },
+            {
+              "call": "memory_remember",
+              "args": {
+                "store_path": "/tmp/tmpsdrmd29c/db/memory/memory.sqlite",
+                "case_id": "CASE-2026-0412",
+                "kind": "hash",
+                "key": "upd.exe",
+                "value": "sha256 of C:\\Users\\Public\\upd.exe",
+                "sha256": "1666503f6ef879acfa51965ef4edf343cd93db9cdc33b337689886bd22cc9c24",
+                "audit_log_path": "/tmp/tmpsdrmd29c/db/cases/CASE-2026-0412/audit.jsonl"
+              },
+              "response": {
+                "text": "Input validation error: '1666503f6ef879acfa51965ef4edf343cd93db9cdc33b337689886bd22cc9c24' does not match '^sha256:[0-9a-f]{64}$'",
+                "is_error": true,
+                "timed_out": false
+              },
+              "seconds": 0.004
+            },
+            {
+              "call": "memory_recall",
+              "args": {
+                "store_path": "/tmp/tmpsdrmd29c/db/memory/memory.sqlite",
+                "query": "upd.exe",
+                "limit": 0,
+                "audit_log_path": "/tmp/tmpsdrmd29c/db/cases/CASE-2026-0412/audit.jsonl"
+              },
+              "response": {
+                "text": "Input validation error: 0 is less than the minimum of 1",
+                "is_error": true,
+                "timed_out": false
+              },
+              "seconds": 0.003
+            },
+            {
+              "call": "audit_append",
+              "args": {
+                "path": "/tmp/tmpsdrmd29c/db/cases/CASE-2026-0412/audit.jsonl",
+                "kind": "",
+                "payload": {
+                  "tool": "evtx_query",
+                  "tool_call_id": "tc-0009"
+                }
+              },
+              "response": {
+                "text": "Input validation error: '' should be non-empty",
+                "is_error": true,
+                "timed_out": false
+              },
+              "seconds": 0.002
+            },
+            {
+              "call": "memory_recall",
+              "args": {
+                "store_path": "/tmp/tmpsdrmd29c/db/memory/case-folder-not-a-db",
+                "query": "185.220.101.47",
+                "audit_log_path": "/tmp/tmpsdrmd29c/db/cases/CASE-2026-0412/audit.jsonl"
+              },
+              "response": {
+                "text": "{\"error\":{\"kind\":\"handler\",\"message\":\"OperationalError: unable to open database file\"}}",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.003
+            },
+            {
+              "call": "run",
+              "args": {
+                "run": "cat /tmp/tmpsdrmd29c/db/cases/CASE-2026-0412/audit.jsonl"
+              },
+              "response": {
+                "text": "{\"kind\":\"memory_remember\",\"payload\":{\"case_id\":\"CASE-2026-0412\",\"key\":\"185.220.101.47\",\"kind\":\"ioc\",\"sha256\":\"sha256:68072fcea9160d3bc15248f36071117997b72ece4c0ef3cbbabd59f716697466\"},\"prev_hash\":\"\",\"seq\":0,\"ts\":\"2026-11-29T17:43:49Z\"}\n",
+                "is_error": false,
+                "timed_out": false
+              },
+              "seconds": 0.004
+            }
+          ],
+          "files_after": {},
+          "server_log": "\u001b[2m2026-11-29T17:43:48.304379Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mfindevil_mcp\u001b[0m\u001b[2m:\u001b[0m findevil-mcp 0.1.0 starting stdio server \u001b[3mtarget\u001b[0m\u001b[2m=\u001b[0m\"findevil_mcp\"\n{\"server_name\": \"findevil-agent-mcp\", \"server_version\": \"0.1.0\", \"tool_count\": 14, \"tools\": [\"accuracy_compare\", \"audit_append\", \"audit_verify\", \"correlate_findings\", \"detect_contradictions\", \"expert_miss_capture\", \"find_ai_signatures\", \"judge_findings\", \"manifest_finalize\", \"manifest_verify\", \"memory_recall\", \"memory_remember\", \"pool_handoff\", \"verify_finding\"], \"event\": \"agent_mcp_boot\", \"level\": \"info\", \"timestamp\": \"2026-11-29T17:43:49.011516Z\"}\nProcessing request of type ListToolsRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\nProcessing request of type CallToolRequest\n{\"tool\": \"memory_recall\", \"exc_type\": \"OperationalError\", \"exc\": \"unable to open database file\", \"event\": \"agent_mcp_handler_exception\", \"level\": \"error\", \"timestamp\": \"2026-11-29T17:43:49.067069Z\"}\n\u001b[2m2026-11-29T17:43:49.072328Z\u001b[0m \u001b[32m INFO\u001b[0m \u001b[2mfindevil_mcp\u001b[0m\u001b[2m:\u001b[0m stdio server exited cleanly \u001b[3mtarget\u001b[0m\u001b[2m=\u001b[0m\"findevil_mcp\"\n[mux] findevil-mcp closed its stdout (exit 0)\n[mux] findevil-agent-mcp closed its stdout (exit 0)\n"
+        }
+      ],
+      "checks": [
+        {
+          "step": 2,
+          "note_ko": "형식이 틀린 sha256은 스키마 검사에서 막힌다",
+          "contains": "Input validation error",
+          "ok": true
+        },
+        {
+          "step": 3,
+          "note_ko": "limit 0도 스키마 검사에서 막힌다",
+          "contains": "Input validation error",
+          "ok": true
+        },
+        {
+          "step": 4,
+          "note_ko": "빈 kind도 스키마 검사에서 막힌다",
+          "contains": "Input validation error",
+          "ok": true
+        },
+        {
+          "step": 5,
+          "note_ko": "폴더를 저장소로 준 조회는 처리기 오류로 끝난다",
+          "regex": "\"kind\":\"handler\"",
+          "ok": true
+        },
+        {
+          "step": 6,
+          "note_ko": "기록 파일에는 성공한 첫 호출 한 줄만 있다",
+          "regex": "^\\{\"kind\":\"memory_remember\",\"payload\":\\{\"case_id\":\"CASE-2026-0412\",\"key\":\"185\\.220\\.101\\.47\"[^\\n]*\"seq\":0,[^\\n]*\\}\\n$",
+          "ok": true
+        }
+      ],
+      "reproduced": true
+    }
+  ]
+}

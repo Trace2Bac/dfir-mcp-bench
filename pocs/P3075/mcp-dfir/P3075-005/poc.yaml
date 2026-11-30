@@ -1,0 +1,76 @@
+# Matrix case P3075-005: only exec_stream (docker_manager.py 82-88) and the
+# three symbol tools call command_history_manager.add_command. list_files
+# (file_search.py 16-42), get_command_history and get_command_result
+# (history.py 12-70) and the four note tools (notes.py 8-21), all registered
+# in server.py 45-75, write nothing to the command history.
+case_id: P3075-005
+problem: P3075
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "서버 안내가 분석 전에 증거 목록, 앞선 명령, 분석 메모를 먼저 보라고 하므로 이 일곱 도구는 모든 세션에서 불린다. 메모를 남기고 고치는 것도 안내가 요구하는 일이다."
+coverage: full
+summary: After one run_grep and calls of list_files, get_command_history, get_command_result, add_analyst_note, update_analyst_note, show_analyst_notes_summary and show_analyst_note, command_history.json holds the grep only and command_history/ holds 1.txt only, though add_analyst_note wrote a note file (update_analyst_note fails here with an AttributeError, and that call is not recorded either).
+summary_ko: "grep 한 번과 기록 코드가 없는 도구 일곱 개를 부른 뒤 명령 기록에는 grep 한 건만 남는다. 메모를 만든 호출과 고치려다 실패한 호출도 기록에 없다."
+symptom_ko: "`command_history.json`에는 1번 grep만 있고 `command_history/`에는 `1.txt`만 있다. `list_files`, `get_command_history`, `get_command_result`, `add_analyst_note`, `update_analyst_note`, `show_analyst_notes_summary`, `show_analyst_note` 호출은 어디에도 남지 않는다. 메모 파일은 `add_analyst_note` 호출로 만들어졌다. `update_analyst_note`는 이 서버에서 `AttributeError`로 끝나는데, 그 실패도 남지 않는다."
+expected_ko: "서버가 받은 도구 호출은 모두 같은 기록에 남겨야 한다. 메모를 만들고 고친 호출은 언제 어떤 값으로 했는지 남아야 한다."
+impact_ko: "기록으로는 증거 목록을 언제 봤는지, 어떤 결과를 읽었는지, 메모를 언제 만들고 무엇으로 고쳤는지 되짚을 수 없다. 메모가 바뀌어도 앞 내용과 바꾼 호출이 남지 않는다."
+setup_ko: "웹 서버의 `auth.log`를 두었다. 공격 IP를 grep하고, 기록 코드가 없는 일곱 도구를 차례로 부른 뒤, 서버가 쓴 명령 기록 파일과 폴더를 직접 읽었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:51:40 web01 sshd[3371]: Failed password for svc_backup from 198.51.100.23 port 40870 ssh2
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+steps:
+  - tool: run_grep
+    note_ko: "비교 호출: 기록이 남는 명령 도구"
+    args:
+      arguments: ["198.51.100.23", "/evidence/var/log/auth.log"]
+  - tool: list_files
+    note_ko: "결함 호출: 증거 목록"
+    args: {path: evidence}
+  - tool: get_command_history
+    note_ko: "결함 호출: 명령 기록 보기"
+  - tool: get_command_result
+    note_ko: "결함 호출: 결과 읽기"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: add_analyst_note
+    note_ko: "결함 호출: 메모 만들기"
+    args:
+      note:
+        title: svc_backup SSH login from 198.51.100.23
+        status: unknown
+        tags: [ssh, initial-access]
+        description: "# svc_backup SSH login\nAccepted password at Mar 14 02:57:08 from 198.51.100.23 (command 1). Needs additional research."
+  - tool: update_analyst_note
+    note_ko: "결함 호출: 메모 고치기(이 서버에서는 `AttributeError`로 끝난다)"
+    args:
+      title: svc_backup SSH login from 198.51.100.23
+      note:
+        title: svc_backup SSH login from 198.51.100.23
+        status: malicious
+        tags: [ssh, initial-access, brute-force]
+        description: "# svc_backup SSH login\nFailed then accepted password from 198.51.100.23 (command 1): brute force followed by login."
+  - tool: show_analyst_notes_summary
+    note_ko: "결함 호출: 메모 목록"
+  - tool: show_analyst_note
+    note_ko: "결함 호출: 메모 읽기"
+    args: {title: svc_backup SSH login from 198.51.100.23}
+  - run: ls -1 "${DB_DIR}/case/analysis/command_history"
+    note_ko: "확인: 서버가 쓴 결과 본문 폴더"
+expect:
+  - step: 8
+    note_ko: "메모는 만든 내용으로 읽힌다(만들기 호출이 실제로 처리됐다)"
+    contains: "Accepted password at Mar 14 02:57:08 from 198.51.100.23 (command 1)"
+  - step: 9
+    note_ko: "결과 본문 폴더에는 1.txt 하나뿐이다"
+    regex: '\A1\.txt\n\Z'
+  - file_regex: ${DB_DIR}/case/analysis/command_history.json
+    note_ko: "명령 기록에는 grep 1건만 있다"
+    pattern: '\A\[\s*\{\s*"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 0\s*\}\s*\]\Z'
+  - file_contains: ${DB_DIR}/case/analysis/analyst_notes/svc_backup SSH login from 198.51.100.23.md
+    note_ko: "메모 파일이 만들어져 있다(기록에 없는 호출이 사건 폴더를 바꿨다)"
+    text: "Accepted password at Mar 14 02:57:08 from 198.51.100.23 (command 1)"

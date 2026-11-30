@@ -1,0 +1,67 @@
+# Matrix case P3187-003: AnalystNoteManager.dump rewrites analyst_notes.json
+# with mode "w" first and writes the body file after it
+# (data_manager.py 72-86); add_note appends to the list before calling dump
+# (93-96). When the body cannot be written, the list file already holds the
+# note, and get_note then fails on the missing body (106-113). A title that
+# names a path, as findings often do, is enough: the "/" in it makes
+# analyst_notes/<title>.md a path through folders that do not exist.
+case_id: P3187-003
+problem: P3187
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "지속성, 웹셸, 악성 파일 발견은 경로를 제목에 넣는 것이 자연스럽다(예: `/etc/cron.d/...`, `C:/Users/.../Temp/...`). 서버는 제목 형식을 안내하지 않는다."
+coverage: "partial: shown with analyst notes; the command list (CommandHistoryManager.dump, data_manager.py 23-37) has the same order but its body file name is a number and is not made to fail here"
+coverage_ko: "분석 메모로만 보였다. 명령 기록(`CommandHistoryManager.dump`)도 같은 순서로 쓰지만, 본문 파일 이름이 번호라 쓰기 실패를 일으키지 않았다."
+summary: add_analyst_note with the title "Persistence via /etc/cron.d/backup-sync" fails with FileNotFoundError on the body file, but analyst_notes.json already lists the note; show_analyst_notes_summary shows it and show_analyst_note fails, while a note with a plain title written before it reads back.
+summary_ko: "제목에 경로가 든 메모를 만들면 본문 파일을 쓰지 못해 실패하는데, 메모 목록 파일에는 그 메모가 이미 들어가 있다. 목록에는 보이지만 읽을 수 없는 메모가 남는다."
+symptom_ko: "`add_analyst_note`가 `No such file or directory` 오류로 끝난다. 그런데 `analyst_notes.json`과 `show_analyst_notes_summary`에는 그 제목이 있고, `show_analyst_note`는 같은 오류로 실패한다. 앞서 만든 보통 제목의 메모는 정상으로 읽힌다."
+expected_ko: "본문을 먼저 쓰고 성공한 뒤에 목록에 넣거나, 본문 쓰기가 실패하면 목록에서 빼야 한다. 제목을 파일 이름으로 쓸 수 없으면 만들기 전에 거부해야 한다."
+impact_ko: "다음 세션의 모델은 안내대로 메모 목록을 먼저 보고 이 발견이 정리돼 있다고 알지만, 내용은 어디에도 없다. 실패한 메모 때문에 사건 기록이 실제와 달라진다."
+setup_ko: "보통 제목의 메모 하나를 만든 뒤, 경로가 든 제목으로 cron 지속성 발견을 메모로 만들었다. 그 뒤 메모 목록과 두 메모를 읽고 서버가 쓴 목록 파일을 확인했다."
+steps:
+  - tool: add_analyst_note
+    note_ko: "비교 호출: 보통 제목의 메모"
+    args:
+      note:
+        title: svc_backup SSH login from 198.51.100.23
+        status: malicious
+        tags: [ssh, initial-access]
+        description: "# svc_backup SSH login\nAccepted password at Mar 14 02:57:08 from 198.51.100.23."
+  - tool: add_analyst_note
+    note_ko: "결함 호출: 경로가 든 제목의 메모"
+    args:
+      note:
+        title: Persistence via /etc/cron.d/backup-sync
+        status: malicious
+        tags: [persistence, cron]
+        description: "# Persistence via /etc/cron.d/backup-sync\n*/5 * * * * root /usr/local/bin/.backup-sync, created Mar 14 03:01 by svc_backup."
+  - tool: show_analyst_notes_summary
+    note_ko: "확인: 메모 목록"
+  - tool: show_analyst_note
+    note_ko: "확인: 실패한 메모 읽기"
+    args: {title: Persistence via /etc/cron.d/backup-sync}
+  - tool: show_analyst_note
+    note_ko: "비교: 보통 제목의 메모 읽기"
+    args: {title: svc_backup SSH login from 198.51.100.23}
+expect:
+  - step: 2
+    note_ko: "본문 파일을 쓰지 못해 실패한다"
+    regex: "No such file or directory"
+  - step: 2
+    is_error: true
+  - step: 3
+    note_ko: "실패한 메모가 목록에 있다"
+    contains: '"title": "Persistence via /etc/cron.d/backup-sync"'
+  - step: 4
+    note_ko: "그 메모는 읽을 수 없다"
+    regex: "No such file or directory"
+  - step: 5
+    note_ko: "보통 제목의 메모는 읽힌다"
+    contains: "Accepted password at Mar 14 02:57:08"
+  - file_contains: ${DB_DIR}/case/analysis/analyst_notes.json
+    note_ko: "서버가 쓴 목록 파일에 실패한 메모가 남아 있다"
+    text: '"title": "Persistence via /etc/cron.d/backup-sync"'

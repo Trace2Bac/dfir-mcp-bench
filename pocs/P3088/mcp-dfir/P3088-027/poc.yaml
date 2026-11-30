@@ -1,0 +1,59 @@
+# Matrix case P3088-027: add_note appends the summary to the note list and
+# writes the body to analyst_notes/<title>.md with mode "w"
+# (data_manager.py 83-86, 93-96), without looking for a note of the same
+# title; get_note returns the first entry of that title with whatever body
+# the file now holds (data_manager.py 106-113).
+case_id: P3088-027
+problem: P3088
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "서버 안내가 발견마다 메모를 남기라고 하므로, 같은 유형의 발견(다른 호스트나 다른 PID의 같은 프로세스 이름)에 같은 제목을 붙이는 일이 흔하다. 메모를 고치는 `update_analyst_note`가 이 서버에서 동작하지 않아 같은 제목으로 다시 만들기도 쉽다."
+coverage: full
+summary: Two add_analyst_note calls with the title "Suspicious svchost.exe in Temp", the first for PID 4120 on WS-07 (malicious) and the second for PID 2272 on WS-12 (unknown), leave two list entries of that title and one body file holding only the second description; show_analyst_note returns the first entry's status, malicious, with the second note's text.
+summary_ko: "같은 제목으로 메모를 두 번 만들면 목록에는 두 건이 남고 본문 파일은 뒤 메모로 덮인다. 메모를 읽으면 앞 메모의 판정(malicious)에 뒤 메모의 본문이 붙어 나온다."
+symptom_ko: "두 번 다 오류 없이 끝난다. `show_analyst_notes_summary`에는 같은 제목이 두 번(malicious, unknown) 있다. `show_analyst_note`는 status `malicious`와 WS-12 PID 2272의 본문을 함께 돌려준다. 본문 파일에는 WS-07 PID 4120의 내용이 없다."
+expected_ko: "같은 제목이 있으면 거부하거나 다른 이름으로 저장하고, 앞 메모의 본문을 알림 없이 덮어쓰지 않아야 한다."
+impact_ko: "WS-07 PID 4120의 악성 판단 근거가 사라진다. 메모를 읽는 모델과 분석가는 WS-12의 미확인 발견을 악성으로 판정된 것으로 잘못 안다."
+setup_ko: "두 PC의 `Temp` 폴더에서 나온 svchost.exe 발견을 같은 제목의 메모 두 개로 남기고, 목록과 메모, 서버가 쓴 본문 파일을 읽었다."
+steps:
+  - tool: add_analyst_note
+    note_ko: "준비: WS-07의 발견을 메모로 남기기"
+    args:
+      note:
+        title: Suspicious svchost.exe in Temp
+        status: malicious
+        tags: [malware, persistence]
+        description: "# Suspicious svchost.exe in Temp\nWS-07 PID 4120 C:\\Users\\kim\\AppData\\Local\\Temp\\svchost.exe, parent winword.exe, beacons to 203.0.113.7:443. SHA256 matches known loader."
+  - tool: add_analyst_note
+    note_ko: "결함 호출: WS-12의 발견을 같은 제목으로 남기기"
+    args:
+      note:
+        title: Suspicious svchost.exe in Temp
+        status: unknown
+        tags: [needs-research]
+        description: "# Suspicious svchost.exe in Temp\nWS-12 PID 2272 C:\\Users\\lee\\AppData\\Local\\Temp\\svchost.exe, parent explorer.exe, no network activity seen. Needs additional research."
+  - tool: show_analyst_notes_summary
+    note_ko: "확인: 메모 목록"
+  - tool: show_analyst_note
+    note_ko: "확인: 메모 읽기"
+    args: {title: Suspicious svchost.exe in Temp}
+expect:
+  - step: 2
+    note_ko: "같은 제목의 두 번째 메모도 오류 없이 받는다"
+    is_error: false
+  - step: 3
+    note_ko: "목록에는 같은 제목이 두 번(malicious, unknown) 있다"
+    regex: '"title": "Suspicious svchost.exe in Temp",\s*"status": "malicious"[\s\S]*"title": "Suspicious svchost.exe in Temp",\s*"status": "unknown"'
+  - step: 4
+    note_ko: "읽은 메모는 앞 메모의 판정에 뒤 메모의 본문이다"
+    regex: '"status": "malicious"[\s\S]*"description": "# Suspicious svchost.exe in Temp\\nWS-12 PID 2272'
+  - file_contains: ${DB_DIR}/case/analysis/analyst_notes/Suspicious svchost.exe in Temp.md
+    note_ko: "본문 파일은 뒤 메모의 내용이다"
+    text: "WS-12 PID 2272"
+  - file_not_contains: ${DB_DIR}/case/analysis/analyst_notes/Suspicious svchost.exe in Temp.md
+    note_ko: "앞 메모의 근거(WS-07 PID 4120)는 본문 파일에 없다"
+    text: "WS-07 PID 4120"

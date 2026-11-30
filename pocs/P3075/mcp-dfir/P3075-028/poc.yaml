@@ -1,0 +1,64 @@
+# Matrix case P3075-028: exec_stream (docker_manager.py 67-88) decodes each
+# stdout chunk with data.decode() (UTF-8, strict) inside a try that catches
+# DockerException only. A matched line in another encoding raises
+# UnicodeDecodeError out of the tool after grep has run, before add_command,
+# so the run is not recorded.
+# Without -a, GNU grep in the image's C.UTF-8 locale takes the file for
+# binary and prints only "binary file matches" on stderr (dropped, P4093);
+# -a, which analysts add for exactly that, prints the lines.
+# The log is CP949 (the Korean Windows code page), as many Korean business
+# applications on Windows write their logs.
+case_id: P3075-028
+problem: P3075
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "국내 Windows 업무 프로그램 가운데 로그를 CP949로 쓰는 것이 많다. 이런 로그를 그냥 grep하면 GNU grep이 바이너리로 보고 줄을 내지 않으므로, 분석가와 모델은 `-a`를 붙여 다시 찾는다. 그러면 일치한 줄의 한글이 UTF-8이 아닌 채로 출력된다."
+coverage: "partial: shown with run_grep on a CP949 log; a multibyte character split between two reads is not run"
+coverage_ko: "CP949 로그를 grep하는 경우만 보였다. 여러 바이트 문자가 두 번의 읽기에 나뉘는 경우는 돌리지 않았다."
+summary: run_grep -a for the attacker's IP in a CP949-encoded application log ends with UnicodeDecodeError after grep has printed the matching lines, and command_history.json keeps only the run_grep -c that follows, as number 1; the grep that ran is in no record.
+summary_ko: "CP949로 된 업무 로그에서 공격 IP를 `grep -a`로 찾으면 grep은 실행됐는데 도구가 `UnicodeDecodeError`로 끝나고, 그 실행은 명령 기록에 남지 않는다."
+symptom_ko: "`run_grep`이 `'utf-8' codec can't decode byte` 오류로 끝난다. 오류에 찍힌 바이트는 grep이 출력한 일치 줄의 한글이다. 뒤이어 부른 `grep -c`가 1번이 되고 `command_history.json`과 `command_history/`에는 이것만 있다."
+expected_ko: "출력 해독 오류도 잡아 실행한 명령과 종료 코드, 오류와 함께 기록하고, 출력은 바꿀 수 없는 바이트를 표시해 남겨야 한다."
+impact_ko: "기록에는 첫 grep이 없어, 그 명령이 실행됐고 일치가 있었다는 사실을 기록만으로는 알 수 없다."
+setup_ko: "국내 그룹웨어 서버의 CP949 로그 한 개를 두었다. 공격 IP를 `grep -a`로 찾고, 같은 파일의 일치 줄 수를 `-c`로 센 뒤, 서버가 쓴 명령 기록을 읽었다."
+fixture:
+  # CP949 bytes of four log lines (CRLF): two failed logins, one login and
+  # one download by 관리자 from 198.51.100.23.
+  - path: groupware/logs/auth-20260314.log
+    hex: 323032362d30332d31342030323a31303a3131205bb0e6b0ed5d20b7ceb1d7c0ce20bdc7c6d020bbe7bfebc0da3db0fcb8aec0da20c1a2bcd349503d3139382e35312e3130302e323320bbe7c0af3dbaf1b9d0b9f8c8a320bad2c0cfc4a10d0a323032362d30332d31342030323a31313a3430205bb0e6b0ed5d20b7ceb1d7c0ce20bdc7c6d020bbe7bfebc0da3db0fcb8aec0da20c1a2bcd349503d3139382e35312e3130302e323320bbe7c0af3dbaf1b9d0b9f8c8a320bad2c0cfc4a10d0a323032362d30332d31342030323a31323a3033205bc1a4bab85d20b7ceb1d7c0ce20bcbab0f820bbe7bfebc0da3db0fcb8aec0da20c1a2bcd349503d3139382e35312e3130302e32330d0a323032362d30332d31342030323a31353a3237205bc1a4bab85d20c6c4c0cf20b3bbb7c1b9deb1e220bbe7bfebc0da3db0fcb8aec0da20c6c4c0cf3dc0cebbe7b1e2b7cf5f323032362e786c73780d0a
+steps:
+  - tool: run_grep
+    note_ko: "결함 호출: CP949 로그에서 공격 IP 찾기(-a로 텍스트로 읽게 한다)"
+    args:
+      arguments: ["-a", "198.51.100.23", "/evidence/groupware/logs/auth-20260314.log"]
+  - tool: run_grep
+    note_ko: "비교 호출: 같은 파일의 일치 줄 수 세기(출력이 ASCII)"
+    args:
+      arguments: ["-c", "198.51.100.23", "/evidence/groupware/logs/auth-20260314.log"]
+  - tool: get_command_result
+    note_ko: "확인: 일치 줄은 3줄이다"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - run: ls -1 "${DB_DIR}/case/analysis/command_history"
+    note_ko: "확인: 서버가 쓴 결과 본문 폴더"
+expect:
+  - step: 1
+    note_ko: "grep 출력의 한글 바이트에서 해독 오류로 끝난다"
+    regex: "'utf-8' codec can't decode byte 0x[0-9a-f]{2}"
+  - step: 1
+    is_error: true
+  - step: 2
+    note_ko: "뒤의 grep -c가 1번이 된다"
+    regex: '"number": 1,\s*"command": "grep -c 198\.51\.100\.23 /evidence/groupware/logs/auth-20260314\.log"'
+  - step: 3
+    note_ko: "같은 파일에 일치 줄이 3개 있다"
+    regex: '\A3\n?\Z'
+  - step: 4
+    note_ko: "결과 본문은 1.txt 하나뿐이다"
+    regex: '\A1\.txt\n\Z'
+  - file_regex: ${DB_DIR}/case/analysis/command_history.json
+    note_ko: "명령 기록에는 grep -c 한 건만 있다"
+    pattern: '\A\[\s*\{\s*"number": 1,\s*"command": "grep -c [^"]+",\s*"date_run": "[^"]+",\s*"exit_code": 0\s*\}\s*\]\Z'

@@ -1,0 +1,55 @@
+# Matrix case P3075-008: protocol-siftpp writes its audit log only from
+# VolatilityRunner.run (volatility.py 189-192, a tool_call record) and
+# verify_integrity (volatility.py 233-234, an evidence_integrity record), and
+# once when the runner is built (session_start, volatility.py 142-145).
+# evidence_metadata (mcp_server/server.py 57-68) returns the evidence path,
+# its sha256 and the tool list with no audit call, so its calls leave no
+# record. This PoC calls evidence_metadata twice and vol_info once, then reads
+# the audit log the server wrote (${DB_DIR}/audit.jsonl, bench.sh server_cmd).
+# The memory image is a 1 MiB raw file; vol's own result does not matter here
+# (no Windows symbols can be fetched in the bench).
+case_id: P3075-008
+problem: P3075
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "`evidence_metadata`는 설명에 \"Call this first.\"라고 적혀 있어 모델이 조사 처음에 부르는 도구다. 그 호출이 기록에 남지 않는 것은 평소 쓰임에서 바로 생긴다."
+coverage: "full"
+summary: evidence_metadata, called twice, returns the evidence path and its sha256 each time but leaves no audit record; the audit log holds only the evidence_opened record and the tool_call record of vol_info.
+summary_ko: "`evidence_metadata`를 두 번 불러 증거 경로와 해시를 받았지만 감사 기록에는 그 호출이 하나도 없다. 기록에는 `evidence_opened`와 `vol_info`의 `tool_call`만 있다."
+symptom_ko: "`evidence_metadata`는 두 번 모두 증거 경로, `sha256`, 도구 목록을 돌려준다. 그러나 `${DB_DIR}/audit.jsonl`에는 `evidence_metadata`라는 이름이 없고, 줄은 `evidence_opened`(seq 1)와 `vol_info`의 `tool_call`(seq 2) 두 개뿐이다."
+expected_ko: "증거 해시를 알려 주는 호출도 다른 도구 호출처럼 감사 기록에 도구 이름, 받은 인자, 결과와 함께 남겨야 한다."
+impact_ko: "기록만 보는 분석가는 모델이 언제 증거 해시를 받아 갔는지, 몇 번 물었는지 알 수 없다. 기록에는 `vol_info` 한 번만 부른 것으로 보인다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 감사 기록은 서버 기본 설정대로 `${DB_DIR}/audit.jsonl`에 쓴다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+steps:
+  - tool: evidence_metadata
+    note_ko: "결함 호출: 설명대로 처음에 증거 정보를 묻는다"
+  - tool: vol_info
+    note_ko: "비교 호출: 기록 코드가 있는 Volatility 도구"
+    timeout_s: 300
+  - tool: evidence_metadata
+    note_ko: "결함 호출: 증거 정보를 다시 묻는다"
+  - run: "grep -c . ${DB_DIR}/audit.jsonl; cut -c1-90 ${DB_DIR}/audit.jsonl"
+    note_ko: "감사 기록의 줄 수와 각 줄 앞부분을 보인다"
+expect:
+  - step: 1
+    note_ko: "`evidence_metadata`가 증거 경로와 해시를 돌려준다"
+    regex: '"path": "[^"]*/memory\.raw", "sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"'
+  - step: 3
+    note_ko: "두 번째 `evidence_metadata`도 같은 값을 돌려준다"
+    regex: '"sha256": "30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58"'
+  - step: 4
+    note_ko: "세 번 부른 뒤 감사 기록은 두 줄뿐이다"
+    regex: '^2\n'
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "기록된 도구 호출은 `vol_info` 하나다"
+    pattern: '"seq": 2, [^\n]*"event": "tool_call", [^\n]*"tool": "vol_info"'
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "`evidence_metadata` 호출은 기록에 없다"
+    text: "evidence_metadata"

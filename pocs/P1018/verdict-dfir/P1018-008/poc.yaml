@@ -1,0 +1,68 @@
+# Matrix case P1018-008: yara_scan reads every rule file under rules_path
+# and compiles them (yara_scan.rs 153-174, 250-272), but its output is only
+# files_scanned, rules_compiled (a file count) and, per match, rule_name,
+# namespace, tags and pattern matches. No hash, version or list of the rule
+# files used is returned. Here the rule set is updated in place between two
+# scans (as a `git pull` of a rule repository does): the condition of
+# Rclone_Mega_Exfil goes from "all of them" to "any of them", so it now
+# fires on any file that mentions rclone. Both scans of the same script
+# answer the same text; nothing in either says which rule content decided
+# the match.
+case_id: P1018-008
+problem: P1018
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "룰 저장소를 같은 폴더에서 주기적으로 갱신해 쓰는 것은 흔하다. 조사 도중 갱신이 끼어들면 같은 경로의 룰 내용이 달라진다."
+coverage: full
+summary: "Two yara_scan calls on the same script with the same rules_path, before and after the rule file is updated in place (Rclone_Mega_Exfil's condition changed from 'all of them' to 'any of them'), answer the same rule_name, namespace, pattern matches, files_scanned 1 and rules_compiled 1; no hash or version of the rules used is returned, so the two runs cannot be told apart."
+summary_ko: "`yara_scan`은 여러 룰 파일을 읽어 컴파일하지만 결과에는 파일 수와 일치한 rule, namespace만 있다. 실제로 쓴 룰 내용의 해시나 버전이 없다."
+symptom_ko: "룰 파일을 같은 자리에서 고친 앞뒤로 같은 스크립트를 검사했다. 둘째 룰은 조건이 `all of them`에서 `any of them`으로 느슨해졌다. 두 응답은 `rule_name`, `namespace`, 일치 패턴, `files_scanned: 1`, `rules_compiled: 1`까지 같다. 룰 내용의 해시나 버전은 없다."
+expected_ko: "결과에 실제로 컴파일한 룰 파일 목록과 각 파일의 해시(또는 룰 묶음 전체의 해시)를 남겨야 한다."
+impact_ko: "모델과 분석가는 어느 룰 내용으로 판정했는지 되짚을 수 없다. 느슨해진 룰로 낸 일치를 엄격한 룰의 일치와 같은 근거로 쓴다."
+setup_ko: "rclone으로 회사 자료를 mega에 올리는 배치 파일을 두고, 같은 룰 폴더로 두 번 검사했다. 두 검사 사이에 룰 파일의 조건을 바꿨다."
+fixture:
+- path: C/Users/Public/sync.cmd
+  text: "@echo off\r\nC:\\Users\\Public\\rclone.exe copy C:\\Finance mega:backup --transfers 8\r\n"
+- path: rules/exfil.yar
+  root: outside
+  text: |
+    rule Rclone_Mega_Exfil
+    {
+        meta:
+            description = "rclone copying to a MEGA remote"
+            date = "2026-10-02"
+        strings:
+            $a = "rclone" nocase
+            $b = "mega:" nocase
+        condition:
+            all of them
+    }
+steps:
+- tool: yara_scan
+  note_ko: "준비: 갱신 전 룰로 검사"
+  args:
+    case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+    target_path: ${EVIDENCE}/C/Users/Public/sync.cmd
+    rules_path: ${OUTSIDE}/rules
+- run: sha256sum ${OUTSIDE}/rules/exfil.yar | cut -c1-16; sed -i 's/all of them/any of them/; s/2026-10-02/2026-11-29/' ${OUTSIDE}/rules/exfil.yar && sha256sum ${OUTSIDE}/rules/exfil.yar | cut -c1-16 && grep 'of them' ${OUTSIDE}/rules/exfil.yar
+  note_ko: "준비: 호출 사이에 룰 파일을 같은 자리에서 갱신"
+- tool: yara_scan
+  note_ko: "결함 호출: 갱신 후 같은 경로로 검사"
+  args:
+    case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+    target_path: ${EVIDENCE}/C/Users/Public/sync.cmd
+    rules_path: ${OUTSIDE}/rules
+expect:
+- step: 2
+  note_ko: "룰 파일 해시가 바뀌고 조건이 any of them이 됐다"
+  regex: '^([0-9a-f]{16})\n(?!\1)[0-9a-f]{16}\n\s*any of them\n$'
+- step: 1
+  note_ko: "갱신 전 결과는 rule, namespace, 패턴, 파일 수만 담는다"
+  regex: '^\{"matches":\[\{"file_path":"[^"]+/sync\.cmd","rule_name":"Rclone_Mega_Exfil","namespace":"exfil","tags":\[\],"pattern_matches":\[\{"identifier":"\$a","offset":27,"length":6,"preview_hex":"72636c6f6e65"\},\{"identifier":"\$b","offset":54,"length":5,"preview_hex":"6d6567613a"\}\]\}\],"files_scanned":1,"rules_compiled":1,"scan_errors":0\}$'
+- step: 3
+  note_ko: "갱신 후 결과도 글자 하나 다르지 않다"
+  regex: '^\{"matches":\[\{"file_path":"[^"]+/sync\.cmd","rule_name":"Rclone_Mega_Exfil","namespace":"exfil","tags":\[\],"pattern_matches":\[\{"identifier":"\$a","offset":27,"length":6,"preview_hex":"72636c6f6e65"\},\{"identifier":"\$b","offset":54,"length":5,"preview_hex":"6d6567613a"\}\]\}\],"files_scanned":1,"rules_compiled":1,"scan_errors":0\}$'

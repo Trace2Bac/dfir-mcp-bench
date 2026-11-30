@@ -1,0 +1,117 @@
+# Matrix case P3081-005: exec_stream runs the command with docker exec
+# through python_on_whales and, on a DockerException, records
+# ex.return_code (or 1 when it is None) as the command's exit_code, with the
+# exception text as its result (docker_manager.py 73-80). The exception also
+# comes from docker itself: when the container is not running, docker exec
+# fails with exit status 1 before the command starts, and that 1 is
+# recorded as the command's exit code.
+# The container stops here because another server process on the same case
+# folder exits: start_forensic_container reuses the running container by
+# name and stop_forensic_container stops it at exit (docker_manager.py
+# 25-37, 55-58; runner.py 56-63). That process is started by a run step with
+# stubs/session.py, as another MCP client (another Claude session) on the
+# same --case-dir would start it.
+case_id: P3081-005
+problem: P3081
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "같은 사건을 두 Claude 세션에서 열었다가 한쪽을 닫으면, 닫힌 쪽 서버가 함께 쓰던 포렌식 컨테이너를 멈춘다. Docker Desktop이 재시작되거나 사용자가 컨테이너를 멈춰도 같다."
+coverage: "partial: the exit status comes from docker exec on a stopped container; python_on_whales 0.81 always sets return_code in stream mode, so the None branch itself is not reached"
+coverage_ko: "멈춘 컨테이너에서 `docker exec`가 낸 종료 코드 1이 기록되는 경우를 보였다. python_on_whales 0.81의 stream 실행은 `return_code`를 늘 채우므로, `return_code`가 없을 때 1로 적는 분기 자체는 지나가지 않는다."
+summary: After another server process on the same case folder exits and stops the shared container, run_grep "Accepted password" over auth.log, which matched with exit code 0 before, is recorded with exit code 1, the same as the genuine no-match grep for "Accepted publickey" recorded just before; grep never ran, and only the stored result text says the container was not running.
+summary_ko: "함께 쓰던 컨테이너가 다른 서버 프로세스의 종료로 멈춘 뒤 부른 grep이 종료 코드 1로 기록된다. grep은 실행되지 않았는데, 기록은 일치가 없어 1로 끝난 grep과 구별되지 않는다."
+symptom_ko: "`get_command_history`에서 1번(`Accepted password`, 0), 2번(`Accepted publickey`, 1), 3번(`Accepted password`, 1)이 보인다. 3번은 컨테이너가 멈춰 실행되지 않았는데 2번처럼 종료 코드 1이다. 실행되지 않았다는 것은 3번 결과 본문의 docker 오류 문구에만 있다."
+expected_ko: "명령이 시작되지 못한 실패(컨테이너 멈춤, docker 오류)는 명령의 종료 코드와 다른 칸으로 기록해, 실행된 명령의 결과와 구별되게 해야 한다."
+impact_ko: "grep의 종료 코드 1은 일치가 없다는 뜻이다. 기록을 보는 모델은 3번을 로그인 성공 기록이 없다는 결과로 읽고, 1번과 3번이 왜 다른지 증거가 바뀐 탓으로 잘못 볼 수 있다."
+setup_ko: "웹 서버의 `auth.log`를 두었다. 로그인 성공을 grep하고, 없는 문구(`Accepted publickey`)를 grep한 뒤, 같은 사건 폴더로 다른 서버 프로세스를 띄웠다 닫고, 처음 grep을 다시 불렀다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:51:40 web01 sshd[3371]: Failed password for svc_backup from 198.51.100.23 port 40870 ssh2
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+stubs:
+  - name: session.py
+    text: |
+      #!/opt/mcp-dfir/.venv/bin/python
+      # Another MCP client of mcp-dfir on a case folder, as a second Claude
+      # session (another Claude Code window, or Claude Desktop) configured
+      # with mcp-dfir and a --case-dir would be. It starts the server as
+      # bench.sh does (mcp-dfir --case-dir <case-dir>, same docker state
+      # folder), initializes, writes <out>.ready, waits for <go> if given,
+      # makes the calls in <calls.json> in order, writes the responses to
+      # <out> and closes, which ends that server process.
+      # Usage: session.py <case-dir> <calls.json> <out> [<go>]
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+
+      case, calls, out = sys.argv[1], sys.argv[2], sys.argv[3]
+      go = sys.argv[4] if len(sys.argv) > 4 else None
+
+      async def main():
+          params = StdioServerParameters(
+              command="/opt/mcp-dfir/.venv/bin/mcp-dfir", args=["--case-dir", case], env=dict(os.environ)
+          )
+          async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              open(out + ".ready", "w").close()
+              if go:
+                  while not os.path.exists(go):
+                      await asyncio.sleep(0.1)
+              done = []
+              for c in json.load(open(calls)):
+                  res = await s.call_tool(c["tool"], c.get("args", {}))
+                  done.append({"tool": c["tool"], "args": c.get("args", {}), "is_error": res.isError,
+                               "text": "\n".join(getattr(x, "text", "") for x in res.content)})
+          with open(out, "w") as f:
+              json.dump(done, f, ensure_ascii=False, indent=1)
+
+      asyncio.run(main())
+  - name: no_calls.json
+    text: |
+      []
+steps:
+  - tool: run_grep
+    note_ko: "비교 호출: 로그인 성공 찾기(일치함)"
+    args:
+      arguments: ["Accepted password", "/evidence/var/log/auth.log"]
+  - tool: run_grep
+    note_ko: "비교 호출: 없는 문구 찾기(일치 없음)"
+    args:
+      arguments: ["Accepted publickey", "/evidence/var/log/auth.log"]
+  - run: |
+      env MCP_DFIR_DOCKER_STATE="${DB_DIR}/docker" /opt/mcp-dfir/.venv/bin/python "${STUBS}/session.py" "${DB_DIR}/case" "${STUBS}/no_calls.json" "${TMP}/b.json" > "${TMP}/b.log" 2>&1
+      grep -o '"Running": [a-z]*' "${DB_DIR}"/docker/container-*.json
+    note_ko: "준비: 같은 사건 폴더의 다른 서버 프로세스를 띄웠다 닫기"
+  - tool: run_grep
+    note_ko: "결함 호출: 처음 grep을 다시 부르기"
+    args:
+      arguments: ["Accepted password", "/evidence/var/log/auth.log"]
+  - tool: get_command_history
+    note_ko: "확인: 명령 기록"
+  - tool: get_command_result
+    note_ko: "확인: 3번 결과 본문"
+    args: {command_number: 3, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: get_command_result
+    note_ko: "비교: 2번 결과 본문"
+    args: {command_number: 2, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+expect:
+  - step: 3
+    note_ko: "다른 프로세스가 닫히며 컨테이너가 멈췄다"
+    contains: '"Running": false'
+  - step: 4
+    note_ko: "다시 부른 grep이 오류 없이 종료 코드 1로 응답된다"
+    regex: '"number": 3,\s*"command": "grep Accepted password /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 1'
+  - step: 5
+    note_ko: "같은 명령의 1번은 0, 3번은 1이고, 일치가 없던 2번도 1이다"
+    regex: '"number": 1,\s*"command": "grep Accepted password /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 0[\s\S]*"number": 2,\s*"command": "grep Accepted publickey /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 1[\s\S]*"number": 3,\s*"command": "grep Accepted password /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 1'
+  - step: 6
+    note_ko: "3번은 grep이 아니라 docker exec가 실패한 것이다"
+    regex: 'is not running'
+  - step: 7
+    note_ko: "2번은 grep이 실행돼 일치 없이 끝난 것이다"
+    not_contains: 'is not running'

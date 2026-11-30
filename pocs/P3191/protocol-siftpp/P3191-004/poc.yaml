@@ -1,0 +1,54 @@
+# Matrix case P3191-004: verify_evidence_integrity (volatility.py 227-236)
+# re-hashes the whole image with full_sha256() and only then writes its
+# evidence_integrity record (audit.py 114-118), whose one time is the `ts`
+# AuditLogger.log stamps when it writes (audit.py 78). Unlike tool_call
+# records (duration_ms, volatility.py 166, 183, 189-192), the record has no
+# start time and no duration, so the log does not say when the re-hash began
+# or how long it took.
+#
+# The image is a 4 GiB raw memory image (a sparse file of zeros: the size of
+# a small workstation's RAM, so that hashing takes measurable time). The
+# runner is built first with evidence_metadata. A `run` step writes the
+# container's clock just before verify_evidence_integrity is called, and a
+# later `run` step prints the record's keys and how far its `ts` is from
+# that moment.
+case_id: P3191-004
+problem: P3191
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: time-size
+level: mcp
+realism: common
+realism_ko: "실제 메모리 이미지는 수 GB에서 수십 GB라 전체 해시에 수 초에서 수 분이 걸린다. 서버 설명은 이 검증을 조사 끝에 부르라고 한다."
+coverage: "full"
+summary: verify_evidence_integrity on a 4 GiB image takes seconds to re-hash, and its evidence_integrity record carries only the `ts` written after the hash, with no start time or duration.
+summary_ko: "4GiB 이미지에서 `verify_evidence_integrity`는 다시 해시하는 데 수 초가 걸리는데, `evidence_integrity` 기록에는 해시가 끝난 뒤의 `ts` 하나만 있고 시작 시각이나 걸린 시간이 없다."
+symptom_ko: "호출 직전 시각과 기록의 `ts` 사이에 해시 시간이 그대로 벌어진다. 기록의 키는 `seq`, `ts`, `event`, `path`, `sha256_before`, `sha256_after`, `unchanged`, `prev_hash`, `hash`뿐이다."
+expected_ko: "검증 기록에도 시작 시각과 끝난 시각, 또는 한쪽과 걸린 시간을 남겨야 한다."
+impact_ko: "기록만 보는 분석가는 검증이 `ts`의 순간에 이뤄졌다고 읽는다. 해시를 계산하는 동안 다른 일이 있었는지, 검증이 실제로 언제 시작됐는지 알 수 없다."
+setup_ko: "4GiB 원시 메모리 이미지(내용이 0인 희소 파일)를 증거로 두었다. 감사 기록은 `${DB_DIR}/audit.jsonl`이다."
+fixture:
+  - path: memory.raw
+    size: 4294967296
+steps:
+  - tool: evidence_metadata
+    note_ko: "실행기를 만들고 처음 해시를 계산하게 한다"
+    timeout_s: 600
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%6N+00:00 | tee ${TMP}/t0"
+    note_ko: "검증 호출 직전의 시각을 적어 둔다"
+  - tool: verify_evidence_integrity
+    note_ko: "결함 호출: 전체를 다시 해시한다"
+    timeout_s: 600
+  - run: "python3 -c 'import json,sys,datetime; t0=datetime.datetime.fromisoformat(open(sys.argv[2]).read().strip()); rs=[json.loads(l) for l in open(sys.argv[1])]; r=[x for x in rs if x[\"event\"]==\"evidence_integrity\"][-1]; print(\"keys=\" + \",\".join(r)); print(\"record_ts=\" + r[\"ts\"]); print(\"elapsed_s=%.3f\" % (datetime.datetime.fromisoformat(r[\"ts\"]) - t0).total_seconds())' ${DB_DIR}/audit.jsonl ${TMP}/t0"
+    note_ko: "기록의 키와, 호출 직전 시각부터 기록 `ts`까지 걸린 시간을 보인다"
+expect:
+  - step: 3
+    note_ko: "다시 해시하는 데 1초 넘게 걸린다"
+    min_seconds: 1
+  - step: 4
+    note_ko: "기록에는 시각이 `ts` 하나뿐이다"
+    regex: 'keys=seq,ts,event,path,sha256_before,sha256_after,unchanged,prev_hash,hash\n'
+  - step: 4
+    note_ko: "기록의 `ts`는 호출 직전보다 1초 넘게 뒤, 해시가 끝난 때다"
+    regex: 'elapsed_s=([1-9]|[1-9][0-9]+)\.[0-9]{3}'

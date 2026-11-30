@@ -1,0 +1,100 @@
+# Matrix case P3075-036: VolatilityRunner.run (volatility.py 147-225) runs
+# Volatility first (subprocess.run, 167-176) and then checks the image's size
+# and mtime again (assert_unchanged, 184). If that check raises
+# IntegrityError, the call ends there, before the tool_call record
+# (189-192): Volatility has run on the image, but the audit log does not
+# say so.
+#
+# The image changes while Volatility runs: the `writer` service below
+# stands in for a program still writing the image (an acquisition that has
+# not finished). It watches /proc for the vol process the server starts for
+# windows.pslist on this image and, while that process runs, appends one
+# 4 KiB block to the image; it logs the vol command line it saw and when the
+# process ended. vol_info is called first (recorded, the writer does not act
+# on it), then vol_pslist, then verify_evidence_integrity.
+case_id: P3075-036
+problem: P3075
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "획득이나 복사가 끝나지 않은 이미지를 분석하기 시작하거나, 다른 프로그램이 같은 이미지에 쓰는 일은 생길 수 있다. 서버의 실행 후 검사는 바로 이 경우를 잡으려고 둔 것이다."
+coverage: "full"
+summary: The image grows by 4 KiB while Volatility runs windows.pslist; vol_pslist then fails with "Evidence changed during analysis", and the audit log has no tool_call record for the Volatility run that did take place.
+summary_ko: "Volatility가 `windows.pslist`를 도는 동안 이미지가 4KiB 늘자 `vol_pslist`는 `Evidence changed during analysis`로 끝나고, 실제로 실행된 그 Volatility 실행의 `tool_call` 기록은 남지 않는다."
+symptom_ko: "대역 기록기는 `windows.pslist`를 실행하는 vol 프로세스를 보고 이미지에 4096바이트를 덧붙인 뒤 그 프로세스가 끝난 것을 적었다. `vol_pslist`는 오류를 냈고, `audit.jsonl`에는 앞선 `vol_info`의 `tool_call`과 뒤의 `evidence_integrity`(`unchanged: false`)만 있고 `vol_pslist`는 없다."
+expected_ko: "실행 뒤 검사에서 실패해도 이미 실행한 명령, 출력 해시, 실패 이유를 `tool_call`이나 별도 기록으로 남겨야 한다."
+impact_ko: "기록만 보는 분석가는 바뀌는 중인 이미지 위에서 Volatility가 한 번 더 실행된 사실을 알 수 없다. 기록에는 증거 변경이 언제 처음 드러났는지도 남지 않는다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 아직 이미지를 쓰고 있는 프로그램 대역이, 서버가 `windows.pslist`로 vol을 돌리는 동안 이미지 끝에 4KiB를 덧붙인다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+services:
+  - name: writer
+    args: ["${EVIDENCE}/memory.raw", "${OUTSIDE}/writer.log"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for a program still writing the memory image (an acquisition
+      # that has not finished): while a vol process runs windows.pslist on the
+      # image, it appends one 4 KiB block to the image, as a raw acquisition
+      # tool appends its next block, and logs what it saw.
+      import os, sys, time
+      image, log_path = sys.argv[1], sys.argv[2]
+      def log(text):
+          with open(log_path, "a") as f:
+              f.write(text + "\n")
+      def running(pid):
+          try:
+              return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+          except OSError:
+              return False
+      while True:
+          for pid in os.listdir("/proc"):
+              if not pid.isdigit():
+                  continue
+              try:
+                  args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+              except OSError:
+                  continue
+              if b"windows.pslist" in args and image.encode() in args and running(pid):
+                  log("vol running: pid %s: %s" % (pid, b" ".join(args).decode().strip()))
+                  with open(image, "ab") as f:
+                      f.write(b"\0" * 4096)
+                  log("appended 4096 bytes, image size now %d" % os.path.getsize(image))
+                  while running(pid):
+                      time.sleep(0.01)
+                  log("vol pid %s ended" % pid)
+                  sys.exit(0)
+          time.sleep(0.01)
+steps:
+  - tool: vol_info
+    note_ko: "비교 호출: 이미지가 바뀌지 않는 동안의 실행은 기록된다"
+    timeout_s: 300
+  - tool: vol_pslist
+    note_ko: "결함 호출: 실행 중에 이미지가 바뀐다"
+    timeout_s: 300
+  - tool: verify_evidence_integrity
+    note_ko: "비교 호출: 이미지가 바뀌었음을 확인한다"
+  - run: "cat ${OUTSIDE}/writer.log; python3 -c 'import json,sys; [print(r[\"seq\"], r[\"event\"], r.get(\"tool\", \"\"), r.get(\"unchanged\", \"\")) for r in map(json.loads, open(sys.argv[1]))]' ${DB_DIR}/audit.jsonl"
+    note_ko: "대역 기록기의 기록과 감사 기록을 보인다"
+expect:
+  - step: 1
+    note_ko: "이미지가 그대로인 `vol_info`는 정상으로 끝난다"
+    is_error: false
+  - step: 2
+    note_ko: "실행 뒤 검사에서 증거 변경으로 끝난다"
+    contains: "Evidence changed during analysis"
+  - step: 3
+    note_ko: "이미지가 실제로 바뀌었다"
+    contains: '"unchanged": false'
+  - step: 4
+    note_ko: "Volatility가 `windows.pslist`로 실행됐고, 그 사이 이미지가 바뀌고, 그 뒤 끝났다"
+    regex: 'vol running: pid [0-9]+: [^\n]*/vol -q -r json -f [^\n]*/memory\.raw windows\.pslist\nappended 4096 bytes, image size now 1052672\nvol pid [0-9]+ ended'
+  - step: 4
+    note_ko: "감사 기록에는 `vol_info`와 검증만 있고 `vol_pslist`는 없다"
+    regex: '1 evidence_opened  \n2 tool_call vol_info \n3 evidence_integrity  False\n$'
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "실행된 `windows.pslist`는 기록 어디에도 없다"
+    text: "windows.pslist"

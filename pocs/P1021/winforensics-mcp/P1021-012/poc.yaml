@@ -1,0 +1,81 @@
+# Matrix case P1021-012: json_response (server.py 264-286) cuts the
+# top-level arrays of any response over MAX_RESPONSE_CHARS (40000) and adds
+# a _truncation block whose hint is the same for every tool: "Use
+# time_range_start/end to focus on incident window, or use offset parameter
+# to paginate through all results". yara_scan_directory (schema
+# server.py 875-905, handler 2795-2805) has neither argument and its handler
+# reads neither, as is also the case for registry_get_persistence,
+# user_parse_lnk_files and user_parse_shellbags. Following the hint gives
+# the same cut response again; the files after the cut cannot be reached
+# this way.
+# Here jsmith's Documents hold 220 text exports of project Orion, each
+# carrying the "ORION-CONFIDENTIAL" marking the case's DLP rule looks for.
+# yara_scan_directory (limit 300) matches all 220, the response is cut to the
+# first files with the hint, and the call repeated with offset set to the
+# number returned, as the hint says, returns the same first files and the
+# same cut.
+case_id: P1021-012
+problem: P1021
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "유출 사건에서 문서 표식 규칙으로 사용자 문서 폴더를 검사하면 일치하는 파일이 수백 개 나오는 일이 흔하다. 응답이 4만 자를 넘으면 잘리고, 모델은 응답에 적힌 안내대로 `offset`을 넣어 다시 부른다."
+coverage: "partial: yara_scan_directory; the other three tools named in the case (registry_get_persistence, user_parse_lnk_files, user_parse_shellbags) were not run"
+coverage_ko: "`yara_scan_directory`만 보였다. 요지의 다른 세 도구(`registry_get_persistence`, `user_parse_lnk_files`, `user_parse_shellbags`)는 돌리지 않았다."
+summary: yara_scan_directory over 220 matching files returns a response cut to the first files whose _truncation hint says to use time_range_start/end or offset; the tool takes neither, and the call repeated with offset returns the same first files and the same cut.
+summary_ko: "일치 파일이 220개인 폴더를 `yara_scan_directory`로 검사하자 응답이 앞쪽 파일만 남기고 잘렸다. 잘림 안내는 `time_range_start/end`나 `offset`을 쓰라고 하지만 이 도구에는 두 인자가 없어, 안내대로 `offset`을 넣어 다시 불러도 같은 앞쪽 파일과 같은 잘림이 돌아왔다."
+symptom_ko: "첫 응답의 `_truncation`은 `matches` 220개 중 앞쪽만 돌려준다고 적고 `offset`이나 시간 범위를 쓰라고 안내한다. 안내대로 `offset`을 돌려받은 수만큼 주어 다시 부르면 서버는 그 인자를 읽지 않고 같은 앞쪽 파일과 같은 잘림 정보를 돌려준다."
+expected_ko: "잘림 안내는 그 도구가 실제로 받는 인자로만 해야 한다. 이 도구라면 `file_pattern`이나 폴더를 좁히라고 하거나, 남은 결과를 받을 수 있는 페이지 인자를 실제로 제공해야 한다."
+impact_ko: "모델은 안내대로 다음 쪽을 받았다고 여기거나 같은 결과를 되풀이해 받아, 잘린 뒤쪽 파일의 일치를 끝내 보지 못한다. 잘린 파일은 일치가 없는 것으로 읽힐 수 있다."
+setup_ko: "jsmith의 문서 폴더에 `ORION-CONFIDENTIAL` 표식이 든 프로젝트 문서 220개를 두고, 그 표식을 찾는 규칙으로 폴더를 검사했다."
+fixture:
+  - path: triage/C/Users/jsmith/Documents/Orion/minutes_{i}.txt
+    repeat: 220
+    text: "ORION-CONFIDENTIAL // Project Orion steering minutes no. {i}\r\nDistribution: internal only. Do not forward.\r\nAgenda: supplier pricing, prototype schedule, budget review.\r\n"
+  - path: rules/dlp_orion.yar
+    root: outside
+    text: |
+      rule DLP_Orion_Confidential
+      {
+          meta:
+              description = "Project Orion document marking"
+              owner = "IR-117"
+          strings:
+              $mark = "ORION-CONFIDENTIAL"
+              $proj = "Project Orion" nocase
+              $dist = "Distribution: internal only"
+          condition:
+              $mark and any of ($proj, $dist)
+      }
+steps:
+  - tool: yara_scan_directory
+    note_ko: "결함 호출: 표식 규칙으로 문서 폴더 검사(파일 300개까지)"
+    args:
+      directory: ${EVIDENCE}/triage/C/Users/jsmith/Documents
+      rule_paths:
+        - ${OUTSIDE}/rules/dlp_orion.yar
+      limit: 300
+  - tool: yara_scan_directory
+    note_ko: "안내대로 `offset`에 돌려받은 수를 넣어 다시 호출"
+    args:
+      directory: ${EVIDENCE}/triage/C/Users/jsmith/Documents
+      rule_paths:
+        - ${OUTSIDE}/rules/dlp_orion.yar
+      limit: 300
+      offset: 73
+expect:
+  - step: 1
+    note_ko: "220개 일치 중 앞쪽만 남기고 잘렸다"
+    regex: '"files_matched":\s*220\b.*"truncated_arrays":\s*\{"matches":\s*\{"original_count":\s*220,\s*"returned_count":\s*73\b'
+  - step: 1
+    note_ko: "잘림 안내는 `time_range_start/end`나 `offset`을 쓰라고 한다"
+    contains: "Use time_range_start/end to focus on incident window, or use offset parameter to paginate through all results"
+  - step: 2
+    note_ko: "안내대로 `offset`을 주어도 같은 잘림 정보가 돌아온다"
+    regex: '"truncated_arrays":\s*\{"matches":\s*\{"original_count":\s*220,\s*"returned_count":\s*73\b'
+  - step: 2
+    note_ko: "두 번째 응답도 220개 일치 전체를 다시 세어 같은 앞쪽 73개만 돌려준다: `offset`이 무시됐다"
+    regex: '"files_matched":\s*220\b.*"matches":\s*\[\{"file".*"original_count":\s*220,\s*"returned_count":\s*73\b'

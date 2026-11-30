@@ -1,0 +1,86 @@
+# Matrix case P3083-001: protocol-siftpp's audit log is a prev_hash -> hash
+# chain (audit.py 73-89), and a new AuditLogger on an existing log goes on
+# from it (_resume, audit.py 57-71): it reads only the last line's `seq` and
+# `hash` and checks none of the records before it. The server makes its
+# logger on the first tool call (mcp_server/server.py 35), so a server
+# started on a log whose earlier record was changed appends to it with no
+# warning, and its new records chain on as if the log were whole.
+#
+# The setup runs a first session of the same server program (the mcp_call
+# stub) on the same image and log: vol_dlllist with pid 4242, then vol_info
+# (seq 1-3). It then changes the pid in the seq 2 record from 4242 to 4,
+# leaving the record's stored hash and the last line alone. The bench's
+# server is then started on that log: vol_info, then the server's own chain
+# check (siftpp-trace).
+case_id: P3083-001
+problem: P3083
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "서버는 기존 기록에 이어 쓰도록 만들어져 있어, 같은 분석 폴더에서 서버를 다시 띄우면 앞 세션의 기록 위에 쓴다. 기록 해시 체인은 바로 그 사이 기록이 고쳐지는 경우를 잡으려고 둔 것이다."
+coverage: "full"
+summary: A server started on an audit log whose seq 2 record was changed (pid 4242 to 4) appends its evidence_opened and tool_call records as seq 4 and 5, chained to the last line, with no warning; the log's own chain check fails at record 2.
+summary_ko: "seq 2 기록의 pid를 4242에서 4로 고친 감사 기록 위에서 서버를 띄우면, 서버는 경고 없이 seq 4, 5를 마지막 줄의 해시에 이어 쓴다. 같은 기록을 체인 검사하면 2번째 기록에서 깨진다."
+symptom_ko: "새 세션의 `vol_info`는 오류나 경고 없이 끝나고, 기록에는 seq 4 `evidence_opened`와 seq 5 `tool_call`이 seq 3의 `hash`를 `prev_hash`로 이어 붙는다. 서버의 체인 검사 `siftpp-trace`는 같은 파일에 `hash chain BROKEN (2 records)`를 낸다."
+expected_ko: "기존 기록에 이어 쓰기 전에 체인 전체를 검증하고, 깨졌으면 이어 쓰지 말고 알려야 한다."
+impact_ko: "고쳐진 기록 위에 새 세션의 기록이 정상처럼 쌓여, 앞 세션의 호출(어느 pid를 분석했는지)이 바뀐 채로 분석이 이어진다. 모델은 서버에서 아무 경고도 받지 않는다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두고, 같은 서버 프로그램의 앞 세션이 `vol_dlllist`(pid 4242)와 `vol_info`를 부르게 했다. 그 뒤 기록의 seq 2 줄에서 pid만 4로 고쳤다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+stubs:
+  # A second MCP session of the same server program, for a `run` step: it
+  # starts /opt/protocol-siftpp/.venv/bin/siftpp-mcp (the program bench.sh
+  # server_cmd execs) with the environment the step gives it, makes the
+  # calls in argv[1] (a JSON list of [tool, args]) one after another over MCP
+  # stdio with the MCP Python SDK client in the server's own virtualenv, and
+  # prints each response. Not a stand-in for anything: the real server.
+  - name: mcp_call
+    text: |
+      #!/opt/protocol-siftpp/.venv/bin/python
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+      async def main():
+          params = StdioServerParameters(command="/opt/protocol-siftpp/.venv/bin/siftpp-mcp", args=[], env=dict(os.environ))
+          async with stdio_client(params, errlog=open(os.devnull, "w")) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              for name, args in json.loads(sys.argv[1]):
+                  res = await s.call_tool(name, args)
+                  text = "\n".join(getattr(c, "text", "") or "" for c in res.content)
+                  print(json.dumps({"session": 2, "tool": name, "is_error": bool(res.isError), "text": text[:1500]}, ensure_ascii=False))
+      asyncio.run(main())
+setup:
+  - "SIFTPP_EVIDENCE=${EVIDENCE}/memory.raw SIFTPP_AUDIT_LOG=${DB_DIR}/audit.jsonl http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ${STUBS}/mcp_call '[[\"vol_dlllist\", {\"pid\": 4242}], [\"vol_info\", {}]]' | cut -c1-160"
+  - |
+    python3 - ${DB_DIR}/audit.jsonl <<'PY'
+    import sys
+    p = sys.argv[1]
+    lines = open(p).read().splitlines(True)
+    lines[1] = lines[1].replace('"--pid", "4242"', '"--pid", "4"')
+    open(p, "w").write("".join(lines))
+    PY
+    cut -c1-60 ${DB_DIR}/audit.jsonl
+    grep -o '"--pid", "[0-9]*"' ${DB_DIR}/audit.jsonl
+steps:
+  - tool: vol_info
+    note_ko: "결함 호출: 고쳐진 기록 위에서 새 세션이 처음 기록한다"
+    timeout_s: 300
+  - run: "python3 -c 'import json,sys; [print(r[\"seq\"], r[\"event\"], r[\"prev_hash\"][:12], r[\"hash\"][:12]) for r in map(json.loads, open(sys.argv[1]))]' ${DB_DIR}/audit.jsonl; /opt/protocol-siftpp/.venv/bin/siftpp-trace ${DB_DIR}/audit.jsonl"
+    note_ko: "기록의 seq와 해시 연결을 보이고 서버의 체인 검사 도구를 돌린다"
+expect:
+  - step: 1
+    note_ko: "새 세션의 호출은 오류 없이 끝난다"
+    is_error: false
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "seq 2 기록은 pid 4로 고쳐져 있다"
+    pattern: '"seq": 2, [^\n]*"windows\.dlllist", "--pid", "4"\]'
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "새 세션의 seq 4는 seq 3의 해시에 이어 붙는다"
+    pattern: '"seq": 3, [^\n]*"hash": "([0-9a-f]{64})"\}\n\{"seq": 4, [^\n]*"event": "evidence_opened", [^\n]*"prev_hash": "\1"[^\n]*\n\{"seq": 5, [^\n]*"event": "tool_call"'
+  - step: 2
+    note_ko: "같은 기록을 체인 검사하면 2번째 기록에서 깨진다"
+    contains: "hash chain BROKEN (2 records)"

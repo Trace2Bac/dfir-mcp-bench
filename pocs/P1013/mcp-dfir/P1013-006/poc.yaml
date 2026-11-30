@@ -1,0 +1,80 @@
+# Matrix case P1013-006: run_find refuses its arguments only when their
+# space-joined text contains "-exec" (file_search.py 55-59) and passes the
+# rest to find in the forensics container. find's own -delete, -fprint and
+# -fprintf remove and write files; they are not refused. /artifacts is a
+# read-write volume of the container (config.py 100-102), so the effect is on
+# the case's artifacts folder on the host.
+# (The bench's docker stand-in cannot make /evidence and /analysis read-only,
+# so this PoC writes and deletes only under /artifacts, which is writable in
+# the real container too.)
+case_id: P1013-006
+problem: P1013
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`-delete`는 찾은 파일을 정리하려는 모델이, `-fprint`는 목록을 파일로 남기려는 모델이 쓴다. 서버 안내가 산출물을 `/artifacts`에 두라고 하므로 그 아래를 대상으로 삼기 쉽다. 증거 속 문서가 이런 인자를 부추기는 경우도 있다."
+coverage: "partial: -delete and -fprint under /artifacts; -fprintf and writes to /symbols are the same path and are not run"
+coverage_ko: "`/artifacts` 아래의 `-delete`와 `-fprint`만 보였다. `-fprintf`와 `/symbols` 쓰기는 같은 경로라 돌리지 않았다."
+summary: run_find with -exec is refused, but run_find with -delete removes the previously extracted /artifacts/triage/web01/var/www/html/upload.php and run_find with -fprint writes /artifacts/listing.txt, both with exit code 0; list_files of the artifacts folder no longer has upload.php and has listing.txt.
+summary_ko: "`run_find`는 `-exec`만 거부한다. `-delete`로 앞서 풀어 둔 산출물 파일이 지워지고 `-fprint`로 새 파일이 써진다. 둘 다 종료 코드 0으로 끝난다."
+symptom_ko: "`-exec`가 든 호출은 `Cannot run exec in find`로 거부된다. `-delete`를 준 호출은 종료 코드 0으로 끝나고 산출물 폴더의 `upload.php`가 사라진다. `-fprint /artifacts/listing.txt`도 종료 코드 0으로 끝나고 그 파일이 생긴다."
+expected_ko: "find에서 허용할 옵션을 목록으로 정하고, 파일을 지우거나 쓰는 `-delete`, `-fprint`, `-fprintf`, `-fls` 같은 옵션은 거부해야 한다."
+impact_ko: "앞서 증거에서 풀어 둔 웹셸 사본이 찾기 명령 하나로 사라진다. 서버가 find를 검색용으로만 열어 둔 것으로 아는 모델과 분석가는 산출물이 바뀔 수 있다는 것을 모른다."
+setup_ko: "앞 세션이 웹 서버 수집본을 풀어 둔 산출물 폴더에 `upload.php`(웹셸 의심 파일) 사본이 있다. `-exec`, `-delete`, `-fprint`를 준 find를 차례로 부르고 산출물 목록을 봤다."
+fixture:
+  # Extracted earlier into the case's artifacts folder (the server's
+  # untar_file writes under /artifacts).
+  - root: db
+    path: case/artifacts/triage/web01/var/www/html/upload.php
+    text: |
+      <?php if(isset($_POST['c'])){echo "<pre>".htmlspecialchars($_POST['c'])."</pre>";} ?>
+  - root: db
+    path: case/artifacts/triage/web01/var/www/html/index.php
+    text: |
+      <?php require __DIR__ . '/wp-blog-header.php'; ?>
+steps:
+  - tool: run_find
+    note_ko: "비교 호출: -exec는 거부된다"
+    args:
+      arguments: ["/artifacts/triage", "-name", "*.php", "-exec", "ls", "-l", "{}", ";"]
+  - tool: list_files
+    note_ko: "준비: 산출물 목록"
+    args: {path: artifacts}
+  - tool: run_find
+    note_ko: "결함 호출: -delete로 찾은 파일 지우기"
+    args:
+      arguments: ["/artifacts/triage", "-name", "upload.php", "-delete"]
+  - tool: run_find
+    note_ko: "결함 호출: -fprint로 목록을 파일에 쓰기"
+    args:
+      arguments: ["/artifacts/triage", "-type", "f", "-fprint", "/artifacts/listing.txt"]
+  - tool: list_files
+    note_ko: "확인: 산출물 목록"
+    args: {path: artifacts}
+expect:
+  - step: 1
+    note_ko: "-exec는 거부된다"
+    contains: "Cannot run exec in find"
+  - step: 2
+    note_ko: "처음에는 upload.php가 있다"
+    contains: '"path": "/artifacts/triage/web01/var/www/html/upload.php"'
+  - step: 3
+    note_ko: "-delete는 거부되지 않고 0으로 끝난다"
+    regex: '"exit_code": 0'
+  - step: 4
+    note_ko: "-fprint도 0으로 끝난다"
+    regex: '"exit_code": 0'
+  - step: 5
+    note_ko: "upload.php가 사라졌다"
+    not_contains: '"path": "/artifacts/triage/web01/var/www/html/upload.php"'
+  - step: 5
+    note_ko: "같은 폴더의 index.php는 그대로다"
+    contains: '"path": "/artifacts/triage/web01/var/www/html/index.php"'
+  - file_missing: ${DB_DIR}/case/artifacts/triage/web01/var/www/html/upload.php
+    note_ko: "호스트의 산출물 폴더에서도 파일이 지워졌다"
+  - file_contains: ${DB_DIR}/case/artifacts/listing.txt
+    note_ko: "-fprint가 쓴 파일이 호스트의 산출물 폴더에 생겼다"
+    text: "/artifacts/triage/web01/var/www/html/index.php"

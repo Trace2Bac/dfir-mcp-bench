@@ -1,0 +1,62 @@
+# Matrix case P3082-006: AuditLogger.log (audit.py 73-89) raises the
+# in-memory `_seq` and sets `_prev_hash` to the new record's hash before it
+# opens the file to append. When the write fails, the error goes back to the
+# caller (VolatilityRunner.run, after Volatility has run, volatility.py
+# 189-192) but `_seq` and `_prev_hash` stay moved on: the next record that is
+# written gets the following `seq` and, as `prev_hash`, the hash of a record
+# that is not in the file, and the server's own chain check (verify_chain,
+# audit.py 177-193, as siftpp-trace runs it) then calls the log broken.
+#
+# The write failure is made by taking write permission off the audit log
+# between two calls and giving it back after one call (the server runs as
+# the image's user, not root). A full disk or a read-only remount ends in the
+# same OSError from open(); this PoC does not fake a full disk.
+case_id: P3082-006
+problem: P3082
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "감사 기록은 분석 폴더 아래 파일에 이어 쓴다. 디스크가 차거나, 파일 시스템이 읽기 전용으로 다시 붙거나, 권한이 바뀌면 쓰기가 한 번 실패하고 나중에 다시 될 수 있다. 이 PoC는 권한 변경으로 그 실패를 만들었다."
+coverage: "partial: the write failure is a permission error made by chmod between calls; a full disk is not shown"
+coverage_ko: "쓰기 실패는 호출 사이에 권한을 바꿔 만들었다. 디스크가 가득 찬 경우는 보이지 않았다."
+summary: One vol_info call whose audit write fails (permission denied) returns an error, but the logger's sequence and hash have already moved on; after the log is writable again the next record is seq 4 with a prev_hash that is in no record, and siftpp-trace reports the untouched log as a broken hash chain.
+summary_ko: "감사 기록 쓰기가 실패한 `vol_info` 호출은 오류를 내지만, 기록기의 번호와 해시는 이미 넘어가 있다. 쓰기가 다시 되면 다음 줄은 seq 4가 되고 `prev_hash`는 파일에 없는 기록의 해시라, 아무도 고치지 않은 기록을 `siftpp-trace`가 깨진 체인으로 판정한다."
+symptom_ko: "쓰기가 막힌 동안 부른 `vol_info`는 `Permission denied` 오류를 돌려준다. 권한을 되돌린 뒤의 `vol_info`는 정상으로 기록되지만 seq가 2에서 4로 건너뛰고, 그 `prev_hash`는 seq 2의 `hash`와 다르다. `siftpp-trace`는 `hash chain BROKEN (3 records)`를 낸다."
+expected_ko: "기록 쓰기가 실패하면 번호와 이전 해시를 쓰기 전 상태로 되돌리거나, 실패 사실을 기록 체인에 남겨 뒤 기록이 이어지게 해야 한다."
+impact_ko: "기록을 검증하는 분석가는 아무도 고치지 않은 감사 기록을 변조된 것으로 판정하고, 빠진 seq 3에서 무슨 호출이 있었는지 기록으로는 알 수 없다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 첫 호출 뒤 감사 기록 파일의 쓰기 권한을 빼고, 한 호출 뒤 되돌렸다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+steps:
+  - tool: vol_info
+    note_ko: "정상 호출: seq 1, 2가 기록된다"
+    timeout_s: 300
+  - run: "chmod a-w ${DB_DIR}/audit.jsonl && id -u && ls -l ${DB_DIR}/audit.jsonl | cut -c1-10"
+    note_ko: "감사 기록 파일의 쓰기 권한을 뺀다"
+  - tool: vol_info
+    note_ko: "결함 호출: 감사 기록 쓰기가 실패한다"
+    timeout_s: 300
+  - run: "chmod u+w ${DB_DIR}/audit.jsonl"
+    note_ko: "쓰기 권한을 되돌린다"
+  - tool: vol_info
+    note_ko: "결함 호출: 쓰기가 다시 되는 첫 호출"
+    timeout_s: 300
+  - run: "python3 -c 'import json,sys; [print(r[\"seq\"], r[\"event\"], r[\"prev_hash\"][:12], r[\"hash\"][:12]) for r in map(json.loads, open(sys.argv[1]))]' ${DB_DIR}/audit.jsonl; /opt/protocol-siftpp/.venv/bin/siftpp-trace ${DB_DIR}/audit.jsonl"
+    note_ko: "기록의 seq와 해시 연결을 보이고 서버의 체인 검사 도구를 돌린다"
+expect:
+  - step: 3
+    note_ko: "쓰기가 막힌 호출은 권한 오류로 끝난다"
+    contains: "Permission denied"
+  - step: 5
+    note_ko: "권한을 되돌린 뒤의 호출은 정상으로 끝난다"
+    is_error: false
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "seq 2 다음 줄이 seq 4이고, 그 `prev_hash`는 seq 2의 `hash`가 아니다"
+    pattern: '"seq": 2, [^\n]*"hash": "([0-9a-f]{64})"\}\n\{"seq": 4, [^\n]*"prev_hash": "(?!\1)[0-9a-f]{64}"'
+  - step: 6
+    note_ko: "고치지 않은 기록을 서버의 체인 검사가 깨졌다고 판정한다"
+    contains: "hash chain BROKEN (3 records)"

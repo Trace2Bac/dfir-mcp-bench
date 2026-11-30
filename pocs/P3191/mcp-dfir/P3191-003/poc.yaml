@@ -1,0 +1,92 @@
+# Matrix case P3191-003: date_run is datetime.now().strftime("%d/%m/%Y
+# %H:%M:%S") (models.py 17-31): the server's local time, with no time zone
+# or offset, to the second. The same instant is therefore stored as
+# different strings under different TZ settings, and two commands in the
+# same second get the same value.
+# search_linux_symbols records a command without the container
+# (volatility.py 111-138); the symbol map is the copy an earlier call
+# downloaded, in the server's own format (volatility.py 115-120 writes
+# banners_plain.json as it was downloaded), state left in normal use (다-1).
+# A search that finds a banner fails in this version (json.dumps of the
+# SymbolSearchResult models, volatility.py 135), so both searches are for
+# kernels the map does not have; they are recorded with result "[]".
+case_id: P3191-003
+problem: P3191
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "서버는 분석가 PC의 지역 시각으로 기록한다. 사건 폴더를 다른 시간대의 동료와 나눠 보거나, 서버를 UTC로 도는 SIFT 같은 분석 VM과 한국 시각의 노트북에서 번갈아 쓰면 기록의 시각 기준이 섞인다. 기록 조회와 기호 검색 같은 빠른 명령은 같은 초에 여러 개가 남는다."
+coverage: full
+summary: The same commands run with TZ=UTC and with TZ=Asia/Seoul are stored with date_run strings nine hours apart in the same "%d/%m/%Y %H:%M:%S" form with no zone, each matching its own local clock, and two search_linux_symbols calls in a row get the same date_run.
+summary_ko: "같은 때의 명령이 TZ 설정에 따라 9시간 다른 문자열로 기록되고, 어느 시간대인지 표시가 없다. 같은 초에 실행한 두 명령은 시각이 똑같아 순서를 시각으로 알 수 없다."
+symptom_ko: "`date_run`은 `30/11/2026 03:12:45` 같은 형식만 있고 시간대가 없다. TZ=UTC에서는 UTC 시각과, TZ=Asia/Seoul에서는 한국 시각과 맞는다. 잇달아 부른 2번과 3번의 `date_run`이 같다."
+expected_ko: "시각을 UTC나 시간대 오프셋이 붙은 ISO 8601로, 초 아래까지 남겨야 한다."
+impact_ko: "기록만 보는 모델과 분석가는 명령을 실행한 실제 시각을 9시간 틀리게 볼 수 있고, 증거의 UTC 시각과 기록 시각을 잘못 맞춘다. 같은 초의 명령은 기록 시각으로 순서를 정할 수 없다."
+setup_ko: "앞서 받아 둔 Linux 기호 지도를 사건 폴더에 두었다. TZ=UTC와 TZ=Asia/Seoul 두 조건에서 grep 하나와 기호 검색 둘을 부르고, 기록의 시각을 그때의 UTC와 한국 시각에 맞춰 봤다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+  # banners_plain.json of Abyss-W4tcher/volatility3-symbols (banner: list of
+  # ISF paths), as search_linux_symbols saved it.
+  - root: db
+    path: case/symbols/linux/symbol_map.json
+    text: |
+      {"Linux version 5.15.0-1065-oracle (buildd@lcy02-amd64-029) (gcc (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0, GNU ld (GNU Binutils for Ubuntu) 2.34) #71~20.04.1-Ubuntu SMP Mon Jul 29 16:34:02 UTC 2024 (Ubuntu 5.15.0-1065.71~20.04.1-oracle 5.15.160)": ["Ubuntu/amd64/5.15.0/1065/oracle/Ubuntu_5.15.0-1065-oracle_5.15.0-1065.71~20.04.1_amd64.json.xz"], "Linux version 5.15.0-91-generic (buildd@lcy02-amd64-045) (gcc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0, GNU ld (GNU Binutils for Ubuntu) 2.38) #101-Ubuntu SMP Tue Nov 14 13:30:08 UTC 2023 (Ubuntu 5.15.0-91.101-generic 5.15.131)": ["Ubuntu/amd64/5.15.0/91/generic/Ubuntu_5.15.0-91-generic_5.15.0-91.101_amd64.json.xz"]}
+stubs:
+  - name: clock.py
+    text: |
+      #!/usr/bin/python3
+      # Prints date_run of command 1 next to the UTC and Asia/Seoul clocks
+      # now, and which one it matches (within 120 seconds).
+      import json, sys
+      from datetime import datetime, timezone
+      from zoneinfo import ZoneInfo
+      rec = json.load(open(sys.argv[1]))[0]["date_run"]
+      t = datetime.strptime(rec, "%d/%m/%Y %H:%M:%S")
+      now = {"UTC": datetime.now(timezone.utc), "KST": datetime.now(ZoneInfo("Asia/Seoul"))}
+      print("recorded", rec)
+      for k, v in now.items():
+          print(k, v.strftime("%d/%m/%Y %H:%M:%S"))
+      hit = [k for k, v in now.items() if abs((v.replace(tzinfo=None) - t).total_seconds()) <= 120]
+      print("matches", ",".join(hit) or "none")
+conditions:
+  - name: utc
+    env: {TZ: UTC}
+  - name: kst
+    env: {TZ: Asia/Seoul}
+steps:
+  - tool: run_grep
+    note_ko: "준비: grep 하나"
+    args:
+      arguments: ["Accepted password", "/evidence/var/log/auth.log"]
+  - tool: search_linux_symbols
+    note_ko: "결함 호출: 메모리 이미지의 커널 기호 검색(지도에 없다)"
+    args: {regex: '5\.15\.0-1070-oracle'}
+  - tool: search_linux_symbols
+    note_ko: "결함 호출: 잇달아 다른 커널로 한 번 더(지도에 없다)"
+    args: {regex: '6\.8\.0-1012-oracle'}
+  - tool: get_command_history
+    note_ko: "확인: 명령 기록의 시각"
+  - run: /usr/bin/python3 "${STUBS}/clock.py" "${DB_DIR}/case/analysis/command_history.json"
+    note_ko: "확인: 기록 시각을 지금의 UTC와 한국 시각에 맞춰 보기"
+expect:
+  - condition: utc
+    step: 4
+    note_ko: "시각은 시간대 없는 일/월/년 시:분:초 형식이다"
+    regex: '"date_run": "\d\d/\d\d/\d{4} \d\d:\d\d:\d\d"'
+  - condition: utc
+    step: 5
+    note_ko: "TZ=UTC에서는 UTC 시각으로 적힌다"
+    contains: "matches UTC"
+  - condition: kst
+    step: 5
+    note_ko: "TZ=Asia/Seoul에서는 같은 형식으로 한국 시각이 적힌다"
+    contains: "matches KST"
+  - condition: kst
+    step: 4
+    note_ko: "잇달아 부른 2번과 3번의 시각이 같다"
+    regex: '"number": 2,[^}]*"date_run": "([^"]+)"[^}]*\}\s*\{\s*"number": 3,[^}]*"date_run": "\1"'

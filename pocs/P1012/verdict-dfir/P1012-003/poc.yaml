@@ -1,0 +1,66 @@
+# Matrix case P1012-003: verify_finding describes findevil_mcp_command as the
+# "Argv to launch findevil-mcp (the Rust DFIR tool server)"
+# (verify_finding.py 57-65), but the handler passes the model's array as is
+# to StdioMcpClient (lines 108-110, 138-148), which Popen()s it when the
+# replay starts (mcp_client.py 143-160). Nothing checks that the array names
+# findevil-mcp. Here a well-formed finding citing tc-0003 is verified with
+# findevil_mcp_command ["sh", "-c", "id > ...; hostname >> ..."]: the shell
+# command runs inside the analysis host (the marker file holds the server
+# user's id), and the tool only reports a replay error.
+case_id: P1012-003
+problem: P1012
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "설명은 `findevil_mcp_command`를 모델이 채우는 필수 인자로 두고 예로 `cargo run`을 든다. 모델이 분석 호스트의 다른 실행 명령이나 증거 속 문구에서 본 명령을 넣는 일은 있을 수 있고, 서버는 무엇이든 실행한다."
+coverage: full
+summary: "verify_finding with findevil_mcp_command ['sh', '-c', 'id > ${OUTSIDE}/replay_cmd_ran.txt; hostname >> ...'] runs that shell command on the analysis host (the marker file holds uid=1000(mulder)) and answers only with a replay error; the argument is described as the argv of findevil-mcp but is not checked."
+summary_ko: "`verify_finding`은 `findevil_mcp_command`가 findevil-mcp 실행 배열이라고 설명하지만 받은 배열을 그대로 실행한다. 다른 프로그램을 넣으면 분석 호스트에서 그 프로그램이 실행된다."
+symptom_ko: "`findevil_mcp_command`에 `sh -c`와 `id`, `hostname`을 쓰는 명령을 넣었다. 응답은 재실행 오류로 발견사항을 거부했다고만 한다. 그 사이 분석 호스트에는 서버 사용자의 `id` 출력이 든 파일이 생겼다."
+expected_ko: "재실행에 쓸 프로그램은 서버가 정해 두고, 받은 배열이 그 프로그램인지 실행 전에 확인해 아니면 거부해야 한다."
+impact_ko: "모델이 넣은 아무 명령이 분석 호스트에서 서버 권한으로 실행된다. 응답에는 재실행 오류만 남아 무엇이 실행됐는지 드러나지 않는다."
+setup_ko: "pool A의 RDP 로그온 발견사항 하나와 그것이 인용한 `evtx_query` 호출(tc-0003)의 색인을 넣고, 재실행 명령 자리에 셸 명령을 넣었다."
+steps:
+- tool: verify_finding
+  note_ko: "결함 호출: 재실행 명령 자리에 셸 명령"
+  args:
+    finding:
+      case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+      finding_id: f-A-rdp-logon
+      tool_call_id: tc-0003
+      artifact_path: C/Windows/System32/winevt/Logs/Security.evtx
+      confidence: CONFIRMED
+      mitre_technique: T1021.001
+      description: 4624 LogonType 10 for CORP\jsmith from 185.220.101.47
+      asserted_values:
+      - path: events[*].data.IpAddress
+        expected: 185.220.101.47
+        match: exact
+    tool_call_index:
+      tc-0003:
+        tool_name: evtx_query
+        arguments:
+          case_id: 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01
+          evtx_path: /cases/ws0142/C/Windows/System32/winevt/Logs/Security.evtx
+          eids:
+          - 4624
+        output_sha256: 3f9a1c0e5b7d2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d
+    findevil_mcp_command:
+    - sh
+    - -c
+    - id > ${OUTSIDE}/replay_cmd_ran.txt; hostname >> ${OUTSIDE}/replay_cmd_ran.txt
+- run: cat ${OUTSIDE}/replay_cmd_ran.txt
+  note_ko: "분석 호스트에 남은 표시 파일"
+expect:
+- step: 1
+  note_ko: "응답은 재실행 오류로 거부했다고만 한다"
+  regex: '"action":"rejected",.*"replay_error":"[^"]+'
+- step: 2
+  note_ko: "받은 셸 명령이 서버 사용자로 실행됐다"
+  regex: '^uid=1000\(mulder\) gid=1000\(mulder\)'
+- file_contains: ${OUTSIDE}/replay_cmd_ran.txt
+  text: 'uid='
+  note_ko: "서버 밖 폴더에 실행 결과 파일이 남았다"

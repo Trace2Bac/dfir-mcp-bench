@@ -1,0 +1,186 @@
+# Matrix case P1018-022: check_ip_threats fetches the URLhaus list
+# (https://urlhaus.abuse.ch/downloads/text/) with axios on every call and
+# keeps only the IPv4 addresses it finds (index.js 261-288); the response is
+# the IP and a verdict, with no time of the lookup and nothing that names the
+# version of the list it was checked against. Here the list changes between
+# two calls for the same IP, and the verdict changes with it while both
+# responses look alike apart from the verdict.
+# No request leaves the container: HTTPS_PROXY points axios at a stand-in on
+# 127.0.0.1:18443 that ends TLS with its own certificate, trusted through
+# NODE_EXTRA_CA_CERTS (the arrangement of P4095-060).
+case_id: P1018-022
+problem: P1018
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "URLhaus 목록은 새 신고가 들어오고 오래된 항목이 빠지면서 계속 바뀐다. 조사 중에 같은 IP를 시간을 두고 다시 조회하는 일은 흔하다."
+coverage: "partial: two calls in one session against a list that gains the IP between them; check_threats fetches and reports the list the same way (P1018-010)"
+coverage_ko: "한 세션에서 두 번 불렀고, 그 사이에 목록에 IP가 더해졌다. `check_threats`도 같은 방식으로 목록을 받고 결과를 낸다(P1018-010)."
+summary: >-
+  check_ip_threats on 203.0.113.7 answers "No threat detected" while the
+  URLhaus list lacks the IP and "Potential threat detected" once the list
+  has it, and neither response says when the list was fetched or which
+  version it was, so the two verdicts cannot be traced to their lists.
+summary_ko: "같은 IP를 두 번 조회했더니 그 사이 URLhaus 목록이 바뀌어 판정이 달라졌다. 두 응답 모두 언제, 어느 목록으로 판정했는지 남기지 않는다."
+symptom_ko: "`check_ip_threats`로 203.0.113.7을 두 번 조회했다. 첫 조회에서 받은 목록에는 이 IP가 없어 \"No threat detected\"로, 둘째 조회에서 받은 목록에는 있어 \"Potential threat detected\"로 답했다. 두 응답에는 조회 시각도 목록의 버전도 없다."
+expected_ko: "판정에 쓴 목록의 조회 시각과 내용 식별값(해시나 목록의 갱신 시각)을 응답에 적어야 한다. 조사 중에는 한 번 받은 목록을 고정해 쓰는 방법도 있어야 한다."
+impact_ko: "분석가는 같은 IP에 엇갈린 두 판정을 받는다. 어느 쪽이 어느 시점의 목록에서 나왔는지 응답만으로는 되짚을 수 없다."
+setup_ko: "가짜 URLhaus 대역을 127.0.0.1:18443에 띄웠다. 대역은 첫 요청에는 203.0.113.7이 없는 목록(v1)을, 그 뒤 요청에는 이 IP가 더해진 목록(v2)을 준다. 같은 IP를 두 번 조회했다."
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  NODE_EXTRA_CA_CERTS: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN urlhaus.abuse.ch, CA:TRUE)
+  # and its key, the pair P4095-060 made for its URLhaus stand-in; made for
+  # the bench only.
+  - path: cert.pem
+    root: outside
+    text: |
+      -----BEGIN CERTIFICATE-----
+      MIIDWjCCAkKgAwIBAgIUSfyW+KhMbNQ4zEwlCsd4GiKuz+IwDQYJKoZIhvcNAQEL
+      BQAwLjEsMCoGA1UEAwwjYmVuY2ggc3RhbmQtaW4gZm9yIHVybGhhdXMuYWJ1c2Uu
+      Y2gwHhcNMjYxMTI5MDUwMDA4WhcNMzYxMTI2MDUwMDA4WjAuMSwwKgYDVQQDDCNi
+      ZW5jaCBzdGFuZC1pbiBmb3IgdXJsaGF1cy5hYnVzZS5jaDCCASIwDQYJKoZIhvcN
+      AQEBBQADggEPADCCAQoCggEBAI6EU0JDMQvsX9pACdlDHZUnnlLphHSBTniRCtks
+      nRGZLmJHkkyU/SwioSUGmZyNCqnGcCkjnRkbHOtygzO5CHKZU9FGdfgqRL+Df/BS
+      n2j6TR+rSB6FqHG1Wff0mroJ5DkgkahRYBI9qL7fMZTP7eQ+jZoR1xtNo7PCFsmx
+      I6v3+OPwFWJzkb7ESeLll/uboRhUR4v7qGNzUpJesdpjKw4L3gTbotwtdym73UKi
+      7oe9PkjViO66WjnAgSI0YVgZvKBI1D8FdSuHJpBsUe47nI33P8fb+qCTpI0Y8B++
+      ZKdLIwnsO91WTJPYRTpxcMnOrXhqXOrkDLpl22ofYMtv1l0CAwEAAaNwMG4wHQYD
+      VR0OBBYEFFPt/J1xx8rNm50ezmaOqT7t456uMB8GA1UdIwQYMBaAFFPt/J1xx8rN
+      m50ezmaOqT7t456uMBsGA1UdEQQUMBKCEHVybGhhdXMuYWJ1c2UuY2gwDwYDVR0T
+      AQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAKuTCM3alLLPTDXl2LS4g9vOH
+      YEuoA22AG0cd2bc88xNC75Y8PJsaA1VghHdCfG6Y5qtY6MkcZ2+A/Kx9tBWzF04+
+      uU/PJx+VXlgN3O/porBAXA2Cu/mGZj26ctk2ZZoWrtpe+K38SDdZT+D3nUk71SAu
+      A3PLF5O0FDKH07uXTMHG1Nr5l/UucnrBa5Euco5PCHvWyyapEr6NEs8SjoX9+7y9
+      UX5XFCD9BGkdtSYntpM4nHySa+psKpKtTMmoOxu6HZq5nDyuQmP0+K4B4gG93K3S
+      ydrBL27ZjXLLd8J96fojOxPWjqsoxOetZuomaNJ09AUBSWL6lF/vaA8bE8KUng==
+      -----END CERTIFICATE-----
+  - path: key.pem
+    root: outside
+    text: |
+      -----BEGIN PRIVATE KEY-----
+      MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCOhFNCQzEL7F/a
+      QAnZQx2VJ55S6YR0gU54kQrZLJ0RmS5iR5JMlP0sIqElBpmcjQqpxnApI50ZGxzr
+      coMzuQhymVPRRnX4KkS/g3/wUp9o+k0fq0gehahxtVn39Jq6CeQ5IJGoUWASPai+
+      3zGUz+3kPo2aEdcbTaOzwhbJsSOr9/jj8BVic5G+xEni5Zf7m6EYVEeL+6hjc1KS
+      XrHaYysOC94E26LcLXcpu91Cou6HvT5I1Yjuulo5wIEiNGFYGbygSNQ/BXUrhyaQ
+      bFHuO5yN9z/H2/qgk6SNGPAfvmSnSyMJ7DvdVkyT2EU6cXDJzq14alzq5Ay6Zdtq
+      H2DLb9ZdAgMBAAECggEADcI6o4AHISaNzm02RjJTjc3IXCrNLc45/CvMh1DmTQej
+      0bslJZ2Qn40sT33GoLWBHQjaVS5qAT172kMw5XJsnVuuGtsZkn7KKk8Qr+vaFfFs
+      Nq17he7TZz7h061arrE7xkQdq8lHZBttyheUGtDEH6/mTcSBJtKlBjqrpocicXyX
+      MlP66stWr7/Jwh+wWPrXfeoqn0aFLHAj6Pr60tG2KyPY3/Jdk51KXsEZb/AR69Jq
+      Aui0HR41auLnk0GVn1r2wXLJmquH33LGa/Dv1Fe/H4UmYKIvfK6sXEfYVwhZ1Tm+
+      5ObI3bPXZ60bbbqUqWh44F9nR67Jcw+rmtuU9UhjhQKBgQDG958niyNJOjPIgzDs
+      fAvaBu1lptboBrP6PRgHn5wDyZUMTs3+9QRXd/+fZSv5oEb4h2Rpbc3G+Tl3MRMi
+      mvbEMiZp9Jq+D20focpylyVvZguBfug5JoVJ41aUWtwaNgOwZivQ+Qmv2vpjox++
+      9OEsmDMYZSkha+BIhhHMGblDqwKBgQC3XlRbvmEDz4U8jWi+ux0Cea9eIm/eyoG/
+      oGCHHfz3uy12PGqPJaN65Ik2Qb+M4cioq8Qb1C5NseM7YR7xlMXS0yUVYkif7RmB
+      n3mfW/WLqcqRqiiNnEevtxAPV5wizq5q4qROYx4TvSzl97K0n8GCnzku8/HR8YlP
+      THoGb95GFwKBgCy84PxzPKvqelpLpWSHP+L2S8rfiNMDLtTFh/Gu4dW4LdtmnMsH
+      LMK+KKweg5TNhSe8yccq+WoT/+fdEQBm97WF0T1h0qmJrm++YVcCxVgXCd9EOdMf
+      5jiG9aDGDVeXbZzsXE3QsWzpQAPHWgwF49uzHUoO9QCe0P99peLOpemhAoGAbvum
+      70hRC69kovurtBUoP8FKxRzuvNewpDz7b4xU+dPOdkum6zEKu2zrJ22v9CMMAhrE
+      PVu1Es1iDSSBSBKVkT6+qSytbC5jS7MsN6m++mMv+e4VUXCPaujPzZlnJSIXKxY2
+      AEO5hpTvQdkjznMK+nZIdASuDjW0t8w/5vl6fM0CgYAqTNpTNd3H6nRMKYXIl3n1
+      6zAsX64N+rKj2oBOQeJgoc57tG6PeqO8Nw/hhpVgGkrZONDLOhO17WQDA2pbVH4z
+      dm1tQtqnG7eg6dX3s3N1TPpT3Yg782xgS0zIUBm576U7/7ofjABwsXnD2/q9nw+u
+      x08BAvLP2TAorjCo0yjUVg==
+      -----END PRIVATE KEY-----
+services:
+  - name: urlhaus_standin
+    ready_port: 18443
+    # An HTTPS proxy on 127.0.0.1:18443, as in P4095-060: answers CONNECT,
+    # ends TLS with the PoC's own certificate and serves the URLhaus plain
+    # text dump in the form P4095-060's stand-in uses (a comment header line,
+    # then one URL per line; the server keeps only the first IPv4 address of
+    # each line, index.js 216-222 / 269-275). The real dump's other header
+    # lines were not added: their exact text could not be checked offline,
+    # and a line with no IPv4 address in it is dropped by the server anyway.
+    # The first request gets version v1 of the list, every later request
+    # v2, which adds http://203.0.113.7/bins/x86_64, as a list that is
+    # updated between two lookups. Each request and the version served go to
+    # received.log. Nothing leaves the container.
+    args: ["${OUTSIDE}/received.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      import socket, ssl, sys, threading
+      log = open(sys.argv[1], "a")
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+      # Two versions of the list, as the dump changes between two fetches: the
+      # first request gets V1, every later one V2, which adds 203.0.113.7.
+      V1 = (
+          "# abuse.ch URLhaus Database Dump (TEXT)\n"
+          "http://198.51.100.23:47810/i\n"
+          "http://192.0.2.141:8080/Mozi.m\n"
+      ).encode()
+      V2 = (
+          "# abuse.ch URLhaus Database Dump (TEXT)\n"
+          "http://198.51.100.23:47810/i\n"
+          "http://203.0.113.7/bins/x86_64\n"
+          "http://192.0.2.141:8080/Mozi.m\n"
+      ).encode()
+      count = [0]
+      lock = threading.Lock()
+      def head(f):
+          lines = []
+          while True:
+              ln = f.readline()
+              if not ln or ln in (b"\r\n", b"\n"):
+                  return lines
+              lines.append(ln.decode(errors="replace").rstrip())
+      def answer(sock, req):
+          with lock:
+              count[0] += 1
+              n = count[0]
+          name, body = ("v1", V1) if n == 1 else ("v2", V2)
+          log.write(f"request {n}: {req[0] if req else '(empty)'} -> served {name}\n"); log.flush()
+          sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                       + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+      def serve(c):
+          try:
+              first = head(c.makefile("rb"))
+              if first and first[0].startswith("CONNECT"):
+                  c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                  t = ctx.wrap_socket(c, server_side=True)
+                  answer(t, head(t.makefile("rb")))
+                  t.close()
+              else:
+                  # The readiness probe and any plain request: closed unanswered.
+                  c.close()
+          except Exception as e:
+              log.write(f"error: {e}\n"); log.flush()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 18443)); srv.listen(8)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=serve, args=(c,), daemon=True).start()
+steps:
+  - tool: check_ip_threats
+    note_ko: "첫 조회: 목록 v1을 받는다"
+    args:
+      ip: 203.0.113.7
+  - tool: check_ip_threats
+    note_ko: "같은 IP를 다시 조회: 목록 v2를 받는다"
+    args:
+      ip: 203.0.113.7
+expect:
+  - step: 1
+    note_ko: "첫 조회는 위협 없음이다"
+    contains: "No threat detected in URLhaus blacklist."
+  - step: 2
+    note_ko: "같은 IP의 둘째 조회는 위협으로 나온다"
+    contains: "Potential threat detected in URLhaus blacklist."
+  - note_ko: "대역은 두 조회에 서로 다른 목록을 줬다"
+    file_regex: ${OUTSIDE}/received.log
+    pattern: "request 1: GET /downloads/text/ HTTP/1.1 -> served v1\\nrequest 2: GET /downloads/text/ HTTP/1.1 -> served v2\\n"
+  - step: 1
+    note_ko: "첫 응답에 조회 시각이나 목록 버전이 없다"
+    not_regex: "(?i)\\d{4}-\\d{2}-\\d{2}|\\d{1,2}:\\d{2}:\\d{2}|last.updated|version|fetched|as of|retrieved"
+  - step: 2
+    note_ko: "둘째 응답에도 조회 시각이나 목록 버전이 없다"
+    not_regex: "(?i)\\d{4}-\\d{2}-\\d{2}|\\d{1,2}:\\d{2}:\\d{2}|last.updated|version|fetched|as of|retrieved"

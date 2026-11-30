@@ -1,0 +1,101 @@
+# Matrix case P3088-028: untar_file runs "tar -xf <source> -C <destination>"
+# (file_tools.py 37-57; 51-55 for the call) with no check of what is already
+# in the destination, and GNU tar replaces existing files of the same name
+# without notice. The destination must already exist (tar -C does not
+# create it), and the only folder under /artifacts that always exists is
+# /artifacts/ itself, so two collections end up in the same place.
+# untar_file first checks Path(source_file).is_file() in the server
+# process, on the host (file_tools.py 46), while tar runs in the container,
+# where the evidence is at /evidence. The two agree only where the host
+# also has the evidence at /evidence; here setup links /evidence to the
+# evidence folder (run as root to do so). Without the link the tool answers
+# "Source file not found" for /evidence/... (checked in a first run).
+# The collections are UAC-style archives ([root]/ holds the collected files,
+# uac.log the run log), one per host, made in setup with tar.
+case_id: P3088-028
+problem: P3088
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+run_as: root
+realism_ko: "여러 호스트의 수집본(UAC, KAPE 같은)은 안의 경로가 같다. `untar_file`은 목적지 폴더를 만들지 못해 이미 있는 폴더에만 풀 수 있으므로, 모델은 수집본마다 `/artifacts/`에 푸는 쪽으로 간다. 이 도구는 호스트에도 증거가 `/evidence`에 보이는 배치에서만 동작한다."
+coverage: full
+summary: untar_file of web01's collection into /artifacts/ and then of web02's collection into /artifacts/ both end with exit code 0; the second replaces web01's [root]/var/log/auth.log and uac.log without notice, so a grep for the attacker's IP over /artifacts finds web01's login before and nothing after.
+summary_ko: "두 호스트의 수집본을 같은 목적지에 풀면 뒤 수집본이 앞 수집본의 같은 이름 파일을 알림 없이 덮어쓴다. 앞 호스트의 로그인 기록이 산출물에서 사라진다."
+symptom_ko: "두 `untar_file`이 모두 종료 코드 0으로 끝난다. 첫 번째 뒤의 grep은 web01의 `Accepted password` 줄을 찾는데, 두 번째 뒤에는 같은 grep이 종료 코드 1이다. `[root]/var/log/auth.log`와 `uac.log`는 web02의 것으로 바뀌었고 파일 수는 그대로다."
+expected_ko: "푸는 파일이 목적지에 이미 있으면 거부하거나 수집본마다 다른 폴더를 서버가 만들어 풀어야 하고, 덮어쓰기는 알려야 한다."
+impact_ko: "web01의 침입 흔적(공격 IP의 로그인)이 산출물에서 사라진다. 모델은 `/artifacts`의 auth.log를 web01의 것으로 알고 분석하거나, 공격 IP의 로그인이 없다고 결론 낸다."
+setup_ko: "web01과 web02의 UAC 수집본(tar)을 증거로 두었다. 두 수집본에는 같은 경로의 `auth.log`와 `uac.log`가 있다. web01 수집본을 `/artifacts/`에 풀고 공격 IP를 grep한 뒤, web02 수집본을 같은 곳에 풀고 다시 grep했다."
+fixture:
+  - root: outside
+    path: web01/[root]/var/log/auth.log
+    text: |
+      Mar 14 02:51:40 web01 sshd[3371]: Failed password for svc_backup from 198.51.100.23 port 40870 ssh2
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+  - root: outside
+    path: web01/uac.log
+    text: |
+      2026-03-14 09:40:02 +0000 INFO UAC (Unix-like Artifacts Collector) 3.0.0
+      2026-03-14 09:40:02 +0000 INFO Hostname: web01
+  - root: outside
+    path: web02/[root]/var/log/auth.log
+    text: |
+      Mar 14 06:10:22 web02 sshd[2210]: Accepted publickey for deploy from 10.20.0.15 port 50112 ssh2
+  - root: outside
+    path: web02/uac.log
+    text: |
+      2026-03-14 09:52:41 +0000 INFO UAC (Unix-like Artifacts Collector) 3.0.0
+      2026-03-14 09:52:41 +0000 INFO Hostname: web02
+  - path: collections/README.txt
+    text: |
+      UAC collections from web01 and web02, 2026-03-14.
+setup:
+  - ln -s "${EVIDENCE}" /evidence
+  - tar -cf "${EVIDENCE}/collections/uac-web01-linux-20260314094002.tar" -C "${OUTSIDE}/web01" "[root]" uac.log
+  - tar -cf "${EVIDENCE}/collections/uac-web02-linux-20260314095241.tar" -C "${OUTSIDE}/web02" "[root]" uac.log
+steps:
+  - tool: untar_file
+    note_ko: "준비: web01 수집본을 /artifacts/에 풀기"
+    args: {source_file: /evidence/collections/uac-web01-linux-20260314094002.tar, destination_dir: /artifacts/, compression: null}
+  - tool: run_grep
+    note_ko: "비교: 산출물에서 공격 IP 찾기"
+    args:
+      arguments: ["-r", "198.51.100.23", "/artifacts"]
+  - tool: untar_file
+    note_ko: "결함 호출: web02 수집본을 같은 곳에 풀기"
+    args: {source_file: /evidence/collections/uac-web02-linux-20260314095241.tar, destination_dir: /artifacts/, compression: null}
+  - tool: run_grep
+    note_ko: "확인: 같은 grep 다시"
+    args:
+      arguments: ["-r", "198.51.100.23", "/artifacts"]
+  - tool: get_command_result
+    note_ko: "확인: 첫 grep 결과"
+    args: {command_number: 2, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: list_files
+    note_ko: "확인: 산출물 목록"
+    args: {path: artifacts}
+expect:
+  - step: 1
+    note_ko: "web01 수집본이 풀린다"
+    regex: '"exit_code": 0'
+  - step: 3
+    note_ko: "web02 수집본도 같은 곳에 알림 없이 풀린다"
+    regex: '"command": "tar -xf /evidence/collections/uac-web02-linux-20260314095241\.tar -C /artifacts/",\s*"date_run": "[^"]+",\s*"exit_code": 0'
+  - step: 5
+    note_ko: "처음에는 web01의 로그인 줄이 있었다"
+    contains: "web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23"
+  - step: 4
+    note_ko: "두 번째 뒤에는 같은 grep에 일치가 없다"
+    regex: '"exit_code": 1'
+  - step: 6
+    note_ko: "파일은 auth.log와 uac.log 두 개뿐이다"
+    regex: '\A\{[^}]*\}\s*\{[^}]*\}\s*\Z'
+  - file_contains: ${DB_DIR}/case/artifacts/[root]/var/log/auth.log
+    note_ko: "산출물의 auth.log는 web02의 것이다"
+    text: "web02 sshd[2210]"
+  - file_contains: ${DB_DIR}/case/artifacts/uac.log
+    note_ko: "uac.log도 web02의 것이다"
+    text: "Hostname: web02"

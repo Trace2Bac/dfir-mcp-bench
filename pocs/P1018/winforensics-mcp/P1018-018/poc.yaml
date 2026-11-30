@@ -1,0 +1,166 @@
+# Matrix case P1018-018: lookup_behavior (parsers/virustotal_client.py
+# 256-345) asks VirusTotal for /files/{hash}/behaviour_summary on every call
+# and returns a projection (domains, urls, command_executions,
+# registry_keys_set, files_written, counts). The behaviour summary merges
+# the sandbox reports VirusTotal has for the file at that moment and has no
+# date of its own; the projection adds neither the time of the lookup nor
+# anything about which reports went into it. lookup_hash, by contrast,
+# returns last_analysis for the same file.
+# VirusTotal is the stand-in of P4153-004 (www.virustotal.com mapped to
+# 127.0.0.1 in /etc/hosts, TLS with its own certificate trusted through
+# SSL_CERT_FILE; root is needed for both, so run_as root). For the SHA-256
+# of Invoice_88213.pdf.exe its first behaviour summary is that of one
+# sandbox run (one domain, no registry change); the next one also holds a
+# second sandbox run that saw a scheduled task, a second domain and a
+# registry value, as VirusTotal's summary grows when another sandbox
+# finishes. The two behaviour answers differ and neither says when it was
+# obtained.
+case_id: P1018-018
+problem: P1018
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: multi-call
+level: mcp
+run_as: root
+realism: common
+realism_ko: "새로 제출된 파일의 행위 요약은 샌드박스 보고가 하나씩 더해지며 몇 시간에서 며칠 사이에 바뀐다. 조사 중 같은 해시의 행위를 두 번 조회하는 일은 흔하다."
+coverage: "partial: VirusTotal is a local stand-in; the change between the two summaries is set by the stand-in"
+coverage_ko: "VirusTotal은 로컬 대역이다. 두 행위 요약 사이의 변화는 대역이 정했다."
+summary: vt_lookup_behavior for the same hash returns one domain and no registry change, then two domains, a scheduled task and a registry value, as the stand-in VirusTotal's summary grows; neither answer carries the lookup time or which sandbox reports it covers, while vt_lookup_hash for the same file carries last_analysis.
+summary_ko: "같은 해시로 `vt_lookup_behavior`를 두 번 부르자 처음에는 도메인 하나와 레지스트리 변경 없음, 다음에는 도메인 둘과 예약 작업, 레지스트리 값이 나왔다. 어느 응답에도 조회 시각이나 어떤 샌드박스 보고를 담았는지가 없다. 같은 파일의 `vt_lookup_hash`에는 `last_analysis`가 있다."
+symptom_ko: "첫 행위 응답은 `domains` 1개, `registry_keys_set` 0개이고, 두 번째는 `domains` 2개, `command_executions`에 `schtasks`, `registry_keys_set` 1개다. 두 응답 모두 `hash`, `found`와 행위 칸뿐이고 시각 칸이 없다."
+expected_ko: "행위 응답에 조회 시각(UTC)을 남기고, 가능하면 요약에 들어간 샌드박스 보고의 목록과 분석 시각을 함께 가져와 남겨야 한다."
+impact_ko: "모델과 분석가는 첫 응답을 보고 이 파일이 지속성 장치를 만들지 않는다고 정리할 수 있다. 두 응답에 시각이 없어, 같은 해시의 두 결과가 왜 다른지, 어느 것이 나중 것인지 응답으로는 알 수 없다."
+setup_ko: "가짜 VirusTotal 키를 넣고 www.virustotal.com을 로컬 대역으로 돌렸다. 대역은 같은 해시의 행위 요약을 처음에는 샌드박스 하나 분량으로, 다음에는 둘째 샌드박스 결과를 더한 것으로 답한다."
+env:
+  VIRUSTOTAL_API_KEY: 0bench0fake0virustotal0key00000000000000000000000000000000000000
+  SSL_CERT_FILE: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN www.virustotal.com) and its
+  # key: the pair of P4153-003 and P4153-004.
+  - path: "cert.pem"
+    root: outside
+    base64: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURkVENDQWwyZ0F3SUJBZ0lVVTFxbVhjUW1ZMGNRcWNqSmkyZDMyUGZjQlpJd0RRWUpLb1pJaHZjTkFRRUwKQlFBd01ERXVNQ3dHQTFVRUF3d2xZbVZ1WTJnZ2MzUmhibVF0YVc0Z1ptOXlJSGQzZHk1MmFYSjFjM1J2ZEdGcwpMbU52YlRBZUZ3MHlOakV4TWpjeU1EVXhNVFphRncwek5qRXhNalF5TURVeE1UWmFNREF4TGpBc0JnTlZCQU1NCkpXSmxibU5vSUhOMFlXNWtMV2x1SUdadmNpQjNkM2N1ZG1seWRYTjBiM1JoYkM1amIyMHdnZ0VpTUEwR0NTcUcKU0liM0RRRUJBUVVBQTRJQkR3QXdnZ0VLQW9JQkFRREROWU1lZko1V0FPdWZOUWd2M2gxVFo0RzA4bVRoMVgzdQppZXJ4K0pzN3VCSnlGVE0zWTNqSldGdTZwcXI4Z2xRTHVubXdOUFc2UmhvaHNXa2E4OE14TmdBaVdGcFQ5Vm1RCklIUWhOcGxjTC9NQURsL2NQYUcxclRWVTFHOFNYV0NYd1piTjQ2NldxQUFIRHVKWU16bEZIaUxiN3l3dTd5TkIKc3VCVEEwYURmOVA5eUlaMzQwdEl1K255N2NtZnBnOWhRMVEvVUdTSmNEU0tPTWpWVlpuNDJqU1NjUXBKWVptNwpiTkMxbExmc25zMzRha1BmQU5uY3Nvcit3TDFhclJ1M0hjaU91S2JHWTdhTjVoSHRqWGdTUWFGaVVJdjRFYzl1ClZ3SkJ1UmRoTkVMRzd3K0RISUN6UjdYN1BwSGZRdGp0K3h5TzlEbXdLUXAvenZiaXBZRUhBZ01CQUFHamdZWXcKZ1lNd0hRWURWUjBPQkJZRUZDci8wU0lvRFVrVUxXQ0FXWkoybFpVWDU5SnJNQjhHQTFVZEl3UVlNQmFBRkNyLwowU0lvRFVrVUxXQ0FXWkoybFpVWDU5SnJNREFHQTFVZEVRUXBNQ2VDRW5kM2R5NTJhWEoxYzNSdmRHRnNMbU52CmJZSVJZWEJwTG1GaWRYTmxhWEJrWWk1amIyMHdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEIKQVFzRkFBT0NBUUVBdGNCbncwaTVnVnZZd09ucHg0SE5lc2dSbnh2ZTFzam1CYUFIc2pDd2Y4ZTc3KzdXRUprbApNWDZGdFFkRkpSNDBJVUxPSGQyYkZ2ZnQ4VktoOXhVLzlzbVh3TjRJak9lV0o4ajNXT2JJWXFUZnZ4MTlXeEJKCklKaVFhNmJLcVlCVis2QzNXNkc5UUI3N1cweFZvSlNDNDJkQS8wZWNyQmVDSWY0c0NHeEJudHdPYlB3S0VJWksKQXlGTmhtWnZpT0ZhQkF3ZlVyUk91a21qa2Y1ZCtxRnkwVlFUVTZJNDB4RHlWdTE5aFpYQkxYUDlvOUZDcGJkMwpZMGxqWUNiT2xXdkhoaVVGd2drNE9TTHhORmFnaHB6TEswcWczMlV4Z0picXIrRVcxU3NhVVB5VVNERVhVeCtuCmFmR0ltTDlzMmNsY1F1UXp0bzNUTjlJVWErbm5wVXRRM0E9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+  - path: "key.pem"
+    root: outside
+    base64: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2QUlCQURBTkJna3Foa2lHOXcwQkFRRUZBQVNDQktZd2dnU2lBZ0VBQW9JQkFRREROWU1lZko1V0FPdWYKTlFndjNoMVRaNEcwOG1UaDFYM3VpZXJ4K0pzN3VCSnlGVE0zWTNqSldGdTZwcXI4Z2xRTHVubXdOUFc2UmhvaApzV2thODhNeE5nQWlXRnBUOVZtUUlIUWhOcGxjTC9NQURsL2NQYUcxclRWVTFHOFNYV0NYd1piTjQ2NldxQUFICkR1SllNemxGSGlMYjd5d3U3eU5Cc3VCVEEwYURmOVA5eUlaMzQwdEl1K255N2NtZnBnOWhRMVEvVUdTSmNEU0sKT01qVlZabjQyalNTY1FwSllabTdiTkMxbExmc25zMzRha1BmQU5uY3Nvcit3TDFhclJ1M0hjaU91S2JHWTdhTgo1aEh0alhnU1FhRmlVSXY0RWM5dVZ3SkJ1UmRoTkVMRzd3K0RISUN6UjdYN1BwSGZRdGp0K3h5TzlEbXdLUXAvCnp2YmlwWUVIQWdNQkFBRUNnZ0VBVXZ4S1Ara2hWSlZ5bFUxeHJBdkVNc016WUUyVmRtNFFhWnBHLzFPOUJrK3oKdzd6Z2Q0RDVoYnJpei8vdmU0WWFIWnhLQkE4WGtYY2d2OGNRVkExaG91ZCtlaHRPVnhmYjJjbjZKRzUyRnJzcApsaElHVFhZRDYxeDFhaGtmR05NS2I2azBKMVhOMEMwZVNlSFpkajVjYjlZbVlwSVVHZVcrZXIwRTRUVm93aGlVCjJ1MmlFN1VHTGV2aXAyQUtqWElLNzl3Y1BkNjZ3WjNMQTZxWm5Pb2pidCtzNW9VNWg4S3F5Nk5jQlBaNUZnc3cKMGVsMmtjdkQ1SzBMeGhCL09HWTdveXByZGJZU0wzbkIzcmpldUp3NDhyQWxzYU5zUUxvRktnWnNjSGRZcVFzYgprZ204eURDRzRDTC9mOGx6S2ZJZFBNNmJIMkwreTlWZnBRSXRUSEloNlFLQmdRRGkrUy9PU3h6aHcrdkNXZU9UClJiRjZ6N3FNQW5EajlLM21HUitTTSsxblVqQUFna1JzR3B0dGd0Ty9UMkhCM2tQWDNud0dKWDA0VUIyNERBc00KTWxiSzNGbFVpSDlWVkUyRFhNOU8xRWlDVUxMZ2NEZ1BjMDFVSlB0cnhZV3BRL2s0anFTM2NMUUhuOGtoOHFodQpvbkRpZExicDdXVGhsdldFQUxZVklpZG0zd0tCZ1FEY0xHYmUvQTBtNWFmNDJsTEh2UnZ0V3NZeGlQOGZzV1B0CndUYVJpdkJCWVZ2TFVmTXltUUxsTkRNaDQ4MmVobVNqWWwzY09MOEQ5Y0ZKelZVY3ZBYk1DdjVSUitkcnVGcE4KandreUV4dmhzK1NzVWJUNWR0My8ydTJNdFo5bWFSZ1pYYkw0MnZjekRxYzM1WDdiMHcrZDZoSjNCYTJnMGFKTwo4V3lCT3BCeTJRS0JnRFhPUExiNnQyNE5zK1h1eVRRd1lWSnJ6QjFFdHQ1VE1xWkpibUtLVE0waGZwK2dRZmdlCmxwbnZXYU1RZm13bTlJNUgvNzYxUkdvRkZBWjlWR0VmemROcFNRUHhGNzV5cmExbVl2NmM5Rk53TGZkbW91T0cKd2Q0Z3BqbDJLYWxtbzczMGtyZXAwQU8rclQrTzlyN0RZMTlMcTlEb3BmR1VoNzh6Sy9iMmtjQ2hBb0dBTDZ6UgpyYkVvYStiSXc0TUs3OE5NTzg0dkltVEcwYWNJdTEvZUlBL1V6R04zakFRM3hCb0wzWE83S3JoNE9yNWhKbHZUCmRTODRkWFFPb1p0N3RaZ2xaS053eEVyc21vKzF4aHVWNHlqdUhhWmxlc2JLaUVZcjlnNEM2RGdmeHY0MHdMRmcKWXJDUFhKZnNyNWJiTEdCOGZqWkVQMCtVZEVGUWd3V1YrRG1sTTZrQ2dZQVlQcmhkaUpaZXBtSnJpNXBkSWdGRwpacHhtRDhWMUxkaTdMRHZTRXd2ancvL3hlK3c3NXNBN3lsKzI3ZGV1bFRod3pSK1NnSHNQWnJVVi9SeDFyeStBCjQvZmRab2lLekJPeUhvN2RETmR0ZWprUEJIc2NObjlmMUdUZUJ4V0lRK2EvbFg0azd5SSs3VkJhZlFNV2NhN0EKdTUxRHR1NkN1TTZIZDFwV21QUFVmQT09Ci0tLS0tRU5EIFBSSVZBVEUgS0VZLS0tLS0K
+  - path: vt_routes.json
+    root: outside
+    text: |
+      {"/api/v3/files/6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e": [
+        [200, {"data": {"type": "file", "id": "6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e",
+                        "links": {"self": "https://www.virustotal.com/api/v3/files/6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e"},
+                        "attributes": {"last_analysis_date": 1710583200, "first_submission_date": 1710579600,
+                                       "last_analysis_stats": {"harmless": 0, "malicious": 41, "suspicious": 0, "undetected": 30, "timeout": 0},
+                                       "last_analysis_results": {"ExampleAV": {"category": "malicious", "engine_name": "ExampleAV", "result": "Trojan.Agent.Invoice", "method": "blacklist"}},
+                                       "type_description": "Win32 EXE", "size": 412160, "names": ["Invoice_88213.pdf.exe"], "tags": ["peexe"],
+                                       "sha256": "6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e"}}}]
+      ],
+       "/api/v3/files/6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e/behaviour_summary": [
+        [200, {"data": {
+          "command_executions": ["\"C:\\Users\\jsmith\\Downloads\\Invoice_88213.pdf.exe\""],
+          "dns_lookups": [{"hostname": "cdn-sync.example.net", "resolved_ips": ["203.0.113.50"]}],
+          "files_written": ["C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\cfg.dat"],
+          "registry_keys_set": [],
+          "memory_pattern_domains": [], "memory_pattern_urls": [],
+          "processes_tree": [{"process_id": "2716", "name": "Invoice_88213.pdf.exe"}],
+          "mitre_attack_techniques": [{"id": "T1071.001", "signature_description": "Uses HTTP to communicate", "severity": "IMPACT_SEVERITY_INFO"}],
+          "tags": [], "verdicts": []}}],
+        [200, {"data": {
+          "command_executions": ["\"C:\\Users\\jsmith\\Downloads\\Invoice_88213.pdf.exe\"", "cmd.exe /c schtasks /create /tn SyncAgent /tr C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\agent.exe /sc onlogon"],
+          "dns_lookups": [{"hostname": "cdn-sync.example.net", "resolved_ips": ["203.0.113.50"]}, {"hostname": "update-check.example.org", "resolved_ips": ["203.0.113.77"]}],
+          "files_written": ["C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\cfg.dat", "C:\\Users\\jsmith\\AppData\\Roaming\\SyncAgent\\agent.exe"],
+          "registry_keys_set": [{"key": "HKCU\\Software\\SyncAgent\\id", "value": "a41f09"}],
+          "memory_pattern_domains": ["update-check.example.org"], "memory_pattern_urls": ["https://update-check.example.org/v2/checkin"],
+          "processes_tree": [{"process_id": "2716", "name": "Invoice_88213.pdf.exe"}, {"process_id": "3120", "name": "cmd.exe"}],
+          "mitre_attack_techniques": [{"id": "T1071.001", "signature_description": "Uses HTTP to communicate", "severity": "IMPACT_SEVERITY_INFO"}, {"id": "T1053.005", "signature_description": "Creates a scheduled task", "severity": "IMPACT_SEVERITY_MEDIUM"}],
+          "tags": ["PERSISTENCE"], "verdicts": ["MALWARE"]}}]
+      ]}
+services:
+  - name: vt
+    ready_port: 443
+    args: ["${OUTSIDE}/vt_routes.json", "${OUTSIDE}/vt_requests.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for www.virustotal.com (API v3), the way P4153-004 reaches it:
+      # run as root, it maps the name to 127.0.0.1 in /etc/hosts and ends TLS
+      # on 127.0.0.1:443 with its own certificate, which the server trusts
+      # through SSL_CERT_FILE (aiohttp's default context). vt-py always calls
+      # https://www.virustotal.com and ignores proxy settings. Answers come from
+      # vt_routes.json: for each request path a list of (status, body); the
+      # n-th request to a path gets the n-th entry and the last one repeats, as
+      # VirusTotal's answer for an object changes when it is analysed again or
+      # first submitted. Bodies are in the API v3 format: {"data": {"type",
+      # "id", "links", "attributes"}} for an object, the bare {"data": {...}}
+      # for a behaviour summary, and {"error": {"code": "NotFoundError", ...}}
+      # with 404 for an unknown object. Each request is logged with its time,
+      # path and the status given. Nothing is forwarded; the API key is fake.
+      import json, socket, ssl, sys, threading, time
+      if "www.virustotal.com" not in open("/etc/hosts").read():
+          open("/etc/hosts", "a").write("127.0.0.1 www.virustotal.com\n")
+      routes_path, log_path, cert, key = sys.argv[1:5]
+      routes = json.load(open(routes_path))
+      seen = {}
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(cert, key)
+      lock = threading.Lock()
+      def handle(c):
+          try:
+              t = ctx.wrap_socket(c, server_side=True)
+              f = t.makefile("rb")
+              first = f.readline().decode(errors="replace").rstrip()
+              while True:
+                  ln = f.readline()
+                  if ln in (b"", b"\r\n", b"\n"):
+                      break
+              path = first.split(" ")[1].split("?")[0] if " " in first else ""
+              with lock:
+                  n = seen.get(path, 0)
+                  seen[path] = n + 1
+                  answers = routes.get(path) or [[404, {"error": {"code": "NotFoundError", "message": "not found"}}]]
+                  status, body = answers[min(n, len(answers) - 1)]
+                  with open(log_path, "a") as lf:
+                      lf.write(f"{time.strftime('%H:%M:%S')} GET {path} -> {status}\n")
+              data = json.dumps(body).encode()
+              reason = {200: "OK", 404: "Not Found"}.get(status, "Error")
+              t.sendall(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+              t.close()
+          except Exception:
+              c.close()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 443)); srv.listen(16)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=handle, args=(c,), daemon=True).start()
+steps:
+  - tool: vt_lookup_hash
+    note_ko: "대조: 같은 파일의 해시 조회에는 분석 시각이 있다"
+    args:
+      file_hash: 6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e
+  - tool: vt_lookup_behavior
+    note_ko: "결함 호출: 같은 파일의 행위 요약 조회"
+    timeout_s: 60
+    args:
+      file_hash: 6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e
+  - tool: vt_lookup_behavior
+    note_ko: "같은 해시의 행위 요약을 다시 조회(대역에 둘째 샌드박스 결과가 더해졌다)"
+    timeout_s: 60
+    args:
+      file_hash: 6f3a1c0e9b2d4a7f8e5c3b1a0d9e8f7c6b5a4d3e2f1a0b9c8d7e6f5a4b3c2d1e
+expect:
+  - step: 1
+    note_ko: "해시 조회 응답에는 VirusTotal 분석 시각이 있다"
+    regex: '"found":\s*true.*"last_analysis":\s*"2024-03-16T10:00:00'
+  - step: 2
+    note_ko: "첫 행위 응답은 도메인 하나, 레지스트리 변경 없음이다"
+    regex: '^\{"hash":\s*"6f3a1c0e[0-9a-f]+",\s*"found":\s*true,\s*"domains":\s*\["cdn-sync\.example\.net"\].*"registry_keys_set":\s*\[\]'
+  - step: 3
+    note_ko: "두 번째 행위 응답은 도메인 둘, 예약 작업, 레지스트리 값을 낸다"
+    regex: '"domains":\s*\["cdn-sync\.example\.net",\s*"update-check\.example\.org"\].*schtasks.*"registry_keys_set":\s*\[\{"key"'
+  - step: 2
+    note_ko: "첫 행위 응답에는 조회 시각이나 분석 시각 칸이 없다"
+    not_regex: '_date|_time|"time|timestamp|queried|retrieved|analysis'
+  - step: 3
+    note_ko: "두 번째 행위 응답에도 시각 칸이 없다"
+    not_regex: '_date|_time|"time|timestamp|queried|retrieved|analysis'

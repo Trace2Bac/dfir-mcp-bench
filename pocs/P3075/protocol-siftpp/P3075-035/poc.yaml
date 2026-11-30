@@ -1,0 +1,100 @@
+# Matrix case P3075-035: protocol-siftpp writes a tool_call record only at
+# volatility.py 189-192, after Volatility has run. Everything that ends a call
+# before that line leaves no record: the pid check (volatility.py 155-156),
+# the size and mtime check before the run (assert_unchanged, volatility.py
+# 165, 117-121), and building the runner (mcp_server/server.py 31-43:
+# EvidenceGuard.open raises FileNotFoundError for a missing image after the
+# AuditLogger is made, before session_start writes anything). Not shown here:
+# a missing `vol` (volatility.py 158, the image has it) and an OSError from
+# subprocess.run (volatility.py 167-176).
+#
+# The calls: vol_dlllist pid 4 (recorded), vol_dlllist pid -1 (refused by the
+# server's own check), then the image's mtime is changed with `touch` (its
+# bytes stay the same) and vol_info is refused before it runs. Last, a second
+# session of the same server program (the mcp_call stub below) is started
+# with SIFTPP_EVIDENCE naming an image that is not there and the same audit
+# log, and calls vol_info. The audit log is read after every call.
+case_id: P3075-035
+problem: P3075
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "음수 pid는 모델이 잘못 넣는 인자다. 증거 파일의 수정 시각은 백업이나 동기화 도구, 다른 분석 도구가 파일을 열기만 해도 바뀔 수 있고, 증거 경로 설정이 틀리거나 증거 디스크가 빠지는 일도 생긴다. 셋 다 서버가 호출을 거부하거나 실패로 끝내는 평범한 경우다."
+coverage: "partial: the pid refusal, the size and mtime check before the run, and a missing image when the runner is built; a missing vol program and an OSError from subprocess.run are not shown"
+coverage_ko: "음수 pid 거부, 실행 전 크기와 수정 시각 검사 실패, 증거 파일이 없어 실행기를 만들지 못한 경우를 보였다. `vol` 실행 파일이 없는 경우와 `subprocess.run`의 `OSError`는 보이지 않았다."
+summary: Three refused or failed calls (vol_dlllist with pid -1, vol_info refused because the image's mtime changed, and vol_info in a second session whose image is missing) return their errors but leave no audit record; the log holds only the evidence_opened and tool_call records of the first, successful call.
+summary_ko: "음수 pid 거부, 증거 수정 시각이 바뀌어 실행 전에 막힌 `vol_info`, 증거 파일이 없어 실패한 두 번째 세션의 `vol_info`는 오류를 돌려주지만 감사 기록에는 하나도 남지 않는다."
+symptom_ko: "`vol_dlllist`에 `pid: -1`을 주면 `pid must be a non-negative integer`, 증거 수정 시각을 바꾼 뒤 `vol_info`는 `Evidence changed during analysis`, 증거가 없는 두 번째 세션은 `Evidence file not found` 오류를 낸다. 세 호출 뒤에도 `audit.jsonl`은 첫 호출의 `evidence_opened`와 `tool_call` 두 줄뿐이다."
+expected_ko: "거부하거나 실패한 호출도 도구 이름, 받은 인자, 실패 이유와 함께 기록해야 한다. 특히 증거가 바뀌어 막은 호출은 무결성 사건으로 남겨야 한다."
+impact_ko: "기록만 보는 분석가는 모델이 잘못된 인자를 보냈다는 것, 분석 중에 증거 파일의 수정 시각이 바뀌어 서버가 호출을 막았다는 것, 다른 세션이 없는 증거로 시작하려다 실패했다는 것을 알 수 없다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 감사 기록은 `${DB_DIR}/audit.jsonl`이다. 두 번째 세션은 같은 서버 프로그램을 같은 감사 기록과 없는 증거 경로로 띄운다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+stubs:
+  # A second MCP session of the same server program, for a `run` step: it
+  # starts /opt/protocol-siftpp/.venv/bin/siftpp-mcp (the program bench.sh
+  # server_cmd execs) with the environment the step gives it, makes the
+  # calls in argv[1] (a JSON list of [tool, args]) one after another over MCP
+  # stdio with the MCP Python SDK client in the server's own virtualenv, and
+  # prints each response. Not a stand-in for anything: the real server.
+  - name: mcp_call
+    text: |
+      #!/opt/protocol-siftpp/.venv/bin/python
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+      async def main():
+          params = StdioServerParameters(command="/opt/protocol-siftpp/.venv/bin/siftpp-mcp", args=[], env=dict(os.environ))
+          async with stdio_client(params, errlog=open(os.devnull, "w")) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              for name, args in json.loads(sys.argv[1]):
+                  res = await s.call_tool(name, args)
+                  text = "\n".join(getattr(c, "text", "") or "" for c in res.content)
+                  print(json.dumps({"session": 2, "tool": name, "is_error": bool(res.isError), "text": text[:1500]}, ensure_ascii=False))
+      asyncio.run(main())
+steps:
+  - tool: vol_dlllist
+    note_ko: "비교 호출: 기록되는 정상 호출"
+    args:
+      pid: 4
+    timeout_s: 300
+  - tool: vol_dlllist
+    note_ko: "결함 호출: 서버가 음수 pid를 거부한다"
+    args:
+      pid: -1
+  - run: "touch ${EVIDENCE}/memory.raw && stat -c 'size=%s mtime=%y' ${EVIDENCE}/memory.raw && sha256sum ${EVIDENCE}/memory.raw"
+    note_ko: "증거의 내용은 그대로 두고 수정 시각만 바꾼다"
+  - tool: vol_info
+    note_ko: "결함 호출: 실행 전 검사에서 막힌다"
+    timeout_s: 300
+  - run: "SIFTPP_EVIDENCE=${EVIDENCE}/WS0142-missing.raw SIFTPP_AUDIT_LOG=${DB_DIR}/audit.jsonl http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ${STUBS}/mcp_call '[[\"vol_info\", {}]]'"
+    note_ko: "결함 호출: 없는 증거 경로로 띄운 두 번째 세션이 `vol_info`를 부른다"
+    timeout_s: 300
+  - run: "grep -c . ${DB_DIR}/audit.jsonl; cut -c1-100 ${DB_DIR}/audit.jsonl"
+    note_ko: "감사 기록의 줄 수와 각 줄 앞부분을 보인다"
+expect:
+  - step: 1
+    note_ko: "정상 호출은 `--pid 4`로 Volatility를 돌린다"
+    regex: '"command": \[[^\]]*"windows\.dlllist", "--pid", "4"\]'
+  - step: 2
+    note_ko: "음수 pid를 서버가 거부한다"
+    contains: "pid must be a non-negative integer"
+  - step: 4
+    note_ko: "수정 시각이 바뀌어 실행 전에 막힌다"
+    contains: "Evidence changed during analysis"
+  - step: 5
+    note_ko: "없는 증거로 띄운 세션은 실행기를 만들지 못한다"
+    contains: "Evidence file not found"
+  - step: 6
+    note_ko: "실패한 세 호출 뒤에도 감사 기록은 두 줄뿐이다"
+    regex: '^2\n'
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "기록된 도구 호출은 첫 `vol_dlllist`(pid 4) 하나다"
+    pattern: '"seq": 2, [^\n]*"event": "tool_call", [^\n]*"tool": "vol_dlllist", "command": \[[^\]]*"--pid", "4"\]'
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "막힌 `vol_info`는 기록에 없다"
+    text: '"tool": "vol_info"'

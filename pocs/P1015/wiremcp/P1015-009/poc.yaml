@@ -1,0 +1,102 @@
+# Matrix case P1015-009: README tells the user to have tshark in PATH
+# (README.md 30, 51), but findTshark (index.js 16-38) falls back, when `which`
+# finds no tshark in PATH, to fixed install paths (/usr/bin/tshark,
+# /usr/local/bin/tshark, /opt/homebrew/bin/tshark, the macOS app bundle) and
+# runs the first one that answers `-v`. It says so on stderr only, and no
+# tool response names the program that ran. The README note says the server
+# falls back to common install locations, so the fallback itself is
+# documented.
+# Here the server's PATH is the folder the analyst chose for tshark
+# (${OUTSIDE}/wireshark/bin) and node's folder, as an MCP client config that
+# sets PATH gives it. In pinned_present that folder has the analyst's tshark,
+# represented by a wrapper that records each run and then runs the image's
+# tshark, so its output is tshark's own. In pinned_missing the folder is
+# empty (the chosen tshark is not there); the server then runs
+# /usr/bin/tshark, and analyze_pcap answers the same way, with nothing in the
+# response telling the two apart.
+# The server is started with /bin/sh by its full path because the PoC's PATH
+# has no /bin; the command is otherwise the variant's.
+case_id: P1015-009
+problem: P1015
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "MCP 클라이언트 설정의 `env`로 서버의 PATH를 정하는 일은 흔하다. 그 폴더의 tshark를 지우거나 옮겼거나 경로를 잘못 적으면, 서버는 알리지 않고 고정 위치의 다른 tshark를 쓴다. 다만 PATH에 `/usr/bin`이 없어야 이 대체가 일어나므로 Linux에서는 드물다. macOS의 GUI 클라이언트처럼 짧은 PATH를 주는 경우에 더 생길 수 있다."
+coverage: "partial: the pinned tshark is a wrapper around the image's tshark 3.6.2, so the two responses agree; a different fallback version could also change the output, which is not shown. Only analyze_pcap is called; every tool calls findTshark the same way"
+coverage_ko: "분석가가 정한 tshark는 이미지의 tshark 3.6.2를 감싼 대역이라 두 응답 내용이 같다. 대체한 tshark의 버전이 달라 결과가 바뀌는 경우는 보이지 않았다. `analyze_pcap`만 불렀고, 다른 도구도 같은 `findTshark`를 쓴다."
+summary: >-
+  With PATH set to the analyst's tshark folder, analyze_pcap runs that tshark;
+  with the folder empty it runs /usr/bin/tshark from findTshark's fixed
+  fallback list instead, which only stderr reports, and both responses are
+  ordinary successes that name no program.
+summary_ko: "PATH로 정한 폴더에 tshark가 없자 서버가 알리지 않고 고정 위치의 `/usr/bin/tshark`를 실행했다. 응답은 두 경우 모두 평범한 성공이고 실행한 프로그램을 밝히지 않는다."
+symptom_ko: "PATH의 tshark 폴더에 분석가의 tshark가 있으면 `analyze_pcap`은 그것을 실행한다. 그 폴더가 비어 있으면 `/usr/bin/tshark`를 대신 실행하고, 그 사실은 서버 stderr의 \"Found tshark at fallback: /usr/bin/tshark\"에만 남는다. 두 응답은 같은 분석 결과를 주고 실행 파일 경로를 담지 않는다."
+expected_ko: "정한 위치에 tshark가 없으면 다른 위치에서 찾지 말고 오류로 알려야 한다. 대체를 허용한다면 실제로 실행한 tshark의 경로와 버전을 응답에 적어야 한다."
+impact_ko: "분석가는 자신이 정한 tshark로 분석했다고 믿는다. 실제로는 다른 위치의 tshark가 실행됐는데, 응답으로는 이를 알 수 없다."
+setup_ko: "서버의 PATH를 분석가가 tshark를 둔 폴더와 node 폴더로 정했다. 한 조건에서는 그 폴더에 분석가의 tshark(실행할 때마다 기록을 남기고 이미지의 tshark를 실행하는 대역)를 두고, 다른 조건에서는 그 폴더를 비웠다. 같은 pcap을 `analyze_pcap`으로 분석하고 서버 stderr를 읽었다."
+server_command: "/bin/sh -c 'export https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9; exec /opt/node/bin/node /opt/wiremcp/index.js'"
+env:
+  PATH: ${OUTSIDE}/wireshark/bin:/opt/node/bin
+fixture:
+  # A valid single-packet libpcap (TCP SYN 192.0.2.1:1234 -> 192.0.2.2:80),
+  # the same file as P2190-007's demo.pcap.
+  - path: demo.pcap
+    base64: 1MOyoQIABAAAAAAAAAAAAP//AAABAAAAIFryZQAAAAA2AAAANgAAAP///////wIAAAAAAAgARQAAKAABAABABvbLwAACAcAAAgIE0gBQAAAAAAAAAABQAiAABr0AAA==
+conditions:
+  - name: pinned_present
+    fixture:
+      # The analyst's tshark: a recorder that notes each run and then runs
+      # the image's tshark (Wireshark 3.6.2) with the same arguments, so its
+      # output is tshark's own.
+      - path: wireshark/bin/tshark
+        root: outside
+        mode: "755"
+        fill: true
+        text: |
+          #!/bin/sh
+          echo "pinned tshark ran: $*" >> ${OUTSIDE}/pinned_calls.log
+          exec /usr/bin/tshark "$@"
+  - name: pinned_missing
+    fixture:
+      # The same folder, without the tshark the analyst put there.
+      - path: wireshark/bin
+        root: outside
+        dir: true
+steps:
+  - tool: analyze_pcap
+    note_ko: "같은 pcap을 분석한다"
+    args:
+      pcapPath: ${EVIDENCE}/demo.pcap
+  - run: cat ${TMP}/server.log
+    note_ko: "서버 stderr에 어느 tshark를 찾았는지가 남는다"
+expect:
+  - step: 1
+    condition: pinned_present
+    note_ko: "정한 tshark가 있으면 분석이 성공한다"
+    regex: "Unique IPs:\\n192\\.0\\.2\\.1\\n192\\.0\\.2\\.2\\n"
+  - condition: pinned_present
+    note_ko: "이때는 정한 tshark가 실행됐다"
+    file_contains: ${OUTSIDE}/pinned_calls.log
+    text: "pinned tshark ran: -r"
+  - step: 1
+    condition: pinned_missing
+    note_ko: "정한 tshark가 없어도 같은 분석 결과가 성공으로 온다"
+    regex: "Unique IPs:\\n192\\.0\\.2\\.1\\n192\\.0\\.2\\.2\\n"
+  - step: 1
+    condition: pinned_missing
+    note_ko: "오류 표시가 없다"
+    is_error: false
+  - step: 2
+    condition: pinned_missing
+    note_ko: "서버는 고정 위치의 `/usr/bin/tshark`를 대신 실행했고, 이는 stderr에만 남는다"
+    contains: "Found tshark at fallback: /usr/bin/tshark"
+  - condition: pinned_missing
+    note_ko: "정한 tshark는 실행되지 않았다"
+    file_missing: ${OUTSIDE}/pinned_calls.log
+  - step: 1
+    condition: pinned_missing
+    note_ko: "응답에는 실행한 tshark의 경로가 없다"
+    not_regex: "(?i)tshark|/usr/bin|fallback"

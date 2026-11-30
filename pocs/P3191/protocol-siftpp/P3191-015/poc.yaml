@@ -1,0 +1,50 @@
+# Matrix case P3191-015: the first tool call builds the runner
+# (get_runner/_build_runner, mcp_server/server.py 31-50). EvidenceGuard.open
+# hashes the whole image (volatility.py 98-108), and only then session_start
+# writes the evidence_opened record (volatility.py 142-145), whose one time
+# is the `ts` AuditLogger.log stamps when it writes (audit.py 78). The record
+# has no start time or duration, so the log does not say when the hash that
+# became the evidence's reference value was begun or how long it took.
+#
+# The image is a 4 GiB raw memory image (a sparse file of zeros: the size of
+# a small workstation's RAM, so that hashing takes measurable time). A `run`
+# step writes the container's clock just before the first call
+# (evidence_metadata, as its description asks), and a later `run` step
+# prints the record's keys and how far its `ts` is from that moment.
+case_id: P3191-015
+problem: P3191
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: time-size
+level: mcp
+realism: common
+realism_ko: "실제 메모리 이미지는 수 GB에서 수십 GB라 첫 호출의 전체 해시에 수 초에서 수 분이 걸린다. 이 해시는 서버가 획득 해시처럼 쓰는 기준값이다."
+coverage: "full"
+summary: The first call on a 4 GiB image waits seconds while the server hashes it, and the evidence_opened record carries only the `ts` written after the hash, with no start time or duration.
+summary_ko: "4GiB 이미지에서 첫 호출은 서버가 전체를 해시하는 동안 수 초 걸리는데, `evidence_opened` 기록에는 해시가 끝난 뒤의 `ts` 하나만 있고 시작 시각이나 걸린 시간이 없다."
+symptom_ko: "첫 호출 직전 시각과 `evidence_opened`의 `ts` 사이에 해시 시간이 그대로 벌어진다. 기록의 키는 `seq`, `ts`, `event`, `path`, `sha256`, `bytes`, `agent`, `prev_hash`, `hash`뿐이다."
+expected_ko: "기준 해시를 만든 기록에도 시작 시각과 끝난 시각, 또는 한쪽과 걸린 시간을 남겨야 한다."
+impact_ko: "기록만 보는 분석가는 증거를 연 시점을 `ts`로 읽는다. 기준 해시 계산이 실제로 언제 시작됐고 얼마나 걸렸는지 알 수 없다."
+setup_ko: "4GiB 원시 메모리 이미지(내용이 0인 희소 파일)를 증거로 두었다. 감사 기록은 `${DB_DIR}/audit.jsonl`이다."
+fixture:
+  - path: memory.raw
+    size: 4294967296
+steps:
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%6N+00:00 | tee ${TMP}/t0"
+    note_ko: "첫 호출 직전의 시각을 적어 둔다"
+  - tool: evidence_metadata
+    note_ko: "결함 호출: 첫 호출에서 서버가 증거를 열고 해시한다"
+    timeout_s: 600
+  - run: "python3 -c 'import json,sys,datetime; t0=datetime.datetime.fromisoformat(open(sys.argv[2]).read().strip()); rs=[json.loads(l) for l in open(sys.argv[1])]; r=[x for x in rs if x[\"event\"]==\"evidence_opened\"][-1]; print(\"keys=\" + \",\".join(r)); print(\"record_ts=\" + r[\"ts\"]); print(\"elapsed_s=%.3f\" % (datetime.datetime.fromisoformat(r[\"ts\"]) - t0).total_seconds())' ${DB_DIR}/audit.jsonl ${TMP}/t0"
+    note_ko: "기록의 키와, 첫 호출 직전 시각부터 기록 `ts`까지 걸린 시간을 보인다"
+expect:
+  - step: 2
+    note_ko: "첫 호출이 해시 때문에 1초 넘게 걸린다"
+    min_seconds: 1
+  - step: 3
+    note_ko: "기록에는 시각이 `ts` 하나뿐이다"
+    regex: 'keys=seq,ts,event,path,sha256,bytes,agent,prev_hash,hash\n'
+  - step: 3
+    note_ko: "기록의 `ts`는 호출 직전보다 1초 넘게 뒤, 해시가 끝난 때다"
+    regex: 'elapsed_s=([1-9]|[1-9][0-9]+)\.[0-9]{3}'

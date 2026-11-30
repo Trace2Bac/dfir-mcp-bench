@@ -1,0 +1,168 @@
+# Matrix case P3075-070: a download_windows_symbol call leaves two records,
+# one written by _download_windows_pdb under its internal name
+# "mcp_dfir:tools:volatility:_download_windows_pdb(pdb_name=..., guid=...,
+# age=...)" (volatility.py 57-63) and one for the pdbconv command through
+# exec_stream (31-32, 86-90). The tool's own name is in neither, and its
+# overwrite argument, which decides whether an existing converted file
+# stops the call or is replaced (75-79), is in neither.
+# The converted file of an earlier run is a fixture in the server's format
+# (an xz-compressed Volatility ISF JSON, as pdbconv writes it and the server
+# rewrites it with the PDB name, 92-95), abridged to its metadata. The PDB
+# comes from a local stand-in for msdl.microsoft.com (services).
+case_id: P3075-070
+problem: P3075
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "이미 받은 기호가 있으면 도구가 `overwrite`를 켜라고 안내하므로, 기호를 다시 받을 때 `overwrite: true`로 다시 부르는 흐름이 보통이다."
+coverage: full
+summary: download_windows_symbol for ntkrnlmp.pdb is refused because the converted file exists, and the same call with overwrite true goes ahead; the history then has "mcp_dfir:tools:volatility:_download_windows_pdb(pdb_name=..., guid=..., age=1)" and a pdbconv command, neither naming download_windows_symbol or overwrite, and the refused call is not there at all.
+summary_ko: "Windows 기호 받기 한 번이 내부 함수 이름의 기록과 `pdbconv` 기록 두 개로 남고, 도구 이름과 `overwrite` 인자는 어디에도 없다. `overwrite` 없이 거부된 앞 호출은 기록에 없다."
+symptom_ko: "`overwrite` 없이 부르면 `already exists ... set overwrite to True`로 거부된다. `overwrite: true`로 부르면 기록 1번 `mcp_dfir:tools:volatility:_download_windows_pdb(pdb_name=\"ntkrnlmp.pdb\", guid=\"...\", age=1)`과 2번 `pdbconv ...`이 생긴다. 두 기록에 `download_windows_symbol`과 `overwrite`가 없다."
+expected_ko: "받은 호출을 도구 이름과 받은 인자 전부(`overwrite` 포함)로 한 번 기록하고, 그 안에서 실행한 단계는 그 호출에 묶어 남겨야 한다."
+impact_ko: "기록만으로는 이미 있던 변환 파일을 덮어쓰라고 한 호출인지 알 수 없고, 어떤 MCP 도구 호출이 이 두 기록을 만들었는지도 알 수 없다."
+setup_ko: "앞 세션이 변환해 둔 ntkrnlmp.pdb 기호 파일이 사건 폴더에 있다. 기호 서버 대역에는 같은 PDB가 있다. `overwrite` 없이 부른 뒤 `overwrite: true`로 다시 부르고 명령 기록을 읽었다."
+fixture:
+  - path: mem/WIN-SRV01.raw
+    size: 1048576
+  # Abridged ISF (metadata only) of the earlier conversion.
+  - root: outside
+    path: isf.json
+    text: |
+      {
+        "base_types": {},
+        "enums": {},
+        "metadata": {
+          "format": "6.2.0",
+          "producer": {
+            "datetime": "2026-03-14T10:12:40.512933",
+            "name": "volatility3",
+            "version": "2.28.0"
+          },
+          "windows": {
+            "pdb": {
+              "GUID": "1B72224D37B8179228200ED8994498B2",
+              "age": 1,
+              "database": "ntkrnlmp.pdb",
+              "machine_type": 34404
+            }
+          }
+        },
+        "symbols": {},
+        "user_types": {}
+      }
+  # The first block of a PDB 7.0 file (the MSF 7.00 superblock: magic,
+  # block size 4096, free block map 1, number of blocks, directory size, 0,
+  # block map address; the rest of the block zero), written in setup as the
+  # stand-in symbol server's file. No real PDB is available offline, so
+  # this is the start of one only: pdbconv cannot convert it.
+  - root: outside
+    path: mkpdb.py
+    text: |
+      import struct, sys
+      path, nblocks = sys.argv[1], int(sys.argv[2])
+      magic = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
+      block = magic + struct.pack("<6I", 4096, 1, nblocks, 0x2c8, 0, nblocks - 1)
+      open(path, "wb").write(block.ljust(4096, b"\x00"))
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+  - mkdir -p "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21" && python3 "${OUTSIDE}/mkpdb.py" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb" 692
+  - mkdir -p "${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb" && xz -zc "${OUTSIDE}/isf.json" > "${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2-1.json.xz"
+steps:
+  - tool: download_windows_symbol
+    note_ko: "비교 호출: overwrite 없이 기호 받기(거부)"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1}
+  - tool: download_windows_symbol
+    note_ko: "결함 호출: overwrite true로 다시 받기"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1, overwrite: true}
+  - tool: get_command_history
+    note_ko: "확인: 명령 기록"
+expect:
+  - step: 1
+    note_ko: "overwrite 없이 부르면 거부된다"
+    contains: "set overwrite to True to overwrite this file"
+  - step: 3
+    note_ko: "한 호출이 내부 함수 이름의 기록과 pdbconv 기록 두 개로 남는다"
+    regex: '\A\{\s*"number": 1,\s*"command": "mcp_dfir:tools:volatility:_download_windows_pdb\(pdb_name=\\"ntkrnlmp\.pdb\\", guid=\\"1B72224D37B8179228200ED8994498B2\\", age=1\)",[^}]*\}\s*\{\s*"number": 2,\s*"command": "pdbconv -f [^"]*",[^}]*\}\s*\Z'
+  - step: 3
+    note_ko: "overwrite 인자는 어느 기록에도 없다"
+    not_contains: "overwrite"
+  - step: 3
+    note_ko: "도구 이름도 어느 기록에도 없다"
+    not_contains: "download_windows_symbol"

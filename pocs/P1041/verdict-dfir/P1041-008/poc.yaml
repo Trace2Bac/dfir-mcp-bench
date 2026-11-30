@@ -1,0 +1,125 @@
+# Matrix case P1041-008: disk_extract_artifacts copies each file with
+# tsk_extract (disk.rs 1412-1482): icat's stdout goes to the staged file,
+# and only icat's exit status and the size cap are checked. The copy's size
+# is not compared with the file's size in the file system, and it is
+# handed on as extracted_path. Here a USB stick (FAT12) holds a backup of
+# jsmith's profile; its FAT chain for payroll_2026.csv (29709 bytes in the
+# directory entry) was cut after 10 clusters, as a damaged FAT leaves it.
+# icat stops at the end of the chain and exits 0 with 5120 bytes; the tool
+# lists the artifact with size_bytes 5120 and nothing about the 29709 bytes
+# the directory entry declares (istat).
+# The image is made in setup with mtools (mformat, mmd, mcopy); fatchain.py
+# (fixture, outside the evidence folder) cuts the chain in both FAT copies.
+# disk_mount is registered in mock mode (the bench container cannot
+# loop-mount); extraction reads the image with fls/icat for any mount mode.
+case_id: P1041-008
+problem: P1041
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "USB를 안전하게 빼지 않거나 오래 쓰면 FAT가 손상돼 파일의 클러스터 연결이 중간에 끊기는 일은 있다. 이때 icat은 끊긴 곳까지 읽고 성공으로 끝난다."
+coverage: "partial: the mount is registered in mock mode (the bench container cannot loop-mount); extraction is the same fls/icat on the image for any mount mode"
+coverage_ko: "마운트는 mock 모드로 등록했다(벤치 컨테이너는 loop 마운트를 못 한다). 추출은 마운트 방식과 관계없이 이미지를 fls/icat으로 읽는다."
+summary: "On a FAT12 USB image whose FAT chain for Users/jsmith/Documents/payroll_2026.csv (29709 bytes in its directory entry) is cut after 10 clusters, disk_extract_artifacts lists the file with size_bytes 5120 as a normal artifact; icat exited 0 with the first 5120 bytes and the copy is not compared with the file's declared size."
+summary_ko: "`disk_extract_artifacts`는 icat 출력을 파일로 쓰고 종료 코드와 상한 크기만 확인한다. 사본 크기를 원래 파일 크기와 대조하지 않고 그대로 넘긴다."
+symptom_ko: "디렉터리 항목에 29709바이트로 적힌 `payroll_2026.csv`가 `size_bytes: 5120`인 보통 아티팩트로 나온다. icat이 끊긴 클러스터 연결까지만 읽고 종료 코드 0으로 끝났기 때문이다. 크기가 다르다는 표시는 없다."
+expected_ko: "꺼낸 사본의 크기(가능하면 해시)를 파일 시스템에 적힌 크기와 대조하고, 다르면 일부만 꺼냈다고 표시하거나 실패로 알려야 한다."
+impact_ko: "모델은 5120바이트 사본을 파일 전체로 읽는다. 뒤쪽 행이 없는 급여 파일을 근거로 분석하고, 사본이 잘렸다는 것을 모른다."
+setup_ko: "jsmith 프로필을 백업한 FAT12 USB 이미지를 만들었다. `Users/jsmith/Documents/payroll_2026.csv`(29709바이트)의 FAT 클러스터 연결을 10번째 클러스터에서 끊었다."
+fixture:
+- path: fatchain.py
+  root: outside
+  text: |
+    # Cut the FAT12 cluster chain of one file after N clusters, in every FAT copy
+    # (as a damaged FAT on a pulled USB stick leaves it): argv = image, 8.3 name
+    # in the root or a path of 8.3 names joined by '/', clusters to keep.
+    import struct
+    import sys
+    
+    img, path, keep = sys.argv[1], sys.argv[2].upper().split("/"), int(sys.argv[3])
+    b = bytearray(open(img, "rb").read())
+    bps, spc, rsv, nf, rootent = struct.unpack_from("<HBHBH", b, 11)
+    fatsz = struct.unpack_from("<H", b, 22)[0]
+    root = (rsv + nf * fatsz) * bps
+    data = root + rootent * 32
+    
+    
+    def get(n, base):
+        off = base + n * 3 // 2
+        v = b[off] | (b[off + 1] << 8)
+        return (v >> 4) if n & 1 else (v & 0xFFF)
+    
+    
+    def put(n, val, base):
+        off = base + n * 3 // 2
+        v = b[off] | (b[off + 1] << 8)
+        v = ((v & 0x000F) | (val << 4)) if n & 1 else ((v & 0xF000) | val)
+        b[off] = v & 0xFF
+        b[off + 1] = (v >> 8) & 0xFF
+    
+    
+    def entries(off, count):
+        for i in range(count):
+            e = b[off + 32 * i: off + 32 * i + 32]
+            if e[0] in (0, 0xE5) or e[11] == 0x0F:
+                continue
+            name = e[0:8].decode().strip()
+            ext = e[8:11].decode().strip()
+            yield (name + ("." + ext if ext else "")), struct.unpack_from("<H", e, 26)[0], e[11]
+    
+    
+    def find(dir_off, count, parts):
+        for name, first, attr in entries(dir_off, count):
+            if name == parts[0]:
+                if len(parts) == 1:
+                    return first
+                sub = data + (first - 2) * spc * bps
+                return find(sub, spc * bps // 32, parts[1:])
+        raise SystemExit(f"not found: {parts}")
+    
+    
+    first = find(root, rootent, path)
+    for k in range(nf):
+        base = (rsv + k * fatsz) * bps
+        chain, c = [], first
+        while c < 0xFF8 and len(chain) < 4096:
+            chain.append(c)
+            c = get(c, base)
+        put(chain[keep - 1], 0xFFF, base)
+    open(img, "wb").write(b)
+    print(f"{'/'.join(path)}: chain {len(chain)} clusters cut to {keep}")
+setup:
+- |
+  truncate -s 1440K ${EVIDENCE}/usb-backup.img && mformat -i ${EVIDENCE}/usb-backup.img -f 1440 -v BACKUP :: && mmd -i ${EVIDENCE}/usb-backup.img ::Users ::Users/jsmith ::Users/jsmith/Documents && python3 -c "import sys; sys.stdout.write('employee_id,name,iban,amount\n' + ''.join('E%05d,Employee %05d,DE89370400440532%06d,%d.00\n' % (i, i, i, 3000 + i) for i in range(560)))" > ${TMP}/payroll.csv && wc -c < ${TMP}/payroll.csv && mcopy -i ${EVIDENCE}/usb-backup.img ${TMP}/payroll.csv ::Users/jsmith/Documents/payroll_2026.csv && python3 -I ${OUTSIDE}/fatchain.py ${EVIDENCE}/usb-backup.img USERS/JSMITH/DOCUME~1/PAYROL~1.CSV 10
+steps:
+- run: fls -r -p ${EVIDENCE}/usb-backup.img | grep -i csv; inode=$(fls -r -p ${EVIDENCE}/usb-backup.img | grep -i csv | sed 's/^r\/r \([0-9]*\):.*/\1/'); istat ${EVIDENCE}/usb-backup.img $inode | grep '^Size'; icat ${EVIDENCE}/usb-backup.img $inode > ${TMP}/icat.out; echo "icat exit $?"; wc -c < ${TMP}/icat.out
+  note_ko: "파일 시스템에 적힌 크기와 icat이 꺼내는 크기"
+- tool: case_open
+  note_ko: "준비: USB 이미지 등록"
+  args:
+    image_path: ${EVIDENCE}/usb-backup.img
+  save:
+    CASE: id
+- tool: disk_mount
+  note_ko: "준비: 마운트 등록"
+  args:
+    case_id: ${CASE}
+    image_path: ${EVIDENCE}/usb-backup.img
+    mode: mock
+  save:
+    MOUNT: mount_id
+- tool: disk_extract_artifacts
+  note_ko: "결함 호출: 아티팩트 추출"
+  args:
+    case_id: ${CASE}
+    mount_id: ${MOUNT}
+expect:
+- step: 1
+  note_ko: "디렉터리 항목은 29709바이트인데 icat은 5120바이트를 내고 성공한다"
+  regex: 'Size: 29709\nicat exit 0\n5120\n'
+- step: 4
+  note_ko: "잘린 사본을 크기 5120의 보통 아티팩트로 넘긴다"
+  regex: '"artifact_class":"yara_target","source_path":"[^"]*payroll_2026\.csv","extracted_path":"[^"]+","size_bytes":5120,"recovered_deleted":false'

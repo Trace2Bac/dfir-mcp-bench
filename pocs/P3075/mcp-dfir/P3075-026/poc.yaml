@@ -1,0 +1,160 @@
+# Matrix case P3075-026: records are written by add_command, reached from
+# exec_stream after a container command (docker_manager.py 82-88) or after
+# a successful download (volatility.py 57-63, 132-138, 156-162). A call that
+# ends before that is not recorded: run_find's "-exec" refusal
+# (file_search.py 55-59), unzip_file's and untar_file's path checks
+# (file_tools.py 15-23, 44-49), the symbol server's 404 in
+# _download_windows_pdb (volatility.py 45-52) and raise_for_status in
+# download_linux_symbol (147-148).
+# The downloads go to local stand-ins for msdl.microsoft.com and
+# raw.githubusercontent.com (services), which answer 404 for a file they do
+# not have, as both hosts do.
+case_id: P3075-026
+problem: P3075
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "find에 `-exec`를 붙이거나 경로를 잘못 주는 실수, 기호 서버에 없는 GUID(사용자 빌드 커널이나 잘못 읽은 값)는 분석 중에 흔하다. 모델은 거부를 보고 고쳐 다시 부른다."
+coverage: "partial: the refusals and the HTTP 404 of both symbol hosts are shown; the 'no container' error is not reached in normal use and is not run"
+coverage_ko: "사전 검사 거부와 두 기호 호스트의 HTTP 404를 보였다. 컨테이너가 없을 때의 오류는 보통 흐름에서 나오지 않아 돌리지 않았다."
+summary: Five calls that end before add_command, run_find with -exec, unzip_file with "..", untar_file of a source the server cannot see, download_windows_symbol answered 404 and download_linux_symbol answered 404, leave nothing in command_history.json; the run_grep after them is recorded as number 1.
+summary_ko: "사전 검사에서 거부된 호출 세 개와 HTTP 404로 끝난 기호 내려받기 두 개가 명령 기록에 남지 않는다. 그 뒤의 grep이 1번이 된다."
+symptom_ko: "`run_find`(`-exec`), `unzip_file`(`..`), `untar_file`(원본 없음), `download_windows_symbol`(404), `download_linux_symbol`(404)이 모두 오류로 끝난다. 뒤의 `run_grep`이 1번이 되고 `command_history.json`에는 이 한 건만 있다. 기호 호스트 대역에는 두 요청이 실제로 갔다."
+expected_ko: "거부하거나 실패한 호출도 받은 인자와 실패 이유와 함께 기록에 남겨야 한다. 외부에 요청을 보낸 호출은 요청한 URL과 응답 상태를 남겨야 한다."
+impact_ko: "기록으로는 어떤 기호를 어느 URL에서 찾다 실패했는지, 무엇이 거부됐는지 되짚을 수 없다. 첫 기록이 1번이라 그 앞의 시도와 외부 요청이 없었던 것처럼 보인다."
+setup_ko: "웹 서버의 로그와 수집본 zip을 증거로 두었다. 기호 호스트 대역은 두 저장소 모두 비어 있다. 거부될 호출 세 개와 404로 끝날 내려받기 두 개를 부른 뒤 grep 하나를 부르고, 서버가 쓴 명령 기록을 읽었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+  - path: collections/web01-triage.zip
+    hex: 504b0506000000000000000000000000000000000000
+  - root: outside
+    path: msdl/README
+    text: |
+      Empty symbol store of the stand-in.
+  - root: outside
+    path: github/README
+    text: |
+      Empty repository of the stand-in.
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+steps:
+  - tool: run_find
+    note_ko: "결함 호출: -exec가 든 find(거부)"
+    args:
+      arguments: ["/evidence", "-name", "*.log", "-exec", "wc", "-l", "{}", ";"]
+  - tool: unzip_file
+    note_ko: "결함 호출: 목적지에 ..가 든 unzip(거부)"
+    args: {source_file: /evidence/collections/web01-triage.zip, destination_dir: /artifacts/../web01}
+  - tool: untar_file
+    note_ko: "결함 호출: 원본을 찾지 못한 untar(거부)"
+    args: {source_file: /evidence/collections/web01-triage.tar, destination_dir: /artifacts/, compression: null}
+  - tool: download_windows_symbol
+    note_ko: "결함 호출: 기호 서버에 없는 Windows 기호(404)"
+    timeout_s: 120
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1}
+  - tool: download_linux_symbol
+    note_ko: "결함 호출: 저장소에 없는 Linux 기호(404)"
+    timeout_s: 120
+    args: {symbol_path: Ubuntu/amd64/5.15.0/1070/oracle/Ubuntu_5.15.0-1070-oracle_5.15.0-1070.76~20.04.1_amd64.json.xz}
+  - tool: run_grep
+    note_ko: "비교 호출: 기록이 남는 grep"
+    args:
+      arguments: ["198.51.100.23", "/evidence/var/log/auth.log"]
+expect:
+  - step: 1
+    note_ko: "-exec는 거부된다"
+    contains: "Cannot run exec in find"
+  - step: 2
+    note_ko: "..는 거부된다"
+    contains: "Path traversal is not allowed"
+  - step: 3
+    note_ko: "원본을 찾지 못해 거부된다"
+    contains: "Source file not found"
+  - step: 4
+    note_ko: "Windows 기호 서버가 404로 답했다"
+    contains: "PDB not found on symbol server"
+  - step: 5
+    note_ko: "Linux 기호 저장소가 404로 답했다"
+    regex: '404 Client Error: Not Found for url: https://raw\.githubusercontent\.com/'
+  - step: 6
+    note_ko: "그 뒤의 grep이 1번이 된다"
+    regex: '"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log"'
+  - file_regex: ${DB_DIR}/case/analysis/command_history.json
+    note_ko: "명령 기록에는 grep 한 건만 있다"
+    pattern: '\A\[\s*\{\s*"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log",[^}]*\}\s*\]\Z'

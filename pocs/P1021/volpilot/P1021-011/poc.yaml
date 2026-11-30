@@ -1,0 +1,86 @@
+# Matrix case P1021-011: windows_strings is registered unconditionally
+# (mcp_server.py 1206-1250) and its description tells the model that
+# "windows_vadregexscan/windows_vadyarascan cover a similar 'search process
+# memory' use case without needing an external strings file first - prefer
+# those when the user hasn't already generated one" (mcp_server.py
+# 1244-1246). windows_vadyarascan is registered only when "vadyarascan" is in
+# PLUGIN_MAP (mcp_server.py 1354-1357), that is only when volatility3's
+# yarascan imports, which needs yara-x or yara-python (plugins/memory.py
+# 16-25, 140-141). The README's default installation
+# (`uv sync --frozen --python 3.12`, README.md 22) has neither; yara comes
+# only with `--extra full` (README.md 25-31, pyproject.toml).
+#
+# The bench image is built with `--extra full`. The default installation is
+# imitated by putting a folder first on the server's PYTHONPATH in which the
+# optional modules of the full extra (yara, yara_x, Crypto, Cryptodome) fail
+# to import with the error Python gives for a missing module, as they do when
+# the extra is not installed. Nothing else changes; /opt/bench-runner stays
+# on the path as the image sets it. With these four missing, the server
+# registers 87 tools, the count README.md 31 gives for the default
+# installation.
+case_id: P1021-011
+problem: P1021
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: definition
+level: mcp
+realism: common
+realism_ko: "README의 기본 설치 명령은 `--extra full` 없이 `uv sync --frozen --python 3.12`이고, 이때는 yara가 설치되지 않는다. 문자열 파일을 미리 만들어 두지 않은 분석가가 문자열 검색을 맡기는 것도 흔하다. 그러면 모델은 설명대로 `windows_vadyarascan`을 고른다."
+coverage: "partial: the default installation is imitated in the full-extra image by making yara, yara_x, Crypto and Cryptodome fail to import; the tool list and the Unknown tool answer are shown, not a scan"
+coverage_ko: "full extra로 만든 이미지에서 yara, yara_x, Crypto, Cryptodome를 가져오지 못하게 해 기본 설치를 흉내 냈다. 도구 목록과 Unknown tool 응답만 보였고, 실제 검색 결과는 다루지 않았다."
+summary: "In the README's default installation the tool list has windows_strings, whose description says to prefer windows_vadyarascan, but no windows_vadyarascan; calling it as advised returns Unknown tool."
+summary_ko: "README 기본 설치에서는 `windows_strings` 설명이 `windows_vadyarascan`을 쓰라고 권하지만 도구 목록에 `windows_vadyarascan`이 없다. 권하는 대로 부르면 Unknown tool이 돌아온다."
+symptom_ko: "`windows_strings`는 조건 없이 등록되고, 그 설명은 문자열 파일이 없으면 `windows_vadregexscan`이나 `windows_vadyarascan`을 쓰라고 권한다. 그런데 yara가 없는 기본 설치에서는 `windows_vadyarascan`이 등록되지 않는다. 설명대로 `windows_vadyarascan`을 부르자 `Unknown tool: windows_vadyarascan` 오류가 돌아왔다."
+expected_ko: "설명이 다른 도구를 권할 때는 그 도구가 지금 등록되어 있는지에 맞춰야 한다. `windows_vadyarascan`이 없으면 설명에서 빼거나, 그 도구는 full 설치에서만 있다고 밝혀야 한다."
+impact_ko: "모델은 안내를 따라 없는 도구를 부르고 그 검색을 하지 못한다. 이 PoC가 보인 것은 안내한 도구를 실행할 수 없다는 데까지다."
+setup_ko: "서버가 시작되도록 원본 메모리 이미지 자리에 1MiB raw 파일을 두었다. full extra로만 설치되는 yara, yara_x, Crypto, Cryptodome 모듈은 가져올 수 없게 해 README 기본 설치와 같은 조건으로 서버를 띄웠다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+  # The optional modules of the full extra, made to fail to import with the
+  # error Python raises for a module that is not installed.
+  - path: default-install/yara.py
+    root: outside
+    text: |
+      raise ModuleNotFoundError("No module named 'yara'", name="yara")
+  - path: default-install/yara_x.py
+    root: outside
+    text: |
+      raise ModuleNotFoundError("No module named 'yara_x'", name="yara_x")
+  - path: default-install/Crypto/__init__.py
+    root: outside
+    text: |
+      raise ModuleNotFoundError("No module named 'Crypto'", name="Crypto")
+  - path: default-install/Cryptodome/__init__.py
+    root: outside
+    text: |
+      raise ModuleNotFoundError("No module named 'Cryptodome'", name="Cryptodome")
+env:
+  PYTHONPATH: ${OUTSIDE}/default-install:/opt/bench-runner
+steps:
+  - list_tools: true
+    note_ko: "도구 목록: `windows_strings`의 설명과 등록된 도구"
+  - tool: windows_vadyarascan
+    args:
+      yara_rule: "rule c2 { strings: $a = \"example.invalid\" condition: $a }"
+    note_ko: "`windows_strings` 설명이 권하는 대로 `windows_vadyarascan`을 부른다"
+expect:
+  - step: 1
+    regex: '"name":\s*"windows_strings"[^{}]*windows_vadregexscan/windows_vadyarascan cover a similar[^{}]*prefer those when the user hasn''t already generated one'
+    note_ko: "`windows_strings` 설명은 문자열 파일이 없으면 `windows_vadyarascan`을 쓰라고 권한다"
+  - step: 1
+    contains: '"name": "windows_vadregexscan"'
+    note_ko: "함께 권하는 `windows_vadregexscan`은 등록되어 있다"
+  - step: 1
+    not_contains: '"name": "windows_vadyarascan"'
+    note_ko: "그러나 `windows_vadyarascan`은 도구 목록에 없다"
+  - step: 1
+    not_contains: '"name": "windows_registry_hashdump"'
+    note_ko: "full extra에만 있는 다른 도구도 없어 기본 설치 조건임을 확인한다"
+  - step: 2
+    is_error: true
+    note_ko: "권하는 도구 호출은 실패한다"
+  - step: 2
+    contains: "Unknown tool: windows_vadyarascan"
+    note_ko: "실패 이유는 그런 도구가 없다는 것이다"

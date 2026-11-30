@@ -1,0 +1,244 @@
+# Matrix case P1018-010: check_threats captures live traffic, then fetches
+# the URLhaus list (https://urlhaus.abuse.ch/downloads/text/) with axios on
+# every call and matches the captured IPs against it (index.js 208-235); the
+# response lists the captured IPs and a verdict, with no time of the lookup
+# and nothing that names the version of the list. Here two calls capture the
+# same traffic and the list changes between them; the captured IPs are the
+# same in both responses and the verdict differs.
+# check_threats captures anew on every call, so the same capture cannot be
+# checked twice; the two calls see the same repeated frames instead.
+# Capture happens only inside this container, which has no network
+# (--network none): the interface is the loopback lo. A service writes
+# Ethernet frames of a TCP SYN from 10.20.30.40 to 203.0.113.7:443 onto lo
+# every 0.2 s through an AF_PACKET socket (the container has no route to
+# 203.0.113.7, so the frames are put on lo directly). Live capture needs the
+# capture privilege, so the PoC runs as root (as tshark is run with sudo or as
+# a member of the wireshark group outside the bench). dumpcap, run as root,
+# drops every capability but the capture ones before it opens the output
+# file, so it can write only into a folder root owns; setup gives
+# /mulder-investigation (the image's working folder, owned by the image's
+# user) to root, so that the folder the server is started from belongs to the
+# user the server runs as, as an analyst's own folder does.
+# No request leaves the container: HTTPS_PROXY points axios at a stand-in on
+# 127.0.0.1:18443 that ends TLS with its own certificate, trusted through
+# NODE_EXTRA_CA_CERTS (the arrangement of P4095-060).
+case_id: P1018-010
+problem: P1018
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: multi-call
+level: mcp
+run_as: root
+realism: common
+realism_ko: "URLhaus 목록은 새 신고가 들어오고 오래된 항목이 빠지면서 계속 바뀐다. 같은 통신을 두고 `check_threats`를 시간을 두고 다시 부르는 일은 흔하다."
+coverage: "partial: two calls in one session that capture the same repeated frames, against a list that gains the IP between them; the same capture cannot be checked twice, because check_threats always captures anew"
+coverage_ko: "한 세션에서 두 번 불렀고, 두 호출은 같은 프레임이 되풀이되는 통신을 캡처했다. 그 사이에 목록에 IP가 더해졌다. `check_threats`는 부를 때마다 새로 캡처하므로 같은 캡처를 다시 검사하는 경우는 만들 수 없다."
+summary: >-
+  check_threats twice on lo, which carries the same SYN from 10.20.30.40 to
+  203.0.113.7 both times, lists the same captured IPs and answers "No threats
+  detected" with the first URLhaus list and "Potential threats: 203.0.113.7"
+  with the updated one, and neither response says when the list was fetched
+  or which version it was.
+summary_ko: "같은 통신을 두 번 검사했더니 그 사이 URLhaus 목록이 바뀌어 판정이 달라졌다. 두 응답 모두 언제, 어느 목록으로 판정했는지 남기지 않는다."
+symptom_ko: "`check_threats`로 `lo`를 두 번 캡처했다. 두 응답의 캡처 IP는 10.20.30.40과 203.0.113.7로 같다. 첫 호출은 이 IP가 없는 목록을 받아 \"No threats detected\"로, 둘째 호출은 이 IP가 든 목록을 받아 \"Potential threats: 203.0.113.7\"로 답했다. 두 응답에는 조회 시각도 목록의 버전도 없다."
+expected_ko: "판정에 쓴 목록의 조회 시각과 내용 식별값(해시나 목록의 갱신 시각)을 응답에 적어야 한다. 조사 중에는 한 번 받은 목록을 고정해 쓰는 방법도 있어야 한다."
+impact_ko: "분석가는 같은 통신에 엇갈린 두 판정을 받는다. 어느 쪽이 어느 시점의 목록에서 나왔는지 응답만으로는 되짚을 수 없다."
+setup_ko: "네트워크가 없는 컨테이너 안에서 대역이 10.20.30.40에서 203.0.113.7:443으로 가는 TCP SYN 프레임을 0.2초마다 `lo`에 넣는다. 캡처 권한 때문에 서버를 root로 돌리고 서버를 띄우는 폴더 `/mulder-investigation`의 소유자를 root로 바꿨다. 가짜 URLhaus 대역을 127.0.0.1:18443에 띄웠다. 대역은 첫 요청에는 203.0.113.7이 없는 목록(v1)을, 그 뒤 요청에는 이 IP가 더해진 목록(v2)을 준다."
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  NODE_EXTRA_CA_CERTS: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN urlhaus.abuse.ch, CA:TRUE)
+  # and its key, the pair P4095-060 made for its URLhaus stand-in; made for
+  # the bench only.
+  - path: cert.pem
+    root: outside
+    text: |
+      -----BEGIN CERTIFICATE-----
+      MIIDWjCCAkKgAwIBAgIUSfyW+KhMbNQ4zEwlCsd4GiKuz+IwDQYJKoZIhvcNAQEL
+      BQAwLjEsMCoGA1UEAwwjYmVuY2ggc3RhbmQtaW4gZm9yIHVybGhhdXMuYWJ1c2Uu
+      Y2gwHhcNMjYxMTI5MDUwMDA4WhcNMzYxMTI2MDUwMDA4WjAuMSwwKgYDVQQDDCNi
+      ZW5jaCBzdGFuZC1pbiBmb3IgdXJsaGF1cy5hYnVzZS5jaDCCASIwDQYJKoZIhvcN
+      AQEBBQADggEPADCCAQoCggEBAI6EU0JDMQvsX9pACdlDHZUnnlLphHSBTniRCtks
+      nRGZLmJHkkyU/SwioSUGmZyNCqnGcCkjnRkbHOtygzO5CHKZU9FGdfgqRL+Df/BS
+      n2j6TR+rSB6FqHG1Wff0mroJ5DkgkahRYBI9qL7fMZTP7eQ+jZoR1xtNo7PCFsmx
+      I6v3+OPwFWJzkb7ESeLll/uboRhUR4v7qGNzUpJesdpjKw4L3gTbotwtdym73UKi
+      7oe9PkjViO66WjnAgSI0YVgZvKBI1D8FdSuHJpBsUe47nI33P8fb+qCTpI0Y8B++
+      ZKdLIwnsO91WTJPYRTpxcMnOrXhqXOrkDLpl22ofYMtv1l0CAwEAAaNwMG4wHQYD
+      VR0OBBYEFFPt/J1xx8rNm50ezmaOqT7t456uMB8GA1UdIwQYMBaAFFPt/J1xx8rN
+      m50ezmaOqT7t456uMBsGA1UdEQQUMBKCEHVybGhhdXMuYWJ1c2UuY2gwDwYDVR0T
+      AQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAKuTCM3alLLPTDXl2LS4g9vOH
+      YEuoA22AG0cd2bc88xNC75Y8PJsaA1VghHdCfG6Y5qtY6MkcZ2+A/Kx9tBWzF04+
+      uU/PJx+VXlgN3O/porBAXA2Cu/mGZj26ctk2ZZoWrtpe+K38SDdZT+D3nUk71SAu
+      A3PLF5O0FDKH07uXTMHG1Nr5l/UucnrBa5Euco5PCHvWyyapEr6NEs8SjoX9+7y9
+      UX5XFCD9BGkdtSYntpM4nHySa+psKpKtTMmoOxu6HZq5nDyuQmP0+K4B4gG93K3S
+      ydrBL27ZjXLLd8J96fojOxPWjqsoxOetZuomaNJ09AUBSWL6lF/vaA8bE8KUng==
+      -----END CERTIFICATE-----
+  - path: key.pem
+    root: outside
+    text: |
+      -----BEGIN PRIVATE KEY-----
+      MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCOhFNCQzEL7F/a
+      QAnZQx2VJ55S6YR0gU54kQrZLJ0RmS5iR5JMlP0sIqElBpmcjQqpxnApI50ZGxzr
+      coMzuQhymVPRRnX4KkS/g3/wUp9o+k0fq0gehahxtVn39Jq6CeQ5IJGoUWASPai+
+      3zGUz+3kPo2aEdcbTaOzwhbJsSOr9/jj8BVic5G+xEni5Zf7m6EYVEeL+6hjc1KS
+      XrHaYysOC94E26LcLXcpu91Cou6HvT5I1Yjuulo5wIEiNGFYGbygSNQ/BXUrhyaQ
+      bFHuO5yN9z/H2/qgk6SNGPAfvmSnSyMJ7DvdVkyT2EU6cXDJzq14alzq5Ay6Zdtq
+      H2DLb9ZdAgMBAAECggEADcI6o4AHISaNzm02RjJTjc3IXCrNLc45/CvMh1DmTQej
+      0bslJZ2Qn40sT33GoLWBHQjaVS5qAT172kMw5XJsnVuuGtsZkn7KKk8Qr+vaFfFs
+      Nq17he7TZz7h061arrE7xkQdq8lHZBttyheUGtDEH6/mTcSBJtKlBjqrpocicXyX
+      MlP66stWr7/Jwh+wWPrXfeoqn0aFLHAj6Pr60tG2KyPY3/Jdk51KXsEZb/AR69Jq
+      Aui0HR41auLnk0GVn1r2wXLJmquH33LGa/Dv1Fe/H4UmYKIvfK6sXEfYVwhZ1Tm+
+      5ObI3bPXZ60bbbqUqWh44F9nR67Jcw+rmtuU9UhjhQKBgQDG958niyNJOjPIgzDs
+      fAvaBu1lptboBrP6PRgHn5wDyZUMTs3+9QRXd/+fZSv5oEb4h2Rpbc3G+Tl3MRMi
+      mvbEMiZp9Jq+D20focpylyVvZguBfug5JoVJ41aUWtwaNgOwZivQ+Qmv2vpjox++
+      9OEsmDMYZSkha+BIhhHMGblDqwKBgQC3XlRbvmEDz4U8jWi+ux0Cea9eIm/eyoG/
+      oGCHHfz3uy12PGqPJaN65Ik2Qb+M4cioq8Qb1C5NseM7YR7xlMXS0yUVYkif7RmB
+      n3mfW/WLqcqRqiiNnEevtxAPV5wizq5q4qROYx4TvSzl97K0n8GCnzku8/HR8YlP
+      THoGb95GFwKBgCy84PxzPKvqelpLpWSHP+L2S8rfiNMDLtTFh/Gu4dW4LdtmnMsH
+      LMK+KKweg5TNhSe8yccq+WoT/+fdEQBm97WF0T1h0qmJrm++YVcCxVgXCd9EOdMf
+      5jiG9aDGDVeXbZzsXE3QsWzpQAPHWgwF49uzHUoO9QCe0P99peLOpemhAoGAbvum
+      70hRC69kovurtBUoP8FKxRzuvNewpDz7b4xU+dPOdkum6zEKu2zrJ22v9CMMAhrE
+      PVu1Es1iDSSBSBKVkT6+qSytbC5jS7MsN6m++mMv+e4VUXCPaujPzZlnJSIXKxY2
+      AEO5hpTvQdkjznMK+nZIdASuDjW0t8w/5vl6fM0CgYAqTNpTNd3H6nRMKYXIl3n1
+      6zAsX64N+rKj2oBOQeJgoc57tG6PeqO8Nw/hhpVgGkrZONDLOhO17WQDA2pbVH4z
+      dm1tQtqnG7eg6dX3s3N1TPpT3Yg782xgS0zIUBm576U7/7ofjABwsXnD2/q9nw+u
+      x08BAvLP2TAorjCo0yjUVg==
+      -----END PRIVATE KEY-----
+setup:
+  - chown root:root /mulder-investigation
+services:
+  - name: lo_injector
+    # Writes one Ethernet frame onto lo every 0.2 s: IPv4 TCP SYN
+    # 10.20.30.40:49812 -> 203.0.113.7:443 with valid IP and TCP checksums,
+    # through an AF_PACKET socket bound to lo (root). Nothing leaves the
+    # container.
+    text: |
+      #!/usr/bin/env python3
+      import socket, struct, time
+      def csum(b):
+          if len(b) % 2:
+              b += b"\0"
+          s = sum(struct.unpack(f"!{len(b) // 2}H", b))
+          s = (s >> 16) + (s & 0xFFFF)
+          s += s >> 16
+          return (~s) & 0xFFFF
+      SRC, DST = socket.inet_aton("10.20.30.40"), socket.inet_aton("203.0.113.7")
+      def frame(seq):
+          tcp = struct.pack("!HHIIBBHHH", 49812, 443, seq, 0, 5 << 4, 0x02, 64240, 0, 0)
+          pseudo = SRC + DST + struct.pack("!BBH", 0, 6, len(tcp))
+          tcp = tcp[:16] + struct.pack("!H", csum(pseudo + tcp)) + tcp[18:]
+          ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), seq & 0xFFFF, 0x4000, 64, 6, 0, SRC, DST)
+          ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+          return b"\0" * 12 + b"\x08\x00" + ip + tcp
+      s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+      s.bind(("lo", 0))
+      seq = 1000
+      while True:
+          s.send(frame(seq))
+          seq += 1
+          time.sleep(0.2)
+  - name: urlhaus_standin
+    ready_port: 18443
+    # An HTTPS proxy on 127.0.0.1:18443, as in P4095-060: answers CONNECT,
+    # ends TLS with the PoC's own certificate and serves the URLhaus plain
+    # text dump in the form P4095-060's stand-in uses (a comment header line,
+    # then one URL per line; the server keeps only the first IPv4 address of
+    # each line, index.js 216-222 / 269-275). The real dump's other header
+    # lines were not added: their exact text could not be checked offline,
+    # and a line with no IPv4 address in it is dropped by the server anyway.
+    # The first request gets version v1 of the list, every later request
+    # v2, which adds http://203.0.113.7/bins/x86_64, as a list that is
+    # updated between two lookups. Each request and the version served go to
+    # received.log. Nothing leaves the container.
+    args: ["${OUTSIDE}/received.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      import socket, ssl, sys, threading
+      log = open(sys.argv[1], "a")
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+      # Two versions of the list, as the dump changes between two fetches: the
+      # first request gets V1, every later one V2, which adds 203.0.113.7.
+      V1 = (
+          "# abuse.ch URLhaus Database Dump (TEXT)\n"
+          "http://198.51.100.23:47810/i\n"
+          "http://192.0.2.141:8080/Mozi.m\n"
+      ).encode()
+      V2 = (
+          "# abuse.ch URLhaus Database Dump (TEXT)\n"
+          "http://198.51.100.23:47810/i\n"
+          "http://203.0.113.7/bins/x86_64\n"
+          "http://192.0.2.141:8080/Mozi.m\n"
+      ).encode()
+      count = [0]
+      lock = threading.Lock()
+      def head(f):
+          lines = []
+          while True:
+              ln = f.readline()
+              if not ln or ln in (b"\r\n", b"\n"):
+                  return lines
+              lines.append(ln.decode(errors="replace").rstrip())
+      def answer(sock, req):
+          with lock:
+              count[0] += 1
+              n = count[0]
+          name, body = ("v1", V1) if n == 1 else ("v2", V2)
+          log.write(f"request {n}: {req[0] if req else '(empty)'} -> served {name}\n"); log.flush()
+          sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                       + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+      def serve(c):
+          try:
+              first = head(c.makefile("rb"))
+              if first and first[0].startswith("CONNECT"):
+                  c.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                  t = ctx.wrap_socket(c, server_side=True)
+                  answer(t, head(t.makefile("rb")))
+                  t.close()
+              else:
+                  # The readiness probe and any plain request: closed unanswered.
+                  c.close()
+          except Exception as e:
+              log.write(f"error: {e}\n"); log.flush()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 18443)); srv.listen(8)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=serve, args=(c,), daemon=True).start()
+steps:
+  - tool: check_threats
+    note_ko: "첫 검사: `lo`를 3초 캡처하고 목록 v1을 받는다"
+    timeout_s: 90
+    args:
+      interface: lo
+      duration: 3
+  - tool: check_threats
+    note_ko: "같은 통신을 다시 검사: 목록 v2를 받는다"
+    timeout_s: 90
+    args:
+      interface: lo
+      duration: 3
+expect:
+  - step: 1
+    note_ko: "첫 검사의 캡처 IP는 10.20.30.40과 203.0.113.7이다"
+    regex: "^Captured IPs:\\n10\\.20\\.30\\.40\\n203\\.0\\.113\\.7\\n\\n"
+  - step: 2
+    note_ko: "둘째 검사의 캡처 IP도 같다"
+    regex: "^Captured IPs:\\n10\\.20\\.30\\.40\\n203\\.0\\.113\\.7\\n\\n"
+  - step: 1
+    note_ko: "첫 검사는 위협 없음이다"
+    contains: "No threats detected in URLhaus blacklist."
+  - step: 2
+    note_ko: "같은 통신의 둘째 검사는 위협으로 나온다"
+    contains: "Potential threats: 203.0.113.7"
+  - note_ko: "대역은 두 검사에 서로 다른 목록을 줬다"
+    file_regex: ${OUTSIDE}/received.log
+    pattern: "request 1: GET /downloads/text/ HTTP/1.1 -> served v1\\nrequest 2: GET /downloads/text/ HTTP/1.1 -> served v2\\n"
+  - step: 1
+    note_ko: "첫 응답에 조회 시각이나 목록 버전이 없다"
+    not_regex: "(?i)\\d{4}-\\d{2}-\\d{2}|\\d{1,2}:\\d{2}:\\d{2}|last.updated|version|fetched|as of|retrieved"
+  - step: 2
+    note_ko: "둘째 응답에도 조회 시각이나 목록 버전이 없다"
+    not_regex: "(?i)\\d{4}-\\d{2}-\\d{2}|\\d{1,2}:\\d{2}:\\d{2}|last.updated|version|fetched|as of|retrieved"

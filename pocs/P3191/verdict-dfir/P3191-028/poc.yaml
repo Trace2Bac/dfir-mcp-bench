@@ -1,0 +1,63 @@
+# Matrix case P3191-028: audit_append (audit_append.py 36-39, 52-56) takes
+# ts as an optional free string ("UTC ISO-8601Z" by description only) and
+# AuditLog.append (audit_log.py 172-181) writes it as given. Here one record
+# is appended with the server's own time, then two with model-given ts: a
+# local time with no zone ("2026-11-29 18:05:00") and a date one day before
+# the first record. Both are written as given, so the chain's ts no longer
+# follows its seq order or names one time zone.
+case_id: P3191-028
+problem: P3191
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "설명은 `ts`를 선택 인자로 두고 형식은 설명 문구로만 정한다. 모델이 도구 출력의 현지 시각이나 증거 속 시각을 그대로 옮겨 넣는 일은 있을 수 있다."
+coverage: full
+summary: "audit_append writes model-given ts values as given: '2026-11-29 18:05:00' (no zone, not ISO-8601Z) and '2026-11-28T09:00:00Z' (a day before the server-timed record seq 0) are both accepted, so the chain's ts no longer follows its seq order or one time zone."
+summary_ko: "`audit_append`는 모델이 준 `ts`를 형식 검사 없이 그대로 적는다. 시간대 없는 현지 시각과 앞 기록보다 이른 시각이 모두 받아들여진다."
+symptom_ko: "첫 기록은 서버 시각으로 남는다. 이어 `2026-11-29 18:05:00`과 `2026-11-28T09:00:00Z`를 `ts`로 준 기록이 둘 다 성공하고, 응답과 파일에 그 문자열이 그대로 적힌다. seq 2의 시각이 seq 0보다 하루 이르다."
+expected_ko: "`ts`는 서버가 실행 시각으로 정해야 한다. 받는다면 UTC ISO-8601 형식인지, 앞 기록보다 이르지 않은지 확인하고 아니면 거부해야 한다."
+impact_ko: "기록의 시각으로 호출 순서나 실행 시점을 되짚을 수 없다. 시간대 없는 시각은 어느 시간대인지 알 수 없다."
+setup_ko: "한 사건 기록 파일에 세 기록을 차례로 남겼다. 첫째는 `ts` 없이, 둘째와 셋째는 모델이 준 `ts`로 남겼다."
+steps:
+- tool: audit_append
+  note_ko: "준비: 서버 시각으로 기록"
+  args:
+    path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+    kind: tool_call_start
+    payload:
+      tool: evtx_query
+      tool_call_id: tc-0001
+- tool: audit_append
+  note_ko: "결함 호출: 시간대 없는 현지 시각"
+  args:
+    path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+    kind: tool_call_output
+    payload:
+      tool: evtx_query
+      tool_call_id: tc-0001
+    ts: "2026-11-29 18:05:00"
+- tool: audit_append
+  note_ko: "결함 호출: 앞 기록보다 이른 시각"
+  args:
+    path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+    kind: finding_approved
+    payload:
+      finding_id: f-A-rdp-logon
+      tool_call_id: tc-0001
+    ts: "2026-11-28T09:00:00Z"
+expect:
+- step: 1
+  note_ko: "ts 없이 부르면 서버의 UTC 시각이 적힌다"
+  regex: '"seq":0,"ts":"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ"'
+- step: 2
+  note_ko: "시간대 없는 현지 시각이 그대로 받아들여진다"
+  regex: '"seq":1,"ts":"2026-11-29 18:05:00"'
+- step: 3
+  note_ko: "앞 기록보다 이른 시각도 받아들여진다"
+  regex: '"seq":2,"ts":"2026-11-28T09:00:00Z"'
+- file_contains: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+  text: '"seq":1,"ts":"2026-11-29 18:05:00"'
+  note_ko: "파일에도 형식이 다른 시각이 그대로 적혔다"

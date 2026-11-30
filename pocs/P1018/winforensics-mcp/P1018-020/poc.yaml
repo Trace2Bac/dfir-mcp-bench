@@ -1,0 +1,134 @@
+# Matrix case P1018-020: lookup_ip (parsers/virustotal_client.py 348-440)
+# keeps the VirusTotal analysis time (last_analysis_date) when the address is
+# known, but its not-found answer (388-395) is only {"ip", "found": false,
+# "verdict": "unknown", "message"}: no time of the lookup. Not-found answers
+# are not cached, so the next lookup asks VirusTotal again and may get a
+# different answer, and the first answer carries nothing that places it in
+# time.
+# VirusTotal is the stand-in of P4153-004 (www.virustotal.com mapped to
+# 127.0.0.1 in /etc/hosts, TLS with its own certificate trusted through
+# SSL_CERT_FILE; root is needed for both, so run_as root). For 203.0.113.50,
+# the address cdn-sync.example.net resolved to in the case, it answers 404
+# NotFoundError first and, on the next request, an ip_address object with
+# last_analysis_date and 5 malicious verdicts. The two answers come 15 s
+# apart (the client's own rate limit). The first says unknown with no time;
+# the second says malicious with an analysis time; nothing in the first
+# tells when it was true.
+case_id: P1018-020
+problem: P1018
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: multi-call
+level: mcp
+run_as: root
+realism: common
+realism_ko: "공격 인프라의 새 주소는 조사 초기에 VirusTotal에 기록이 없다가 뒤에 다른 분석이 쌓여 판정이 붙는 일이 흔하다. 조사 기록에는 첫 조회의 '모름'이 남는다."
+coverage: "partial: VirusTotal is a local stand-in; the change between the two answers is set by the stand-in"
+coverage_ko: "VirusTotal은 로컬 대역이다. 두 응답 사이의 변화는 대역이 정했다."
+summary: vt_lookup_ip for 203.0.113.50 first answers found false / verdict unknown with no lookup time, then, once the stand-in VirusTotal knows the address, found true / malicious with last_analysis_date; the not-found answer carries nothing that tells when it was true, so it cannot be told apart from the later lookup.
+summary_ko: "`vt_lookup_ip`는 처음에 `found: false`, `verdict: unknown`을 조회 시점 없이 돌려주었고, 대역 VirusTotal이 그 주소를 알게 된 뒤에는 `last_analysis_date`가 붙은 `malicious`를 돌려주었다. 찾지 못한 응답에는 언제의 결과인지가 없어 나중 조회와 구별할 수 없다."
+symptom_ko: "첫 응답은 `ip`, `found: false`, `verdict: unknown`, `message`뿐이다. 같은 주소의 두 번째 응답에는 `last_analysis_date`와 악성 판정 5건이 있다. 첫 응답에는 조회 시각이나 VirusTotal 쪽 시각이 없다."
+expected_ko: "찾지 못한 응답에도 조회한 시각(UTC)과 조회한 출처를 남겨, 나중의 조회 결과와 순서를 대조할 수 있게 해야 한다."
+impact_ko: "조사 기록에 남은 첫 응답만 보면 이 주소는 VirusTotal이 모르는 주소로 읽힌다. 언제의 판정인지 없으니, 같은 주소가 뒤에 악성으로 바뀐 사실과 어느 쪽이 지금의 판정인지 맞춰 볼 수 없다."
+setup_ko: "가짜 VirusTotal 키를 넣고 www.virustotal.com을 로컬 대역으로 돌렸다. 대역은 그 주소에 처음에는 404, 다음에는 분석 시각과 악성 판정이 있는 IP 객체로 답한다."
+env:
+  VIRUSTOTAL_API_KEY: 0bench0fake0virustotal0key00000000000000000000000000000000000000
+  SSL_CERT_FILE: ${OUTSIDE}/cert.pem
+fixture:
+  # Self-signed certificate of the stand-in (SAN www.virustotal.com) and its
+  # key: the pair of P4153-003 and P4153-004.
+  - path: "cert.pem"
+    root: outside
+    base64: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURkVENDQWwyZ0F3SUJBZ0lVVTFxbVhjUW1ZMGNRcWNqSmkyZDMyUGZjQlpJd0RRWUpLb1pJaHZjTkFRRUwKQlFBd01ERXVNQ3dHQTFVRUF3d2xZbVZ1WTJnZ2MzUmhibVF0YVc0Z1ptOXlJSGQzZHk1MmFYSjFjM1J2ZEdGcwpMbU52YlRBZUZ3MHlOakV4TWpjeU1EVXhNVFphRncwek5qRXhNalF5TURVeE1UWmFNREF4TGpBc0JnTlZCQU1NCkpXSmxibU5vSUhOMFlXNWtMV2x1SUdadmNpQjNkM2N1ZG1seWRYTjBiM1JoYkM1amIyMHdnZ0VpTUEwR0NTcUcKU0liM0RRRUJBUVVBQTRJQkR3QXdnZ0VLQW9JQkFRREROWU1lZko1V0FPdWZOUWd2M2gxVFo0RzA4bVRoMVgzdQppZXJ4K0pzN3VCSnlGVE0zWTNqSldGdTZwcXI4Z2xRTHVubXdOUFc2UmhvaHNXa2E4OE14TmdBaVdGcFQ5Vm1RCklIUWhOcGxjTC9NQURsL2NQYUcxclRWVTFHOFNYV0NYd1piTjQ2NldxQUFIRHVKWU16bEZIaUxiN3l3dTd5TkIKc3VCVEEwYURmOVA5eUlaMzQwdEl1K255N2NtZnBnOWhRMVEvVUdTSmNEU0tPTWpWVlpuNDJqU1NjUXBKWVptNwpiTkMxbExmc25zMzRha1BmQU5uY3Nvcit3TDFhclJ1M0hjaU91S2JHWTdhTjVoSHRqWGdTUWFGaVVJdjRFYzl1ClZ3SkJ1UmRoTkVMRzd3K0RISUN6UjdYN1BwSGZRdGp0K3h5TzlEbXdLUXAvenZiaXBZRUhBZ01CQUFHamdZWXcKZ1lNd0hRWURWUjBPQkJZRUZDci8wU0lvRFVrVUxXQ0FXWkoybFpVWDU5SnJNQjhHQTFVZEl3UVlNQmFBRkNyLwowU0lvRFVrVUxXQ0FXWkoybFpVWDU5SnJNREFHQTFVZEVRUXBNQ2VDRW5kM2R5NTJhWEoxYzNSdmRHRnNMbU52CmJZSVJZWEJwTG1GaWRYTmxhWEJrWWk1amIyMHdEd1lEVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEIKQVFzRkFBT0NBUUVBdGNCbncwaTVnVnZZd09ucHg0SE5lc2dSbnh2ZTFzam1CYUFIc2pDd2Y4ZTc3KzdXRUprbApNWDZGdFFkRkpSNDBJVUxPSGQyYkZ2ZnQ4VktoOXhVLzlzbVh3TjRJak9lV0o4ajNXT2JJWXFUZnZ4MTlXeEJKCklKaVFhNmJLcVlCVis2QzNXNkc5UUI3N1cweFZvSlNDNDJkQS8wZWNyQmVDSWY0c0NHeEJudHdPYlB3S0VJWksKQXlGTmhtWnZpT0ZhQkF3ZlVyUk91a21qa2Y1ZCtxRnkwVlFUVTZJNDB4RHlWdTE5aFpYQkxYUDlvOUZDcGJkMwpZMGxqWUNiT2xXdkhoaVVGd2drNE9TTHhORmFnaHB6TEswcWczMlV4Z0picXIrRVcxU3NhVVB5VVNERVhVeCtuCmFmR0ltTDlzMmNsY1F1UXp0bzNUTjlJVWErbm5wVXRRM0E9PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg==
+  - path: "key.pem"
+    root: outside
+    base64: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2QUlCQURBTkJna3Foa2lHOXcwQkFRRUZBQVNDQktZd2dnU2lBZ0VBQW9JQkFRREROWU1lZko1V0FPdWYKTlFndjNoMVRaNEcwOG1UaDFYM3VpZXJ4K0pzN3VCSnlGVE0zWTNqSldGdTZwcXI4Z2xRTHVubXdOUFc2UmhvaApzV2thODhNeE5nQWlXRnBUOVZtUUlIUWhOcGxjTC9NQURsL2NQYUcxclRWVTFHOFNYV0NYd1piTjQ2NldxQUFICkR1SllNemxGSGlMYjd5d3U3eU5Cc3VCVEEwYURmOVA5eUlaMzQwdEl1K255N2NtZnBnOWhRMVEvVUdTSmNEU0sKT01qVlZabjQyalNTY1FwSllabTdiTkMxbExmc25zMzRha1BmQU5uY3Nvcit3TDFhclJ1M0hjaU91S2JHWTdhTgo1aEh0alhnU1FhRmlVSXY0RWM5dVZ3SkJ1UmRoTkVMRzd3K0RISUN6UjdYN1BwSGZRdGp0K3h5TzlEbXdLUXAvCnp2YmlwWUVIQWdNQkFBRUNnZ0VBVXZ4S1Ara2hWSlZ5bFUxeHJBdkVNc016WUUyVmRtNFFhWnBHLzFPOUJrK3oKdzd6Z2Q0RDVoYnJpei8vdmU0WWFIWnhLQkE4WGtYY2d2OGNRVkExaG91ZCtlaHRPVnhmYjJjbjZKRzUyRnJzcApsaElHVFhZRDYxeDFhaGtmR05NS2I2azBKMVhOMEMwZVNlSFpkajVjYjlZbVlwSVVHZVcrZXIwRTRUVm93aGlVCjJ1MmlFN1VHTGV2aXAyQUtqWElLNzl3Y1BkNjZ3WjNMQTZxWm5Pb2pidCtzNW9VNWg4S3F5Nk5jQlBaNUZnc3cKMGVsMmtjdkQ1SzBMeGhCL09HWTdveXByZGJZU0wzbkIzcmpldUp3NDhyQWxzYU5zUUxvRktnWnNjSGRZcVFzYgprZ204eURDRzRDTC9mOGx6S2ZJZFBNNmJIMkwreTlWZnBRSXRUSEloNlFLQmdRRGkrUy9PU3h6aHcrdkNXZU9UClJiRjZ6N3FNQW5EajlLM21HUitTTSsxblVqQUFna1JzR3B0dGd0Ty9UMkhCM2tQWDNud0dKWDA0VUIyNERBc00KTWxiSzNGbFVpSDlWVkUyRFhNOU8xRWlDVUxMZ2NEZ1BjMDFVSlB0cnhZV3BRL2s0anFTM2NMUUhuOGtoOHFodQpvbkRpZExicDdXVGhsdldFQUxZVklpZG0zd0tCZ1FEY0xHYmUvQTBtNWFmNDJsTEh2UnZ0V3NZeGlQOGZzV1B0CndUYVJpdkJCWVZ2TFVmTXltUUxsTkRNaDQ4MmVobVNqWWwzY09MOEQ5Y0ZKelZVY3ZBYk1DdjVSUitkcnVGcE4KandreUV4dmhzK1NzVWJUNWR0My8ydTJNdFo5bWFSZ1pYYkw0MnZjekRxYzM1WDdiMHcrZDZoSjNCYTJnMGFKTwo4V3lCT3BCeTJRS0JnRFhPUExiNnQyNE5zK1h1eVRRd1lWSnJ6QjFFdHQ1VE1xWkpibUtLVE0waGZwK2dRZmdlCmxwbnZXYU1RZm13bTlJNUgvNzYxUkdvRkZBWjlWR0VmemROcFNRUHhGNzV5cmExbVl2NmM5Rk53TGZkbW91T0cKd2Q0Z3BqbDJLYWxtbzczMGtyZXAwQU8rclQrTzlyN0RZMTlMcTlEb3BmR1VoNzh6Sy9iMmtjQ2hBb0dBTDZ6UgpyYkVvYStiSXc0TUs3OE5NTzg0dkltVEcwYWNJdTEvZUlBL1V6R04zakFRM3hCb0wzWE83S3JoNE9yNWhKbHZUCmRTODRkWFFPb1p0N3RaZ2xaS053eEVyc21vKzF4aHVWNHlqdUhhWmxlc2JLaUVZcjlnNEM2RGdmeHY0MHdMRmcKWXJDUFhKZnNyNWJiTEdCOGZqWkVQMCtVZEVGUWd3V1YrRG1sTTZrQ2dZQVlQcmhkaUpaZXBtSnJpNXBkSWdGRwpacHhtRDhWMUxkaTdMRHZTRXd2ancvL3hlK3c3NXNBN3lsKzI3ZGV1bFRod3pSK1NnSHNQWnJVVi9SeDFyeStBCjQvZmRab2lLekJPeUhvN2RETmR0ZWprUEJIc2NObjlmMUdUZUJ4V0lRK2EvbFg0azd5SSs3VkJhZlFNV2NhN0EKdTUxRHR1NkN1TTZIZDFwV21QUFVmQT09Ci0tLS0tRU5EIFBSSVZBVEUgS0VZLS0tLS0K
+  - path: vt_routes.json
+    root: outside
+    text: |
+      {"/api/v3/ip_addresses/203.0.113.50": [
+        [404, {"error": {"code": "NotFoundError", "message": "IP address \"203.0.113.50\" not found"}}],
+        [200, {"data": {"type": "ip_address", "id": "203.0.113.50",
+                        "links": {"self": "https://www.virustotal.com/api/v3/ip_addresses/203.0.113.50"},
+                        "attributes": {"last_analysis_date": 1710583200,
+                                       "last_analysis_stats": {"harmless": 55, "malicious": 5, "suspicious": 1, "undetected": 32, "timeout": 0},
+                                       "as_owner": "Example Hosting B.V.", "asn": 64500, "country": "NL", "continent": "EU",
+                                       "network": "203.0.113.0/24", "reputation": -8, "tags": []}}}]
+      ]}
+services:
+  - name: vt
+    ready_port: 443
+    args: ["${OUTSIDE}/vt_routes.json", "${OUTSIDE}/vt_requests.log", "${OUTSIDE}/cert.pem", "${OUTSIDE}/key.pem"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for www.virustotal.com (API v3), the way P4153-004 reaches it:
+      # run as root, it maps the name to 127.0.0.1 in /etc/hosts and ends TLS
+      # on 127.0.0.1:443 with its own certificate, which the server trusts
+      # through SSL_CERT_FILE (aiohttp's default context). vt-py always calls
+      # https://www.virustotal.com and ignores proxy settings. Answers come from
+      # vt_routes.json: for each request path a list of (status, body); the
+      # n-th request to a path gets the n-th entry and the last one repeats, as
+      # VirusTotal's answer for an object changes when it is analysed again or
+      # first submitted. Bodies are in the API v3 format: {"data": {"type",
+      # "id", "links", "attributes"}} for an object, the bare {"data": {...}}
+      # for a behaviour summary, and {"error": {"code": "NotFoundError", ...}}
+      # with 404 for an unknown object. Each request is logged with its time,
+      # path and the status given. Nothing is forwarded; the API key is fake.
+      import json, socket, ssl, sys, threading, time
+      if "www.virustotal.com" not in open("/etc/hosts").read():
+          open("/etc/hosts", "a").write("127.0.0.1 www.virustotal.com\n")
+      routes_path, log_path, cert, key = sys.argv[1:5]
+      routes = json.load(open(routes_path))
+      seen = {}
+      ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+      ctx.load_cert_chain(cert, key)
+      lock = threading.Lock()
+      def handle(c):
+          try:
+              t = ctx.wrap_socket(c, server_side=True)
+              f = t.makefile("rb")
+              first = f.readline().decode(errors="replace").rstrip()
+              while True:
+                  ln = f.readline()
+                  if ln in (b"", b"\r\n", b"\n"):
+                      break
+              path = first.split(" ")[1].split("?")[0] if " " in first else ""
+              with lock:
+                  n = seen.get(path, 0)
+                  seen[path] = n + 1
+                  answers = routes.get(path) or [[404, {"error": {"code": "NotFoundError", "message": "not found"}}]]
+                  status, body = answers[min(n, len(answers) - 1)]
+                  with open(log_path, "a") as lf:
+                      lf.write(f"{time.strftime('%H:%M:%S')} GET {path} -> {status}\n")
+              data = json.dumps(body).encode()
+              reason = {200: "OK", 404: "Not Found"}.get(status, "Error")
+              t.sendall(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+              t.close()
+          except Exception:
+              c.close()
+      srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      srv.bind(("127.0.0.1", 443)); srv.listen(16)
+      while True:
+          c, _ = srv.accept()
+          threading.Thread(target=handle, args=(c,), daemon=True).start()
+steps:
+  - tool: vt_lookup_ip
+    note_ko: "결함 호출: 도메인이 가리키던 주소의 첫 평판 조회"
+    args:
+      ip_address: 203.0.113.50
+  - tool: vt_lookup_ip
+    note_ko: "같은 주소를 다시 조회(대역 VirusTotal은 이제 그 주소를 안다)"
+    timeout_s: 60
+    args:
+      ip_address: 203.0.113.50
+expect:
+  - step: 1
+    note_ko: "첫 응답은 '모름'을 돌려주고 칸은 주소, 결과, 판정, 메시지뿐이다"
+    regex: '^\{"ip":\s*"203\.0\.113\.50",\s*"found":\s*false,\s*"verdict":\s*"unknown",\s*"message":\s*"[^"]*"\}$'
+  - step: 2
+    note_ko: "같은 주소의 두 번째 응답은 분석 시각이 붙은 악성 판정이다"
+    regex: '"found":\s*true.*"malicious":\s*5.*"verdict":\s*"malicious".*"last_analysis_date":\s*"2024-03-16T10:00:00'
+  - file_regex: ${OUTSIDE}/vt_requests.log
+    note_ko: "두 응답 모두 VirusTotal에 실제로 물어 얻었다(첫 요청 404, 둘째 200)"
+    pattern: 'GET /api/v3/ip_addresses/203\.0\.113\.50 -> 404\n.*GET /api/v3/ip_addresses/203\.0\.113\.50 -> 200'

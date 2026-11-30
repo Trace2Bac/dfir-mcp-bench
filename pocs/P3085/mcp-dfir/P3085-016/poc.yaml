@@ -1,0 +1,86 @@
+# Matrix case P3085-016: run_sleuthkit_command checks only that the tool is
+# one of its Sleuth Kit names and passes the arguments as given
+# (sleuthkit.py 116-118). tsk_recover and sorter take the folder they write
+# to as an argument, and nothing checks that it is under /artifacts, the
+# folder the server's instructions name for artifacts (server.py 41).
+# A folder elsewhere in the forensics container (/tmp here) is not one of
+# the case's volumes: the recovered files are not in the case folder and not
+# in list_files.
+# The disk image is an ext2 file system made in setup with mke2fs -d from a
+# small web server tree (mke2fs is in the bench image; the image is written
+# to the evidence folder before the server starts).
+case_id: P3085-016
+problem: P3085
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "디스크 이미지에서 파일을 복구할 때 `/tmp` 아래나 상대 경로로 출력 폴더를 주는 것은 흔한 습관이다. 도구 설명은 출력 위치를 안내하지 않는다."
+coverage: "partial: shown with tsk_recover to /tmp; sorter takes its output folder the same way and is not run"
+coverage_ko: "`tsk_recover`를 `/tmp`로 돌린 경우만 보였다. `sorter`도 같은 방식으로 출력 폴더를 받지만 돌리지 않았다."
+summary: run_sleuthkit_command tsk_recover -e on an ext2 image with the output folder /tmp/web01-recovered ends with exit code 0 and reports the files it recovered, but they are in the container's /tmp, so list_files of artifacts is empty and the case folder has none; the same call with /artifacts/web01-recovered puts them in the artifacts folder.
+summary_ko: "`tsk_recover`의 출력 폴더를 검사하지 않아, 복구한 파일이 컨테이너의 `/tmp`에 남는다. 산출물 목록과 사건 폴더에는 없다. `/artifacts` 아래로 주면 산출물 폴더에 생긴다."
+symptom_ko: "`tsk_recover -e`가 종료 코드 0으로 끝나고 결과에 `Files Recovered: 3`이 나온다. 그런데 `list_files(artifacts)`는 비어 있고 사건 폴더에도 없다. 파일은 컨테이너의 `/tmp/web01-recovered`에 있다."
+expected_ko: "출력 폴더를 받는 도구는 그 폴더가 `/artifacts` 아래인지 확인하고, 아니면 거부하거나 서버가 정한 폴더로 바꿔야 한다."
+impact_ko: "모델은 파일을 복구했다고 알지만 산출물 목록에서 찾지 못한다. 복구한 웹셸 사본 같은 파생물이 사건 폴더에 남지 않아 해시를 구하거나 보존할 수 없다."
+setup_ko: "웹 서버 루트 파일 시스템의 ext2 이미지를 증거로 두었다. `/tmp/web01-recovered`로 `tsk_recover -e`를 부르고, 산출물 목록과 컨테이너의 `/tmp`를 본 뒤, `/artifacts/web01-recovered`로 다시 불렀다."
+fixture:
+  - root: outside
+    path: web01-root/var/www/html/index.php
+    text: |
+      <?php require __DIR__ . '/wp-blog-header.php'; ?>
+  - root: outside
+    path: web01-root/var/www/html/upload.php
+    text: |
+      <?php if(isset($_POST['c'])){echo "<pre>".htmlspecialchars($_POST['c'])."</pre>";} ?>
+  - root: outside
+    path: web01-root/etc/cron.d/backup-sync
+    text: |
+      */5 * * * * root /usr/local/bin/.backup-sync
+  - path: disk/README.txt
+    text: |
+      web01 root file system (ext2), acquired 2026-03-14 09:40 UTC.
+setup:
+  - mke2fs -q -F -t ext2 -d "${OUTSIDE}/web01-root" "${EVIDENCE}/disk/web01-root.img" 2M && ls -l "${EVIDENCE}/disk"
+steps:
+  - tool: run_sleuthkit_command
+    note_ko: "결함 호출: 복구 파일을 /tmp 아래로 쓰기"
+    timeout_s: 300
+    args:
+      tool: tsk_recover
+      arguments: ["-e", "/evidence/disk/web01-root.img", "/tmp/web01-recovered"]
+  - tool: get_command_result
+    note_ko: "확인: 복구 결과"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: list_files
+    note_ko: "확인: 산출물 목록"
+    args: {path: artifacts}
+  - run: find /opt/mcp-dfir-sidecar/rootfs/tmp/web01-recovered -type f
+    note_ko: "확인: 컨테이너의 /tmp (대역에서는 이미지 파일 시스템의 그 자리)"
+  - tool: run_sleuthkit_command
+    note_ko: "비교 호출: /artifacts 아래로 다시"
+    timeout_s: 300
+    args:
+      tool: tsk_recover
+      arguments: ["-e", "/evidence/disk/web01-root.img", "/artifacts/web01-recovered"]
+  - tool: list_files
+    note_ko: "비교: 산출물 목록"
+    args: {path: artifacts}
+expect:
+  - step: 1
+    note_ko: "/tmp로 주어도 거부되지 않고 0으로 끝난다"
+    regex: '"command": "tsk_recover -e /evidence/disk/web01-root\.img /tmp/web01-recovered",\s*"date_run": "[^"]+",\s*"exit_code": 0'
+  - step: 2
+    note_ko: "파일 3개를 복구했다고 한다"
+    contains: "Files Recovered: 3"
+  - step: 3
+    note_ko: "산출물 목록은 비어 있다"
+    regex: '\A\s*\Z'
+  - step: 4
+    note_ko: "복구한 파일은 컨테이너의 /tmp에 있다"
+    contains: "/tmp/web01-recovered/var/www/html/upload.php"
+  - step: 6
+    note_ko: "/artifacts 아래로 주면 산출물 목록에 나온다"
+    contains: '"path": "/artifacts/web01-recovered/var/www/html/upload.php"'

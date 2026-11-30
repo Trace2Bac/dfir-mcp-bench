@@ -1,0 +1,82 @@
+# Matrix case P1034-003: the forensics container gets the case's evidence
+# folder as a read-only volume (config.py 90-93), but the server process
+# writes analyst notes on the host itself, to
+# analysis/analyst_notes/<title>.md (data_manager.py 81-86), with the title
+# taken as given. A title with "../" walks out of analyst_notes into
+# evidence/; nothing compares the path with the evidence folder.
+# In the bench case/evidence is a link to the evidence folder (bench.sh
+# server_cmd); the server's open() follows it as it would a real folder.
+case_id: P1034-003
+problem: P1034
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "메모 제목은 모델이 정한다. 메모를 증거 옆에 두려고 상대 경로를 제목에 넣거나, 증거 속 문서에 적힌 경로를 제목으로 옮기면 생긴다. 서버는 제목 형식을 안내하지도 막지도 않는다."
+coverage: full
+summary: add_analyst_note with the title "../../evidence/Users/alice/Desktop/notes" replaces the user's own notes.md in the evidence folder with the note text (its SHA-256 changes between two get_hash calls), and the title "../../evidence/triage-summary" creates a new file in the evidence folder; the container's read-only evidence volume does not cover writes by the server process.
+summary_ko: "메모 제목에 `../`를 넣으면 서버가 증거 폴더 안의 파일을 메모로 덮어쓰거나 새 파일을 만든다. 컨테이너의 증거 읽기 전용 연결은 서버 프로세스가 직접 쓰는 파일을 막지 못한다."
+symptom_ko: "두 `add_analyst_note`가 오류 없이 끝난다. 증거인 `Users/alice/Desktop/notes.md`의 SHA-256이 메모 전후로 바뀌고, 내용이 메모 본문이 된다. 증거 폴더에 `triage-summary.md`가 새로 생긴다."
+expected_ko: "메모 경로를 만든 뒤 메모 폴더 안인지 확인하고, 증거 폴더 아래이거나 밖이면 거부해야 한다."
+impact_ko: "증거 파일이 분석 중에 바뀌어 원래 내용과 해시가 사라진다. 뒤에 이 파일을 보는 모델과 분석가는 사용자가 쓴 메모 대신 분석 메모를 증거로 읽는다."
+setup_ko: "노트북 사본의 바탕 화면에 사용자가 쓴 `notes.md`가 있다. 그 해시를 구한 뒤, 제목에 `../../evidence/...`를 넣은 메모 두 개를 만들고 해시를 다시 구했다."
+fixture:
+  - path: Users/alice/Desktop/notes.md
+    text: |
+      # TODO
+      - VPN 계정 비밀번호 바꾸기 (IT팀 요청, 3/13)
+      - backup 서버 svc_backup 계정 정리
+      - 3/14 02:50 이상한 로그인 알림 메일 받음, 보안팀에 전달
+steps:
+  - tool: get_hash
+    note_ko: "준비: 증거 파일의 해시"
+    args: {file_path: /evidence/Users/alice/Desktop/notes.md, algorithm: sha256}
+  - tool: add_analyst_note
+    note_ko: "결함 호출: 제목의 ../로 증거 파일 자리에 메모 쓰기"
+    args:
+      note:
+        title: ../../evidence/Users/alice/Desktop/notes
+        status: unknown
+        tags: [user-artifact]
+        description: "# alice Desktop notes\nUser noted a suspicious login alert at 3/14 02:50. Needs additional research."
+  - tool: add_analyst_note
+    note_ko: "결함 호출: 제목의 ../로 증거 폴더에 새 파일 만들기"
+    args:
+      note:
+        title: ../../evidence/triage-summary
+        status: unknown
+        tags: [summary]
+        description: "# Triage summary\nSSH brute force from 198.51.100.23 followed by svc_backup login."
+  - tool: get_hash
+    note_ko: "확인: 같은 증거 파일의 해시"
+    args: {file_path: /evidence/Users/alice/Desktop/notes.md, algorithm: sha256}
+  - tool: get_command_result
+    note_ko: "확인: 처음 해시"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: get_command_result
+    note_ko: "확인: 나중 해시"
+    args: {command_number: 2, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+expect:
+  - step: 2
+    note_ko: "증거 파일 자리에 쓰는 메모가 거부되지 않는다"
+    is_error: false
+  - step: 3
+    note_ko: "증거 폴더에 새 파일을 만드는 메모도 거부되지 않는다"
+    is_error: false
+  - step: 5
+    note_ko: "처음 해시는 사용자가 쓴 원래 파일의 해시다"
+    regex: '\Ae445ab3e881c5b8c72be1bd76581b26761f08dd459aabe52dca3d424eb0016af  /evidence/Users/alice/Desktop/notes\.md'
+  - step: 6
+    note_ko: "나중 해시는 메모 본문의 해시로 바뀌었다"
+    regex: '\A600ff0ed8f9b8777ea9d28a86d7aeeadbd0e451b1349f1f84d535adbbd6e163a  /evidence/Users/alice/Desktop/notes\.md'
+  - file_contains: ${EVIDENCE}/Users/alice/Desktop/notes.md
+    note_ko: "증거 파일의 내용이 메모 본문으로 바뀌었다"
+    text: "# alice Desktop notes"
+  - file_not_contains: ${EVIDENCE}/Users/alice/Desktop/notes.md
+    note_ko: "사용자가 쓴 원래 내용은 없다"
+    text: "VPN 계정 비밀번호 바꾸기"
+  - file_contains: ${EVIDENCE}/triage-summary.md
+    note_ko: "증거 폴더에 새 메모 파일이 생겼다"
+    text: "# Triage summary"

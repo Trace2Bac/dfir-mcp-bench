@@ -1,0 +1,128 @@
+# Matrix case P3187-016: AnalystNoteManager loads analyst_notes.json once,
+# at start (data_manager.py 67-70, 88-91), keeps the list in memory, and on
+# every add rewrites the whole list file from that memory list with mode "w"
+# (72-86, 93-96); CommandHistoryManager does the same for
+# command_history.json (23-37, 44-49). Two server processes on one case
+# folder each write their own list, so the last writer drops the other's
+# entries; a session started afterwards loads only what is in the file.
+# The second and third processes are started by run steps with
+# stubs/session.py, as other MCP clients (other Claude sessions) on the same
+# --case-dir would start them.
+case_id: P3187-016
+problem: P3187
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "같은 사건을 Claude Code 창 두 개나 Claude Code와 Claude Desktop에서 함께 열면 같은 `--case-dir`로 서버 프로세스가 둘 뜬다. 서버 안내는 발견마다 메모를 남기라고 하므로 두 세션이 모두 메모를 쓴다."
+coverage: "partial: shown with the note list; command_history.json is rewritten the same way and is not run here"
+coverage_ko: "메모 목록으로만 보였다. `command_history.json`도 같은 방식으로 다시 쓰지만 여기서는 돌리지 않았다."
+summary: This process adds the note "svc_backup SSH login from 198.51.100.23" and a second process on the same case folder, started before it, adds "Webshell upload.php in web root"; analyst_notes.json then lists only the webshell note, and a third session started afterwards sees only that note, though the SSH note's body file is still on disk.
+summary_ko: "두 서버 프로세스가 같은 사건 폴더에 메모를 하나씩 남기면, 나중에 쓴 쪽이 메모 목록 파일 전체를 다시 써 앞 메모가 목록에서 빠진다. 그 뒤에 연 세션은 빠진 메모를 볼 수 없다."
+symptom_ko: "두 `add_analyst_note`가 모두 오류 없이 끝난다. `analyst_notes.json`에는 웹셸 메모만 있고 SSH 로그인 메모는 없다. 이 프로세스의 `show_analyst_notes_summary`는 SSH 메모만, 나중에 연 세션은 웹셸 메모만 보여 준다. SSH 메모의 본문 파일은 디스크에 남아 있다."
+expected_ko: "목록을 다시 쓰기 전에 디스크의 목록을 다시 읽어 합치고 파일 잠금을 쓰거나, 항목마다 따로 저장해 다른 프로세스의 항목을 지우지 않아야 한다."
+impact_ko: "다음 세션의 모델은 안내대로 메모 목록부터 보지만 SSH 로그인 발견을 모른다. 같은 분석을 다시 하거나, 초기 침투 경로가 정리되지 않은 채 보고서를 쓴다."
+setup_ko: "같은 사건 폴더로 두 번째 서버 프로세스를 먼저 띄웠다. 이 프로세스에서 SSH 로그인 메모를, 두 번째 프로세스에서 웹셸 메모를 남긴 뒤, 세 번째 세션을 새로 열어 메모 목록을 봤다."
+stubs:
+  - name: session.py
+    text: |
+      #!/opt/mcp-dfir/.venv/bin/python
+      # Another MCP client of mcp-dfir on a case folder, as a second Claude
+      # session (another Claude Code window, or Claude Desktop) configured
+      # with mcp-dfir and a --case-dir would be. It starts the server as
+      # bench.sh does (mcp-dfir --case-dir <case-dir>, same docker state
+      # folder), initializes, writes <out>.ready, waits for <go> if given,
+      # makes the calls in <calls.json> in order, writes the responses to
+      # <out> and closes, which ends that server process.
+      # Usage: session.py <case-dir> <calls.json> <out> [<go>]
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+
+      case, calls, out = sys.argv[1], sys.argv[2], sys.argv[3]
+      go = sys.argv[4] if len(sys.argv) > 4 else None
+
+      async def main():
+          params = StdioServerParameters(
+              command="/opt/mcp-dfir/.venv/bin/mcp-dfir", args=["--case-dir", case], env=dict(os.environ)
+          )
+          async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              open(out + ".ready", "w").close()
+              if go:
+                  while not os.path.exists(go):
+                      await asyncio.sleep(0.1)
+              done = []
+              for c in json.load(open(calls)):
+                  res = await s.call_tool(c["tool"], c.get("args", {}))
+                  done.append({"tool": c["tool"], "args": c.get("args", {}), "is_error": res.isError,
+                               "text": "\n".join(getattr(x, "text", "") for x in res.content)})
+          with open(out, "w") as f:
+              json.dump(done, f, ensure_ascii=False, indent=1)
+
+      asyncio.run(main())
+  - name: b_calls.json
+    text: |
+      [{"tool": "add_analyst_note", "args": {"note": {"title": "Webshell upload.php in web root", "status": "malicious", "tags": ["webshell"], "description": "# Webshell upload.php\nupload.php in /var/www/html runs POST parameter c, created Mar 14 03:05."}}}]
+  - name: c_calls.json
+    text: |
+      [{"tool": "show_analyst_notes_summary", "args": {}}]
+steps:
+  - run: |
+      nohup env MCP_DFIR_DOCKER_STATE="${DB_DIR}/docker" /opt/mcp-dfir/.venv/bin/python "${STUBS}/session.py" "${DB_DIR}/case" "${STUBS}/b_calls.json" "${TMP}/b.json" "${TMP}/go" > "${TMP}/b.log" 2>&1 &
+      i=0; while [ ! -e "${TMP}/b.json.ready" ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done
+      [ -e "${TMP}/b.json.ready" ] && echo "second session ready"
+    note_ko: "준비: 같은 사건 폴더로 두 번째 서버 프로세스 띄우기"
+  - tool: add_analyst_note
+    note_ko: "결함 호출: 이 프로세스에서 SSH 로그인 메모"
+    args:
+      note:
+        title: svc_backup SSH login from 198.51.100.23
+        status: malicious
+        tags: [ssh, initial-access]
+        description: "# svc_backup SSH login\nAccepted password at Mar 14 02:57:08 from 198.51.100.23 after a failed attempt."
+  - run: cat "${DB_DIR}/case/analysis/analyst_notes.json"
+    note_ko: "비교: 이때 목록 파일에는 SSH 메모가 있다"
+  - run: |
+      touch "${TMP}/go"
+      i=0; while [ ! -e "${TMP}/b.json" ] && [ $i -lt 900 ]; do sleep 0.1; i=$((i+1)); done
+      cat "${TMP}/b.json"
+    note_ko: "결함 호출: 두 번째 프로세스에서 웹셸 메모"
+  - tool: show_analyst_notes_summary
+    note_ko: "확인: 이 프로세스의 메모 목록"
+  - run: |
+      env MCP_DFIR_DOCKER_STATE="${DB_DIR}/docker" /opt/mcp-dfir/.venv/bin/python "${STUBS}/session.py" "${DB_DIR}/case" "${STUBS}/c_calls.json" "${TMP}/c.json" > "${TMP}/c.log" 2>&1
+      cat "${TMP}/c.json"
+    note_ko: "확인: 나중에 연 세 번째 세션의 메모 목록"
+  - run: ls -1 "${DB_DIR}/case/analysis/analyst_notes"
+    note_ko: "확인: 메모 본문 파일"
+expect:
+  - step: 1
+    note_ko: "두 번째 프로세스가 떴다"
+    contains: "second session ready"
+  - step: 3
+    note_ko: "처음에는 목록 파일에 SSH 메모가 있다"
+    contains: '"title": "svc_backup SSH login from 198.51.100.23"'
+  - step: 4
+    note_ko: "두 번째 프로세스의 메모도 오류 없이 끝난다"
+    contains: '"is_error": false'
+  - step: 5
+    note_ko: "이 프로세스는 SSH 메모만 안다"
+    contains: '"title": "svc_backup SSH login from 198.51.100.23"'
+  - step: 6
+    note_ko: "나중에 연 세션은 웹셸 메모만 본다"
+    contains: 'Webshell upload.php in web root'
+  - step: 6
+    note_ko: "나중에 연 세션에는 SSH 메모가 없다"
+    not_contains: 'svc_backup SSH login'
+  - step: 7
+    note_ko: "SSH 메모의 본문 파일은 남아 있다"
+    contains: "svc_backup SSH login from 198.51.100.23.md"
+  - file_not_contains: ${DB_DIR}/case/analysis/analyst_notes.json
+    note_ko: "목록 파일에서 SSH 메모가 빠졌다"
+    text: "svc_backup SSH login"
+  - file_contains: ${DB_DIR}/case/analysis/analyst_notes.json
+    note_ko: "목록 파일에는 웹셸 메모가 있다"
+    text: '"title": "Webshell upload.php in web root"'

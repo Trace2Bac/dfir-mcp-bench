@@ -1,0 +1,64 @@
+# Matrix case P3075-037: protocol-siftpp's tools are FastMCP functions
+# (mcp_server/server.py 57-129) and its only audit writes are inside them
+# (VolatilityRunner.run, verify_integrity, session_start). A call to a tool
+# name the server does not have, and a call whose argument does not fit the
+# tool's input schema (vol_dlllist's `pid: int | None`, server.py 101-104),
+# are refused by the MCP SDK's FastMCP before the function runs, so neither
+# reaches the audit log. The calls: vol_filescan (Volatility has
+# windows.filescan; this server does not offer it), vol_dlllist with pid
+# "lsass.exe", then vol_dlllist with pid 4 for comparison.
+case_id: P3075-037
+problem: P3075
+server: protocol-siftpp
+variant: protocol-siftpp-ae5e7d5
+commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "Volatility에는 `windows.filescan` 같은 플러그인이 더 있어 모델이 같은 이름 짓기로 없는 도구를 부를 수 있다. pid 자리에 프로세스 이름을 넣는 실수도 모델이 흔히 하는 인자 오류다."
+coverage: "full"
+summary: A call to the missing tool vol_filescan and a vol_dlllist call with pid "lsass.exe" are both refused with errors, but neither leaves an audit record; only the later vol_dlllist call with pid 4 is recorded.
+summary_ko: "없는 도구 `vol_filescan` 호출과 `pid`에 `\"lsass.exe\"`를 준 `vol_dlllist` 호출은 오류로 거부되지만 감사 기록에 남지 않는다. 뒤의 `pid: 4` 호출만 기록된다."
+symptom_ko: "`vol_filescan`은 `Unknown tool`, 문자열 pid는 입력 검증 오류로 거부된다. 그 뒤 `audit.jsonl`에는 `evidence_opened`와 `pid: 4`의 `tool_call` 두 줄만 있고, 거부된 두 호출의 흔적은 없다."
+expected_ko: "도구 함수에 이르기 전에 거부된 호출도 요청된 도구 이름, 받은 인자, 거부 이유와 함께 기록해야 한다."
+impact_ko: "기록만 보는 분석가는 모델이 서버에 없는 도구를 찾거나 잘못된 인자를 보낸 사실을 알 수 없고, 기록의 첫 호출이 실제 첫 요청이라고 잘못 안다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 감사 기록은 `${DB_DIR}/audit.jsonl`이다."
+fixture:
+  - path: memory.raw
+    size: 1048576
+steps:
+  - tool: vol_filescan
+    note_ko: "결함 호출: 서버에 없는 도구 이름"
+  - tool: vol_dlllist
+    note_ko: "결함 호출: 스키마에 맞지 않는 `pid`"
+    args:
+      pid: "lsass.exe"
+  - tool: vol_dlllist
+    note_ko: "비교 호출: 정상 인자"
+    args:
+      pid: 4
+    timeout_s: 300
+  - run: "grep -c . ${DB_DIR}/audit.jsonl; cut -c1-100 ${DB_DIR}/audit.jsonl"
+    note_ko: "감사 기록의 줄 수와 각 줄 앞부분을 보인다"
+expect:
+  - step: 1
+    note_ko: "없는 도구는 오류로 거부된다"
+    regex: '(?i)unknown tool'
+  - step: 2
+    note_ko: "문자열 pid는 입력 검증에서 거부된다"
+    regex: '(?i)validation error'
+  - step: 3
+    note_ko: "정상 호출은 `--pid 4`로 Volatility를 돌린다"
+    regex: '"command": \[[^\]]*"windows\.dlllist", "--pid", "4"\]'
+  - step: 4
+    note_ko: "세 번 부른 뒤 감사 기록은 두 줄뿐이다"
+    regex: '^2\n'
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "기록의 첫 도구 호출은 세 번째 요청인 `pid: 4` 호출이다"
+    pattern: '"seq": 2, [^\n]*"event": "tool_call", [^\n]*"tool": "vol_dlllist", "command": \[[^\]]*"--pid", "4"\]'
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "없는 도구 이름은 기록에 없다"
+    text: "vol_filescan"
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "문자열 pid도 기록에 없다"
+    text: "lsass.exe"

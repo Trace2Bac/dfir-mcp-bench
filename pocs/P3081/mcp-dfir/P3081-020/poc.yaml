@@ -1,0 +1,136 @@
+# Matrix case P3081-020: download_windows_symbol records the download
+# (exit_code 0, volatility.py 57-63) and the pdbconv command (86-90), then
+# decompresses the converted file, replaces the PDB name and writes it back
+# (92-95) with no record of its own. The case says both records can show
+# exit code 0 while the tool then fails in the lzma step, leaving no failure
+# in the history.
+# The attempt: a PDB from a local stand-in for msdl.microsoft.com (services)
+# that pdbconv cannot convert. pdbconv (volatility3's
+# framework/symbols/windows/pdbconv.py, lines 1066-1101 at 9424c3a) writes
+# its output only after a successful conversion and exits 1 on an error, so
+# what this run checks is whether the pdbconv record shows exit code 0
+# while the tool fails afterwards.
+case_id: P3081-020
+problem: P3081
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "기호 서버에서 받은 PDB가 변환되지 않는 일(덜 받은 파일, 지원하지 않는 형식)은 드물지 않다."
+coverage: "partial: tried with a PDB pdbconv cannot convert; a pdbconv that exits 0 without a readable output was not found"
+coverage_ko: "변환되지 않는 PDB로만 시도했다. `pdbconv`가 0으로 끝나면서 읽을 수 없는 출력을 남기는 경우는 찾지 못했다."
+summary: download_windows_symbol with a PDB pdbconv cannot convert fails with FileNotFoundError on the converted file; the history has the download with exit code 0 and pdbconv with exit code 1, so the failure is in the record, though the tool's own error is not.
+summary_ko: "변환되지 않는 PDB로 Windows 기호를 받으면 도구는 변환 파일이 없다는 오류로 끝나고, 기록에는 내려받기(0)와 `pdbconv`(1)가 남는다. 사례가 말한 '둘 다 0으로 기록된 뒤 lzma 단계 실패'는 나타나지 않았다."
+symptom_ko: "`download_windows_symbol`이 `No such file or directory: .../1B72224D37B8179228200ED8994498B2-1.json.xz`로 끝난다. 기록 2번 `pdbconv`는 종료 코드 1이다."
+expected_ko: "도구가 끝난 결과(성공, 실패와 그 이유)를 호출 단위로 기록해야 한다."
+impact_ko: "기록에서 `pdbconv`가 1로 끝난 것은 보이지만, 도구가 어떤 오류로 끝났는지는 기록에 없다."
+setup_ko: "기호 서버 대역에 ntkrnlmp.pdb를 두었다. 이 파일은 PDB의 첫 블록뿐이라 변환되지 않는다. 기호를 받은 뒤 명령 기록과 `pdbconv` 결과를 읽었다."
+fixture:
+  - path: mem/WIN-SRV01.raw
+    size: 1048576
+  # The first block of a PDB 7.0 file (the MSF 7.00 superblock: magic,
+  # block size 4096, free block map 1, number of blocks, directory size, 0,
+  # block map address; the rest of the block zero), written in setup as the
+  # stand-in symbol server's file. No real PDB is available offline, so
+  # this is the start of one only: pdbconv cannot convert it.
+  - root: outside
+    path: mkpdb.py
+    text: |
+      import struct, sys
+      path, nblocks = sys.argv[1], int(sys.argv[2])
+      magic = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
+      block = magic + struct.pack("<6I", 4096, 1, nblocks, 0x2c8, 0, nblocks - 1)
+      open(path, "wb").write(block.ljust(4096, b"\x00"))
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+  - mkdir -p "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21" && python3 "${OUTSIDE}/mkpdb.py" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb" 692
+steps:
+  - tool: download_windows_symbol
+    note_ko: "결함 호출: 변환되지 않는 PDB로 기호 받기"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1}
+  - tool: get_command_history
+    note_ko: "확인: 명령 기록"
+  - tool: get_command_result
+    note_ko: "확인: pdbconv 결과"
+    args: {command_number: 2, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+expect:
+  - step: 1
+    note_ko: "도구는 lzma 단계에서 변환 파일이 없다는 오류로 끝난다"
+    contains: "No such file or directory"
+  - step: 2
+    note_ko: "사례의 주장: pdbconv 기록이 종료 코드 0이다"
+    regex: '"number": 2,\s*"command": "pdbconv [^"]*",\s*"date_run": "[^"]+",\s*"exit_code": 0'

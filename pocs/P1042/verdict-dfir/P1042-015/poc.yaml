@@ -1,0 +1,44 @@
+# Matrix case P1042-015: segment_paths_for_image (ewf_segments.rs 1-6,
+# 83-160) only looks for gaps below the highest segment number it can see.
+# A set whose last segment is missing has no visible gap, so case_open
+# (case_open.rs 152-168) hashes the remaining segments as the whole image.
+# Here ewfacquire (in setup, -S 1 MiB, no compression) writes a 3-segment
+# set of a 2.5 MiB volume, and disk.E03 is not copied. case_open answers
+# success with image_segments E01, E02 and their size; ewfverify on the
+# same set fails because the media data is incomplete.
+case_id: P1042-015
+problem: P1042
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: response
+level: mcp
+realism: possible
+realism_ko: "조각 세트를 옮길 때 마지막 파일이 빠지거나 복사가 중간에 끊기는 일은 있을 수 있다. 서버는 앞쪽 빈 번호는 잡지만 뒤쪽이 빠진 경우는 잡지 않는다."
+coverage: full
+summary: "For a 3-segment EWF set whose last segment disk.E03 is missing, case_open answers success with image_segments disk.E01 and disk.E02, hashing and sizing only those two, with no word that the set is incomplete; ewfverify on the same set fails."
+summary_ko: "조각 목록은 빈 번호를 보이는 가장 큰 번호 안에서만 찾는다. 마지막 조각이 빠진 EWF 세트는 남은 조각만으로 해시하고, 응답은 그 범위를 알리지 않는다."
+symptom_ko: "조각 셋 가운데 `disk.E03`이 빠진 세트를 `case_open`에 주자 `image_segments`가 E01, E02 둘이고 성공으로 답한다. 해시와 크기도 두 조각의 것이다. 같은 세트를 `ewfverify`로 검사하면 실패한다."
+expected_ko: "첫 조각 헤더에 적힌 매체 크기나 마지막 조각 표시(done 섹션)로 세트가 끝났는지 확인하고, 빠진 조각이 있으면 거부하거나 범위를 밝혀야 한다."
+impact_ko: "모델은 빠진 세트의 해시를 증거 전체의 기준값으로 기록한다. 뒤쪽 볼륨 내용이 없다는 것도 모른 채 분석을 이어 간다."
+setup_ko: "2.5 MiB 볼륨을 ewfacquire로 1 MiB 조각, 무압축 EnCase 6 세트로 획득해 조각 셋을 만들고, 마지막 `disk.E03`은 증거 폴더에 옮기지 않았다."
+setup:
+- |
+  head -c 2621440 /dev/urandom > ${TMP}/disk.raw && ewfacquire -u -q -c none -f encase6 -S 1048576 -C CASE-1 -D web04 -E 1 -e analyst -N none -t ${TMP}/disk ${TMP}/disk.raw > ${TMP}/ewfacquire.log 2>&1 && ls ${TMP}/disk.E* && cp ${TMP}/disk.E01 ${TMP}/disk.E02 ${EVIDENCE}/
+steps:
+- run: ls ${EVIDENCE}; ewfverify -q ${EVIDENCE}/disk.E01 > ${TMP}/verify.log 2>&1; echo "ewfverify exit $?"; grep -i -m1 'unable\|missing\|error' ${TMP}/verify.log
+  note_ko: "증거 폴더의 조각과 ewfverify 결과"
+- tool: case_open
+  note_ko: "결함 호출: 마지막 조각이 빠진 세트 등록"
+  args:
+    image_path: ${EVIDENCE}/disk.E01
+expect:
+- step: 1
+  note_ko: "조각은 E01, E02뿐이고 ewfverify는 실패한다"
+  regex: '^disk\.E01\ndisk\.E02\newfverify exit [1-9]'
+- step: 2
+  note_ko: "남은 두 조각만으로 성공 응답을 낸다"
+  regex: '"image_segments":\["[^"]+/disk\.E01","[^"]+/disk\.E02"\],"registered_at"'
+- step: 2
+  note_ko: "크기는 두 조각의 합(약 2 MiB)이다"
+  regex: '"image_size_bytes":20\d{5},'

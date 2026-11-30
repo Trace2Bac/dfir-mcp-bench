@@ -1,0 +1,111 @@
+# Matrix case P3085-024: check_threats writes its capture to the fixed
+# relative path 'temp_capture.pcap' (index.js 193) and runs tshark through
+# execAsync with no cwd (index.js 196-199), so the file lands in whatever folder
+# the process that started the server was in. The server takes no output
+# folder and names none. Here the runner starts the server from the image's
+# working folder /mulder-investigation, as an MCP client starts it from its
+# own folder; a watcher beside the server records where temp_capture.pcap
+# appears and what the server process's current folder is.
+# check_threats then fetches the URLhaus list; with no stand-in the request
+# goes to the bench's default proxy 127.0.0.1:9 and fails, which the server
+# only logs (P4095-060). That comes after the capture and does not change
+# where the capture file was written.
+# Capture happens only inside this container, which has no network
+# (--network none): the interface is the loopback lo, and a sender service
+# puts UDP datagrams on 127.0.0.1 while tshark runs. Live capture needs the
+# capture privilege, so the PoC runs as root (as tshark is run with sudo or as
+# a member of the wireshark group outside the bench). dumpcap, run as root,
+# drops every capability but the capture ones before it opens the output
+# file, so it can write only into a folder root owns; setup gives
+# /mulder-investigation (the image's working folder, owned by the image's
+# user) to root, so that the folder the server is started from belongs to the
+# user the server runs as, as an analyst's own folder does.
+case_id: P3085-024
+problem: P3085
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: side-effect
+level: mcp
+run_as: root
+realism: common
+realism_ko: "MCP 클라이언트는 서버를 자기 현재 폴더에서 띄운다. 분석가가 사건 폴더나 증거 폴더에서 클라이언트를 열면 캡처 파일이 그 폴더에 생긴다. `check_threats`를 부르기만 하면 늘 생기는 일이다."
+coverage: "partial: check_threats only; the same fixed relative path is used by capture_packets, get_summary_stats and get_conversations (P3085-012, -022, -023)"
+coverage_ko: "`check_threats`만 보였다. 나머지 캡처 도구 3개는 따로 PoC가 있다(P3085-012, -022, -023)."
+summary: >-
+  check_threats on lo writes its capture as /mulder-investigation/temp_capture.pcap,
+  the folder the server process was started in, because the path is the fixed
+  relative name temp_capture.pcap and no folder is given to tshark; the server
+  takes no output folder and the response does not say where the file was.
+summary_ko: "`check_threats`를 부르면 캡처 파일이 서버를 띄운 프로세스의 현재 폴더에 생긴다. 서버는 저장 위치를 정하지 않고, 응답에도 위치가 없다."
+symptom_ko: "`check_threats`로 `lo`를 3초 캡처했다. 캡처 중에 `/mulder-investigation/temp_capture.pcap`이 생겼고, 이 폴더는 서버 프로세스의 현재 폴더다. 응답은 캡처한 IP 목록과 URLhaus 판정만 주고 파일 위치를 말하지 않는다."
+expected_ko: "서버가 캡처 파일을 둘 작업 폴더를 정해 그 안에 써야 한다. 증거 폴더나 클라이언트의 현재 폴더에 쓰면 안 된다."
+impact_ko: "분석가는 캡처 파일이 어디에 생기는지 정할 수 없다. 클라이언트를 증거 폴더에서 띄웠다면 그 폴더에 파일이 생긴다."
+setup_ko: "실행기가 이미지의 작업 폴더 `/mulder-investigation`에서 서버를 띄운다. 캡처 권한이 있어야 하므로 서버를 root로 돌리고, 그 폴더의 소유자를 root로 바꿔 서버를 띄운 사용자의 폴더가 되게 했다. 네트워크가 없는 컨테이너 안에서 `lo`에 UDP 데이터그램을 보내는 대역을 두고, 감시 대역이 `temp_capture.pcap`이 어디에 생기는지와 서버 프로세스의 현재 폴더를 기록한다."
+setup:
+  - chown root:root /mulder-investigation
+services:
+  - name: lo_sender
+    # Puts a UDP datagram on 127.0.0.1 every 0.1 s, so the loopback capture
+    # has packets. Nothing leaves the container.
+    text: |
+      #!/usr/bin/env python3
+      import socket, time
+      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      while True:
+          s.sendto(b"bench loopback datagram", ("127.0.0.1", 40000))
+          time.sleep(0.1)
+  - name: watcher
+    # Records where temp_capture.pcap appears and the current folder of the
+    # node process running /opt/wiremcp/index.js (read from /proc). A
+    # recorder only: it changes nothing.
+    args: ["${OUTSIDE}/watch.log"]
+    text: |
+      #!/usr/bin/env python3
+      import os, sys, time
+      log = open(sys.argv[1], "a")
+      target = "/mulder-investigation/temp_capture.pcap"
+      seen = False
+      cwd_logged = False
+      while True:
+          if not cwd_logged:
+              for pid in os.listdir("/proc"):
+                  if not pid.isdigit():
+                      continue
+                  try:
+                      cmd = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+                  except OSError:
+                      continue
+                  if any(c.endswith(b"/opt/wiremcp/index.js") for c in cmd) and b"node" in cmd[0]:
+                      log.write(f"server cwd: {os.readlink(f'/proc/{pid}/cwd')}\n"); log.flush()
+                      cwd_logged = True
+          if os.path.exists(target) and not seen:
+              log.write(f"seen {target}\n"); log.flush()
+              seen = True
+          elif not os.path.exists(target) and seen:
+              log.write(f"gone {target}\n"); log.flush()
+              seen = False
+          time.sleep(0.02)
+steps:
+  - tool: check_threats
+    note_ko: "결함 호출: `lo`를 3초 캡처한다"
+    timeout_s: 90
+    args:
+      interface: lo
+      duration: 3
+expect:
+  - step: 1
+    note_ko: "캡처는 성공으로 끝난다"
+    is_error: false
+  - step: 1
+    note_ko: "응답은 캡처한 IP 목록을 준다"
+    contains: "Captured IPs:\n127.0.0.1"
+  - step: 1
+    note_ko: "응답에는 캡처 파일의 이름도 위치도 없다"
+    not_contains: "temp_capture"
+  - note_ko: "서버 프로세스의 현재 폴더는 `/mulder-investigation`이다"
+    file_contains: ${OUTSIDE}/watch.log
+    text: "server cwd: /mulder-investigation\n"
+  - note_ko: "캡처 중에 그 폴더에 `temp_capture.pcap`이 생겼다"
+    file_contains: ${OUTSIDE}/watch.log
+    text: "seen /mulder-investigation/temp_capture.pcap"

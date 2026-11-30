@@ -1,0 +1,287 @@
+# Matrix case P1022-007: every tool call goes through dispatchToolCall
+# (McpProtocolHandler.java 100-142), which checks only that a case is open
+# and never asks whether ingest is still running (IngestManager.java 690,
+# isIngestRunning, is not called anywhere in the MCP module).
+# get_server_status (McpProtocolHandler.java 151-162) reports server, status,
+# caseOpen and caseName only. get_case_summary, query_data_artifacts and
+# summarize_timeline read whatever the ingest modules have written to the
+# case database so far (TskQueryService.java 344-366, 581-680, 1022-1044)
+# and answer in the same shape as after ingest has finished.
+#
+# Ingest is played by a stand-in for Recent Activity's two browser
+# extractors, which RAImageIngestModule runs in this order (Chromium, then
+# Firefox; RAImageIngestModule.java 92-93). Like them it reads the Chrome
+# History and Firefox places.sqlite files with their own history queries
+# (Chromium.java 75-76, Firefox.java 82-86), builds the attributes as
+# Extract.createHistoryAttributes does (Extract.java 317-362), adds each
+# TSK_WEB_HISTORY artifact with Content.newDataArtifact (Extract.java 139-141)
+# and posts them (Extract.java 181-189). It runs in its own process, not
+# inside Autopsy's IngestManager. The Chromium extractor writes to the case
+# database before the server starts; what the Firefox extractor writes is
+# moved into the open database by a `run` step (apply_ingest_rows.py), so
+# that the first calls land while ingest is between the two extractors.
+case_id: P1022-007
+problem: P1022
+server: autopsy
+variant: autopsy-cb3dacd
+commit: cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "Autopsy는 ingest가 도는 동안에도 사건을 열어 두고, MCP 서버도 그동안 계속 응답한다. 분석가가 데이터 소스를 추가하고 ingest가 끝나기 전에 모델에게 질문하는 일은 흔하다. Recent Activity 모듈은 Chrome 기록을 먼저, Firefox 기록을 나중에 처리하므로 그 사이에는 Chrome 기록만 사건 DB에 있다."
+coverage: "partial: ingest is played by a stand-in process, not by Autopsy's IngestManager, and its second extractor's rows are moved into the open case database by a run step; query_analysis_results, the query_files hash and MIME filters, query_timeline and the communications tools are not called"
+coverage_ko: "ingest는 Autopsy의 `IngestManager`가 아니라 대역 프로세스가 하고, 두 번째 추출기가 쓴 행은 중간 단계가 열린 사건 DB로 옮긴다. 서버 코드가 ingest 상태를 묻지 않는다는 점은 코드로 확인했다. `query_analysis_results`, `query_files`의 해시와 MIME 조건, `query_timeline`, 통신 계정 도구는 부르지 않았다."
+summary: "While a stand-in for Recent Activity has finished the Chromium extractor but not yet the Firefox one, get_server_status reports only that the case is open, and query_data_artifacts for TSK_WEB_HISTORY, get_case_summary and summarize_timeline return the three Chrome visits, a total of 3 artifacts and 3 Web Activity events in the same shape as a finished result; after the Firefox extractor ends, the same calls return five visits, including the upload page seen only in Firefox, a total of 5 and 5 events."
+summary_ko: "ingest가 Chrome 기록까지만 처리한 때에 웹 기록을 물으니 Chrome 방문 3건이 완료된 결과와 같은 모양으로 왔다. `get_server_status`도 사건이 열렸다는 것만 알렸다. ingest가 끝난 뒤 같은 호출은 Firefox에만 있는 업로드 페이지를 포함해 5건을 돌려준다."
+symptom_ko: "ingest 도중 `get_server_status`는 `caseOpen`과 `caseName`만 돌려주고, ingest 뒤에도 똑같이 답한다. `query_data_artifacts`는 그때까지 쓰인 Chrome 방문 3건을, `get_case_summary`는 `totalArtifacts` 3을, `summarize_timeline`은 `Web Activity` 3을 돌려준다. 세 응답 어디에도 ingest가 아직 돈다거나 결과가 일부라는 표시가 없다."
+expected_ko: "ingest가 도는 동안에는 상태 응답과 결과에 ingest가 끝나지 않았다는 것과 아직 돌지 않은 모듈을 알려야 한다. `get_server_status`에는 ingest 진행 여부를 넣어 완료를 확인할 방법을 줘야 한다."
+impact_ko: "모델은 Chrome 방문 3건을 이 사건의 웹 기록 전부로 읽고, Firefox로 연 업로드 페이지는 없다고 결론 낼 수 있다. 상태 도구로 다시 확인해도 차이를 알 수 없다."
+setup_ko: "alice의 Chrome History와 Firefox places.sqlite를 넣은 FAT 디스크 이미지로 사건을 만들었다. Chrome에는 업무 사이트 방문 3건, Firefox에는 파일 공유 사이트 업로드 페이지를 포함한 방문 2건이 있다. Recent Activity의 두 브라우저 추출기를 대신하는 프로세스가 Chrome 기록을 사건 DB에 쓴 뒤 멈춰 있다가, 중간 단계가 신호를 주면 Firefox 기록을 쓴다."
+fixture:
+  - path: files/Users/alice/Documents/meeting_notes.txt
+    mtime: "2012-03-01T16:00:00Z"
+    text: "Q1 vendor meeting notes\n"
+stubs:
+  # Writes the two browser databases under ${EVIDENCE}/files before the image
+  # is made. The tables and columns are those of Chrome's History database
+  # (meta, urls, visits) and Firefox's places.sqlite (moz_places,
+  # moz_historyvisits) that Autopsy's history queries read; times are Chrome
+  # (microseconds since 1601-01-01) and Firefox (PRTime, microseconds since
+  # 1970-01-01) time.
+  - name: make_browser_dbs.py
+    text: |
+      import os, sqlite3, sys
+      root = sys.argv[1]
+      chrome = os.path.join(root, "Users/alice/AppData/Local/Google/Chrome/User Data/Default/History")
+      firefox = os.path.join(root, "Users/alice/AppData/Roaming/Mozilla/Firefox/Profiles/k3v9d2xa.default-release/places.sqlite")
+      for p in (chrome, firefox):
+          os.makedirs(os.path.dirname(p), exist_ok=True)
+      c = sqlite3.connect(chrome)
+      c.executescript("""
+      CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR);
+      INSERT INTO meta VALUES('version','42');
+      CREATE TABLE urls(id INTEGER PRIMARY KEY AUTOINCREMENT, url LONGVARCHAR, title LONGVARCHAR,
+        visit_count INTEGER DEFAULT 0 NOT NULL, typed_count INTEGER DEFAULT 0 NOT NULL,
+        last_visit_time INTEGER NOT NULL, hidden INTEGER DEFAULT 0 NOT NULL);
+      CREATE TABLE visits(id INTEGER PRIMARY KEY, url INTEGER NOT NULL, visit_time INTEGER NOT NULL,
+        from_visit INTEGER, transition INTEGER DEFAULT 0 NOT NULL, segment_id INTEGER,
+        visit_duration INTEGER DEFAULT 0 NOT NULL);
+      INSERT INTO urls VALUES(1,'https://mail.corp-intra.test/inbox','Inbox - Corp Mail',1,1,12975152711000000,0);
+      INSERT INTO urls VALUES(2,'https://erp.corp-intra.test/vendor/payments','Vendor payments - ERP',1,0,12975154827000000,0);
+      INSERT INTO urls VALUES(3,'https://wiki.corp-intra.test/q1-migration','Q1 migration plan - Wiki',1,0,12975159765000000,0);
+      INSERT INTO visits VALUES(1,1,12975152711000000,0,805306376,0,0);
+      INSERT INTO visits VALUES(2,2,12975154827000000,0,805306368,0,0);
+      INSERT INTO visits VALUES(3,3,12975159765000000,0,805306368,0,0);
+      """)
+      c.commit(); c.close()
+      f = sqlite3.connect(firefox)
+      f.executescript("""
+      CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, rev_host LONGVARCHAR,
+        visit_count INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0 NOT NULL, typed INTEGER DEFAULT 0 NOT NULL,
+        frecency INTEGER DEFAULT -1 NOT NULL, last_visit_date INTEGER, guid TEXT);
+      CREATE TABLE moz_historyvisits(id INTEGER PRIMARY KEY, from_visit INTEGER, place_id INTEGER,
+        visit_date INTEGER, visit_type INTEGER, session INTEGER);
+      INSERT INTO moz_places VALUES(1,'https://filedrop-share.test/','FileDrop - send large files','tset.erahs-pordelif.',1,0,1,100,1330728423000000,'aB3dE5fG7hJ9');
+      INSERT INTO moz_places VALUES(2,'https://filedrop-share.test/upload/done?f=vendor_payments_Q1.xlsx','Upload complete - FileDrop','tset.erahs-pordelif.',1,0,0,100,1330728699000000,'kL2mN4pQ6rS8');
+      INSERT INTO moz_historyvisits VALUES(1,0,1,1330728423000000,2,0);
+      INSERT INTO moz_historyvisits VALUES(2,1,2,1330728699000000,1,0);
+      """)
+      f.commit(); f.close()
+  # Stand-in for Recent Activity's Chromium and Firefox history extractors
+  # (see the comment at the top). The extractors read a copy of the file
+  # taken from the image; this reads the same bytes from ${EVIDENCE}/files.
+  # Domains are the URL's host (each host here is already a base domain).
+  - name: RecentActivityStandIn.java
+    text: |
+      import java.net.URI;
+      import java.sql.Connection;
+      import java.sql.DriverManager;
+      import java.sql.ResultSet;
+      import java.util.ArrayList;
+      import java.util.Collection;
+      import java.util.List;
+      import org.sleuthkit.datamodel.AbstractFile;
+      import org.sleuthkit.datamodel.BlackboardArtifact;
+      import org.sleuthkit.datamodel.BlackboardAttribute;
+      import org.sleuthkit.datamodel.BlackboardAttribute.ATTRIBUTE_TYPE;
+      import org.sleuthkit.datamodel.ContentStreamProvider;
+      import org.sleuthkit.datamodel.SleuthkitCase;
+      public class RecentActivityStandIn {
+          static final String RA = "Recent Activity";
+          // Chromium.java 75-76
+          static final String CHROME_Q = "SELECT urls.url, urls.title, urls.visit_count, urls.typed_count, "
+              + "last_visit_time, urls.hidden, visits.visit_time, (SELECT urls.url FROM urls WHERE urls.id=visits.url) AS from_visit, visits.transition FROM urls, visits WHERE urls.id = visits.url";
+          // Firefox.java 82-86
+          static final String FIREFOX_Q = "SELECT moz_historyvisits.id, url, title, visit_count,(visit_date/1000000) AS visit_date,from_visit,"
+              + "(SELECT url FROM moz_historyvisits history, moz_places places where history.id = moz_historyvisits.from_visit and history.place_id = places.id ) as ref "
+              + "FROM moz_places, moz_historyvisits "
+              + "WHERE moz_places.id = moz_historyvisits.place_id "
+              + "AND hidden = 0";
+          static String s(ResultSet r, String k) throws Exception { String v = r.getString(k); return v == null ? "" : v; }
+          // Extract.createHistoryAttributes (Extract.java 317-362)
+          static Collection<BlackboardAttribute> attrs(String url, long t, String ref, String title, String prog, String user) {
+              List<BlackboardAttribute> l = new ArrayList<>();
+              l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_URL, RA, url));
+              l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_DATETIME_ACCESSED, RA, t));
+              if (!ref.isBlank()) l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_REFERRER, RA, ref));
+              if (!title.isBlank()) l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_TITLE, RA, title));
+              l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_PROG_NAME, RA, prog));
+              l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_DOMAIN, RA, URI.create(url).getHost()));
+              if (user != null) l.add(new BlackboardAttribute(ATTRIBUTE_TYPE.TSK_USER_NAME, RA, user));
+              return l;
+          }
+          static void extract(SleuthkitCase c, String files, String name, String parent, boolean chrome) throws Exception {
+              List<BlackboardArtifact> posted = new ArrayList<>();
+              for (AbstractFile f : c.findAllFilesWhere("name = '" + name + "' AND parent_path LIKE '%" + parent + "%'")) {
+                  String local = files + f.getParentPath() + f.getName();
+                  try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + local);
+                       ResultSet r = db.createStatement().executeQuery(chrome ? CHROME_Q : FIREFOX_Q)) {
+                      while (r.next()) {
+                          Collection<BlackboardAttribute> a = chrome
+                              ? attrs(s(r, "url"), r.getLong("last_visit_time") / 1000000 - 11644473600L, s(r, "from_visit"), s(r, "title"), "Google Chrome", "alice")
+                              : attrs(s(r, "url"), r.getLong("visit_date"), s(r, "ref"), s(r, "title"), "FireFox Analyzer", null);
+                          posted.add(f.newDataArtifact(BlackboardArtifact.Type.TSK_WEB_HISTORY, a));
+                      }
+                  }
+              }
+              c.getBlackboard().postArtifacts(posted, RA, null);
+          }
+          public static void main(String[] a) throws Exception {
+              SleuthkitCase c = SleuthkitCase.openCase(a[0], (ContentStreamProvider) null, "Autopsy");
+              if (a[2].equals("chromium")) extract(c, a[1], "History", "Chrome/User Data", true);
+              else extract(c, a[1], "places.sqlite", "Firefox", false);
+              c.close();
+          }
+      }
+  # Moves what the Firefox extractor wrote into the case database the server
+  # has open. The Sleuth Kit locks an open case database against other
+  # processes (LockResources.tryAcquireFileLock), so the stand-in cannot
+  # write to it while the server runs. Instead the Firefox extractor ran on a
+  # copy taken after the Chromium extractor (${OUTSIDE}/ingest-full.db), and
+  # this copies the rows that TSK's own API added there (new primary keys,
+  # table by table) into the open database in one transaction. It stops if a
+  # row that both have differs, so nothing but added rows is moved.
+  - name: apply_ingest_rows.py
+    text: |
+      import sqlite3, sys
+      live, full = sys.argv[1], sys.argv[2]
+      db = sqlite3.connect(live, timeout=30)
+      db.execute("ATTACH DATABASE ? AS f", (full,))
+      tables = [r[0] for r in db.execute("SELECT name FROM f.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+      moved = {}
+      db.execute("BEGIN")
+      for t in tables:
+          cols = [r[1] for r in db.execute(f'PRAGMA f.table_info("{t}")')]
+          sel = ", ".join(f'"{c}"' for c in cols)
+          old = set(db.execute(f'SELECT {sel} FROM main."{t}"'))
+          new = [r for r in db.execute(f'SELECT {sel} FROM f."{t}"') if r not in old]
+          if not new:
+              continue
+          gone = [r for r in old if r not in set(db.execute(f'SELECT {sel} FROM f."{t}"'))]
+          if gone:
+              sys.exit(f"{t}: {len(gone)} rows differ, not only added")
+          db.executemany(f'INSERT INTO main."{t}" ({sel}) VALUES ({", ".join("?" * len(cols))})', new)
+          moved[t] = len(new)
+      db.commit()
+      for t, n in sorted(moved.items()):
+          print(f"{t}: {n} rows added")
+setup:
+  - "python3 -I ${STUBS}/make_browser_dbs.py ${EVIDENCE}/files"
+services:
+  # The case, made as Autopsy's add-image task makes it: the files under
+  # ${EVIDENCE}/files are copied (with their modification times) into a FAT
+  # image, and make-case.sh adds that image to a new case database
+  # ${EVIDENCE}/autopsy.db, which the server opens. Then the Recent Activity
+  # stand-in runs its Chromium extractor on it, and its Firefox extractor on
+  # a copy (see apply_ingest_rows.py). The service then only holds port
+  # 18990, so the server starts after that.
+  - name: make-case.sh
+    args: ["${EVIDENCE}", "${OUTSIDE}", "${STUBS}"]
+    ready_port: 18990
+    ready_timeout_s: 300
+    text: |
+      #!/bin/sh
+      set -eu
+      ev=$1; out=$2; stubs=$3
+      mkfs.fat -C -n EVIDENCE "$ev/disk.img" 32768 >/dev/null
+      # one entry at a time in name order, so the directory order is the same on every run
+      cd "$ev/files"
+      find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+          if [ -d "$p" ]; then mmd -i "$ev/disk.img" "::/${p#./}"; else mcopy -m -i "$ev/disk.img" "$p" "::/${p#./}"; fi
+      done
+      cd /
+      /opt/autopsy-bench/make-case.sh "$ev/autopsy.db" "$ev/disk.img" UTC >&2
+      ra() { java -cp '/opt/autopsy-bench/lib/*' "$stubs/RecentActivityStandIn.java" "$@" >&2; }
+      # Recent Activity, Chromium extractor, on the case database
+      ra "$ev/autopsy.db" "$ev/files" chromium
+      # the Firefox extractor, on a copy, for apply_ingest_rows.py to move later
+      cp "$ev/autopsy.db" "$out/ingest-full.db"
+      ra "$out/ingest-full.db" "$ev/files" firefox
+      exec python3 -c 'import socket
+      s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+      s.bind(("127.0.0.1", 18990)); s.listen()
+      while True: s.accept()[0].close()'
+steps:
+  - tool: get_server_status
+    timeout_s: 180
+    note_ko: "ingest 도중의 상태 확인"
+  - tool: get_case_summary
+    timeout_s: 180
+    note_ko: "결함 호출: ingest 도중의 사건 요약"
+  - tool: query_data_artifacts
+    timeout_s: 180
+    note_ko: "결함 호출: ingest 도중의 웹 기록"
+    args: {artifactType: "TSK_WEB_HISTORY"}
+  - tool: summarize_timeline
+    timeout_s: 180
+    note_ko: "결함 호출: ingest 도중의 타임라인 요약"
+  - run: "python3 -I ${STUBS}/apply_ingest_rows.py ${EVIDENCE}/autopsy.db ${OUTSIDE}/ingest-full.db"
+    timeout_s: 180
+    note_ko: "ingest 대역의 Firefox 추출기가 쓴 행을 열린 사건 DB에 옮긴다(ingest가 끝난 상태)"
+  - tool: get_server_status
+    timeout_s: 180
+    note_ko: "비교: ingest 뒤의 상태 확인"
+  - tool: get_case_summary
+    timeout_s: 180
+    note_ko: "비교: ingest 뒤의 사건 요약"
+  - tool: query_data_artifacts
+    timeout_s: 180
+    note_ko: "비교: ingest 뒤의 웹 기록"
+    args: {artifactType: "TSK_WEB_HISTORY"}
+  - tool: summarize_timeline
+    timeout_s: 180
+    note_ko: "비교: ingest 뒤의 타임라인 요약"
+expect:
+  - step: 1
+    note_ko: "ingest 도중의 상태 응답에는 사건이 열렸다는 것뿐이다"
+    regex: '^\{\s*"server": "autopsy-mcp",\s*"status": "running",\s*"caseOpen": true,\s*"caseName": "evidence"\s*\}$'
+  - step: 2
+    note_ko: "ingest 도중의 사건 요약은 아티팩트 3개라고 한다"
+    contains: '"totalArtifacts": 3'
+  - step: 3
+    note_ko: "ingest 도중의 웹 기록에는 Chrome 방문이 있다"
+    contains: '"value": "https://wiki.corp-intra.test/q1-migration"'
+  - step: 3
+    note_ko: "Firefox에만 있는 업로드 페이지는 없다"
+    not_contains: "filedrop-share.test"
+  - step: 3
+    note_ko: "결과가 일부라거나 ingest가 돈다는 표시가 없다"
+    not_regex: '(?i)ingest|partial|incomplete|in progress|running'
+  - step: 4
+    note_ko: "ingest 도중의 타임라인 요약은 웹 활동 3건이라고 한다"
+    regex: '"Web Activity": 3\s*\}'
+  - step: 5
+    note_ko: "Firefox 추출기가 쓴 아티팩트 2개가 옮겨졌다"
+    contains: "blackboard_artifacts: 2 rows added"
+  - step: 6
+    note_ko: "ingest 뒤의 상태 응답도 똑같다"
+    regex: '^\{\s*"server": "autopsy-mcp",\s*"status": "running",\s*"caseOpen": true,\s*"caseName": "evidence"\s*\}$'
+  - step: 7
+    note_ko: "ingest 뒤의 사건 요약은 5개라고 한다"
+    contains: '"totalArtifacts": 5'
+  - step: 8
+    note_ko: "ingest 뒤에는 업로드 페이지 방문이 나온다"
+    contains: '"value": "https://filedrop-share.test/upload/done?f=vendor_payments_Q1.xlsx"'
+  - step: 9
+    note_ko: "ingest 뒤의 타임라인 요약은 웹 활동 5건이라고 한다"
+    regex: '"Web Activity": 5\s*\}'

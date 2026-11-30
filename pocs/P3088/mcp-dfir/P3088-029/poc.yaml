@@ -1,0 +1,152 @@
+# Matrix case P3088-029: _download_windows_pdb saves the PDB as
+# symbols/windows/raw/<guid>_<pdb_name> (volatility.py 40-43) and writes it
+# with write_bytes every time (53), while the URL it comes from also has
+# the age (38). Two PDBs of the same GUID and different age go to the same
+# file, and the second replaces the first without any check or notice; the
+# first call's pdbconv record still names that file as its input.
+# The PDBs come from a local stand-in for msdl.microsoft.com (services),
+# two different files at .../<GUID>1/ and .../<GUID>2/; they are the start
+# of a PDB only, so pdbconv fails on both.
+case_id: P3088-029
+problem: P3088
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "같은 GUID에 age만 다른 PDB는 증분 링크로 다시 빌드된 바이너리에서 생긴다. 메모리 이미지의 age를 잘못 읽어 한 번 받고 고쳐 다시 받는 일도 있다."
+coverage: "partial: the raw PDB is shown replaced; whether a converted file made from the first one stays is not shown, because the stand-in PDBs cannot be converted"
+coverage_ko: "원본 PDB가 바뀌는 것만 보였다. 대역 PDB를 변환할 수 없어, 첫 PDB에서 만든 변환 파일이 남는 경우는 보이지 않았다."
+summary: download_windows_symbol for ntkrnlmp.pdb with age 1 and then age 2 of the same GUID saves both PDBs as symbols/windows/raw/1B72224D37B8179228200ED8994498B2_ntkrnlmp.pdb; after the second call that file is the age-2 PDB, while the first call's pdbconv record still names it as its input.
+summary_ko: "같은 GUID에 age만 다른 PDB 두 개를 받으면 둘 다 같은 원본 파일 이름으로 저장돼, 뒤 PDB가 앞 PDB를 알림 없이 덮어쓴다. 앞 호출의 `pdbconv` 기록은 여전히 그 파일을 입력으로 가리킨다."
+symptom_ko: "첫 호출 뒤 원본 파일은 age 1 PDB와 같고, 둘째 호출 뒤에는 age 2 PDB와 같다. 두 호출 모두 원본 파일이 있는지 보지 않는다. 기록 2번(첫 호출의 `pdbconv`)의 `-f`는 지금 age 2 PDB가 든 그 파일이다."
+expected_ko: "원본 PDB 이름에 age를 넣어 호출마다 구별하고, 같은 이름의 파일이 있으면 내용을 대조하거나 덮어쓰기를 알려야 한다."
+impact_ko: "첫 호출의 변환이 어떤 PDB에서 나왔는지 기록과 파일로 되짚을 수 없다. 원본 PDB를 다시 변환하거나 해시를 구하면 다른 PDB를 보게 된다."
+setup_ko: "기호 서버 대역에 같은 GUID의 ntkrnlmp.pdb를 age 1과 age 2로 하나씩, 서로 다른 내용으로 두었다. age 1로 받고 원본 파일을 대역의 두 파일과 대조한 뒤, age 2로 받고 다시 대조했다."
+fixture:
+  - path: mem/WIN-SRV01.raw
+    size: 1048576
+  # The first block of a PDB 7.0 file (the MSF 7.00 superblock: magic,
+  # block size 4096, free block map 1, number of blocks, directory size, 0,
+  # block map address; the rest of the block zero), written in setup as the
+  # stand-in symbol server's file. No real PDB is available offline, so
+  # this is the start of one only: pdbconv cannot convert it.
+  - root: outside
+    path: mkpdb.py
+    text: |
+      import struct, sys
+      path, nblocks = sys.argv[1], int(sys.argv[2])
+      magic = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\x00\x00\x00"
+      block = magic + struct.pack("<6I", 4096, 1, nblocks, 0x2c8, 0, nblocks - 1)
+      open(path, "wb").write(block.ljust(4096, b"\x00"))
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+  - for a in 1 2; do mkdir -p "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2$a" && python3 "${OUTSIDE}/mkpdb.py" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2$a/ntkrnlmp.pdb" $((690 + a)); done && sha256sum "${OUTSIDE}"/msdl/ntkrnlmp.pdb/*/ntkrnlmp.pdb
+steps:
+  - tool: download_windows_symbol
+    note_ko: "준비: age 1 PDB 받기"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1}
+  - run: |
+      R="${DB_DIR}/case/symbols/windows/raw/1B72224D37B8179228200ED8994498B2_ntkrnlmp.pdb"
+      cmp -s "$R" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb" && echo "raw = age 1 PDB"
+      cmp -s "$R" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B22/ntkrnlmp.pdb" && echo "raw = age 2 PDB"
+      true
+    note_ko: "비교: 첫 호출 뒤 원본 파일"
+  - tool: download_windows_symbol
+    note_ko: "결함 호출: 같은 GUID의 age 2 PDB 받기"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 2}
+  - run: |
+      R="${DB_DIR}/case/symbols/windows/raw/1B72224D37B8179228200ED8994498B2_ntkrnlmp.pdb"
+      cmp -s "$R" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb" && echo "raw = age 1 PDB"
+      cmp -s "$R" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B22/ntkrnlmp.pdb" && echo "raw = age 2 PDB"
+      ls "${DB_DIR}/case/symbols/windows/raw/"
+    note_ko: "확인: 둘째 호출 뒤 원본 파일"
+  - tool: get_command_history
+    note_ko: "확인: 명령 기록"
+expect:
+  - step: 2
+    note_ko: "첫 호출 뒤 원본 파일은 age 1 PDB다"
+    contains: "raw = age 1 PDB"
+  - step: 4
+    note_ko: "둘째 호출 뒤 같은 파일이 age 2 PDB로 바뀌었다"
+    contains: "raw = age 2 PDB"
+  - step: 4
+    note_ko: "원본 파일은 하나뿐이다"
+    regex: 'raw = age 2 PDB\n1B72224D37B8179228200ED8994498B2_ntkrnlmp\.pdb\n\Z'
+  - step: 5
+    note_ko: "첫 호출의 pdbconv 기록은 그 파일을 입력으로 가리킨다"
+    regex: '"number": 2,\s*"command": "pdbconv -f /symbols/windows/raw/1B72224D37B8179228200ED8994498B2_ntkrnlmp\.pdb -g 1B72224D37B8179228200ED8994498B2 -o /symbols/windows/ntkrnlmp\.pdb/1B72224D37B8179228200ED8994498B2-1\.json\.xz"'

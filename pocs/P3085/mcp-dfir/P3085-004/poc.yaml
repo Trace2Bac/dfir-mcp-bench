@@ -1,0 +1,70 @@
+# Matrix case P3085-004: run_volatility_command runs
+# "vol -s /symbols -r jsonl <arguments>" (volatility.py 22-28) and sets no
+# output folder (-o). Volatility 3 writes the files of its dump plugins to
+# the -o folder, "." by default, which in the forensics container is its
+# working directory /tools (the image's WORKDIR), not one of the case's
+# volumes. The server's instructions say artifacts go under /artifacts
+# (server.py 41), and list_files shows only the case's folders
+# (file_search.py 16-42).
+# layerwriter.LayerWriter, Volatility 3's plugin that writes a memory layer
+# to a file, needs no symbols, so it runs here on a raw image; the Windows
+# dump plugins (windows.dumpfiles, windows.memmap --dump) write their files
+# the same way but need a Windows image and its symbols.
+case_id: P3085-004
+problem: P3085
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "메모리 분석에서 프로세스나 파일, 계층을 덤프하는 플러그인은 자주 쓴다. 도구 설명은 `-f`만 안내하고 `-o`는 말하지 않으므로 모델은 출력 폴더 없이 부르기 쉽다."
+coverage: "partial: shown with layerwriter.LayerWriter on a raw image; the Windows dump plugins need a Windows memory image and symbols and are not run"
+coverage_ko: "기호 없이 도는 `layerwriter.LayerWriter`로만 보였다. Windows 덤프 플러그인은 Windows 메모리 이미지와 기호가 있어야 해 돌리지 않았다."
+summary: run_volatility_command with -f /evidence/mem/web01.raw layerwriter.LayerWriter ends with exit code 0 and says the layer has been written, but the file is in the container's /tools, so list_files of artifacts is empty and the case folder has no copy; the same call with -o /artifacts puts it in the artifacts folder.
+summary_ko: "`run_volatility_command`가 출력 폴더를 정하지 않아, 덤프 플러그인이 쓴 파일이 컨테이너 작업 폴더 `/tools`에 남는다. 산출물 목록과 사건 폴더에는 없다. `-o /artifacts`를 주면 산출물 폴더에 생긴다."
+symptom_ko: "Volatility 결과에 `Layer has been written to primary.raw`가 나오고 종료 코드는 0이다. 그런데 `list_files(artifacts)`는 비어 있고 사건 폴더의 `artifacts`에도 파일이 없다. 파일은 컨테이너의 `/tools`에 있다."
+expected_ko: "서버가 덤프 출력 폴더를 `/artifacts` 아래로 정해 `-o`를 늘 붙이고, 다른 출력 위치는 거부해야 한다."
+impact_ko: "모델은 덤프가 만들어졌다고 알지만 산출물 목록에서 찾지 못한다. 그 파일은 사건 폴더에 남지 않아 해시를 구하거나 보존할 수 없고, 컨테이너를 지우면 사라진다."
+setup_ko: "웹 서버의 원시 메모리 이미지(8MiB)를 두었다. `-o` 없이 메모리 계층을 파일로 쓰는 플러그인을 부르고, 산출물 목록과 컨테이너 작업 폴더를 본 뒤, `-o /artifacts`를 붙여 다시 불렀다."
+fixture:
+  - path: mem/web01.raw
+    size: 8388608
+steps:
+  - tool: run_volatility_command
+    note_ko: "결함 호출: -o 없이 메모리 계층을 파일로 쓰기"
+    timeout_s: 600
+    args:
+      arguments: ["-f", "/evidence/mem/web01.raw", "layerwriter.LayerWriter"]
+  - tool: get_command_result
+    note_ko: "확인: 플러그인 결과"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: list_files
+    note_ko: "확인: 산출물 목록"
+    args: {path: artifacts}
+  - run: ls -l /opt/mcp-dfir-sidecar/rootfs/tools/
+    note_ko: "확인: 컨테이너 작업 폴더 /tools (대역에서는 이미지 파일 시스템의 그 자리)"
+  - tool: run_volatility_command
+    note_ko: "비교 호출: -o /artifacts를 붙여 다시"
+    timeout_s: 600
+    args:
+      arguments: ["-f", "/evidence/mem/web01.raw", "-o", "/artifacts", "layerwriter.LayerWriter"]
+  - tool: list_files
+    note_ko: "비교: 산출물 목록"
+    args: {path: artifacts}
+expect:
+  - step: 1
+    note_ko: "종료 코드 0으로 끝난다"
+    regex: '"exit_code": 0'
+  - step: 2
+    note_ko: "계층을 파일로 썼다고 한다"
+    regex: 'Layer has been written to [A-Za-z_]+\.raw'
+  - step: 3
+    note_ko: "산출물 목록은 비어 있다"
+    regex: '\A\s*\Z'
+  - step: 4
+    note_ko: "파일은 컨테이너 작업 폴더 /tools에 있다"
+    regex: ' 8388608 [^\n]* [A-Za-z_]+\.raw'
+  - step: 6
+    note_ko: "-o /artifacts를 주면 산출물 목록에 나온다"
+    regex: '"path": "/artifacts/[A-Za-z_]+\.raw"'
