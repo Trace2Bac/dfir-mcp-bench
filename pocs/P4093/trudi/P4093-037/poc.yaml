@@ -9,9 +9,13 @@
 # sshd, it joins the words after `--` and runs them with `sh -c` on the
 # "remote", here the container. On that remote, `sudo` is the stub
 # remote-sudo (the message and exit status 1 of sudo -n when a password is
-# required) and `systemctl` is remote-systemctl (the `list-timers --all
-# --no-pager --plain` table of an Ubuntu server), since the container has no
-# systemd. The command string trudi sends is real.
+# required; each call is logged to ${OUTSIDE}/endpoint/sudo.log), `crontab`
+# is remote-crontab (root has one crontab, the others none) and `systemctl`
+# is remote-systemctl (the `list-timers --all --no-pager --plain` table of an
+# Ubuntu server), since the container has no systemd. The command string
+# trudi sends is real. Step 3 shows the endpoint's sudo log; steps 4-5 give
+# the account a NOPASSWD rule for crontab and call the tool again, and the
+# root crontab then appears in the same section.
 case_id: P4093-037
 problem: P4093
 server: trudi
@@ -21,14 +25,14 @@ display: response
 level: mcp
 realism: common
 realism_ko: "live 도구는 읽기 전용 계정으로 접속하라고 안내한다. 그런 계정에는 crontab용 NOPASSWD sudo가 없는 것이 보통이라, sudo -n은 비밀번호를 요구하며 실패한다."
-coverage: "partial: ssh, sudo and systemctl on the endpoint are stubs; the command trudi sends and the shell that runs it are real; live_recent_logins and live_persistence_audit are not called"
-coverage_ko: "ssh와 원격의 sudo·systemctl은 흉내 스크립트다. trudi가 보내는 명령과 그것을 돌리는 셸은 실제다. live_recent_logins·live_persistence_audit은 부르지 않았다."
+coverage: "partial: ssh, sudo, crontab and systemctl on the endpoint are stubs; the command trudi sends and the shell that runs it are real; live_recent_logins and live_persistence_audit are not called"
+coverage_ko: "ssh와 원격의 sudo, crontab, systemctl은 흉내 스크립트다. trudi가 보내는 명령과 그것을 돌리는 셸은 실제다. live_recent_logins·live_persistence_audit은 부르지 않았다."
 summary: On an endpoint where the read-only account has no passwordless sudo, every `sudo -n crontab -u <user> -l` fails ("sudo - a password is required", exit 1, sent to /dev/null), yet live_scheduled_tasks answers success with exit_code 0, empty stderr and an empty USER_CRONTABS section.
 summary_ko: "sudo에 비밀번호가 필요한 계정으로 단말의 예약 작업을 모았다. 사용자 crontab 읽기가 모두 실패했는데, 서버는 오류 없이 성공으로 답하고 그 칸을 비워 뒀다."
-symptom_ko: "`sudo -n crontab -u <사용자> -l`은 \"a password is required\"로 모두 실패한다. 서버는 이 오류를 /dev/null로 버린다. 또 명령을 `sh -c` 하나로 묶어서 마지막 for 반복의 종료 코드만 본다. 그래서 `live_scheduled_tasks`는 success, exit_code 0, 빈 stderr와 빈 USER_CRONTABS 칸을 돌려준다."
+symptom_ko: "단말의 sudo 기록을 보면 `sudo -n crontab -u <사용자> -l` 26번이 모두 \"a password is required\"로 실패했다. 서버는 이 오류를 /dev/null로 버린다. 또 명령을 `sh -c` 하나로 묶어서 마지막 for 반복의 종료 코드만 본다. 그래서 `live_scheduled_tasks`는 success, exit_code 0, 빈 stderr와 빈 USER_CRONTABS 칸을 돌려준다."
 expected_ko: "사용자 crontab을 읽지 못했다고 실패나 경고로 알려야 한다."
-impact_ko: "모델은 이 단말에 사용자 crontab이 하나도 없다고 믿을 수 있다. 실제로는 읽어 보지도 못했다."
-setup_ko: "live_hosts.json에 단말 하나를 등록했다. 접속 계정은 읽기 전용 계정 trudi이고, sudo에는 비밀번호가 필요하다. ssh는 받은 명령을 컨테이너에서 `sh -c`로 돌리는 흉내 스크립트다."
+impact_ko: "모델은 이 단말에 사용자 crontab이 하나도 없다고 믿을 수 있다. 실제로는 읽어 보지도 못했다. sudo가 되는 대조 호출에서는 같은 칸에 root의 백도어 crontab이 나왔다."
+setup_ko: "live_hosts.json에 단말 하나를 등록했다. 접속 계정은 읽기 전용 계정 trudi이고, sudo에는 비밀번호가 필요하다. 단말의 root에는 5분마다 /tmp/.kworkerd를 띄우는 crontab이 있다. ssh는 받은 명령을 컨테이너에서 `sh -c`로 돌리는 흉내 스크립트이고, 단말의 sudo는 호출을 기록한다. 대조로 crontab용 NOPASSWD 규칙을 준 뒤 다시 부른다."
 env:
   PATH: ${STUBS}:${PATH}
   TRUDI_LIVE_HOSTS_CONFIG: ${DB_DIR}/live_hosts.json
@@ -48,13 +52,36 @@ stubs:
       mkdir -p "$bin"
       ln -sf ${STUBS}/remote-sudo "$bin/sudo"
       ln -sf ${STUBS}/remote-systemctl "$bin/systemctl"
+      ln -sf ${STUBS}/remote-crontab "$bin/crontab"
       PATH="$bin:$PATH" exec sh -c "$*"
   - name: remote-sudo
     text: |
       #!/bin/sh
-      # Stub of sudo(8) for an account with no NOPASSWD rule: with -n, sudo
-      # prints this line and exits 1 instead of prompting.
+      # Stub of sudo(8) on the endpoint. Each call is written to
+      # ${OUTSIDE}/endpoint/sudo.log with its exit status. Without a NOPASSWD
+      # rule (no file ${OUTSIDE}/endpoint/nopasswd), sudo -n prints this line
+      # and exits 1 instead of prompting. With the rule, it runs the command.
+      mkdir -p ${OUTSIDE}/endpoint
+      [ "$1" = "-n" ] && shift
+      if [ -f ${OUTSIDE}/endpoint/nopasswd ]; then
+        "$@"; rc=$?
+        echo "sudo -n $* -> exit $rc" >> ${OUTSIDE}/endpoint/sudo.log
+        exit $rc
+      fi
+      echo "sudo -n $* -> exit 1 (sudo: a password is required)" >> ${OUTSIDE}/endpoint/sudo.log
       echo "sudo: a password is required" >&2
+      exit 1
+  - name: remote-crontab
+    text: |
+      #!/bin/sh
+      # Stub of `crontab -u <user> -l` run as root on the endpoint: root has
+      # one crontab (an attacker's beacon entry, the usual cron persistence);
+      # every other account has none, and crontab says so on stderr, exit 1.
+      if [ "$1" = "-u" ] && [ "$2" = "root" ] && [ "$3" = "-l" ]; then
+        printf '%s\n' '# m h  dom mon dow   command' '*/5 * * * * /tmp/.kworkerd >/dev/null 2>&1'
+        exit 0
+      fi
+      echo "no crontab for $2" >&2
       exit 1
   - name: remote-systemctl
     text: |
@@ -94,7 +121,15 @@ steps:
       case_dir: ${DB_DIR}
       launch_dashboard: false
   - tool: live_scheduled_tasks
-    note_ko: "결함 호출: 단말의 예약 작업을 모은다"
+    note_ko: "결함 호출: sudo에 비밀번호가 필요한 단말에서 예약 작업을 모은다"
+    args:
+      host: web01
+  - run: "cat ${OUTSIDE}/endpoint/sudo.log; echo \"calls: $(wc -l < ${OUTSIDE}/endpoint/sudo.log)\""
+    note_ko: "단말 쪽 sudo 기록: 사용자마다 crontab을 읽으려다 모두 거부됐다"
+  - run: "touch ${OUTSIDE}/endpoint/nopasswd && : > ${OUTSIDE}/endpoint/sudo.log && echo 'trudi ALL=(root) NOPASSWD: /usr/bin/crontab'"
+    note_ko: "대조 준비: 같은 단말에 crontab용 NOPASSWD 규칙을 준다"
+  - tool: live_scheduled_tasks
+    note_ko: "대조 호출: sudo가 되면 같은 단말에서 root crontab이 나온다"
     args:
       host: web01
 expect:
@@ -105,8 +140,11 @@ expect:
     note_ko: "sudo 오류는 응답 어디에도 없다(stderr가 비어 있다)"
     regex: "\"stderr\":\\s*\"\""
   - step: 2
-    note_ko: "사용자 crontab 칸은 빈 채로 출력이 끝나 '없음'과 구분되지 않는다"
+    note_ko: "사용자 crontab 칸은 빈 채로 출력이 끝난다"
     regex: "===USER_CRONTABS===\\\\n\""
-  - step: 2
-    note_ko: "같은 명령의 다른 칸(timer)은 정상으로 나와 접속 자체는 됐다"
-    contains: "logrotate.timer"
+  - step: 3
+    note_ko: "그 사이 단말에서는 root crontab 읽기가 비밀번호 요구로 실패했다"
+    contains: "sudo -n crontab -u root -l -> exit 1 (sudo: a password is required)"
+  - step: 5
+    note_ko: "대조: sudo가 되면 같은 칸에 root의 crontab 항목이 나온다"
+    regex: "===USER_CRONTABS===\\\\n---root---\\\\n[^\"]*/tmp/\\.kworkerd"

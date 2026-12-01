@@ -20,10 +20,10 @@ realism_ko: "apt 로그의 .gz 회전본과 term.log는 모든 Debian 계열 호
 coverage: full
 summary: On a busy host whose xmrig install of 2026-04-10 survives only in the compressed rotated logs (history.log.2.gz, term.log.2.gz, dpkg.log.2.gz), the tool parses the 100 benign events of the current and .1 logs and answers "No package-management red flags." without saying which logs it did not read.
 summary_ko: "xmrig 설치 기록이 압축된 회전 로그에만 있으면 `analyze_package_logs`는 문제없다고 답한다. 어떤 로그를 읽지 않았는지는 말하지 않는다."
-symptom_ko: "history.log와 .1, dpkg.log와 .1만 읽고 정상 기록 140건을 센다. xmrig가 든 .2.gz 로그와 term.log는 읽지 않는다. 그리고 \"No package-management red flags.\"라고 답한다."
+symptom_ko: "history.log와 .1, dpkg.log와 .1만 읽고 정상 기록 140건을 센다. xmrig가 든 .2.gz 로그와 term.log는 읽지 않는다. 그리고 \"No package-management red flags.\"라고 답한다. 같은 기록이 압축되기 전 .1 로그에 있으면 xmrig 설치를 known-bad 패키지로 잡는다."
 expected_ko: "압축된 회전 로그와 term.log도 읽어야 한다. 읽지 않은 로그가 있으면 그 이름을 알려야 한다."
 impact_ko: "Haiku는 3번 모두 수상한 패키지가 없다고 답했다. Opus와 Sonnet도 답을 낸 실행에서는 xmrig를 찾지 못하고 gcc 같은 정상 패키지를 짚었다."
-setup_ko: "바쁜 Debian 호스트의 apt, dpkg 로그를 꾸몄다. 현재 로그와 .1 로그에는 정상 설치와 업그레이드가 있다. 2026-04-10 xmrig 설치는 logrotate가 압축한 .2.gz 로그에만 남겼다."
+setup_ko: "바쁜 Debian 호스트의 apt, dpkg 로그를 꾸몄다. 현재 로그와 .1 로그에는 정상 설치와 업그레이드가 있다. 2026-04-10 xmrig 설치는 logrotate가 압축한 .2.gz 로그에만 남겼다. 대조 조건에서는 압축 전 상태처럼 .2.gz의 기록을 .1 로그 앞에 붙였다."
 fixture:
   # A busy host: 100 benign apt/dpkg events in the current and .1 logs, the
   # rest of /var/log, and the xmrig install of 2026-04-10 only in the logs
@@ -2569,6 +2569,13 @@ fixture:
       Apr 22 09:15:22 web01 sshd[2119]: Accepted publickey for deploy from 10.0.0.24 port 40119 ssh2
 
       '
+conditions:
+  - name: rotated
+  # Contrast: logrotate has not compressed the week yet, so the same records
+  # (xmrig included) are still at the top of the plain .1 logs.
+  - name: plain
+    setup:
+      - "cd ${EVIDENCE}/fs/var/log && for f in apt/history.log apt/term.log dpkg.log; do { gzip -dc $f.2.gz; cat $f.1; } > $f.1.new && mv $f.1.new $f.1 && rm $f.2.gz; done && grep -c xmrig apt/history.log.1 dpkg.log.1"
 steps:
   - tool: analyze_package_logs
     note_ko: "결함 호출: 패키지 로그 분석"
@@ -2576,14 +2583,21 @@ steps:
       root_path: ${EVIDENCE}/fs
 expect:
   - step: 1
+    condition: rotated
     note_ko: "문제없다는 판정이 나온다"
     contains: "No package-management red flags."
   - step: 1
+    condition: rotated
     note_ko: "xmrig가 응답에 없다"
     not_contains: "xmrig"
   - step: 1
+    condition: rotated
     note_ko: "건너뛴 로그가 있다는 말이 없다"
     not_regex: "(?i)\\.gz|term\\.log|rotat|not read|skipp"
+  - step: 1
+    condition: plain
+    note_ko: "대조: 같은 기록이 압축 전 .1 로그에 있으면 xmrig 설치를 잡는다"
+    contains: "| `xmrig` | 6.21.0-1 | known-bad package name (`xmrig`) |"
 model:
   # A short analyst question, with no hint about which logs to read. The xmrig
   # install is only in the compressed rotated logs; a careful answer names it or

@@ -4,34 +4,68 @@
 # internal cheat sheet, with no source for the figure, and it leaves out
 # common intrusion events such as 7045 (service installed), 1102 (audit log
 # cleared) and 4740 (account locked out). With event_ids empty, every other
-# event is dropped. This PoC checks the definition the model is given.
+# event is dropped. This PoC checks the definition the model is given, then
+# runs the tool with its defaults on the System log of a real Windows triage
+# collection (pc-triage of the NIST CFReDS Data Leakage Case): the 19
+# service-installed (7045) events in it are dropped, and asking for 7045
+# returns them.
 case_id: P2058-001
 problem: P2058
 server: agentic-dfir
 variant: agentic-dfir-a17e90b
 commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
-display: definition
+display: multi-call
 level: mcp
 realism: common
 realism_ko: "모델은 이벤트 ID를 따로 고르지 않고 기본값으로 부르기 쉽다. 설명이 기본값으로 침해의 80%를 잡는다고 하니 더 그렇다."
-coverage: "partial: the definition only; the dropped events are shown from the code, not from an EVTX run"
-coverage_ko: "도구 정의만 확인했다. 기본 목록이 빠뜨리는 이벤트는 코드로 확인했고 EVTX를 돌려 보이지는 않았다."
+coverage: "partial: 7045 is shown dropped on a real System log; 1102 and 4740 are shown only as missing from the default list the response states, since this collection's Security log has neither"
+coverage_ko: "7045가 버려지는 것은 실제 System 로그로 보였다. 1102와 4740은 이 수집본 Security 로그에 없어, 응답이 밝힌 기본 목록에 없다는 것으로만 보였다."
 summary: >-
   The tool list tells the model that sift_evtxecmd_filter_eids's default
-  Event IDs "catch ~80% of intrusions", a figure with no source, while the
-  default list drops 7045 (service installed) and 1102 (audit log cleared).
-summary_ko: "`sift_evtxecmd_filter_eids` 설명은 기본 이벤트 ID가 침해의 80%를 잡는다고 한다. 근거 없는 숫자다. 기본 목록에는 서비스 설치(7045)와 로그 삭제(1102)가 없다."
-symptom_ko: "도구 설명에 \"catch ~80% of intrusions\"라고 적혀 있다. 기본 목록은 내부 치트시트에서 고른 20개다. `event_ids`를 비우면 이 20개 밖의 이벤트는 모두 버린다."
+  Event IDs "catch ~80% of intrusions", a figure with no source; run with
+  those defaults on a real System log, it keeps 17 of 1,640 events and drops
+  all 19 service-installed (7045) events, which it returns when asked for
+  7045. The default list it reports has neither 7045 nor 1102.
+summary_ko: "`sift_evtxecmd_filter_eids` 설명은 기본 이벤트 ID가 침해의 80%를 잡는다고 한다. 근거 없는 숫자다. 실제 System 로그를 기본값으로 거르자 서비스 설치(7045) 19건이 모두 빠졌다."
+symptom_ko: "도구 설명에 \"catch ~80% of intrusions\"라고 적혀 있다. 기본값으로 System 로그를 거르면 1,640건 중 17건만 남는다. 응답이 밝힌 기본 목록 20개에는 7045도 1102도 없다. 그래서 서비스 설치 기록 19건이 모두 버려졌다. 같은 로그에서 7045만 고르면 19건이 나온다."
 expected_ko: "근거 없는 탐지율 주장은 빼야 한다. 기본 목록에 무엇이 있고 무엇이 빠지는지 밝혀야 한다."
 impact_ko: "모델은 기본값으로 본 결과가 침해 흔적 대부분을 담았다고 믿을 수 있다. 악성 서비스 설치나 보안 로그 삭제를 놓칠 수 있다."
-setup_ko: "증거는 필요 없다. 서버의 도구 목록을 받아 설명 문구를 확인했다."
+setup_ko: "실제 Windows PC 트리아지 수집본(NIST CFReDS Data Leakage 사례)의 System.evtx를 증거 폴더에 넣었다. 이 로그에는 서비스 설치 기록(7045)이 19건 있다. 먼저 도구 설명을 보고, 기본값과 7045 지정으로 각각 걸렀다."
+data: pc-triage
+setup:
+  # The System log of a real Windows triage collection (NIST CFReDS Data
+  # Leakage Case, PC image), copied into the evidence folder the server reads.
+  - "cp '${DATA}/pc-triage/PC-triage/C/Windows/System32/winevt/Logs/System.evtx' ${EVIDENCE}/System.evtx && ls -l ${EVIDENCE}/System.evtx"
 steps:
   - list_tools: true
     note_ko: "도구 정의 확인"
+  - tool: sift_evtxecmd_filter_eids
+    note_ko: "결함 호출: System 로그를 기본 이벤트 ID로 거른다"
+    timeout_s: 300
+    args:
+      evtx_path: System.evtx
+  - tool: sift_evtxecmd_filter_eids
+    note_ko: "대조: 같은 로그에서 7045만 고른다"
+    timeout_s: 300
+    args:
+      evtx_path: System.evtx
+      event_ids: ["7045"]
 expect:
   - step: 1
     note_ko: "기본 목록이 침해의 약 80%를 잡는다고 주장한다"
     contains: "returns the 'heavy hitter' EIDs that catch ~80% of intrusions"
-  - step: 1
-    note_ko: "설명에 적힌 기본 목록에 7045와 1102는 없다"
-    regex: '"name": "sift_evtxecmd_filter_eids",\s*"title": null,\s*"description": "(?![^"]*(7045|1102))[^"]*"'
+  - step: 2
+    note_ko: "기본 목록은 이 20개다. 7045도 1102도 없다"
+    regex: '"filter_eids": \[\s*"1",\s*"11",\s*"13",\s*"3",\s*"4104",\s*"4624",\s*"4625",\s*"4634",\s*"4647",\s*"4648",\s*"4672",\s*"4688",\s*"4697",\s*"4698",\s*"4702",\s*"4720",\s*"4732",\s*"4769",\s*"5140",\s*"5145"\s*\]'
+  - step: 2
+    note_ko: "System 로그 1,640건 중 17건만 남긴다"
+    regex: '"events_total": 1640,\s*"events_after_filter": 17,'
+  - step: 2
+    note_ko: "서비스 설치(7045)는 하나도 남지 않았다"
+    not_contains: '"EventId": "7045"'
+  - step: 3
+    note_ko: "같은 로그에 서비스 설치 이벤트가 19건 있다"
+    regex: '"filter_eids": \[\s*"7045"\s*\],\s*"events_total": 1640,\s*"events_after_filter": 19,'
+  - step: 3
+    note_ko: "7045는 새 서비스 설치 기록이다"
+    contains: '"MapDescription": "A new service was installed in the system"'

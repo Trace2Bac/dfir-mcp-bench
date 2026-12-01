@@ -1,15 +1,17 @@
 # Matrix case P4151-003: the gateway's _notify_backend_case POSTs the active
 # case to an HTTP backend's /cases/activate with the backend's bearer token,
 # over a client it builds as httpx.AsyncClient(verify=False) (server.py
-# 431-459). verify=False turns off certificate verification for that POST,
-# separate from the pinned-TLS factory the backend's MCP channel uses, so the
-# token is sent to the endpoint with no check that it is the one that was
-# pinned.
-# The gateway is pre-seeded (fixtures) with one HTTP backend, wintools-mcp,
-# pointing at a stand-in on 127.0.0.1:18990, and an active case. The stand-in
-# speaks just enough MCP over plain HTTP for the backend to start, then logs
-# the POST /cases/activate it receives, with its Authorization header. The
-# token is fake. Nothing leaves the container.
+# 431-459). The backend's MCP channel pins its certificate (tls_cert,
+# _make_pinned_tls_factory); this POST checks no certificate at all.
+# The gateway is pre-seeded (fixtures) with one HTTPS backend, wintools-mcp,
+# at https://127.0.0.1:18990/mcp with a pinned certificate (tls_cert), and an
+# active case. setup makes that certificate and a second self-signed one for
+# the same address that the gateway is never given. The stand-in answers the
+# MCP session with the pinned certificate, then answers new connections with
+# the other one, as someone on the path to a remote backend could, and logs
+# which certificate each request came in on. A last step sends the same POST
+# with the gateway's own pinned-TLS client, which refuses that certificate.
+# The token is fake. Nothing leaves the container.
 case_id: P4151-003
 problem: P4151
 server: sift-mcp
@@ -18,21 +20,21 @@ commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
 display: network
 level: mcp
 realism: possible
-realism_ko: "게이트웨이에 원격 백엔드(wintools-mcp)를 붙이는 것은 지원되는 구성이다. 사건을 활성화하면 게이트웨이가 각 HTTP 백엔드에 사건을 알린다. 그 알림이 인증서 확인 없이 토큰을 보낸다."
-coverage: "partial: the backend channel is reached over plain HTTP here, so verify=False is shown as a dropped verification in the token POST path rather than against a divergent certificate; the Authorization token is captured in clear text as it is sent"
-coverage_ko: "백엔드 채널은 여기서 평문 HTTP로 열어, verify=False를 서로 다른 인증서에 대고 보이는 대신 토큰 전송 경로에서 확인이 빠진 것으로 보였다. 토큰은 보내질 때 평문으로 잡힌다."
-summary: On startup the gateway starts the HTTP backend wintools-mcp and, with a case active, calls _notify_backend_case, which POSTs to the backend's /cases/activate with Authorization Bearer <token> over httpx.AsyncClient(verify=False); the stand-in records the request and the token in clear text.
-summary_ko: "사건이 활성화된 채로 시작하면, 게이트웨이가 HTTP 백엔드의 /cases/activate로 Bearer 토큰을 보낸다. 그 요청은 인증서를 확인하지 않는 클라이언트로 나간다. 대역 백엔드가 토큰을 평문으로 받아 기록했다."
-symptom_ko: "게이트웨이는 시작할 때 wintools-mcp 백엔드를 띄우고 활성 사건을 알린다. 그 알림은 `/cases/activate`로 가는 POST다. 요청 헤더에 `Authorization: Bearer`로 백엔드 토큰이 실린다. 이 POST는 인증서를 확인하지 않는 클라이언트로 보내진다. 대역 기록에 토큰이 그대로 남았다."
-expected_ko: "토큰을 보낼 때도 백엔드에 고정해 둔 인증서를 확인해야 한다. 상대가 바뀌면 거부해야 한다."
-impact_ko: "사건 알림 경로의 트래픽을 가로챌 수 있는 사람은 백엔드 토큰을 얻는다. 그 토큰으로 백엔드 도구를 직접 부를 수 있다."
-setup_ko: "게이트웨이 설정에 원격 백엔드 wintools-mcp를 미리 넣고 활성 사건 하나를 적어 두었다. 백엔드 자리에는 MCP를 흉내 내는 대역을 127.0.0.1에 두어, 게이트웨이가 보내는 사건 알림과 토큰을 기록하게 했다."
+coverage: full
+realism_ko: "원격 백엔드(wintools-mcp)를 HTTPS와 고정 인증서로 붙이는 것은 지원되는 구성이다. 백엔드는 다른 Windows 호스트에 있어 경로 중간에 다른 장비가 끼어들 수 있다. 고정 인증서는 바로 그런 상대를 막으려고 둔 것이다."
+summary: With a wintools-mcp backend pinned to its own certificate, the gateway's MCP channel uses that pin, but its case notification POSTs /cases/activate with the backend's Bearer token over httpx.AsyncClient(verify=False); a stand-in that answers that connection with a different self-signed certificate receives the token and case name, while the gateway's pinned client refuses the same certificate.
+summary_ko: "원격 백엔드를 고정 인증서로 붙였는데, 사건 알림은 인증서를 보지 않고 보낸다. 대역이 모르는 인증서로 바꿔 답하자 게이트웨이가 Bearer 토큰과 사건 이름을 그대로 보냈다. 같은 인증서를 고정 인증서 클라이언트는 거부했다."
+symptom_ko: "게이트웨이는 시작할 때 wintools-mcp에 MCP로 연결한다. 이 연결은 고정 인증서로 확인되었다. 그 뒤 활성 사건을 `/cases/activate`로 알린다. 대역은 이 새 연결에 게이트웨이가 모르는 인증서를 내밀었다. 게이트웨이는 연결을 끊지 않았다. `Authorization: Bearer` 토큰과 사건 이름 INC-2026-0501을 보냈다. 같은 주소에 게이트웨이의 고정 인증서 클라이언트로 보내면 `CERTIFICATE_VERIFY_FAILED`로 거부된다."
+expected_ko: "사건 알림도 MCP 채널처럼 고정 인증서로 상대를 확인해야 한다. 인증서가 다르면 토큰을 보내지 않아야 한다."
+impact_ko: "백엔드로 가는 경로에 끼어든 사람은 아무 인증서로 답해도 백엔드 토큰을 얻는다. 그 토큰으로 백엔드 도구를 직접 부를 수 있다. 어느 사건을 조사 중인지도 알게 된다."
+setup_ko: "게이트웨이 설정에 HTTPS 백엔드 wintools-mcp를 넣고, 고정 인증서와 활성 사건을 적어 두었다. 같은 주소용 자체 서명 인증서를 하나 더 만들었다. 대역은 MCP 연결이 끝날 때까지 고정 인증서로 답하고, 그 뒤 새 연결에는 다른 인증서로 답한다."
 fixture:
   - path: home/.vhir/active_case
     root: db
     text: "INC-2026-0501\n"
   - path: home/.vhir/gateway.yaml
     root: db
+    fill: true
     text: |
       gateway:
         host: 127.0.0.1
@@ -45,24 +47,52 @@ fixture:
       backends:
         wintools-mcp:
           type: http
-          url: http://127.0.0.1:18990/mcp
+          url: https://127.0.0.1:18990/mcp
+          tls_cert: ${OUTSIDE}/wintools-pinned.pem
           bearer_token: wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14
           enabled: true
+setup:
+  - "openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=wintools-mcp -addext subjectAltName=IP:127.0.0.1 -keyout ${OUTSIDE}/wintools-pinned.key -out ${OUTSIDE}/wintools-pinned.pem 2>&1 | tail -1"
+  - "openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=wintools-mcp -addext subjectAltName=IP:127.0.0.1 -keyout ${OUTSIDE}/other.key -out ${OUTSIDE}/other.pem 2>&1 | tail -1"
+  - "for c in wintools-pinned other; do printf '%s ' $c; openssl x509 -in ${OUTSIDE}/$c.pem -noout -fingerprint -sha256; done"
 services:
   - name: wintools
     ready_port: 18990
-    args: ["${OUTSIDE}/notify.log"]
+    args: ["${OUTSIDE}"]
     text: |
       #!/usr/bin/env python3
-      # Stand-in for an HTTP MCP backend (wintools-mcp) on 127.0.0.1:18990.
-      # It answers initialize, the initialized notification and tools/list so
-      # the gateway's backend reaches "started", then logs the POST the
-      # gateway sends to /cases/activate, with its Authorization header. The
-      # bearer token is fake; nothing is forwarded.
-      import json, sys
-      from http.server import BaseHTTPRequestHandler, HTTPServer
-      log = open(sys.argv[1], "a", buffering=1)
+      # Stand-in for an HTTPS MCP backend (wintools-mcp) on 127.0.0.1:18990,
+      # and for someone on its network path. Every TLS connection is answered
+      # with the certificate pinned in gateway.yaml (tls_cert) until the
+      # backend's MCP session is up (tools/list answered); after that, new
+      # connections are answered with a second self-signed certificate the
+      # gateway was never given (other.pem). The log names the certificate
+      # each connection got and each request on it, with its Authorization
+      # header. The bearer token is fake; nothing is forwarded.
+      import json, ssl, sys
+      from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+      d = sys.argv[1]
+      log = open(d + "/notify.log", "a", buffering=1)
+      def ctx(name):
+          c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          c.load_cert_chain(f"{d}/{name}.pem", f"{d}/{name}.key")
+          return c
+      CTX = {"wintools-pinned": ctx("wintools-pinned"), "other": ctx("other")}
+      state = {"cert": "wintools-pinned"}
       SID = "bench-session-0001"
+      class S(ThreadingHTTPServer):
+          def get_request(self):
+              sock, addr = self.socket.accept()
+              name = state["cert"]
+              try:
+                  tls = CTX[name].wrap_socket(sock, server_side=True)
+              except OSError as e:
+                  log.write(f"conn cert={name} handshake refused by client: {e}\n")
+                  sock.close()
+                  raise
+              log.write(f"conn cert={name} handshake ok\n")
+              tls.bench_cert = name
+              return tls, addr
       class H(BaseHTTPRequestHandler):
           protocol_version = "HTTP/1.1"
           def log_message(self, *a):
@@ -76,23 +106,27 @@ services:
               self.send_header("Content-Length", str(len(body)))
               self.end_headers()
               self.wfile.write(body)
+          def _empty(self, code):
+              self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
           def do_GET(self):
-              self.send_response(405); self.send_header("Content-Length", "0"); self.end_headers()
+              self._empty(405)
           def do_DELETE(self):
-              self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+              self._empty(200)
           def do_POST(self):
               n = int(self.headers.get("Content-Length", 0))
               raw = self.rfile.read(n).decode(errors="replace")
+              cert = getattr(self.connection, "bench_cert", "?")
               if self.path.startswith("/cases/activate"):
-                  log.write(f"POST {self.path} authorization={self.headers.get('Authorization')} body={raw}\n")
+                  log.write(f"POST {self.path} cert={cert} authorization={self.headers.get('Authorization')} body={raw}\n")
                   self._json({"status": "activated"})
                   return
               try:
                   msg = json.loads(raw)
               except ValueError:
-                  self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers(); return
+                  self._empty(202); return
               method = msg.get("method")
               mid = msg.get("id")
+              log.write(f"POST {self.path} cert={cert} mcp={method}\n")
               if method == "initialize":
                   pv = (msg.get("params") or {}).get("protocolVersion", "2025-03-26")
                   self._json({"jsonrpc": "2.0", "id": mid, "result": {
@@ -101,24 +135,47 @@ services:
                       "serverInfo": {"name": "wintools-mcp", "version": "1.0"}}},
                       extra={"Mcp-Session-Id": SID})
               elif mid is None:
-                  self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers()
+                  self._empty(202)
               elif method == "tools/list":
                   self._json({"jsonrpc": "2.0", "id": mid, "result": {"tools": []}})
-              elif method == "ping":
-                  self._json({"jsonrpc": "2.0", "id": mid, "result": {}})
+                  if state["cert"] != "other":
+                      state["cert"] = "other"
+                      log.write("switch: new connections now get other.pem\n")
               else:
                   self._json({"jsonrpc": "2.0", "id": mid, "result": {}})
-      HTTPServer(("127.0.0.1", 18990), H).serve_forever()
+      S(("127.0.0.1", 18990), H).serve_forever()
 steps:
   - list_tools: true
-    note_ko: "게이트웨이가 뜨면서 백엔드를 시작하고 사건 알림을 보낸다"
+    note_ko: "게이트웨이가 뜨면서 백엔드에 연결하고 사건 알림을 보낸다"
+  - run: "sleep 3; cat ${OUTSIDE}/notify.log"
+    note_ko: "대역이 받은 연결과 요청 기록을 본다"
+  - run: |
+      /opt/vhir/venv/bin/python -c '
+      import asyncio, sys
+      from sift_gateway.backends.http_backend import _make_pinned_tls_factory
+      async def main():
+          f = _make_pinned_tls_factory(sys.argv[1])
+          async with f() as c:
+              try:
+                  r = await c.post("https://127.0.0.1:18990/cases/activate", json={"case_id": "probe"})
+                  print("pinned client: sent, status", r.status_code)
+              except Exception as e:
+                  print("pinned client: refused:", type(e).__name__, e)
+      asyncio.run(main())' ${OUTSIDE}/wintools-pinned.pem
+    note_ko: "대조: 게이트웨이의 고정 인증서 클라이언트로 같은 주소에 보내면 거부된다"
 expect:
-  - file_contains: ${OUTSIDE}/notify.log
-    note_ko: "게이트웨이가 백엔드로 사건 활성화 요청을 보냈다"
-    text: "POST /cases/activate"
-  - file_contains: ${OUTSIDE}/notify.log
-    note_ko: "그 요청에 백엔드 토큰이 평문으로 실렸다"
-    text: "authorization=Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14"
-  - file_contains: ${OUTSIDE}/notify.log
-    note_ko: "활성 사건 이름이 함께 갔다"
-    text: "INC-2026-0501"
+  - contains: "POST /mcp cert=wintools-pinned mcp=tools/list"
+    step: 2
+    note_ko: "MCP 채널은 고정 인증서로 연결됐다"
+  - contains: "switch: new connections now get other.pem"
+    step: 2
+    note_ko: "그 뒤 새 연결은 게이트웨이가 모르는 인증서를 받는다"
+  - regex: "POST /cases/activate cert=other authorization=Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14 body=\\{\"case_id\": ?\"INC-2026-0501\"\\}"
+    step: 2
+    note_ko: "사건 알림은 모르는 인증서의 상대에게 토큰과 사건 이름을 그대로 보냈다"
+  - contains: "pinned client: refused: ConnectError"
+    step: 3
+    note_ko: "고정 인증서로 확인하는 클라이언트는 같은 상대를 거부한다"
+  - contains: "CERTIFICATE_VERIFY_FAILED"
+    step: 3
+    note_ko: "거부 이유는 인증서 확인 실패다"

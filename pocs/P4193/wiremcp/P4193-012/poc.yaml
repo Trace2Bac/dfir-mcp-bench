@@ -2,9 +2,12 @@
 # list with axios.get and no timeout (index.js 213, 266); axios's default
 # timeout is 0, no limit, and the server sets none of its own. When the
 # connection is accepted but never answered, check_ip_threats never answers.
-# No request leaves the container: HTTPS_PROXY points axios at the stall
-# stand-in of P4193-007 on 127.0.0.1:18443, which accepts the connection and
-# never sends a byte, as a stalled server or middlebox does.
+# No request leaves the container: HTTPS_PROXY points axios at a stand-in
+# on 127.0.0.1:18443. It first opens the CONNECT tunnel and answers like the
+# URLhaus list (TLS with a local CA given in NODE_EXTRA_CA_CERTS), and the
+# call answers at once; then it accepts the next connection and never sends
+# a byte, as a stalled server or middlebox does, and the same call does not
+# answer.
 case_id: P4193-012
 problem: P4193
 server: wiremcp
@@ -17,25 +20,46 @@ realism_ko: "연결은 됐지만 응답이 오지 않는 일은 사내 프록시
 coverage: "partial: check_ip_threats only; check_threats makes the same request but needs live capture, which this image cannot do"
 coverage_ko: "`check_ip_threats`만 보였다. `check_threats`도 같은 요청을 보내지만 실시간 캡처가 필요해 이 이미지에선 못 돌린다."
 summary: >-
-  check_ip_threats through a connection that is accepted but never answered
-  gives no response within 60 seconds, because the URLhaus list is fetched
-  with axios.get and no timeout.
-summary_ko: "응답이 오지 않는 연결로 URLhaus 목록을 받으면 `check_ip_threats`가 끝나지 않는다. 시한이 없어 계속 기다린다."
-symptom_ko: "`check_ip_threats`가 60초 동안 응답하지 않는다. 대역은 연결을 받은 뒤 아무것도 보내지 않는다. 서버는 목록 받기에 시한을 두지 않아 계속 기다린다."
+  check_ip_threats answers in a fraction of a second while the URLhaus list
+  comes back, but gives no response within 60 seconds once the connection
+  is accepted and never answered, because the list is fetched with axios.get
+  and no timeout.
+summary_ko: "`check_ip_threats`는 URLhaus 목록이 오면 바로 답한다. 원격이 연결만 받고 답하지 않자 같은 호출이 60초 동안 끝나지 않았다. 목록 받기에 시한이 없다."
+symptom_ko: "첫 조회는 대역이 목록을 돌려주자 0.02초 만에 위협을 찾았다고 답했다. 대역을 연결만 받고 답하지 않게 바꾸자, 같은 조회가 60초 동안 응답하지 않았다. 대역 기록에는 두 번째 연결이 `accepted, not answering`으로 남았다. 서버는 목록 받기에 시한을 두지 않아 계속 기다린다."
 expected_ko: "목록 받기에 시한을 두고, 넘으면 조회하지 못했다고 알려야 한다."
 impact_ko: "모델과 분석가는 응답 없이 기다리게 된다. 클라이언트가 끊을 때까지 IP 평판 조회 결과를 얻지 못한다."
-setup_ko: "서버의 HTTPS 요청이 컨테이너 안의 대역으로 가게 했다. 대역은 연결을 받기만 하고 아무 답도 하지 않는다. 연결은 됐는데 응답이 멈춘 원격 서버와 같은 상태다."
+setup_ko: "서버의 HTTPS 요청이 컨테이너 안의 대역 프록시로 가게 했다. 대역은 처음에 URLhaus 목록처럼 답한다. 그다음에는 연결을 받기만 하고 아무 답도 하지 않는다. 연결은 됐는데 응답이 멈춘 원격 서버나 프록시와 같은 상태다."
 env:
   HTTPS_PROXY: http://127.0.0.1:18443
+  NODE_EXTRA_CA_CERTS: ${OUTSIDE}/proxy-ca.pem
+setup:
+  # A local CA the server's Node is told to trust (as a TLS-inspecting
+  # proxy's CA is), and a certificate for urlhaus.abuse.ch signed by it.
+  - "openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj '/CN=Bench Proxy CA' -keyout ${OUTSIDE}/proxy-ca.key -out ${OUTSIDE}/proxy-ca.pem 2>&1 | tail -1"
+  - "openssl req -newkey rsa:2048 -nodes -subj /CN=urlhaus.abuse.ch -keyout ${OUTSIDE}/urlhaus.key -out ${OUTSIDE}/urlhaus.csr 2>&1 | tail -1"
+  - "printf 'subjectAltName=DNS:urlhaus.abuse.ch\\n' > ${OUTSIDE}/san.ext && openssl x509 -req -in ${OUTSIDE}/urlhaus.csr -CA ${OUTSIDE}/proxy-ca.pem -CAkey ${OUTSIDE}/proxy-ca.key -CAcreateserial -days 30 -extfile ${OUTSIDE}/san.ext -out ${OUTSIDE}/urlhaus.pem 2>&1 | tail -1"
 services:
   - name: stall
     ready_port: 18443
+    args: ["${OUTSIDE}"]
     text: |
       #!/usr/bin/env python3
-      # Stand-in for a stalled remote: accepts each connection on
-      # 127.0.0.1:18443, keeps it open and never sends a byte. Nothing is
-      # forwarded and no name is resolved.
-      import socket
+      # Stand-in for the proxy and remote the server reaches through
+      # HTTPS_PROXY on 127.0.0.1:18443. Each CONNECT is logged. While
+      # ${OUTSIDE}/stall does not exist it opens the tunnel and answers the
+      # GET inside it, over TLS with a certificate for urlhaus.abuse.ch from
+      # the CA in NODE_EXTRA_CA_CERTS, like the URLhaus text list (two URLs,
+      # one with 203.0.113.7); once it exists, it accepts each connection,
+      # keeps it open and never sends a byte, as a stalled server or
+      # middlebox does. Nothing is forwarded and no name is resolved.
+      import os, socket, ssl, sys
+      d = sys.argv[1]
+      log = open(d + "/stall.log", "a", buffering=1)
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(d + "/urlhaus.pem", d + "/urlhaus.key")
+      BODY = (b"# URLhaus stand-in\r\n"
+              b"http://203.0.113.7/bins/x86\r\n"
+              b"http://198.51.100.20/a.sh\r\n")
       s = socket.socket()
       s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
       s.bind(("127.0.0.1", 18443))
@@ -43,15 +67,58 @@ services:
       held = []
       while True:
           conn, _ = s.accept()
-          held.append(conn)
-          print("accepted, not answering", flush=True)
+          conn.settimeout(5)
+          try:
+              head = conn.recv(4096).split(b"\r\n", 1)[0].decode(errors="replace")
+          except OSError:
+              head = ""
+          if not head:
+              conn.close()
+              continue
+          if os.path.exists(d + "/stall"):
+              held.append(conn)
+              log.write(f"{head} -> accepted, not answering\n")
+              print("accepted, not answering", flush=True)
+              continue
+          try:
+              conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              tls = ctx.wrap_socket(conn, server_side=True)
+              get = tls.recv(4096).split(b"\r\n", 1)[0].decode(errors="replace")
+              tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                          + str(len(BODY)).encode() + b"\r\nConnection: close\r\n\r\n" + BODY)
+              tls.close()
+              log.write(f"{head} | {get} -> answered with the list\n")
+          except OSError as e:
+              log.write(f"{head} -> tunnel failed: {e}\n")
+              conn.close()
 steps:
   - tool: check_ip_threats
-    note_ko: "결함 호출: IP 하나의 평판 조회"
+    note_ko: "대조: 목록이 바로 오면 곧 답한다"
     timeout_s: 60
     args:
       ip: 203.0.113.7
+  - run: "touch ${OUTSIDE}/stall"
+    note_ko: "결함 조건: 원격이 연결만 받고 답하지 않게 바꾼다"
+  - tool: check_ip_threats
+    note_ko: "결함 호출: 같은 조회를 다시 한다"
+    timeout_s: 60
+    args:
+      ip: 203.0.113.7
+  - run: "cat ${OUTSIDE}/stall.log"
+    note_ko: "대역이 받은 요청과 답한 방식"
 expect:
   - step: 1
-    note_ko: "60초 안에 응답이 없다"
+    note_ko: "목록이 오면 응답이 온다"
+    contains: "Potential threat detected in URLhaus blacklist."
+  - step: 1
+    note_ko: "곧 답했다"
+    timed_out: false
+  - step: 3
+    note_ko: "같은 조회가 60초 안에 응답하지 않는다"
     timed_out: true
+  - step: 4
+    note_ko: "첫 요청은 목록으로 답했다"
+    regex: "CONNECT urlhaus\\.abuse\\.ch:443 .*GET /downloads/text/ .* -> answered with the list"
+  - step: 4
+    note_ko: "두 번째 요청은 연결만 받고 답하지 않았다"
+    regex: "CONNECT urlhaus\\.abuse\\.ch:443 .* -> accepted, not answering"
