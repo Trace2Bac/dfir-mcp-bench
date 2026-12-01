@@ -1,0 +1,53 @@
+# Matrix case P2049-210 (was P2054-004): get_audit_trail documents filter_since as ISO 8601,
+# but it compares the string lexically with the audit timestamps, which are
+# UTC isoformat() strings ("2025-06-01T12:00:00+00:00").
+# - The ISO 8601 basic form "20250101T000000Z" sorts after "2025-..." because
+#   "0" > "-", so an entry made after that time is dropped.
+# - "2025-06-01T20:00:00+09:00" is 11:00 UTC, before the 12:00 UTC entry, but
+#   "T20" sorts after "T12", so the entry is dropped.
+# The audit entry is a fixture (format of server._audit) written to
+# ${DB_DIR}/audit.json with root: db (FINDEVIL_LOGS_DIR=${DB_DIR}), so the
+# times do not depend on when the PoC runs.
+case_id: P2049-210
+problem: P4111
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: response
+level: mcp
+realism: possible
+realism_ko: "`+09:00` 같은 오프셋을 붙인 시각은 실제로 줄 수 있다. `20250101T000000Z` 같은 ISO 기본 형식은 모델이 잘 쓰지 않는다."
+coverage: "partial: the space-separated format (shown in P2061-002)"
+coverage_ko: "공백으로 구분한 형식(P2061-002에서 보임)"
+summary: With an auth_summary call recorded at 2025-06-01T12:00:00+00:00, get_audit_trail returns 0 entries for filter_since "20250101T000000Z" (ISO 8601 basic form) and for "2025-06-01T20:00:00+09:00" (11:00 UTC), while the unfiltered trail shows the call, so a call that really happened after the filter time is reported as absent.
+summary_ko: "`get_audit_trail`의 `filter_since`에 ISO 8601 시각을 주었더니, 그 뒤에 있던 호출이 0건으로 나왔다. 시각을 해석하지 않고 글자로 비교하기 때문이다."
+symptom_ko: "기록에는 2025-06-01 12:00 UTC의 `auth_summary` 호출이 있다. `filter_since`를 `20250101T000000Z`로 주면 0건이 나온다. `2025-06-01T20:00:00+09:00`(11:00 UTC)으로 주어도 0건이다. 필터를 빼면 그 호출이 보인다."
+expected_ko: "`filter_since`를 시각으로 해석해 비교해야 한다. 두 필터 모두 12:00 호출을 돌려줘야 한다."
+impact_ko: "모델은 그 시각 뒤에 아무 호출도 없었다고 볼 수 있다. 이미 한 분석을 안 한 것으로 알고 작업 기록을 틀리게 정리할 수 있다."
+setup_ko: "`audit.json`에 감사 기록 한 줄을 넣었다. 2025-06-01 12:00 UTC에 `auth_summary`를 부른 기록이다."
+fixture:
+  - path: audit.json
+    root: db
+    text: "{\"timestamp\": \"2025-06-01T12:00:00.000000+00:00\", \"tool\": \"auth_summary\", \"params\": {\"path\": \"/evidence/var/log/auth.log\"}, \"result_summary\": \"# Auth Log Summary ... LIKELY COMPROMISE\"}\n"
+steps:
+  - tool: get_audit_trail
+    note_ko: "결함 호출: ISO 기본 형식으로 필터"
+    args:
+      filter_since: "20250101T000000Z"
+  - tool: get_audit_trail
+    note_ko: "결함 호출: `+09:00` 오프셋으로 필터(11:00 UTC)"
+    args:
+      filter_since: "2025-06-01T20:00:00+09:00"
+  - tool: get_audit_trail
+    note_ko: "비교 호출: 필터 없이 같은 기록 조회"
+    args: {}
+expect:
+  - step: 1
+    note_ko: "그 시각 뒤의 호출이 있는데 0건이 나온다"
+    contains: "# Audit trail (0 matching entries"
+  - step: 2
+    note_ko: "11:00 UTC 뒤의 12:00 호출이 있는데 0건이 나온다"
+    contains: "# Audit trail (0 matching entries"
+  - step: 3
+    note_ko: "필터 없이 보면 그 호출이 기록에 있다"
+    contains: "**2025-06-01T12:00:00.000000+00:00** `auth_summary`"
