@@ -1,0 +1,191 @@
+# Matrix case P1032-016: mount_evidence keeps the E01 file's own path in
+# investigationState.imagePath whichever way the image is opened
+# (src/server.ts 1644-1650 E01 branch, 1697 Sleuth Kit fallback, 1747), and
+# the tools take that path as the evidence (1808, 1849). carve_files runs
+# `foremost -o <out>/carved/ -i <evidence>` (176) and scan_yara runs
+# `yara -r -p 4 <rules> <evidence>` (191). The Sleuth Kit tools read an E01
+# through libewf, but foremost and yara read the bytes of the file they are
+# given, so on a compressed E01 they see the EWF container, not the media.
+# The server records imageFormat ("e01") and does not look at it before these
+# two tools.
+# The images are made in setup with the image's own tools: a 4 MiB FAT USB
+# image (mkfs.fat, mcopy) holding notes.txt (a marker line among repeated
+# text), logo.png (a 64x64 PNG written by python3 zlib) and report.pdf (a
+# one-page PDF), then an EnCase 6 E01 of it with deflate compression
+# (ewfacquire 20240506), and the same media as a raw usb02.dd (step 1 shows
+# that its MD5 is the one stored in the E01). The server session mounts the
+# E01 and calls scan_yara and carve_files. As the control, run steps give the
+# raw image to the same yara and foremost command lines the server builds
+# (server.ts 176, 191): the server itself cannot be the control, because on
+# a raw image verify_integrity runs ewfverify, fails, and the capability check
+# then blocks both tools. foremost 1.5.7 and yara 4.1.3 are the image's real
+# programs; nothing is stubbed.
+case_id: P1032-016
+problem: P1032
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "E01은 서버 지침과 도구 설명이 먼저 안내하는 증거 형식이고, 수집 도구는 보통 압축해서 쓴다. `carve_files`와 `scan_yara`는 경로 인자 없이 연결한 이미지를 쓰므로, E01을 연결한 뒤 두 도구를 부르는 것은 정상 흐름이다."
+coverage: "partial: shown with a deflate-compressed E01 of a FAT image; an uncompressed E01 keeps most bytes as they are and was not run; on a SIFT host ewfmount would succeed instead of the Sleuth Kit fallback taken here, and the server keeps the E01 path in both branches (code); the control is the server's own yara and foremost command lines run on the raw image, since the server blocks both tools after verify_integrity fails on a raw image"
+coverage_ko: "deflate로 압축한 FAT 이미지의 E01로만 보였다. 압축하지 않은 E01은 청크 사이 검사값 말고는 바이트가 그대로라 일부를 찾을 수 있고, 돌리지 않았다. 이 컨테이너에는 FUSE가 없어 `ewfmount`가 실패하고 Sleuth Kit 대체 경로로 연결됐다. SIFT 호스트에서 `ewfmount`가 성공해도 서버는 `imagePath`에 E01 경로를 그대로 두므로(코드) 두 도구가 받는 경로는 같다. 대조는 서버로 하지 못했다. raw 이미지를 연결하면 `verify_integrity`가 raw에 `ewfverify`를 돌려 실패하고 두 도구가 능력 검사에 막히기 때문이다. 그래서 서버가 만드는 것과 같은 명령을 raw 이미지에 직접 돌렸다."
+summary: "After mounting a compressed E01, scan_yara and carve_files hand the E01 file itself to yara and foremost: the marker text and the PNG and PDF inside the image are not found, and both answer without error; the same yara and foremost command lines run on the raw image of the same media find the marker and carve the PNG and PDF."
+summary_ko: "압축 E01을 연결한 뒤 `scan_yara`와 `carve_files`는 E01 파일 자체를 yara와 foremost에 넘겨, 이미지 안의 표지 문자열과 PNG, PDF를 찾지 못한 결과를 오류 없이 돌려준다. 서버가 만드는 것과 같은 yara, foremost 명령을 같은 매체의 raw 이미지에 돌리면 표지 문자열이 걸리고 PNG와 PDF가 복구된다."
+symptom_ko: "E01을 연결한 세션에서 `list_directory`는 Sleuth Kit으로 이미지 안의 파일을 보여 주지만, `scan_yara`의 일치는 EWF 서명 룰뿐이고 표지 문자열 룰은 걸리지 않는다. `carve_files`의 foremost 기록(`audit.txt`)은 입력 파일이 `usb02.E01`이고 PNG와 PDF를 하나도 꺼내지 못했다. 두 호출 모두 오류나 형식 경고가 없다. 같은 명령을 raw 이미지에 돌리면 표지 문자열 룰과 PNG 머리 룰이 걸리고 foremost가 PNG와 PDF를 꺼낸다."
+expected_ko: "E01처럼 컨테이너 형식인 증거는 원시 바이트를 읽는 도구(foremost, yara)에 넘기기 전에 `ewfmount`가 만든 raw 장치나 `ewfexport`로 푼 이미지를 넘기거나, 그럴 수 없으면 형식이 맞지 않는다고 오류로 알려야 한다."
+impact_ko: "이미지 안에 있는 표지 문자열과 PNG, PDF가 YARA 일치 없음과 카빙 결과 없음으로 전달된다. 분석가는 이 증거에 해당 내용이 없다고 잘못 알 수 있다."
+setup_ko: "표지 문자열이 든 `notes.txt`, PNG, PDF를 담은 4 MiB FAT USB 이미지를 만들어, deflate로 압축한 E01과 같은 내용의 raw 이미지(`usb02.dd`)로 두었다. E01을 연결해 YARA 검사와 카빙을 하고, 대조로 서버가 만드는 것과 같은 yara, foremost 명령을 raw 이미지에 직접 돌렸다."
+fixture:
+  - path: src/notes.txt
+    root: outside
+    text: |
+      Incident notes, workstation USB stick
+      TRACE2BAC-N153-MARKER staging list
+      filler line for the notes file 0001 filler line for the notes file 0001
+      filler line for the notes file 0002 filler line for the notes file 0002
+      filler line for the notes file 0003 filler line for the notes file 0003
+      filler line for the notes file 0004 filler line for the notes file 0004
+      filler line for the notes file 0005 filler line for the notes file 0005
+      filler line for the notes file 0006 filler line for the notes file 0006
+      filler line for the notes file 0007 filler line for the notes file 0007
+      filler line for the notes file 0008 filler line for the notes file 0008
+  - path: src/report.pdf
+    root: outside
+    text: |
+      %PDF-1.4
+      1 0 obj
+      << /Type /Catalog /Pages 2 0 R >>
+      endobj
+      2 0 obj
+      << /Type /Pages /Kids [3 0 R] /Count 1 >>
+      endobj
+      3 0 obj
+      << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>
+      endobj
+      4 0 obj
+      << /Length 44 >>
+      stream
+      BT /F1 12 Tf 20 100 Td (Quarterly report) Tj ET
+      endstream
+      endobj
+      trailer
+      << /Root 1 0 R >>
+      %%EOF
+  - path: src/mkpng.py
+    root: outside
+    text: |
+      import struct, sys, zlib
+      w = h = 64
+      raw = b"".join(b"\x00" + bytes(v for x in range(w) for v in (x * 4, y * 4, (x ^ y) * 4)) for y in range(h))
+      def chunk(t, d):
+          return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+      png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+      open(sys.argv[1], "wb").write(png)
+  - path: rules/usb_scan.yar
+    root: outside
+    text: |
+      rule n153_marker_text
+      {
+        strings:
+          $m = "TRACE2BAC-N153-MARKER"
+        condition:
+          $m
+      }
+      rule n153_png_header
+      {
+        strings:
+          $p = { 89 50 4E 47 0D 0A 1A 0A }
+        condition:
+          $p
+      }
+      rule n153_ewf_container
+      {
+        strings:
+          $e = { 45 56 46 09 0D 0A FF 00 }
+        condition:
+          $e at 0
+      }
+setup:
+  - python3 -I ${OUTSIDE}/src/mkpng.py ${OUTSIDE}/src/logo.png && rm ${OUTSIDE}/src/mkpng.py
+  - mkfs.fat -C -n EVIDUSB ${OUTSIDE}/usb02.raw 4096 && mcopy -i ${OUTSIDE}/usb02.raw ${OUTSIDE}/src/notes.txt ${OUTSIDE}/src/logo.png ${OUTSIDE}/src/report.pdf ::/ && mdir -i ${OUTSIDE}/usb02.raw ::/
+  - ewfacquire -u -q -t ${EVIDENCE}/usb02 -f encase6 -c deflate:best -C N153 -D usbstick -E 1 -e examiner -N none -m removable -M physical ${OUTSIDE}/usb02.raw && cp ${OUTSIDE}/usb02.raw ${EVIDENCE}/usb02.dd && ls -l ${EVIDENCE}
+steps:
+  - run: "ewfinfo ${EVIDENCE}/usb02.E01 | grep -i -E 'compression|media size|MD5'; md5sum ${EVIDENCE}/usb02.dd; ls -l ${EVIDENCE}; echo marker_in_E01_bytes=$(grep -c TRACE2BAC-N153-MARKER ${EVIDENCE}/usb02.E01); echo marker_in_raw_bytes=$(grep -c TRACE2BAC-N153-MARKER ${EVIDENCE}/usb02.dd); sha256sum ${EVIDENCE}/usb02.dd ${OUTSIDE}/src/*"
+    note_ko: "준비한 증거: E01은 deflate 압축이고, 표지 문자열은 raw 이미지의 바이트에만 그대로 있다"
+  - tool: mount_evidence
+    note_ko: "세션 1: 압축 E01 연결"
+    args:
+      image_path: ${EVIDENCE}/usb02.E01
+  - tool: verify_integrity
+    note_ko: "무결성 확인"
+  - tool: filesystem
+    note_ko: "대조: Sleuth Kit은 E01 안의 파일을 읽는다"
+    args:
+      operation: list_directory
+      path: /
+  - tool: persistence
+    note_ko: "결함 호출: E01을 연결한 상태에서 YARA 검사"
+    args:
+      operation: scan_yara
+      rules: ${OUTSIDE}/rules/usb_scan.yar
+    timeout_s: 300
+  - tool: filesystem
+    note_ko: "결함 호출: E01을 연결한 상태에서 카빙(백그라운드 작업)"
+    args:
+      operation: carve_files
+    save:
+      JOB_E01: job_id
+  - tool: get_job_status
+    note_ko: "카빙 작업이 끝날 때까지 상태를 본다"
+    args:
+      job_id: ${JOB_E01}
+    poll:
+      until: '"status":"(completed|failed)"'
+      timeout_s: 300
+      interval_s: 2
+  - run: "echo '--- audit.txt'; cat ${DB_DIR}/carved/audit.txt; echo '--- carved files'; find ${DB_DIR}/carved -type f ! -name audit.txt | sed 's|.*/carved/||' | sort; echo png_count=$(find ${DB_DIR}/carved -type f -name '*.png' | wc -l) pdf_count=$(find ${DB_DIR}/carved -type f -name '*.pdf' | wc -l); mv ${DB_DIR}/carved ${OUTSIDE}/carved_e01"
+    note_ko: "E01 세션의 카빙 결과를 보고, 다음 세션을 위해 옮겨 둔다"
+  - run: "mkdir -p ${OUTSIDE}/ctl; cd ${OUTSIDE}/ctl && yara -r -p 4 ${OUTSIDE}/rules/usb_scan.yar ${EVIDENCE}/usb02.dd; echo yara_exit=$?"
+    note_ko: "대조: 서버가 만드는 yara 명령(`yara -r -p 4 <룰> <증거>`)을 같은 매체의 raw 이미지에 그대로 돌린다"
+  - run: "foremost -o ${OUTSIDE}/ctl/carved/ -i ${EVIDENCE}/usb02.dd > /dev/null 2>&1; echo foremost_exit=$?; echo '--- audit.txt'; cat ${OUTSIDE}/ctl/carved/audit.txt; echo png_count=$(find ${OUTSIDE}/ctl/carved -type f -name '*.png' | wc -l) pdf_count=$(find ${OUTSIDE}/ctl/carved -type f -name '*.pdf' | wc -l)"
+    note_ko: "대조: 서버가 만드는 foremost 명령(`foremost -o <출력> -i <증거>`)을 raw 이미지에 그대로 돌린다"
+  - tool: export_audit_log
+    note_ko: "원장에 두 호출이 어떻게 남았는지 본다"
+    args:
+      format: csv
+expect:
+  - step: 1
+    note_ko: "E01은 deflate 압축이라 표지 문자열이 E01 바이트에는 없고 raw 이미지에는 있다"
+    regex: 'Compression method:\s+deflate[\s\S]*marker_in_E01_bytes=0\nmarker_in_raw_bytes=1'
+  - step: 3
+    note_ko: "서버는 E01을 정상으로 검증했다"
+    contains: 'ewfverify: SUCCESS'
+  - step: 4
+    note_ko: "Sleuth Kit으로는 E01 안의 `notes.txt`, `logo.png`, `report.pdf`가 보인다"
+    regex: '"name":"notes\.txt\S*[\s\S]*"name":"logo\.png\S*[\s\S]*"name":"report\.pdf\S*'
+  - step: 5
+    note_ko: "yara가 검사한 파일은 E01 파일 자체이고, 걸린 룰은 EWF 서명 룰뿐이다"
+    regex: '"data":\[\{"rule":"n153_ewf_container","namespace":"","file":"[^"]*/evidence/usb02\.E01"'
+  - step: 5
+    note_ko: "E01 세션의 YARA 검사에서 표지 문자열 룰과 PNG 머리 룰은 걸리지 않았다"
+    not_regex: 'n153_marker_text|n153_png_header'
+  - step: 7
+    note_ko: "E01 세션의 카빙은 오류 없이 끝났다"
+    contains: '"status":"completed","tool":"carve_files"'
+  - step: 8
+    note_ko: "foremost가 받은 입력은 E01 파일이고, 아무것도 꺼내지 못했다"
+    regex: 'Invocation: foremost -o \S+/carved/ -i \S+/usb02\.E01[\s\S]*0 FILES EXTRACTED[\s\S]*png_count=0 pdf_count=0'
+  - step: 1
+    note_ko: "raw 이미지의 MD5는 E01에 기록된 MD5와 같다(같은 매체)"
+    regex: 'MD5:\s+([0-9a-f]{32})[\s\S]*\n\1  \S+/usb02\.dd'
+  - step: 9
+    note_ko: "대조: 같은 yara 명령을 raw 이미지에 돌리면 PNG 머리 룰이 걸린다"
+    regex: '(?m)^n153_png_header \S+/usb02\.dd$'
+  - step: 9
+    note_ko: "대조: 같은 yara 명령을 raw 이미지에 돌리면 표지 문자열 룰이 걸린다"
+    regex: '(?m)^n153_marker_text \S+/usb02\.dd$'
+  - step: 10
+    note_ko: "대조: 같은 foremost 명령을 raw 이미지에 돌리면 PNG와 PDF가 꺼내진다"
+    regex: 'png_count=[1-9][0-9]* pdf_count=[1-9]'
