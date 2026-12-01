@@ -1,0 +1,134 @@
+# Matrix case P1019-002: in a native install, `mulder setup` clones
+# Neo23x0/signature-base at HEAD and keeps its .git so the server can pull
+# (assets/manifest.py 145-156, version "HEAD", not pinnable). On the first
+# YARA call of a session the server runs `git pull --ff-only` on that clone
+# (tools/yara.py 72-116); when the pull fails or times out it writes a line
+# to the server log only and scans with the rules already checked out
+# (tools/yara.py 303-308 via _build_rules_args). The response says neither
+# which commit or date the rules are from nor that the update failed.
+# The clone here is made in setup the way setup leaves it (a git checkout
+# with origin https://github.com/Neo23x0/signature-base.git and a tracking
+# branch), with one commit dated 2025-03-04. The container has no network,
+# as an offline analysis workstation, so the pull fails. The rule file under
+# rules-2026 stands for a rule added to the rule set after that date; it is
+# not part of the clone. yara is the image's own YARA.
+case_id: P1019-002
+problem: P1019
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "README가 안내하는 native 설치에서는 `mulder setup`이 signature-base를 그 시점의 HEAD로 받아 두고, 서버가 세션마다 `git pull`로 갱신한다. 증거를 다루는 분석 시스템은 인터넷을 끊고 쓰는 일이 흔해 갱신이 실패한 채 오래된 룰로 검사하게 된다."
+coverage: "partial: shown for a failed pull (no network); a pull that times out, or a clone the server user cannot write, goes the same way in the code and is not run; the rule added later is a stand-in file, not a real upstream commit"
+coverage_ko: "네트워크가 없어 갱신이 실패한 경우만 보였다. 갱신이 시간 제한에 걸리는 경우와 서버 사용자가 쓸 수 없는 클론도 코드로는 같은 길로 가지만 실행하지 않았다. 나중에 더해진 룰은 실제 원천의 커밋이 아니라 대역 파일이다."
+summary: >-
+  With a signature-base clone last updated on 2025-03-04 and no network,
+  yara_scan_files on the evidence folder answers success with no match and
+  says nothing about the rules' date or the failed update, while the same
+  scan with a rule added to the rule set later matches syncer.conf.
+summary_ko: "signature-base 클론이 2025-03-04 커밋에 머물고 네트워크가 없을 때 `yara_scan_files`는 증거 폴더에 일치 없음을 성공으로 돌려주고, 룰이 언제 것인지도 갱신이 실패했다는 것도 알리지 않는다. 그 뒤에 룰 세트에 더해진 룰로 같은 폴더를 검사하면 `syncer.conf`가 일치한다."
+symptom_ko: "이 서버는 움직이는 원천에서 받은 룰 클론의 갱신이 실패해도 서버 로그에만 남기고, 받은 시점을 대조하거나 알리지 않은 채 그 룰로 판정한다."
+expected_ko: "검사에 쓴 룰의 버전이나 받은 시각을 응답에 싣고, 갱신이 실패했거나 룰이 오래됐으면 그 사실을 응답에 알려야 한다."
+impact_ko: "응답만으로는 일치 없음이 증거에 해당 항목이 없어서인지 룰이 오래되어서인지 가릴 수 없다."
+setup_ko: "`mulder setup`이 만든 것과 같은 꼴의 signature-base 클론(원천은 GitHub 주소, 마지막 커밋 2025-03-04)을 서버의 자산 폴더에 두고, 네트워크 없이 증거 폴더를 YARA로 검사한다. 비교로 그 뒤에 더해진 룰 파일로 같은 폴더를 검사한다."
+fixture:
+  - path: Users/jlee/AppData/Roaming/syncer/syncer.conf
+    text: |
+      [remote-staging]
+      type = webdav
+      url = https://drop.filedrop-share.example/dav/u/8f21c0
+      user = jlee-sync
+      vendor = other
+      chunk_size = 48M
+      [local]
+      source = C:\Users\jlee\Documents\Projects
+  - path: Users/jlee/Documents/notes.txt
+    text: |
+      Quarterly planning notes. Nothing to see here.
+  - path: rules-2025/gen_old_marker.yar
+    root: outside
+    text: |
+      rule GEN_Old_Marker_2025
+      {
+          meta:
+              description = "Placeholder rule present in the 2025-03 checkout"
+              date = "2025-03-04"
+          strings:
+              $a = "OLD-MARKER-7f3c1a9e-NOT-IN-EVIDENCE"
+          condition:
+              $a
+      }
+  - path: rules-2026/susp_exfil_staging.yar
+    root: outside
+    text: |
+      rule SUSP_Exfil_Staging_Config_Nov26
+      {
+          meta:
+              description = "Sync tool config staging a local folder to a WebDAV drop"
+              date = "2026-11-20"
+          strings:
+              $s1 = "[remote-staging]"
+              $s2 = "type = webdav"
+              $s3 = "drop.filedrop-share.example"
+          condition:
+              all of them
+      }
+setup:
+  - |
+    set -e
+    C=${OUTSIDE}/assets/signature-base
+    mkdir -p $C/yara
+    cp ${OUTSIDE}/rules-2025/gen_old_marker.yar $C/yara/
+    git -C $C init -q -b master
+    git -C $C add -A
+    GIT_AUTHOR_DATE=2025-03-04T10:00:00Z GIT_COMMITTER_DATE=2025-03-04T10:00:00Z git -C $C -c user.name=sig -c user.email=sig@example.invalid commit -q -m "rules 2025-03"
+    git -C $C remote add origin https://github.com/Neo23x0/signature-base.git
+    git -C $C config branch.master.remote origin
+    git -C $C config branch.master.merge refs/heads/master
+env:
+  MULDER_ASSET_ROOT: ${OUTSIDE}/assets
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+  - tool: yara_scan_files
+    note_ko: "결함 호출: 설치된 signature-base로 증거 폴더 검사"
+    args:
+      target_path: ${EVIDENCE}/Users
+    timeout_s: 300
+  - run: git -C ${OUTSIDE}/assets/signature-base log -1 --format='HEAD %cI %s'; git -C ${OUTSIDE}/assets/signature-base fetch -q > fetch.out 2>&1; echo "fetch exit $?"; head -2 fetch.out
+    note_ko: "비교: 서버가 쓴 클론의 마지막 커밋 시각과 원천에 닿을 수 없음"
+  - tool: yara_scan_files
+    note_ko: "비교 호출: 그 뒤에 더해진 룰로 같은 폴더 검사"
+    args:
+      target_path: ${EVIDENCE}/Users
+      rules: ${OUTSIDE}/rules-2026/susp_exfil_staging.yar
+    timeout_s: 300
+  - tool: search
+    note_ko: "확인 호출: 일치 내용"
+    args:
+      query: syncer.conf
+      source: yara.files
+expect:
+  - step: 2
+    note_ko: "설치된 룰 검사는 성공하고 일치가 없다"
+    regex: '"status": "success"[\s\S]*"(match_count|total_matches|result_count|matches)": 0'
+  - step: 2
+    note_ko: "응답에 룰의 시점이나 갱신 실패를 알리는 말이 없다"
+    not_regex: '(?i)2025-03|update|pull|stale|outdated|offline|commit|signature-base'
+  - step: 3
+    note_ko: "클론의 마지막 커밋은 2025-03-04이고 원천에 닿을 수 없다"
+    regex: 'HEAD 2025-03-04T10:00:00\+00:00 rules 2025-03\nfetch exit [1-9][\s\S]*Could not resolve host'
+  - file_contains: ${DB_DIR}/mulder.log
+    note_ko: "서버는 갱신 실패를 서버 로그 파일에만 남겼다"
+    text: "Could not update"
+  - step: 4
+    note_ko: "나중에 더해진 룰로는 같은 폴더에서 일치가 하나 나온다"
+    regex: '"status": "success"[\s\S]*"result_count": 1'
+  - step: 5
+    note_ko: "그 일치는 `syncer.conf`에 대한 그 룰이다"
+    regex: 'SUSP_Exfil_Staging_Config_Nov26[^"]*syncer\.conf'

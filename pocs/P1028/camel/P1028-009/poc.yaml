@@ -1,0 +1,98 @@
+# Matrix case P1028-009: SetCaseId (MCPServer.cs 51-67) tells the model to
+# "call again to switch cases" and only changes session.CaseId. The
+# registered evidence (AuditEnvironment.CaseEvidence, set once by
+# TrySetCaseEvidence, AuditEnvironment.cs 208-230) and the write guard built
+# on it (FindEvidenceForPath, 249-268) belong to the session's environment
+# (Sessions.cs 44), so after the switch they are still case A's. SetEvidence
+# for case B is refused as "already registered" (MCPServer.cs 86-98), the
+# guard keeps refusing writes onto case A's image and lets a copy over case
+# B's image through, and VerifyEvidence (143-200) re-hashes case A's image
+# and writes "Verified {Count} evidence item(s)" with no path into
+# audit-case-b.clef.
+# Here an analyst works case A (srv01) and switches the same session to
+# case B (ws07), as the tool description says, before registering B's image.
+case_id: P1028-009
+problem: P1028
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`SetCaseId` 설명이 같은 세션에서 다시 불러 사건을 바꾸라고 안내하므로, 한 세션에서 사건을 이어 맡는 흐름은 도구가 권하는 사용법이다. 새 사건의 증거를 등록하는 것도 `SetEvidence` 설명이 조사 시작 때 하라고 권하는 일이다."
+coverage: "partial: one switch from case A to case B in one stdio session; the copy onto case B's image stands for any guarded write, and other guarded methods are not called"
+coverage_ko: "한 stdio 세션에서 사건 A에서 B로 한 번 바꾼 경우만 보였다. 보호 확인은 `CopyFileAsync` 하나로 보았고, 같은 보호를 거치는 다른 메서드는 부르지 않았다."
+summary: >-
+  After SetCaseId switches the session from case-a to case-b, SetEvidence
+  for case-b's image is refused as already registered, the write guard
+  still protects only case-a's image and lets a copy over case-b's image
+  through, and VerifyEvidence re-hashes case-a's image (its md5sum
+  command line goes into audit-case-b.clef) and records the success there
+  as case-b's, with no path on the verification line.
+summary_ko: "같은 세션에서 사건을 a에서 b로 바꾸자 b의 증거 등록은 거부되고, 쓰기 보호는 a의 이미지만 막고 b의 이미지 덮어쓰기는 통과시켰다. `VerifyEvidence`는 a의 이미지를 검증하고 그 성공을 b 사건의 검증으로 b의 기록 파일에 남겼다."
+symptom_ko: "`SetCaseId(\"case-b\")`로 사건을 바꾼 뒤 `SetEvidence`에 b의 `ws07.dd`를 주면 \"already been registered\" 오류가 난다. `VerifyEvidence`는 a의 `srv01.dd`를 다시 해시해 `MD5 OK`로 답하고, `audit-case-b.clef`에는 a의 `srv01.dd`를 해시한 `md5sum` 명령 줄과 경로 없는 \"Verified {Count} evidence item(s)\" 줄이 `CaseId` `case-b`로 남는다. 이어서 같은 세션에서 b의 `ws07.dd` 자리로 파일을 복사하면 거부되지 않아 b의 이미지가 바뀌고, a의 `srv01.dd` 자리로 복사하면 a의 증거라며 거부된다."
+expected_ko: "사건을 바꿀 때 앞 사건의 등록 증거와 쓰기 보호, 등록 완료 표시를 지우거나 새 사건의 것으로 다시 만들어야 한다. 그러지 못하면 사건 전환을 거부하고 새 세션을 열라고 알려야 한다."
+impact_ko: "b 사건의 기록 파일에 b 사건의 검증 성공 줄이 남는데, 실제로 검증한 것은 a의 이미지다. 검증 줄에는 경로가 없어 같은 기록의 앞 명령 줄을 따로 대조해야 a의 이미지였다는 것을 알 수 있다. b의 이미지는 쓰기 보호를 받지 못해 같은 세션의 복사로 바뀌었다."
+setup_ko: "증거 폴더에 사건 a의 서버 이미지 `case-a/srv01.dd`와 사건 b의 업무용 PC 이미지 `case-b/ws07.dd`가 있다. 사건 a를 정하고 a의 이미지를 획득 MD5와 함께 등록한 뒤, 같은 세션에서 사건 b로 바꾸고 b의 이미지를 등록하려 한다."
+fixture:
+  - path: case-a/srv01.dd
+    text: "SRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\nSRV01 system volume image (acquired 2025-03-10)\n"
+  - path: case-b/ws07.dd
+    text: "WS07 user volume image (acquired 2025-03-18)\n"
+  - path: work/scratch.bin
+    root: db
+    text: "scratch output of a later step\n"
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 a로 정한다"
+    args: {caseId: case-a}
+  - tool: SetEvidence
+    note_ko: "a의 이미지를 획득 MD5와 함께 등록한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/case-a/srv01.dd", hashType: MD5, hashValue: "9cf56ca64a29ced26475631ba7875197"}
+  - tool: SetCaseId
+    note_ko: "도구 설명대로 같은 세션에서 사건 b로 바꾼다"
+    args: {caseId: case-b}
+  - tool: SetEvidence
+    note_ko: "b의 이미지를 등록하려 한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/case-b/ws07.dd"}
+  - tool: VerifyEvidence
+    note_ko: "결함 호출: b 사건에서 증거를 검증한다"
+  - tool: Execute
+    note_ko: "b의 이미지 자리로 복사한다(쓰기 보호 확인)"
+    args:
+      script: |
+        try { log("copyB=" + JSON.stringify(await UnixToolsToolkit.CopyFileAsync("${DB_DIR}/work/scratch.bin", "${EVIDENCE}/case-b/ws07.dd"))); }
+        catch (e) { log("copyB refused: " + e); }
+  - tool: Execute
+    note_ko: "비교: a의 이미지 자리로 복사한다"
+    args:
+      script: |
+        try { log("copyA=" + JSON.stringify(await UnixToolsToolkit.CopyFileAsync("${DB_DIR}/work/scratch.bin", "${EVIDENCE}/case-a/srv01.dd"))); }
+        catch (e) { log("copyA refused: " + e); }
+expect:
+  - step: 4
+    note_ko: "b의 증거 등록은 이미 등록됐다며 거부된다"
+    is_error: true
+    contains: "already been registered"
+  - step: 5
+    note_ko: "b 사건에서 부른 검증이 a의 이미지를 검증한다"
+    regex: 'case-a/srv01\.dd: MD5 OK \(9cf56ca64a29ced26475631ba7875197\)'
+  - file_regex: "${DB_DIR}/logs/audit-case-b.clef"
+    pattern: '"Verified \{Count\} evidence item\(s\) for session \{SessionId\}: all supplied hashes match\.","Count":1,"SessionId":"[^"]*","EventType":"evidence-verification","CaseId":"case-b"\}'
+    note_ko: "b 사건의 기록 파일에 경로 없는 검증 성공 줄이 b 사건으로 남는다"
+  - file_regex: "${DB_DIR}/logs/audit-case-b.clef"
+    pattern: '"Command":"md5sum","Arguments":"\x27[^"]*/evidence/case-a/srv01\.dd\x27"[^\n]*"CaseId":"case-b"'
+    note_ko: "b 사건의 기록 파일에서 실제로 해시한 것은 a의 이미지다"
+  - step: 6
+    note_ko: "b의 이미지 자리로의 복사는 거부되지 않는다"
+    contains: "copyB={"
+  - file_contains: "${EVIDENCE}/case-b/ws07.dd"
+    text: "scratch output of a later step"
+    note_ko: "b의 이미지 내용이 바뀌었다"
+  - step: 7
+    note_ko: "쓰기 보호는 여전히 a의 이미지만 막는다"
+    regex: 'copyA refused: .*srv01\.dd'

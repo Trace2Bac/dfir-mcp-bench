@@ -1,0 +1,107 @@
+# The run uses variant camel-63f4cb2-short-idle: the same Camel commit with only the idle
+# session sweeper's eviction time cut from 4 hours to 3 minutes (servers/camel/patches/
+# short-idle-evict.patch), so the wait is minutes. The eviction itself is unchanged; on
+# the real server the same happens after 4 hours without a call.
+# Matrix case P1027-016: `camel create-case` writes the case folder's
+# .claude/settings.json with Stop and SessionEnd hooks that run
+# `dotnet <Camel.CLI.dll> preserve-chatlog` (CaseTemplate/settings.json
+# 29-50, Program.cs 191-196). The hook copies the transcript and runs
+# BakeReport (Program.cs 255-292, 500-507), which builds
+# reports/report.html and embeds one audit file as reports/audit-data.js.
+# ResolveCaseId (355-363) takes the audit file's name only when logs/ holds
+# exactly one audit-*.clef; with two it falls back to the case folder's
+# name and embeds only that file. In a stdio session idle for the sweeper's
+# time, the session is evicted and the next call gets the case id
+# "default" (Sessions.cs 111-127, MCPServer.cs 531-532), so its commands go
+# to logs/audit-default.clef, which the report leaves out with no note.
+# Here the case folder is made by `create-case <parent> ws07-intrusion
+# --local`, the server is started as its .mcp.json does, and the hook is run
+# by hand with the payload Claude Code gives it (session_id and
+# transcript_path) after the calls. The hook command create-case writes is
+# `dotnet <dll>`; in this image the dotnet on PATH has only the .NET 10
+# runtime, so the hook is run with /opt/dotnet9/dotnet, the runtime the
+# server itself runs on. The transcript is a two-line Claude Code transcript
+# written for this PoC.
+case_id: P1027-016
+problem: P1027
+server: camel
+variant: camel-63f4cb2-short-idle
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "분석가는 긴 작업을 기다리거나 자리를 비우며 몇 시간 동안 서버를 부르지 않을 수 있고, 같은 세션으로 이어 가면 세션이 정리된 뒤의 호출이 `default` 사건으로 기록된다. 보고서는 `create-case`가 넣은 hook이 대화가 끝날 때마다 다시 만든다."
+coverage: "partial: two audit files made by an idle eviction, with the report baked by the SessionEnd/Stop hook command run by hand; other ways to get a second audit file (a SetCaseId with another id) are not run"
+coverage_ko: "세션 정리로 기록 파일이 둘이 된 경우만 보였고, hook은 Claude Code가 주는 입력 형식으로 손으로 실행했다. 다른 사건 ID로 `SetCaseId`를 불러 기록 파일이 둘이 되는 경우는 실행하지 않았다."
+summary: >-
+  In a case folder made by create-case, the first Execute is recorded in
+  audit-ws07-intrusion.clef and, after the session is evicted for being
+  idle, the next one in audit-default.clef; the preserve-chatlog hook then
+  bakes reports/audit-data.js from audit-ws07-intrusion.clef only, and the
+  report has no sign of the later execution or of the other audit file.
+summary_ko: "세션이 쉬다 정리된 뒤의 호출은 `audit-default.clef`에 기록되는데, hook이 만든 보고서에는 사건 기록 파일 하나만 실려 그 뒤의 실행과 다른 기록 파일이 있다는 사실이 빠졌다."
+symptom_ko: "`SetCaseId(\"ws07-intrusion\")` 뒤의 첫 `Execute`는 `audit-ws07-intrusion.clef`에 남는다. 5분 동안 쉬어 세션이 정리된 뒤의 `Execute`는 응답 끝이 `[audit] case=default`이고 `audit-default.clef`에 남는다. 이어 hook 명령 `preserve-chatlog`를 돌리면 `reports/audit-data.js`에는 `audit-ws07-intrusion.clef`만 실리고, 뒤 실행의 `Failed password` 검색은 보고서 파일 어디에도 없으며 다른 기록 파일이 있다는 표시도 없다."
+expected_ko: "보고서를 만들 때 사건 폴더의 기록 파일을 모두 싣거나, 싣지 않은 기록 파일이 있으면 보고서에 그 이름과 함께 빠졌다고 표시해야 한다."
+impact_ko: "보고서만 읽는 사람은 세션이 정리된 뒤의 실행을 알지 못하고, 보고서의 기록을 사건의 전체 기록으로 읽는다."
+setup_ko: "증거 폴더에 업무용 PC ws07의 `auth.log`가 있다. `create-case`로 사건 폴더 `ws07-intrusion`을 만들고, 그 `.mcp.json`대로 서버를 띄웠다. Claude Code가 hook에 넘기는 대화 기록 파일을 하나 두었다."
+fixture:
+  - path: ws07/auth.log
+    text: |
+      Mar 14 08:55:12 ws07 sshd[5120]: Accepted publickey for deploy from 198.51.100.20 port 52210 ssh2
+      Mar 14 22:10:41 ws07 sshd[6210]: Failed password for root from 203.0.113.50 port 40112 ssh2
+      Mar 14 22:10:47 ws07 sshd[6210]: Failed password for root from 203.0.113.50 port 40112 ssh2
+  - path: transcript.jsonl
+    root: db
+    text: |
+      {"type":"user","sessionId":"s1","timestamp":"2025-03-15T01:00:00.000Z","message":{"role":"user","content":"Review ws07 auth.log for logins."}}
+      {"type":"assistant","sessionId":"s1","timestamp":"2025-03-15T01:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Searching auth.log."}]}}
+setup:
+  - "cd ${DB_DIR} && /opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll create-case ${DB_DIR} ws07-intrusion --local && grep -c preserve-chatlog ${DB_DIR}/ws07-intrusion/.claude/settings.json"
+server_command: "/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --local --case-dir ${DB_DIR}/ws07-intrusion"
+steps:
+  - tool: SetCaseId
+    note_ko: "`create-case`의 사건 ID로 정한다"
+    args: {caseId: ws07-intrusion}
+  - tool: Execute
+    note_ko: "첫 분석: 로그인 성공 줄을 찾는다"
+    timeout_s: 120
+    args:
+      script: |
+        log(JSON.stringify(await DiskAnalysisToolkit.GrepLinesAsync("${EVIDENCE}/ws07/auth.log", ["Accepted"])));
+  - run: "sleep 300"
+    note_ko: "5분 동안 서버를 부르지 않는다(이 variant의 세션 정리 3분, 점검 1분 간격. 원래 서버에서는 4시간)"
+    timeout_s: 600
+  - tool: Execute
+    note_ko: "같은 세션에서 이어서 로그인 실패 줄을 찾는다"
+    timeout_s: 120
+    args:
+      script: |
+        log(JSON.stringify(await DiskAnalysisToolkit.GrepLinesAsync("${EVIDENCE}/ws07/auth.log", ["Failed password"])));
+  - run: "cd ${DB_DIR}/ws07-intrusion && printf '{\"session_id\":\"s1\",\"transcript_path\":\"%s\"}' ${DB_DIR}/transcript.jsonl | CLAUDE_PROJECT_DIR=${DB_DIR}/ws07-intrusion /opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll preserve-chatlog; echo rc=$?; ls ${DB_DIR}/ws07-intrusion/logs ${DB_DIR}/ws07-intrusion/reports"
+    note_ko: "결함 단계: 대화가 끝날 때 hook이 하는 대로 `preserve-chatlog`를 돌려 보고서를 만든다"
+    timeout_s: 300
+expect:
+  - step: 2
+    note_ko: "첫 분석은 사건 ID로 기록된다"
+    contains: "[audit] case=ws07-intrusion "
+  - step: 4
+    note_ko: "세션이 정리된 뒤의 분석은 `default` 사건으로 기록된다"
+    contains: "[audit] case=default "
+  - step: 4
+    note_ko: "뒤 분석도 결과를 정상으로 돌려준다"
+    contains: "203.0.113.50"
+  - file_contains: "${DB_DIR}/ws07-intrusion/logs/audit-default.clef"
+    text: "Failed password"
+    note_ko: "뒤 분석의 명령은 `audit-default.clef`에 있다"
+  - step: 5
+    note_ko: "hook이 보고서를 만들었다"
+    regex: 'Baked report \([0-9]+ data file\(s\)\)'
+  - file_contains: "${DB_DIR}/ws07-intrusion/reports/audit-data.js"
+    text: "logs/audit-ws07-intrusion.clef (embedded)"
+    note_ko: "보고서에는 사건 ID의 기록 파일 하나만 실린다"
+  - file_not_contains: "${DB_DIR}/ws07-intrusion/reports/audit-data.js"
+    text: "Failed password"
+    note_ko: "세션이 정리된 뒤의 실행은 보고서의 기록에 없다"
+  - file_not_contains: "${DB_DIR}/ws07-intrusion/reports/report.html"
+    text: "audit-default"
+    note_ko: "보고서에는 빠진 기록 파일이 있다는 표시가 없다"

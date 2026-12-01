@@ -1,0 +1,65 @@
+# Matrix case P3085-030: run_plaso runs log2timeline and psort with neither
+# --logfile nor a working folder (tools/extract/plaso.py 38-48, 136-152,
+# 175-200). log2timeline then writes its own log file,
+# log2timeline-<time>.log.gz, into its current folder, which is the server
+# process's working folder (psort of this Plaso version writes none). The server neither sets that place nor reports
+# the files.
+# The server is started the way its client starts it from the working folder
+# mulder documents (README.md 63: `~/.mulder/workspace`, here
+# ${OUTSIDE}/workspace). The disk image is a real FAT16 file system made
+# with mkfs.fat and mcopy; log2timeline and psort are the image's own Plaso.
+case_id: P3085-030
+problem: P3085
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "`run_plaso`를 부를 때마다 Plaso가 기본 동작대로 로그 파일을 쓰므로 특별한 조건 없이 생긴다. 서버의 작업 폴더는 클라이언트가 서버를 띄운 폴더이고, 문서는 `~/.mulder/workspace`를 그 폴더로 안내한다."
+coverage: full
+summary: >-
+  After run_plaso on a disk image answers success, the server's working
+  folder holds a new log2timeline-<time>.log.gz written by Plaso, outside
+  the case folder; the response does not name it.
+summary_ko: "디스크 이미지에 `run_plaso`가 성공을 돌려준 뒤, 서버의 작업 폴더에 Plaso가 쓴 `log2timeline-<시각>.log.gz`가 새로 생긴다. 사건 폴더 밖이고, 응답은 그 파일을 알리지 않는다."
+symptom_ko: "이 서버는 log2timeline에 로그 위치(`--logfile`)도 작업 폴더도 주지 않아, Plaso의 로그 파일이 서버 프로세스의 현재 폴더에 생긴다."
+expected_ko: "부른 프로그램의 로그 파일도 사건 폴더 아래 정한 곳에 쓰게 하고, 그 위치를 응답이나 기록에 남겨야 한다."
+impact_ko: "Plaso 로그가 사건과 상관없는 작업 폴더에 쌓여, 어느 사건의 어느 실행에서 나온 로그인지 사건 자료로 찾을 수 없다."
+setup_ko: "FAT16 디스크 이미지로 사건을 만들고, 문서가 적은 작업 폴더에서 서버를 띄운 뒤 `run_plaso`(`filestat` 파서)를 부른다."
+setup:
+  - mkdir -p ${OUTSIDE}/workspace ${EVIDENCE}/disk && dd if=/dev/zero of=${EVIDENCE}/disk/WKS-0142.dd bs=1M count=16 2>/dev/null && mkfs.fat -F 16 -n WKS0142 ${EVIDENCE}/disk/WKS-0142.dd
+  - printf 'Get-ChildItem C:\\Users\\jlee\\Documents | Out-File C:\\Users\\jlee\\AppData\\Local\\Temp\\list.txt\r\n' > ${OUTSIDE}/inventory.ps1 && mmd -i ${EVIDENCE}/disk/WKS-0142.dd ::/Users ::/Users/jlee ::/Users/jlee/AppData ::/Users/jlee/AppData/Local ::/Users/jlee/AppData/Local/Temp && mcopy -i ${EVIDENCE}/disk/WKS-0142.dd ${OUTSIDE}/inventory.ps1 ::/Users/jlee/AppData/Local/Temp/
+server_command: sh -c 'cd ${OUTSIDE}/workspace && exec mulder serve --db-dir ${DB_DIR}'
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+  - run: ls -1 ${OUTSIDE}/workspace | wc -l
+    note_ko: "비교: `run_plaso` 전 작업 폴더의 파일 수"
+  - tool: run_plaso
+    note_ko: "결함 호출: 디스크 이미지의 타임라인 만들기"
+    args:
+      evidence_path: ${EVIDENCE}/disk/WKS-0142.dd
+      parsers: filestat
+    timeout_s: 580
+  - run: ls -1 ${OUTSIDE}/workspace; echo "--- db"; ls -1 ${DB_DIR} | grep -c 'log\.gz$' || true
+    note_ko: "확인: 작업 폴더에 생긴 파일과 사건 폴더의 Plaso 로그 수"
+expect:
+  - step: 2
+    note_ko: "`run_plaso` 전 작업 폴더는 비어 있다"
+    regex: '^0\n'
+  - step: 3
+    note_ko: "`run_plaso`는 성공을 돌려준다"
+    regex: '"status": "success",\s*"source": "plaso\.timeline"'
+  - step: 3
+    note_ko: "응답에 Plaso 로그 파일이 없다"
+    not_regex: 'log\.gz|logfile'
+  - step: 4
+    note_ko: "작업 폴더에 log2timeline의 로그 파일이 생겼다"
+    regex: '^log2timeline-\d{8}T\d{6}\.log\.gz\n'
+  - step: 4
+    note_ko: "사건 폴더에는 Plaso 로그가 없다"
+    regex: '--- db\n0\n'

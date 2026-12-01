@@ -1,0 +1,96 @@
+# Matrix case P3075-021: AuditEnvironment.ExecuteCommandAsync
+# (AuditEnvironment.cs 433-455) writes the command's audit row (AuditCommand,
+# "CMD {Host} {Command} {Arguments} ...") only after ExecuteAsync returns.
+# When the client cancels an Execute call, the server trips the
+# environment's cancellation (MCPServer.cs 306-309); the local environment
+# kills the process tree and rethrows OperationCanceledException
+# (LocalEnvironment.cs 221-224, 242-247), so the line at 455 is never
+# reached and the command that ran is not in the per-case audit file
+# (<case-dir>/logs/audit-<caseId>.clef, Program.cs 70-73, Runtime.cs
+# 161-195). The Execute boundary rows ("started" with the script,
+# "cancelled", MCPServer.cs 311 and 346) are written.
+# Here UnixToolsToolkit.CopyFileAsync (UnixToolsToolkit.cs 89-101) stages
+# the DC01 memory image of The Stolen Szechuan Sauce (2 GiB, data:
+# szechuan-memory) into the case folder; the client gives up after a few
+# seconds. A small copy run to the end before it shows the rows a finished
+# copy leaves. The server's stdin is copied with tee into ${DB_DIR} to show
+# the notifications/cancelled message reached it.
+case_id: P3075-021
+problem: P3199
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+data: szechuan-memory
+realism: "possible"
+realism_ko: "사용자가 몇 분 걸리는 복사나 분석 호출을 도중에 멈추면 클라이언트가 취소 알림을 보낸다. 서버는 20초마다 진행 알림을 보내 클라이언트의 대기 시간 제한을 피하려 하므로(`MCPServer.cs`의 `HeartbeatInterval`), 주된 경로는 사용자 중단이다. 이 PoC의 8초 시간 제한은 사용자 중단을 대신한 것이다."
+coverage: partial
+coverage_ko: "로컬 모드의 취소만 보였다. SSH 모드의 취소는 돌리지 않았다. 취소 말고 다른 예외는 `ExecuteAsync`가 실패 결과로 바꿔 기록되므로 이 사례에 들지 않는다."
+summary: >-
+  An Execute call that stages a 2 GiB memory image with CopyFileAsync is
+  cancelled by the client; cp has already written part of the copy into the
+  case folder, but the per-case audit file has the mkdir of that call and no
+  row for the cp command, while a finished copy before it has one.
+summary_ko: "2GiB 메모리 이미지를 `CopyFileAsync`로 사건 폴더에 복사하던 `Execute` 호출이 취소되었다. `cp`는 이미 복사본 일부를 썼는데, 사건 기록에는 그 호출의 `mkdir`만 있고 `cp` 명령 줄이 없다. 앞서 끝까지 돈 복사는 `cp` 줄이 남았다."
+symptom_ko: "취소되기 전 `cp`는 메모리 이미지 2GiB 가운데 약 1GB를 사건 폴더에 썼다. 기록 파일에는 그 호출의 시작 줄(스크립트 원문), `mkdir` 줄, 취소 줄만 있고, 복사본을 쓴 `cp -p` 명령과 인자, 종료 상태는 한 줄도 없다. 끝까지 돈 앞 복사는 `cp` 명령과 인자, 종료 코드가 남았다."
+expected_ko: "명령은 시작할 때 기록하고, 끝나면 결과를 덧붙여야 한다. 취소나 예외로 끝나도 무엇을 어떤 인자로 실행했고 어떻게 끝났는지 남겨야 한다."
+impact_ko: "기록에는 취소된 호출의 스크립트 원문과 `mkdir`, 취소 줄만 있고, 사건 폴더에 약 1GB의 복사본을 쓴 `cp -p ... && find ...` 명령과 인자, 걸린 시간, 종료 상태가 없다. 스크립트 하나가 여러 명령을 내는 호출에서는 취소 때 어느 명령이 돌고 있었는지 기록으로 가릴 수 없다(뒤 문장은 코드로 미룬 추론이다)."
+setup_ko: "Stolen Szechuan Sauce 사건의 DC01 메모리 이미지(2GiB)를 읽기 전용 매체 자리에 두었다. 먼저 작은 접수 메모를 사건 폴더로 복사해 끝까지 돌렸다. 그다음 메모리 이미지 복사를 몇 초 만에 취소했다."
+# tee keeps a copy of what the client sends the server, to show the
+# notifications/cancelled message reached it.
+server_command: "sh -c 'tee ${DB_DIR}/mcp-stdin.log | /opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --local --case-dir ${DB_DIR}'"
+fixture:
+  - path: notes/intake.txt
+    text: |
+      Case: Stolen Szechuan Sauce
+      Host: CITADEL-DC01 (10.42.85.10), Windows Server 2012 R2
+      Memory acquired 2020-09-19 by the on-site responder
+steps:
+  - tool: SetCaseId
+    note_ko: "사건 ID를 정한다"
+    args: {caseId: szechuan-dc01}
+  - tool: Execute
+    note_ko: "비교: 작은 파일 복사는 끝까지 돈다"
+    args:
+      script: |
+        const r = await UnixToolsToolkit.CopyFileAsync("${EVIDENCE}/notes/intake.txt", "${DB_DIR}/cases/szechuan/notes/intake.txt");
+        log(JSON.stringify(r));
+    timeout_s: 120
+  - tool: Execute
+    note_ko: "결함 호출: 메모리 이미지 복사를 몇 초 만에 취소한다"
+    args:
+      script: |
+        const r = await UnixToolsToolkit.CopyFileAsync("${DATA}/szechuan-memory/citadeldc01.mem", "${DB_DIR}/cases/szechuan/memory/citadeldc01.mem");
+        log(JSON.stringify(r));
+    timeout_s: 8
+  - run: |
+      sleep 5
+      d=${DB_DIR}/cases/szechuan/memory/citadeldc01.mem
+      echo "cp left running: $(ps -eo args | grep -c '^/usr/bin/[c]p -p')"
+      echo "copy bytes=$(stat -c %s $d), source bytes=$(stat -L -c %s ${DATA}/szechuan-memory/citadeldc01.mem)"
+      echo "cp rows in audit: $(grep -c '"Command":"/usr/bin/cp"' ${DB_DIR}/logs/audit-szechuan-dc01.clef)"
+    note_ko: "취소 뒤 사건 폴더에 생긴 복사본과 기록의 `cp` 줄 수를 본다"
+    timeout_s: 120
+expect:
+  - file_contains: "${DB_DIR}/mcp-stdin.log"
+    text: "notifications/cancelled"
+    note_ko: "취소 알림이 서버에 닿았다"
+  - step: 3
+    timed_out: true
+    note_ko: "메모리 이미지 복사 호출은 끝나기 전에 취소되었다"
+  - step: 4
+    regex: "copy bytes=[1-9]\\d*, source bytes=2147483648"
+    note_ko: "취소 전에 `cp`가 사건 폴더에 복사본 일부를 썼다"
+  - file_regex: "${DB_DIR}/logs/audit-szechuan-dc01.clef"
+    pattern: "\"Command\":\"/usr/bin/cp\",\"Arguments\":\"-p '[^']*/notes/intake\\.txt'"
+    note_ko: "끝까지 돈 복사는 `cp` 명령과 인자가 기록된다"
+  - file_regex: "${DB_DIR}/logs/audit-szechuan-dc01.clef"
+    pattern: "\"Command\":\"mkdir\",\"Arguments\":\"-p '[^']*/cases/szechuan/memory'"
+    note_ko: "취소된 호출의 앞 명령(`mkdir`)은 기록된다"
+  - file_not_contains: "${DB_DIR}/logs/audit-szechuan-dc01.clef"
+    text: "citadeldc01.mem' '"
+    note_ko: "취소된 호출에서 복사본을 쓴 `cp` 명령은 기록에 없다"
+  - file_contains: "${DB_DIR}/logs/audit-szechuan-dc01.clef"
+    text: "\"Phase\":\"cancelled\""
+    note_ko: "기록에는 호출이 취소되었다는 줄만 있다"

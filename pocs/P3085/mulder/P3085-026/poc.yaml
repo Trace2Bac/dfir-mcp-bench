@@ -1,0 +1,101 @@
+# Matrix case P3085-026: run_binwalk with extract=True runs `binwalk -e
+# <target>` with neither an output folder (-C) nor a working folder (cwd)
+# (tools/extract/carving.py 639-700). binwalk 2.x extracts into
+# _<name>.extracted under its current folder, so the extracted files land in
+# the server process's working folder. The tool description says the files
+# go "into a temp directory"; the response does not say where they are.
+# The server is started the way its client starts it from the working folder
+# mulder documents (README.md 63: `~/.mulder/workspace`, here
+# ${OUTSIDE}/workspace).
+# binwalk is the image's own binwalk 2.3.3 (Debian python3-binwalk). The
+# image's Python 3.12 has no `imp` module, which binwalk's plugin loader
+# imports, so binwalk does not start as installed; the stub named binwalk
+# runs that same /usr/bin/binwalk with a minimal `imp` (load_source through
+# importlib) on PYTHONPATH, the way it runs on a Python that still has `imp`.
+# The zip inside the file is extracted by binwalk's 7z rule (unzip and jar
+# are not installed).
+case_id: P3085-026
+problem: P3085
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "펌웨어나 알 수 없는 바이너리에서 숨은 파일을 꺼내는 것은 흔한 분석이다. 이 이미지의 binwalk는 Python 3.12에서 뜨지 않아 `imp` 대체 모듈을 둔 래퍼로 같은 binwalk를 실행했다. SIFT처럼 binwalk가 동작하는 설치에서 생기는 상황이다."
+coverage: "partial: shown with binwalk 2.3.3; binwalk 3 writes to an extractions folder instead, also under the current folder, which is not run"
+coverage_ko: "binwalk 2.3.3으로 보였다. binwalk 3은 현재 폴더 아래 `extractions` 폴더에 쓰는데, 그 버전은 실행하지 않았다."
+summary: >-
+  run_binwalk(extract=True) on a firmware file in the evidence folder answers
+  success with binwalk's scan listing only, while binwalk has written
+  _fw-0142.bin.extracted with the embedded zip and its file into the server's
+  working folder, outside the case folder and outside any temporary folder.
+summary_ko: "증거 폴더의 펌웨어 파일에 `run_binwalk(extract=True)`를 부르면 응답은 binwalk의 탐색 목록만 담아 성공을 돌려주고, binwalk는 꺼낸 zip과 그 안의 파일을 `_fw-0142.bin.extracted`로 서버의 작업 폴더에 쓴다. 사건 폴더도 임시 폴더도 아닌 곳이다."
+symptom_ko: "이 서버는 binwalk의 추출 위치를 정하지 않아, 꺼낸 파일이 서버 프로세스의 현재 폴더에 생기고 응답에는 그 위치가 없다."
+expected_ko: "추출 위치를 사건 폴더 아래 같은 정한 곳으로 지정하고(`-C`), 응답에 그 위치를 알려야 한다."
+impact_ko: "꺼낸 파일이 사건과 상관없는 작업 폴더에 남아, 응답만으로는 어디에 무엇이 생겼는지 알 수 없고 다른 사건에서 꺼낸 파일과 같은 폴더에 쌓인다."
+setup_ko: "증거 폴더에 zip이 들어 있는 펌웨어 파일을 두고, 문서가 적은 작업 폴더에서 서버를 띄운 뒤 `run_binwalk(extract=True)`를 부른다."
+fixture:
+  - path: tools/pyshim/imp.py
+    root: outside
+    text: |
+      # Minimal stand-in for the `imp` module removed in Python 3.12: binwalk
+      # 2.3.3 only calls imp.load_source to load its plugins.
+      import importlib.machinery, importlib.util, sys
+      def load_source(name, path):
+          loader = importlib.machinery.SourceFileLoader(name, path)
+          spec = importlib.util.spec_from_loader(name, loader)
+          mod = importlib.util.module_from_spec(spec)
+          sys.modules[name] = mod
+          loader.exec_module(mod)
+          return mod
+stubs:
+  - name: binwalk
+    text: |
+      #!/bin/sh
+      # Runs the image's own binwalk 2.3.3 with the `imp` stand-in above.
+      PYTHONPATH=${OUTSIDE}/tools/pyshim${PYTHONPATH:+:$PYTHONPATH} exec /usr/bin/binwalk "$@"
+setup:
+  - |
+    mkdir -p ${OUTSIDE}/workspace ${EVIDENCE}/firmware ${OUTSIDE}/zipsrc
+    cd ${OUTSIDE}/zipsrc
+    printf 'admin:$1$k9X2$Qe7aYbN0cI3uT5wL8rP1/:0:0::/root:/bin/sh\n' > passwd
+    printf 'ntpdate -u 203.0.113.9\n' > rc.update
+    python3 - "${EVIDENCE}/firmware/fw-0142.bin" <<'PY'
+    import os, sys, zipfile
+    zipfile.ZipFile("cfg.zip", "w", zipfile.ZIP_DEFLATED).write("passwd")
+    with zipfile.ZipFile("cfg.zip", "a", zipfile.ZIP_DEFLATED) as z:
+        z.write("rc.update")
+    head = b"FWHD" + bytes(range(256)) * 16
+    open(sys.argv[1], "wb").write(head + open("cfg.zip", "rb").read() + b"\xff" * 512)
+    PY
+env:
+  PATH: ${STUBS}:${PATH}
+server_command: sh -c 'cd ${OUTSIDE}/workspace && exec mulder serve --db-dir ${DB_DIR}'
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: fw-0142
+  - tool: run_binwalk
+    note_ko: "결함 호출: 펌웨어 파일에서 숨은 파일 꺼내기"
+    args:
+      target_path: ${EVIDENCE}/firmware/fw-0142.bin
+      extract: true
+    timeout_s: 300
+  - run: cd ${OUTSIDE}/workspace && find . -type f | sort; echo "--- db"; find ${DB_DIR} -name '*extracted*' | head -3; echo "--- evidence"; find ${EVIDENCE} -name '*extracted*' | head -3
+    note_ko: "확인: 서버의 작업 폴더, 사건 폴더, 증거 폴더에 생긴 추출물"
+expect:
+  - step: 2
+    note_ko: "`run_binwalk`는 탐색 목록을 적재하고 성공을 돌려준다"
+    regex: '"status": "success",\s*"source": "binwalk\.scan"'
+  - step: 2
+    note_ko: "응답에 꺼낸 파일의 위치가 없다"
+    not_regex: '\.extracted|workspace'
+  - step: 3
+    note_ko: "꺼낸 zip과 파일이 서버의 작업 폴더에 생겼다"
+    regex: '\./_fw-0142\.bin\.extracted/[^\n]*\.zip\n[\s\S]*\./_fw-0142\.bin\.extracted/[^\n]*rc\.update'
+  - step: 3
+    note_ko: "사건 폴더와 증거 폴더에는 추출물이 없다"
+    regex: '--- db\n--- evidence\n?$'

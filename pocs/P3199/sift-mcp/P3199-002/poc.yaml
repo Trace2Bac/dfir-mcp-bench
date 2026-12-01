@@ -1,0 +1,82 @@
+# Matrix case P3199-002: run_command (sift_mcp/tools/generic.py 98, 152-162)
+# takes the binary's base name from command[0] ("Strip path prefix") and runs
+# whatever find_binary(name) finds (environment.py 46-65: PATH first), so a
+# full path the caller gives is not what runs when another file of that name
+# is on PATH. sift-mcp's audit entry (sift_mcp/server.py 405-438) records
+# params.command as received; the path that ran is only in result_summary's
+# resolved_path, which comes from the catalog's version probe (server.py
+# 323-334) and is empty for a tool not in the catalog. So the entry of this
+# run names the analyst's build and never the one that ran. The only trace
+# of the path that ran is the saved output's file name (executor.py 257-260:
+# the first 40 characters of the resolved command[0], every character that is
+# not a letter, digit, - or _ made "_"), which is not the command and cannot
+# be turned back into the path. The answer's data.command does have it.
+# The two programs are stand-ins for one analyst-built parser: the newer
+# build the analyst keeps in a tools folder (given by full path) and an older
+# copy of the same name earlier on PATH (put there with the PoC's env, as a
+# host's /usr/local/bin would hold it). Each prints its own version and then
+# the lines of the file it is given, as a log filter would.
+case_id: P3199-002
+problem: P3199
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "카탈로그에 없는 분석가 도구를 새 버전 경로로 지정해 부르는데, 같은 이름의 옛 사본이 PATH 앞쪽(예: `/usr/local/bin`)에 남아 있는 경우다. 도구 설명은 `run_command`에 아무 명령이나 넘기도록 안내한다."
+coverage: "partial: a tool outside the catalog given by full path; the EZ tools' dotnet rewrite and the version probe's own run are not shown"
+coverage_ko: "카탈로그에 없는 도구를 전체 경로로 준 경우만 보였다. EZ 도구를 `dotnet`과 .dll로 바꿔 실행하는 경우와 버전 확인 실행은 돌리지 않았다. 실행 경로는 기록의 `output_file` 이름에 글자를 `_`로 바꾼 40자까지의 조각으로만 남는다(명령으로 적힌 것이 아니고 경로로 되살릴 수 없다)."
+summary: 'run_command(["<tools>/ualparse", <log>]) runs the copy of ualparse on PATH (its output says version 1.4 and the answer''s data.command has the PATH copy''s path), not the 2.0 build at the given path; the audit entry''s params.command has only the given path, and the path that ran is in the entry only as a mangled piece of the saved output''s file name.'
+summary_ko: "`run_command([\"<도구 폴더>/ualparse\", <로그>])`는 지정한 경로의 2.0 빌드가 아니라 PATH에 있는 같은 이름의 사본을 실행한다(출력에 1.4가 찍히고 응답의 `data.command`에 PATH 쪽 경로가 있다). 호출 기록의 `params.command`에는 지정한 경로만 있고, 실제로 실행한 경로는 저장한 출력 파일 이름에 글자를 `_`로 바꾼 조각으로만 남는다."
+symptom_ko: "`run_command`는 받은 실행 파일 경로에서 이름만 떼어 PATH에서 다시 찾은 프로그램을 실행하고, 호출 기록에는 받은 명령만 적는다. 카탈로그에 없는 도구는 실제로 실행한 명령이 기록 항목에 남지 않는다."
+expected_ko: "호출 기록에 실제로 실행한 명령(찾은 실행 파일의 경로와 인자 목록)을 받은 명령과 따로 남겨야 한다."
+impact_ko: "기록만 보는 사람은 지정한 2.0 빌드로 분석했다고 알고, 기록대로 다시 실행하면 다른 프로그램이 돈다. 실제로 1.4 사본이 실행됐다는 것은 기록으로 되짚을 수 없다."
+setup_ko: "분석가 도구 폴더에 새 빌드 `ualparse` 2.0이 있고, PATH 앞쪽 폴더에 같은 이름의 옛 사본 1.4가 있다. 사건을 만들고 새 빌드의 전체 경로로 로그를 처리하게 했다."
+env:
+  PATH: "${STUBS}:${PATH}"
+stubs:
+  - name: ualparse
+    text: |
+      #!/bin/sh
+      # The older copy on PATH: prints its version, then the file's lines.
+      echo "ualparse 1.4.0"
+      cat "$1"
+fixture:
+  - path: tools/ualparse
+    root: outside
+    mode: "755"
+    text: "#!/bin/sh\n# The analyst's newer build, given by full path: prints its version, then the file's lines.\necho \"ualparse 2.0.0\"\ncat \"$1\"\n"
+  - path: web01/access.log
+    text: "203.0.113.9 - - [02/Mar/2026:10:16:02 +0000] \"GET /admin/ HTTP/1.1\" 200 512\n198.51.100.40 - - [02/Mar/2026:10:17:44 +0000] \"GET / HTTP/1.1\" 200 1024\n"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "결함 호출: 새 빌드의 전체 경로로 로그 처리"
+    args: {command: ["${OUTSIDE}/tools/ualparse", "${EVIDENCE}/web01/access.log"], purpose: "Parse the web01 access log with the ualparse 2.0 build"}
+  - run: "grep '\"tool\": \"run_command\"' ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl"
+    note_ko: "확인: 그 호출의 기록 항목"
+expect:
+  - step: 2
+    note_ko: "실행된 것은 PATH 쪽 1.4 사본이다"
+    contains: "ualparse 1.4.0"
+  - step: 2
+    note_ko: "지정한 2.0 빌드는 실행되지 않았다"
+    not_contains: "ualparse 2.0.0"
+  - step: 2
+    note_ko: "응답의 `data.command`에는 실제로 실행한 PATH 쪽 경로가 있다"
+    regex: '"command": \[\s*"[^"]*/stubs/ualparse",'
+  - step: 3
+    note_ko: "기록의 `params.command`에는 지정한 도구 폴더의 경로만 있다"
+    regex: '"params": \{"command": \["[^"]*/outside/tools/ualparse", '
+  - step: 3
+    note_ko: "기록 항목 어디에도 실제로 실행한 PATH 쪽 경로가 없다"
+    not_contains: "/stubs/ualparse"
+  - step: 3
+    note_ko: "카탈로그에 없는 도구라 실행 경로를 담는 `resolved_path`도 없다"
+    not_contains: "resolved_path"
+  - step: 3
+    note_ko: "실행 경로는 출력 파일 이름에 `/`가 `_`로 바뀐 조각으로만 남는다"
+    regex: '"output_file": "[^"]*_stubs_ualparse_[0-9a-f]{8}_stdout\.txt"'

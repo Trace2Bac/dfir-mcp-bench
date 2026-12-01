@@ -20,8 +20,9 @@ commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
 display: source-vs-result
 level: mcp
 realism: possible
-realism_ko: "KAPE 같은 수집 도구의 결과를 USB 메모리에 담아 오는 일은 흔하고, 안전하게 제거하지 않은 USB 메모리에는 디렉터리 항목의 크기와 클러스터 체인 길이가 다른 FAT 손상이 흔히 남는다."
-coverage: full
+realism_ko: "KAPE 같은 수집 도구의 결과를 USB 메모리에 담아 오는 일은 흔하고, 안전하게 제거하지 않은 USB 메모리에는 디렉터리 항목의 크기와 클러스터 체인 길이가 다른 FAT 손상이 흔히 남는다. 이 PoC의 손상은 FAT 항목 하나를 체인 끝 표시로 바꿔 만든 것이고, `fsck.fat -n`이 같은 종류의 불일치(파일 크기와 클러스터 체인 길이가 다름)로 보고한다."
+coverage: "partial: of the three tools that use _icat_extract (parse_browser_history, parse_plist, query_sqlite_from_image), only parse_browser_history is run"
+coverage_ko: "`_icat_extract`를 쓰는 세 도구(`parse_browser_history`, `parse_plist`, `query_sqlite_from_image`) 가운데 `parse_browser_history`만 보였다."
 summary: >-
   On a USB triage image whose FAT ends Chrome's History cluster chain after
   16 KiB of its 77,824 bytes, parse_browser_history answers success with "No
@@ -114,6 +115,8 @@ steps:
       query: filedrop-share
   - run: stat -c %s ${OUTSIDE}/History; python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT url FROM urls ORDER BY last_visit_time DESC LIMIT 1").fetchone()[0])' ${OUTSIDE}/History; fsck.fat -n ${EVIDENCE}/disk/USB01.dd 2>&1 | grep -i -A1 '/history'
     note_ko: "비교: 매체에 넣은 원래 DB의 크기와 마지막 방문, `fsck.fat`이 보는 손상"
+  - run: ino=$(fls -r -p ${EVIDENCE}/disk/USB01.dd | grep 'Default/History$' | awk '{print $2}' | tr -d ':'); icat ${EVIDENCE}/disk/USB01.dd $ino > ${OUTSIDE}/History.icat; echo "icat exit $?"; stat -c %s ${OUTSIDE}/History.icat
+    note_ko: "비교: 서버가 쓰는 것과 같은 `icat`으로 그 inode를 꺼낸 종료 코드와 길이"
 expect:
   - step: 3
     condition: whole
@@ -139,3 +142,7 @@ expect:
     condition: damaged
     note_ko: "매체의 원래 DB에는 FileDrop 업로드 방문이 있고, 볼륨의 DB는 체인이 끊겨 있다"
     regex: '^77824\nhttps://transfer\.filedrop-share\.example/upload\n[\s\S]*File size is 77824 bytes, cluster chain length is 16384 bytes\.'
+  - step: 6
+    condition: damaged
+    note_ko: "`icat`은 0으로 끝나고 16 KiB만 내놓는다(서버는 이 짧은 출력을 사본으로 받는다)"
+    regex: 'icat exit 0\n16384\n'

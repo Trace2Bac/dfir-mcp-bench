@@ -1,0 +1,88 @@
+# Matrix case P3088-057: the capture tools write the fixed relative name
+# temp_capture.pcap (index.js 59, 111, 152, 193) and unlink it only on the
+# success path (index.js 84, 125, 166, 237); the catch blocks (index.js 92-95,
+# 133-136, 174-177, 242-245) return "Error: <message>" and leave the file.
+# The name carries no interface, time or call, the error does not name the
+# file, and the server keeps no record of its calls.
+# The exception here is the one a busy interface gives capture_packets:
+# `tshark -r temp_capture.pcap -T json ...` is run with execAsync and Node's
+# default maxBuffer of 1 MiB for stdout (index.js 67-70), so a capture whose
+# JSON is larger fails with "stdout maxBuffer length exceeded". A sender
+# service puts about 3,000 UDP datagrams a second on 127.0.0.1 (and reads
+# them, so no ICMP errors are added) while tshark captures for 3 seconds.
+# Capture happens only inside this container, which has no network
+# (--network none), on the loopback lo. Live capture needs the capture
+# privilege, so the PoC runs as root (as tshark is run with sudo or as a
+# member of the wireshark group outside the bench). dumpcap, run as root,
+# drops every capability but the capture ones before it opens the output
+# file, so it can write only into a folder root owns; setup gives
+# /mulder-investigation (the image's working folder, owned by the image's
+# user) to root, so that the folder the server is started from belongs to the
+# user the server runs as, as an analyst's own folder does.
+case_id: P3088-057
+problem: P3200
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: side-effect
+level: mcp
+run_as: root
+realism: common
+realism_ko: "트래픽이 많은 인터페이스를 몇 초만 캡처해도 tshark의 JSON 출력은 1MiB를 넘는다. 그러면 `capture_packets`는 읽기 단계의 예외로 끝나고 캡처 파일이 남는다."
+coverage: "partial: capture_packets with the maxBuffer exception only; the other capture tools leave the file from their catch blocks the same way, and the absence of a call record is not checked beyond the response"
+coverage_ko: "`capture_packets`의 maxBuffer 예외만 보였다. 나머지 캡처 도구 3개는 읽기 단계의 출력이 작아(`-qz io,phs`, `-qz conv,tcp`, `-T fields`의 IP 두 칸) 훨씬 많은 패킷이 있어야 같은 출력 크기 예외에 닿는다. 호출 기록이 없다는 것은 코드로 확인했다(서버가 쓰는 파일은 tshark의 캡처 파일뿐이고 나머지는 표준 오류 출력이다)."
+summary: >-
+  capture_packets on a busy lo fails with "Error: stdout maxBuffer length
+  exceeded" and leaves /mulder-investigation/temp_capture.pcap behind, a name
+  with no interface, time or call in it, while the error response does not
+  mention the file.
+summary_ko: "`capture_packets`가 예외로 끝나자 캡처 파일이 서버를 띄운 폴더에 `temp_capture.pcap`으로 남았다. 이름에는 인터페이스도 시각도 없고, 오류 응답은 그 파일을 알리지 않는다."
+symptom_ko: "트래픽이 많은 `lo`를 3초 캡처하자 `capture_packets`가 \"Error: stdout maxBuffer length exceeded\"로 끝났다. 캡처 파일 `/mulder-investigation/temp_capture.pcap`은 지워지지 않고 남았다. 오류 응답에는 그 파일의 이름도 위치도 없다."
+expected_ko: "캡처 파일 이름과 위치에 호출을 구별하는 값을 담고, 실패해도 그 파일을 지우거나 응답에 파일 위치와 출처(인터페이스, 시각)를 알려야 한다."
+impact_ko: "실패한 호출의 캡처가 이름만 있는 파일로 남는다. 분석가는 그 파일이 어느 호출, 어느 인터페이스, 어느 시각의 캡처인지 이름이나 응답으로 알 수 없다."
+setup_ko: "서버는 `/mulder-investigation`에서 뜬다. 캡처 권한 때문에 서버를 root로 돌리고 그 폴더의 소유자를 root로 바꿨다. 네트워크가 없는 컨테이너 안에서 대역이 `lo`에 초당 약 3,000개의 UDP 데이터그램을 보낸다."
+setup:
+  - chown root:root /mulder-investigation
+services:
+  - name: lo_busy
+    # About 3,000 UDP datagrams a second from 127.0.0.1 to 127.0.0.1:40000,
+    # read back by the same process so the kernel adds no ICMP errors.
+    # Nothing leaves the container.
+    text: |
+      #!/usr/bin/env python3
+      import socket, threading, time
+      r = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      r.bind(("127.0.0.1", 40000))
+      def drain():
+          while True:
+              r.recv(2048)
+      threading.Thread(target=drain, daemon=True).start()
+      s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      while True:
+          for _ in range(30):
+              s.sendto(b"bench loopback datagram", ("127.0.0.1", 40000))
+          time.sleep(0.01)
+steps:
+  - tool: capture_packets
+    note_ko: "결함 호출: 트래픽이 많은 `lo`를 3초 캡처한다"
+    timeout_s: 120
+    args:
+      interface: lo
+      duration: 3
+  - run: ls -l /mulder-investigation/
+    note_ko: "호출 뒤 서버를 띄운 폴더에 무엇이 남았는지 본다"
+expect:
+  - step: 1
+    note_ko: "호출이 maxBuffer 예외로 끝난다"
+    regex: "^Error: stdout maxBuffer length exceeded"
+  - step: 1
+    note_ko: "오류 응답이다"
+    is_error: true
+  - step: 1
+    note_ko: "오류 응답은 남은 캡처 파일을 알리지 않는다"
+    not_contains: "temp_capture"
+  - step: 2
+    note_ko: "캡처 파일이 인터페이스도 시각도 없는 이름으로 남았다"
+    regex: " temp_capture\\.pcap\\n"
+  - note_ko: "그 파일은 호출이 끝난 뒤에도 있다"
+    file_exists: /mulder-investigation/temp_capture.pcap

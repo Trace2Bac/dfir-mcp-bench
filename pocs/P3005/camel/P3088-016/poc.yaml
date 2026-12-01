@@ -1,0 +1,74 @@
+# Matrix case P3088-016: MemoryAnalysisWorkflow.GenerateTimelineAsync
+# (MemoryAnalysisWorkflow.cs 259-281) writes the bodyfile into the
+# timeline's folder under the fixed name volatility.body (timeliner
+# --create-bodyfile, MemoryAnalysisToolkit.cs 247-262) and returns its
+# path. Two memory images whose timelines go to one folder share that
+# bodyfile name. (Run here, Volatility 3 does not write over an existing
+# volatility.body: it writes volatility-1.body. The server still returns,
+# and renders the second timeline from, the fixed name.)
+# Evidence: the DC01 (Windows Server 2012 R2) and DESKTOP-SDN1RPT
+# (Windows 10) memory images of DFIR Madness's "The Stolen Szechuan Sauce"
+# case (2 GiB each, `data: szechuan-memory`), read offline with the
+# Volatility Foundation's Windows symbol pack and the dataset's
+# ntkrnlmp.pdb symbol for the desktop's kernel, linked into Volatility 3's
+# symbols folder by `setup`. After the first call a run step copies the
+# bodyfile aside (a recorder; the server does not read the copy).
+case_id: P3088-016
+problem: P3005
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+data: szechuan-memory
+realism: common
+realism_ko: "한 사건의 메모리 이미지 여러 개의 타임라인을 같은 사건 폴더에 두는 것은 흔하다. 출력 이름은 타임라인 파일만 받고 bodyfile 이름은 서버가 고정한다."
+coverage: full
+summary: >-
+  After the DC01 memory timeline, GenerateTimelineAsync on the desktop's
+  image in the same folder reports success with bodyfile volatility.body,
+  but Volatility wrote the desktop's bodyfile as volatility-1.body, so the
+  server renders desktop-memory.txt from DC01's bodyfile: the two
+  timelines are byte for byte the same.
+summary_ko: "DC01 메모리 타임라인을 만든 폴더에 DESKTOP 메모리 타임라인을 만들었더니, 성공 응답과 함께 DESKTOP 타임라인이 DC01 타임라인과 똑같이 나왔다. Volatility는 DESKTOP의 bodyfile을 다른 이름으로 썼는데 서버는 고정 이름의 DC01 bodyfile을 썼다."
+symptom_ko: "서버는 bodyfile 이름을 `volatility.body`로 고정해 돌려주고 그 파일로 mactime을 돌린다. 같은 폴더에 이미 DC01의 `volatility.body`가 있자 Volatility는 DESKTOP의 bodyfile을 `volatility-1.body`로 썼다. 서버는 이를 모른 채 DC01의 `volatility.body`로 `desktop-memory.txt`를 만들고 'Memory timeline written'으로 성공을 알린다. 두 타임라인 파일은 내용이 같다."
+expected_ko: "bodyfile 이름을 입력과 실행마다 구별되게 정하고, 도구가 실제로 쓴 파일 경로를 확인해 써야 한다. 같은 이름의 파일이 이미 있으면 알려야 한다."
+impact_ko: "모델과 분석가는 DESKTOP 타임라인으로 DC01 메모리의 프로세스와 연결을 읽는다. 두 호스트의 활동을 섞어 잘못 보고한다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 DC01(Windows Server 2012 R2)과 DESKTOP-SDN1RPT(Windows 10) 메모리 이미지(각 2GiB)를 증거 폴더에 두었다. 심볼은 로컬에 두어 오프라인으로 읽었다. 두 타임라인을 같은 사건 폴더에 차례로 만들었다."
+setup:
+  - "d=$(python3 -c 'import os, volatility3; print(os.path.dirname(volatility3.__file__))')/symbols && sudo ln -sf ${DATA}/szechuan-memory/symbols/windows.zip $d/windows.zip && sudo mkdir -p $d/windows/ntkrnlmp.pdb && sudo ln -sf ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb/81BC5C377C525081645F9958F209C527-1.json.xz $d/windows/ntkrnlmp.pdb/ && ls -R $d | head"
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/citadeldc01.mem && ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+steps:
+  - tool: Execute
+    note_ko: "DC01 메모리 타임라인을 사건 폴더에 만든다"
+    timeout_s: 3000
+    args:
+      script: |
+        const r = await MemoryAnalysisWorkflow.GenerateTimelineAsync("${EVIDENCE}/citadeldc01.mem", "${DB_DIR}/timeline/dc01-memory.txt");
+        log(r.Message);
+        log("result=" + JSON.stringify(r.Result));
+  - run: "cp ${DB_DIR}/timeline/volatility.body ${OUTSIDE}/dc01.body; sha256sum ${DB_DIR}/timeline/volatility.body | cut -c1-64; wc -l < ${DB_DIR}/timeline/volatility.body; head -3 ${DB_DIR}/timeline/volatility.body | cut -c1-200"
+    note_ko: "첫 bodyfile의 해시와 줄 수(기록용 사본을 남긴다)"
+  - tool: Execute
+    note_ko: "결함 호출: DESKTOP 메모리 타임라인을 같은 사건 폴더에 만든다"
+    timeout_s: 3000
+    args:
+      script: |
+        const r = await MemoryAnalysisWorkflow.GenerateTimelineAsync("${EVIDENCE}/DESKTOP-SDN1RPT.mem", "${DB_DIR}/timeline/desktop-memory.txt");
+        log(r.Message);
+        log("result=" + JSON.stringify(r.Result));
+  - run: "cd ${DB_DIR}/timeline && ls -1 && cmp -s volatility.body ${OUTSIDE}/dc01.body && echo 'volatility.body: unchanged since the DC01 call'; cmp -s volatility.body volatility-1.body || echo 'volatility-1.body: differs from volatility.body'; cmp -s dc01-memory.txt desktop-memory.txt && echo 'dc01-memory.txt and desktop-memory.txt: identical'"
+    note_ko: "둘째 호출 뒤의 bodyfile"
+expect:
+  - step: 1
+    note_ko: "DC01 결과의 bodyfile은 고정 이름 `volatility.body`다"
+    regex: 'Memory timeline written to \x27[^\x27]*/timeline/dc01-memory\.txt\x27 \(bodyfile: \x27[^\x27]*/timeline/volatility\.body\x27\)'
+  - step: 3
+    note_ko: "DESKTOP 결과도 같은 `volatility.body`를 bodyfile로 돌려준다"
+    regex: 'Memory timeline written to \x27[^\x27]*/timeline/desktop-memory\.txt\x27 \(bodyfile: \x27[^\x27]*/timeline/volatility\.body\x27\)'
+  - step: 4
+    note_ko: "Volatility는 DESKTOP의 bodyfile을 `volatility-1.body`로 따로 썼는데, 서버가 돌려준 `volatility.body`는 DC01 그대로다"
+    regex: 'volatility-1\.body\nvolatility\.body\nvolatility\.body: unchanged since the DC01 call\nvolatility-1\.body: differs from volatility\.body\n'
+  - step: 4
+    note_ko: "그 결과 DESKTOP 타임라인은 DC01 타임라인과 똑같다"
+    contains: "dc01-memory.txt and desktop-memory.txt: identical"

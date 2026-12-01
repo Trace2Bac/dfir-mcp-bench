@@ -1,0 +1,57 @@
+# Matrix case P3199-003: findevil's call record is <FINDEVIL_LOGS_DIR>/audit.json,
+# written by _audit (src/findevil/server.py 48-56) with only tool, params,
+# result_summary and timestamp. _run_tool (90-109) runs the external
+# programs and passes nothing to the record: file_info runs `file -b <path>`
+# and `stat <path>` (171-175) and log_search runs grep with its options
+# (305-318), yet each record line keeps only the tool's own arguments.
+# The server is started with FINDEVIL_LOGS_DIR=${DB_DIR}, so the record is
+# ${DB_DIR}/audit.json.
+case_id: P3199-003
+problem: P3199
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "파일 정보와 로그 검색은 조사에서 흔히 부르는 도구이고, 모든 호출이 같은 기록 방식을 쓴다."
+coverage: full
+summary: file_info runs file and stat and log_search runs grep, but each audit.json line keeps only the tool's path and pattern; no command, program path or option is recorded.
+summary_ko: "`file_info`는 `file`과 `stat`을, `log_search`는 `grep`을 실행하지만 `audit.json`의 각 줄에는 도구가 받은 경로와 패턴만 남고 실행한 명령, 프로그램 경로, 옵션은 어디에도 없다."
+symptom_ko: "이 서버는 호출 안에서 외부 프로그램을 실행하고도 실행한 명령과 인자를 호출 기록에 적지 않는다."
+expected_ko: "호출 기록의 그 호출 항목에 실행한 프로그램과 인자 목록을 경계가 남는 꼴로 적어야 한다."
+impact_ko: "기록만으로는 서버가 어떤 프로그램을 어떤 옵션으로 실행했는지 되짚을 수 없다."
+setup_ko: "증거에 인증 로그 하나를 두었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar  3 02:11:04 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:12:30 web01 sshd[2230]: Accepted password for root from 203.0.113.7 port 51102 ssh2
+steps:
+  - tool: file_info
+    note_ko: "결함 호출: `file`과 `stat`을 실행하는 도구"
+    args:
+      path: ${EVIDENCE}/var/log/auth.log
+  - tool: log_search
+    note_ko: "결함 호출: `grep`을 실행하는 도구"
+    args:
+      path: ${EVIDENCE}/var/log/auth.log
+      pattern: "Accepted"
+  - run: cat ${DB_DIR}/audit.json
+    note_ko: "서버가 쓴 호출 기록을 그대로 본다"
+expect:
+  - step: 1
+    note_ko: "`file`과 `stat`의 출력이 응답에 있다(외부 프로그램을 실행했다)"
+    regex: '(?i)ASCII text[\s\S]*(Size|Modify|Access)'
+  - step: 2
+    note_ko: "`grep`이 찾은 줄이 응답에 있다"
+    contains: "Accepted password for root"
+  - file_regex: ${DB_DIR}/audit.json
+    note_ko: "`file_info` 기록에는 받은 경로만 있다"
+    pattern: '"tool": "file_info", "params": \{"path": "[^"]*/var/log/auth\.log"\}, "result_summary"'
+  - file_regex: ${DB_DIR}/audit.json
+    note_ko: "`log_search` 기록에는 받은 경로와 패턴만 있다"
+    pattern: '"tool": "log_search", "params": \{"path": "[^"]*/var/log/auth\.log", "pattern": "Accepted"\}, "result_summary"'
+  - step: 3
+    note_ko: "기록 어디에도 실행한 명령이나 프로그램 경로가 없다"
+    not_regex: '"(cmd|command|argv|exec|program)"|/usr/bin/(file|stat|grep)|"file -b|"grep -'

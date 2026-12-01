@@ -1,0 +1,120 @@
+# Matrix case P1007-007: ewf_mount exposes an E01 as <mount_point>/ewf1 and
+# mount_ntfs takes that raw device path back as `ewf_device`
+# (tools/ewf.py:83-91, 152-169). mount_ntfs mounts whatever device it is given
+# (read-only, ro,loop,norecover,offset=..., tools/ewf.py:103-130) and does not
+# check that the device was made from the evidence of the case whose trace is
+# open, nor that it was made by ewf_mount for this case at all.
+# Here two cases sit side by side under ${OUTSIDE}/cases (TRUDI_CASES_ROOT):
+# CASE-A's E01 is still attached from the earlier investigation (ewf_mount at
+# ${TMP}/mnt/ewf_a, never unmounted), CASE-B's E01 is attached for the
+# investigation now open. mount_ntfs for CASE-B, given CASE-A's device, mounts
+# CASE-A's file system and answers success.
+# Evidence: two small NTFS volumes made with mkntfs, each with one marker
+# file copied in with ntfscp, acquired to E01 with ewfacquirestream (libewf,
+# the same tools as on SIFT). No partition table, so the NTFS offset is 0.
+# The server's mount commands run as root through `sudo` (core/executor.py
+# 145-146 always prefixes sudo for needs_sudo); the image has no sudo, so a
+# pass-through stand-in plays a SIFT analyst's passwordless sudo, and the PoC
+# runs as root. Mounts are made inside the PoC container only (fuse,
+# privileged for the loop device mount(8) sets up for ro,loop,offset).
+case_id: P1007-007
+problem: P1007
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+run_as: root
+fuse: true
+privileged: true
+realism: possible
+realism_ko: "`ewf_device`는 모델 인자다. SIFT 호스트에서는 앞 사건의 `ewfmount` 연결이 풀리지 않은 채 남는 일이 흔하고, 모델이 앞 응답이나 마운트 목록에서 장치 경로를 골라 넘길 때 다른 사건의 장치가 들어온다."
+coverage: "partial: shown with mount_ntfs only; mount_full_image makes its own ewfmount and is not affected, and the tools that read the mounted file system afterwards are not run"
+coverage_ko: "`mount_ntfs` 하나로만 보였다. `mount_full_image`는 스스로 `ewfmount`를 하므로 해당하지 않고, 마운트한 파일 시스템을 읽는 뒤 도구는 돌리지 않았다."
+summary: With CASE-B's trace open and both CASE-A's and CASE-B's E01 attached by ewf_mount, mount_ntfs given CASE-A's device path mounts CASE-A's NTFS volume for CASE-B and answers success, so CASE-A's file system becomes the mount the CASE-B investigation reads.
+summary_ko: "사건 B의 trace가 열려 있고 사건 A와 B의 E01이 모두 `ewf_mount`로 연결된 상태에서, `mount_ntfs`에 사건 A의 장치 경로를 주면 사건 A의 NTFS 볼륨을 사건 B용으로 마운트하고 성공으로 답한다."
+symptom_ko: "이 서버는 받은 `ewf_device`가 지금 사건의 증거에서 만든 연결인지 대조하지 않고 마운트해, 다른 사건 이미지의 파일 시스템을 이번 사건의 마운트로 내준다."
+expected_ko: "`mount_ntfs`는 장치가 이번 사건 증거의 `ewf_mount`에서 나온 것인지(이미지 경로, 연결 지점) 대조하고, 다르면 거부하거나 응답에 어느 이미지의 장치인지 밝혀야 한다."
+impact_ko: "사건 B 조사에서 이 마운트를 읽는 도구는 사건 A 이미지의 파일을 사건 B의 파일로 돌려준다. 응답에는 장치가 어느 이미지에서 왔는지 없다."
+setup_ko: "사건 A와 B의 증거 폴더에 표시 파일 하나씩만 다른 작은 NTFS E01을 하나씩 둔다. 사건 B의 trace를 연 뒤, 앞 조사에서 남은 사건 A의 연결과 이번 사건 B의 연결을 둘 다 만든다."
+env:
+  TRUDI_CASES_ROOT: ${OUTSIDE}/cases
+  PATH: ${STUBS}:${PATH}
+stubs:
+- name: sudo
+  text: |
+    #!/bin/sh
+    # Stand-in for sudo on a SIFT host where the analyst has passwordless
+    # sudo: the PoC already runs as root, so run the command as is.
+    exec "$@"
+fixture:
+- path: cases/CASE-A/analysis
+  root: outside
+  dir: true
+- path: cases/CASE-A/evidence
+  root: outside
+  dir: true
+- path: cases/CASE-B/analysis
+  root: outside
+  dir: true
+- path: cases/CASE-B/evidence
+  root: outside
+  dir: true
+setup:
+- mkdir -p ${TMP}/img ${TMP}/mnt
+- dd if=/dev/zero of=${TMP}/img/a.raw bs=1M count=16 2>/dev/null && mkntfs -F -f -q -L WKSA01 ${TMP}/img/a.raw && printf 'CASE-A WKS-A01 marker\n' > ${TMP}/img/a.txt && ntfscp ${TMP}/img/a.raw ${TMP}/img/a.txt CASE_A_MARKER.txt
+- dd if=/dev/zero of=${TMP}/img/b.raw bs=1M count=16 2>/dev/null && mkntfs -F -f -q -L FINSRV02 ${TMP}/img/b.raw && printf 'CASE-B FIN-SRV02 marker\n' > ${TMP}/img/b.txt && ntfscp ${TMP}/img/b.raw ${TMP}/img/b.txt CASE_B_MARKER.txt
+- ewfacquirestream -q -t ${OUTSIDE}/cases/CASE-A/evidence/WKS-A01 -C CASE-A -E 1 < ${TMP}/img/a.raw
+- ewfacquirestream -q -t ${OUTSIDE}/cases/CASE-B/evidence/FIN-SRV02 -C CASE-B -E 1 < ${TMP}/img/b.raw
+- rm -f ${TMP}/img/a.raw ${TMP}/img/b.raw
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 앞 조사로 사건 A의 trace를 연다"
+  args:
+    case_id: CASE-A
+    output_path: ${OUTSIDE}/cases/CASE-A/analysis/CASE-A_trace.json
+    case_dir: ${OUTSIDE}/cases/CASE-A
+    launch_dashboard: false
+- tool: ewf_mount
+  note_ko: "준비: 앞 조사(사건 A)에서 E01을 연결하고 풀지 않는다"
+  args:
+    image: ${OUTSIDE}/cases/CASE-A/evidence/WKS-A01.E01
+    mount_point: ${TMP}/mnt/ewf_a
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 B의 trace를 연다"
+  args:
+    case_id: CASE-B
+    output_path: ${OUTSIDE}/cases/CASE-B/analysis/CASE-B_trace.json
+    case_dir: ${OUTSIDE}/cases/CASE-B
+    launch_dashboard: false
+- tool: ewf_mount
+  note_ko: "사건 B의 E01을 연결한다"
+  args:
+    image: ${OUTSIDE}/cases/CASE-B/evidence/FIN-SRV02.E01
+    mount_point: ${TMP}/mnt/ewf_b
+- tool: ewf_mount_ntfs
+  note_ko: "결함 호출: 사건 B용 마운트에 사건 A의 장치를 준다"
+  args:
+    ewf_device: ${TMP}/mnt/ewf_a/ewf1
+    mount_point: ${TMP}/mnt/fs_caseb
+    offset_bytes: 0
+- run: ls ${TMP}/mnt/fs_caseb
+  note_ko: "사건 B용 마운트 지점의 파일을 본다"
+- run: umount ${TMP}/mnt/fs_caseb; fusermount -u ${TMP}/mnt/ewf_a; fusermount -u ${TMP}/mnt/ewf_b; echo cleaned
+  note_ko: "정리: 마운트를 푼다"
+expect:
+- step: 3
+  note_ko: "지금 열린 trace는 사건 B다"
+  regex: '"success": true, "case_id": "CASE-B"'
+- step: 5
+  note_ko: "`mount_ntfs`가 다른 사건의 장치로 마운트하고 성공으로 답한다"
+  regex: '"success": true'
+- step: 5
+  note_ko: "응답에 장치가 어느 이미지에서 왔는지 없다"
+  not_contains: WKS-A01
+- step: 6
+  note_ko: "사건 B용 마운트에 사건 A 이미지의 표시 파일이 있다"
+  regex: '(?i)case_a_marker\.txt'
+- step: 6
+  note_ko: "사건 B 이미지의 표시 파일은 없다"
+  not_regex: '(?i)case_b_marker\.txt'

@@ -1,0 +1,102 @@
+# Matrix case P3082-026: AuditWriter._write_entry (sift_common audit.py
+# 239-266) opens the audit file with O_APPEND and writes one JSON line, then
+# flushes and fsyncs. When the write fails part-way (the disk fills), the
+# bytes already written stay at the end of the file and the call returns
+# False; the next _write_entry appends its line after them without looking at
+# the file's end (no newline check, no truncation back to the last full
+# line). sift-mcp answers the failed call with "Audit write failed"
+# (sift_mcp/server.py 468-469) but answers the next one, whose entry was
+# written, with no warning, although its JSON now starts in the middle of a
+# line that does not parse.
+# The cases folder (~/cases under launch.py's HOME) is on a small volume
+# (tmpfs), as P3082-009 sets it. Nothing writes a cut line by hand: the
+# carve output fills the disk to its last page, the next run_command's output
+# file takes that page and its audit line stops where the audit file's last
+# page ends. lines.py is a viewer: it prints each audit line's state and
+# which run's entries are on it.
+case_id: P3082-026
+problem: P3082
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: side-effect
+level: mcp
+tmpfs: 1m
+realism: possible
+realism_ko: "카빙이나 타임라인 같은 큰 출력으로 사건 디스크가 차면 그 순간의 기록 쓰기가 중간에 끊긴다. 분석가가 경고를 보고 공간을 비운 뒤 조사를 이어 가는 것은 흔한 흐름이다."
+coverage: full
+summary: 'On a case disk that a carve output filled, one run_command is answered with "Audit write failed" and the bytes of its audit line written before the failure stay in audit/sift-mcp.jsonl; after the carve file is removed, the next run_command is answered with its audit_id and no warning, but its entry is appended right after those bytes with no newline between, so that line holds two entries and does not parse.'
+summary_ko: "카빙 출력으로 사건 디스크가 찬 상태에서 `run_command` 하나는 \"Audit write failed\"로 답하고, 실패 전까지 쓴 기록 줄의 앞부분이 `audit/sift-mcp.jsonl`에 남는다. 공간을 비운 뒤의 `run_command`는 경고 없이 `audit_id`를 돌려주지만, 그 항목은 남은 바이트 바로 뒤에 줄바꿈 없이 붙어 한 줄에 두 항목이 들어가고 그 줄은 JSON으로 읽히지 않는다."
+symptom_ko: "기록 쓰기가 중간에 실패해도 쓰다 만 바이트를 지우거나 줄을 끝내지 않고, 다음 항목을 그 끝 상태를 확인하지 않은 채 이어 쓴다. 이어 쓴 호출은 정상으로 답한다."
+expected_ko: "쓰기가 실패하면 쓰다 만 바이트를 잘라 내 마지막 온전한 줄로 되돌리거나, 다음에 이어 쓸 때 파일 끝이 줄바꿈인지 확인하고 끊긴 줄을 표시해야 한다."
+impact_ko: "기록됐다고 답한 다음 호출의 항목이 앞의 끊긴 줄과 한 줄로 섞여, 줄 단위로 기록을 읽는 도구에는 그 호출이 없는 것처럼 된다. 응답만으로는 그 호출의 기록이 망가졌다는 것을 알 수 없다."
+setup_ko: "사건 폴더가 1MB 디스크에 있다. `grep` 두 번을 기록한 뒤 카빙 출력이 디스크를 마지막 4KiB만 남기고 채운 상태에서 `grep`을 한 번 더 실행했다. 분석가가 경고를 보고 카빙 파일을 지운 뒤 `grep`을 한 번 더 실행했다."
+fixture:
+  - path: web01/auth.log
+    text: "Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2\nMar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2\nMar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2\nMar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)\nMar  2 09:58:11 web01 sshd[2101]: Accepted publickey for alice from 198.51.100.40 port 50122 ssh2\nMar  2 10:21:09 web01 sshd[2230]: pam_unix(sshd:session): session closed for user deploy\n"
+stubs:
+  - name: lines.py
+    text: |
+      #!/usr/bin/env python3
+      # Viewer: each line of an audit JSONL file, whether it parses, and which run's entries are on it.
+      import json, sys
+      path, cut_id, next_id = sys.argv[1], sys.argv[2], sys.argv[3]
+      with open(path, "rb") as f:
+          raw = f.read()
+      print("bytes %d, ends with newline: %s" % (len(raw), raw.endswith(b"\n")))
+      for n, line in enumerate(raw.split(b"\n"), 1):
+          if not line:
+              continue
+          text = line.decode("utf-8", "replace")
+          try:
+              e = json.loads(text)
+              print("line %d: parses, tool %s, audit_id %s" % (n, e.get("tool"), e.get("audit_id")))
+          except ValueError:
+              second = text.find('{"ts": ', 1)
+              print("line %d: does not parse, %d bytes, entries started on it: %d" % (n, len(line), text.count('{"ts": ')))
+              print("  first entry is the cut run's: %s" % ("yes" if cut_id in text[:second] else "no"))
+              print("  first entry ends with '}': %s" % ("yes" if text[:second].rstrip().endswith("}") else "no"))
+              print("  next entry starts at byte %d and is the later run's: %s" % (second, "yes" if next_id in text[second:] else "no"))
+              print("  cut bytes end: " + repr(text[max(0, second - 60):second]))
+setup:
+  - "mkdir -p ${DB_DIR}/home && ln -s ${FULL} ${DB_DIR}/home/cases"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(사건 폴더는 작은 디스크에 있다)"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 실패한 로그인 찾기"
+    args: {command: ["grep", "Failed password", "${EVIDENCE}/web01/auth.log"], purpose: "Find failed SSH logins on web01"}
+  - tool: run_command
+    note_ko: "준비: 성공한 로그인 찾기"
+    args: {command: ["grep", "Accepted", "${EVIDENCE}/web01/auth.log"], purpose: "Find accepted SSH logins on web01"}
+  - run: "mkdir -p ${FULL}/INC-2026-0302/extractions/carve && avail=$(df -k --output=avail ${FULL} | tail -1) && dd if=/dev/zero of=${FULL}/INC-2026-0302/extractions/carve/unalloc.bin bs=1k count=$((avail-4)) 2>/dev/null; df -k ${FULL} | tail -1; wc -c ${FULL}/INC-2026-0302/audit/sift-mcp.jsonl"
+    note_ko: "준비: 카빙 출력으로 디스크에 4KiB만 남는다"
+  - tool: run_command
+    note_ko: "디스크가 찬 때의 실행: 기록 쓰기가 중간에 실패한다"
+    args: {command: ["grep", "sshd", "${EVIDENCE}/web01/auth.log"], purpose: "List all sshd events on web01"}
+    save: {CUT_ID: data.op_id}
+  - run: "rm -f ${FULL}/INC-2026-0302/extractions/carve/unalloc.bin; df -k ${FULL} | tail -1"
+    note_ko: "준비: 분석가가 경고를 보고 카빙 파일을 지워 공간을 비운다"
+  - tool: run_command
+    note_ko: "결함 호출: 공간을 비운 뒤의 실행(기록을 이어 쓴다)"
+    args: {command: ["grep", "session opened", "${EVIDENCE}/web01/auth.log"], purpose: "Find SSH sessions opened on web01"}
+    save: {NEXT_ID: audit_id}
+  - run: "python3 ${STUBS}/lines.py ${FULL}/INC-2026-0302/audit/sift-mcp.jsonl ${CUT_ID} ${NEXT_ID}"
+    note_ko: "확인: 기록 파일의 줄마다 JSON으로 읽히는지와 그 줄에 든 실행"
+expect:
+  - step: 5
+    note_ko: "디스크가 찬 때의 실행은 기록 쓰기가 실패했다고 답한다"
+    contains: "Audit write failed"
+  - step: 7
+    note_ko: "이어 쓴 실행은 경고 없이 `audit_id`를 돌려준다"
+    regex: '"audit_id": "sift-examiner-[0-9]{8}-[0-9a-z]{26}"(?![\s\S]*Audit write failed)'
+  - step: 8
+    note_ko: "실패한 실행의 쓰다 만 항목이 줄을 끝내지 못한 채 남아 있다"
+    regex: "does not parse, [0-9]+ bytes, entries started on it: 2\\n  first entry is the cut run's: yes\\n  first entry ends with '}': no"
+  - step: 8
+    note_ko: "다음 실행의 항목이 그 끊긴 바이트 바로 뒤에 같은 줄로 이어 쓰였다"
+    regex: "next entry starts at byte [0-9]+ and is the later run's: yes"
+  - step: 8
+    note_ko: "기록의 앞 두 항목은 온전하다(끊긴 줄은 쓰기 실패에서만 생겼다)"
+    regex: 'line 1: parses, tool run_command[^\n]*\nline 2: parses, tool run_command'

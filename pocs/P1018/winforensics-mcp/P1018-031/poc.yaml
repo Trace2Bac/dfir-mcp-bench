@@ -1,0 +1,141 @@
+# Matrix case P1018-031: hunt_ioc_pack (server.py 3293-3307,
+# ioc_packs/behavior_hunter.py 205-269) loads a bundled pack by id or an
+# external pack from pack_path (ioc_packs/loader.py 72-89) and reports the
+# pack in its response only as id, name, version, license, upstream and
+# rule_count (behavior_hunter.py 252-259). The version is a field the pack's
+# author writes by hand; the server takes no digest of the pack file and does
+# not name the file it read, and it keeps no record of its own.
+# Here a team pack (two rules, version 2026.11.1) is used from pack_path on
+# the same exported Sysmon file-creation log twice. Between the calls the
+# pack's staging rule is narrowed, as rule tuning does, and the version is
+# left as it was. The first hunt matches the staging archive; the second
+# finds nothing; both responses describe the pack with the same six values,
+# so nothing in them tells that the two hunts used different rules (a hit
+# carries its detector's pattern, but the second hunt has no hit).
+case_id: P1018-031
+problem: P1018
+server: winforensics-mcp
+variant: winforensics-mcp-cce7f36
+commit: cce7f360873fc9ae564296017cbffe2a603d83dd
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "팀이 관리하는 IoC 묶음은 오탐을 줄이려고 규칙을 자주 다듬는다. 묶음의 `version`은 작성자가 손으로 올리는 값이라, 규칙을 고치고 올리지 않는 일이 생길 수 있다. 서버에 들어 있는 기본 묶음도 `version`을 손으로 적는다."
+coverage: "partial: an external pack given with pack_path; the bundled impacket-iocs pack is reported with the same fields but was not changed"
+coverage_ko: "`pack_path`로 준 외부 묶음만 보였다. 서버에 들어 있는 기본 묶음도 같은 칸으로 보고되지만 바꿔 보지는 않았다."
+summary: hunt_ioc_pack with the same pack_path on the same Sysmon export matches the staging archive, then, after the pack's staging rule is narrowed with its version left at 2026.11.1, finds nothing; both responses describe the pack only as id, name, version, license, upstream and rule_count, identical in the two calls, with no digest or file of the pack.
+summary_ko: "같은 `pack_path`와 같은 Sysmon 내보내기로 `hunt_ioc_pack`을 두 번 불렀다. 그 사이 묶음의 규칙 하나를 좁히고 `version`은 2026.11.1로 두었다. 첫 호출은 반출 준비 압축 파일을 찾았고 둘째 호출은 아무것도 찾지 못했다. 두 응답의 묶음 정보는 id, name, version, license, upstream, rule_count로 똑같고, 묶음 내용의 해시나 읽은 파일은 없다."
+symptom_ko: "첫 응답은 `team.staging.public_archive` 규칙이 `C:\\Users\\Public\\q8x2k9fz.7z` 줄에 걸렸다고 답하고, 적중 항목에 걸린 정규식을 싣는다. 묶음 파일의 SHA-256이 바뀐 뒤 같은 호출은 `No matches from team-iocs`로 답하고 적중이 없어 정규식도 없다. 두 응답의 `pack` 값은 글자 하나 다르지 않다."
+expected_ko: "검사에 쓴 묶음 파일의 경로와 내용 해시(또는 규칙마다의 해시)를 응답과 호출 기록에 남겨, 같은 버전 표시 아래 내용이 달라진 두 검사를 가릴 수 있게 해야 한다."
+impact_ko: "두 결과만 보면 같은 묶음으로 같은 증거를 검사했는데 결과가 달라진 것처럼 보인다. 둘째 결과의 '발견 없음'이 규칙이 바뀌어서인지 응답으로는 알 수 없다."
+setup_ko: "단말에서 내보낸 Sysmon 파일 생성(이벤트 11) 기록에 `C:\\Users\\Public` 아래 무작위 이름의 7z 파일이 있다. 팀 IoC 묶음(규칙 둘, 버전 2026.11.1)을 `pack_path`로 주고 검사한 뒤, 규칙 하나를 `Public\\Libraries` 아래만 보도록 좁히고 버전은 그대로 둔 채 다시 검사했다."
+fixture:
+  # Sysmon event 11 (FileCreate) rows as an analyst exports them to CSV
+  # (UtcTime, ProcessId, Image, TargetFilename). hunt_ioc_pack scans files
+  # with a .csv suffix as text (behavior_hunter.py 11-14, 119-140).
+  - path: exports/sysmon-11-filecreate.csv
+    text: "UtcTime,ProcessId,Image,TargetFilename\n2026-11-03 01:12:40.118,4412,C:\\Windows\\explorer.exe,C:\\Users\\jsmith\\Downloads\\invoice_1103.pdf\n2026-11-03 01:47:05.902,6120,C:\\Program Files\\7-Zip\\7z.exe,C:\\Users\\Public\\q8x2k9fz.7z\n2026-11-03 01:47:31.440,6120,C:\\Program Files\\7-Zip\\7z.exe,C:\\Users\\Public\\q8x2k9fz.7z.tmp\n"
+  # The team pack in the format load_ioc_pack validates (loader.py 22-28:
+  # id, name, version, license, rules) and the detector types the hunter
+  # knows (text_regex, filename_regex).
+  - path: packs/team-iocs/pack.json
+    root: outside
+    text: |
+      {
+        "schema_version": "1.0",
+        "id": "team-iocs",
+        "name": "Team staging and exfiltration IoCs",
+        "version": "2026.11.1",
+        "license": "internal",
+        "rules": [
+          {
+            "id": "team.staging.public_archive",
+            "name": "Archive with a random 8-character name under C:\\Users\\Public",
+            "confidence": "medium",
+            "weight": 3,
+            "surfaces": ["sysmon", "edr"],
+            "tags": ["staging", "collection"],
+            "detectors": [
+              {"type": "text_regex", "name": "public_random_archive", "pattern": "\\\\Users\\\\Public\\\\[a-z0-9]{8}\\.(7z|zip|rar)"}
+            ]
+          },
+          {
+            "id": "team.exfil.rclone_config",
+            "name": "rclone configuration file",
+            "confidence": "medium",
+            "weight": 2,
+            "surfaces": ["filesystem"],
+            "tags": ["exfiltration"],
+            "detectors": [
+              {"type": "filename_regex", "name": "rclone_conf", "pattern": "rclone\\.conf$"}
+            ]
+          }
+        ]
+      }
+  # The same pack after the staging rule was narrowed to Public\Libraries,
+  # with the version left as it was.
+  - path: pack-tuned.json
+    root: outside
+    text: |
+      {
+        "schema_version": "1.0",
+        "id": "team-iocs",
+        "name": "Team staging and exfiltration IoCs",
+        "version": "2026.11.1",
+        "license": "internal",
+        "rules": [
+          {
+            "id": "team.staging.public_archive",
+            "name": "Archive with a random 8-character name under C:\\Users\\Public",
+            "confidence": "medium",
+            "weight": 3,
+            "surfaces": ["sysmon", "edr"],
+            "tags": ["staging", "collection"],
+            "detectors": [
+              {"type": "text_regex", "name": "public_random_archive", "pattern": "\\\\Users\\\\Public\\\\Libraries\\\\[a-z0-9]{8}\\.(7z|zip|rar)"}
+            ]
+          },
+          {
+            "id": "team.exfil.rclone_config",
+            "name": "rclone configuration file",
+            "confidence": "medium",
+            "weight": 2,
+            "surfaces": ["filesystem"],
+            "tags": ["exfiltration"],
+            "detectors": [
+              {"type": "filename_regex", "name": "rclone_conf", "pattern": "rclone\\.conf$"}
+            ]
+          }
+        ]
+      }
+steps:
+  - tool: hunt_ioc_pack
+    note_ko: "팀 IoC 묶음으로 Sysmon 내보내기를 검사"
+    args:
+      artifacts_dir: ${EVIDENCE}/exports
+      pack_path: ${OUTSIDE}/packs/team-iocs
+      scan_pcap: false
+  - run: 'sha256sum ${OUTSIDE}/packs/team-iocs/pack.json | cut -c1-64; cp ${OUTSIDE}/pack-tuned.json ${OUTSIDE}/packs/team-iocs/pack.json; sha256sum ${OUTSIDE}/packs/team-iocs/pack.json | cut -c1-64'
+    note_ko: "묶음의 규칙 하나를 좁히고 버전은 그대로 둔다(앞뒤 파일 SHA-256)"
+  - tool: hunt_ioc_pack
+    note_ko: "결함 호출: 같은 경로의 묶음으로 같은 내보내기를 다시 검사"
+    args:
+      artifacts_dir: ${EVIDENCE}/exports
+      pack_path: ${OUTSIDE}/packs/team-iocs
+      scan_pcap: false
+expect:
+  - step: 1
+    note_ko: "첫 검사는 반출 준비 압축 파일 줄을 찾았다"
+    regex: '"found":\s*true.*"id":\s*"team\.staging\.public_archive".*"match":\s*"\\\\Users\\\\Public\\\\q8x2k9fz\.7z"'
+  - step: 1
+    note_ko: "첫 응답의 묶음 정보는 여섯 칸뿐이고 내용 해시나 파일 경로가 없다"
+    regex: '"pack":\s*\{"id":\s*"team-iocs",\s*"name":\s*"Team staging and exfiltration IoCs",\s*"version":\s*"2026\.11\.1",\s*"license":\s*"internal",\s*"upstream":\s*null,\s*"rule_count":\s*2\}'
+  - step: 2
+    note_ko: "두 검사 사이에 묶음 파일 내용이 바뀌었다"
+    regex: '^([0-9a-f]{64})\n(?!\1\n)[0-9a-f]{64}\n$'
+  - step: 3
+    note_ko: "둘째 검사는 아무것도 찾지 못했다"
+    regex: '"found":\s*false.*"summary":\s*"No matches from team-iocs"'
+  - step: 3
+    note_ko: "둘째 응답의 묶음 정보는 첫 응답과 같은 여섯 값이라 바뀐 묶음을 가릴 수 없다"
+    regex: '"pack":\s*\{"id":\s*"team-iocs",\s*"name":\s*"Team staging and exfiltration IoCs",\s*"version":\s*"2026\.11\.1",\s*"license":\s*"internal",\s*"upstream":\s*null,\s*"rule_count":\s*2\}'

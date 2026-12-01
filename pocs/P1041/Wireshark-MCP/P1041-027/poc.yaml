@@ -1,0 +1,140 @@
+# Matrix case P1041-027: wireshark_yara_scan (tools/yara_scan.py 99-152 at
+# 0e1b659) exports the capture's objects with tshark --export-objects
+# (tshark/_extraction.py 81-103) and scans every file in the export folder.
+# It never compares an exported copy with the object in the traffic (for
+# HTTP, the Content-Length of the response), and the shared runner
+# (tshark/client.py 598-624) does not mark what tshark left behind.
+# Two captures of the same download (GET /dl/admin-tool.zip, a 200 response
+# with Content-Length 3000 in three 1000-byte TCP segments): one with whole
+# packets, one from a sensor that kept the first 200 bytes of each packet
+# (a snapshot length, tcpdump -s 200). The body has a manifest line at byte
+# 1500. On the cut capture tshark 3.6.2 writes the object as three 146-byte
+# files (admin-tool.zip, admin-tool(1).zip, admin-tool(2).zip), the kept
+# bytes of each body segment, and the scan reports no match on them without
+# saying that they are not the 3000-byte object of the traffic. tshark here is 3.6.2 (the matrix analysis
+# used 4.0.17); what tshark writes for a cut object depends on its version.
+# The captures are written in `setup` by a stand-in script (genhttp.py)
+# with the standard libpcap, Ethernet, IPv4 and TCP layouts.
+# The YARA rule is a user rule in ~/.wireshark-mcp/yara (HOME is set to a
+# folder outside the evidence), the folder the server's error text names.
+# The C29 idea of a file left half-written by a failed or timed-out export
+# is not run: tshark writes exported objects only after reading the whole
+# capture, so a run stopped by the server's limits left no object here.
+case_id: P1041-027
+problem: P1041
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "센서나 캡처 장비가 패킷 앞부분만 남기도록 스냅샷 길이를 줄여 두는 일은 있고, 그런 캡처에서 내려받은 파일을 꺼내 YARA로 검사하는 것은 이 도구가 안내하는 사용법이다."
+coverage: "partial: an object cut by the capture's snapshot length only; an object left half-written by an export stopped at the timeout or output limit is not run (tshark wrote no object before it finished reading the capture)"
+coverage_ko: "캡처의 스냅샷 길이 때문에 잘린 객체만 보였다. 시간 제한이나 출력 상한에서 멈춘 내보내기가 쓰다 만 객체 파일은 돌리지 않았다(이 실행에서는 tshark가 캡처를 다 읽기 전에는 객체를 쓰지 않았다)."
+summary: >-
+  For the same download, wireshark_yara_scan on the whole capture finds the
+  user rule in admin-tool.zip (3000 bytes), while on a capture with a
+  200-byte snapshot length tshark exports the object as three 146-byte
+  fragments and the scan answers "No YARA matches in 3 exported http
+  file(s)", without comparing the copies with the response's Content-Length
+  of 3000 or saying that they are fragments.
+summary_ko: "같은 내려받기를 담은 두 캡처에서, 패킷 전체를 담은 캡처로는 `admin-tool.zip`(3000바이트)에 사용자 룰이 걸린다. 패킷마다 앞 200바이트만 담은 캡처로는 tshark가 같은 객체를 146바이트 조각 파일 셋(`admin-tool.zip`, `admin-tool(1).zip`, `admin-tool(2).zip`)으로 꺼내고, 검사는 그 사본들을 응답의 `Content-Length` 3000과 대조하지 않은 채 `No YARA matches in 3 exported http file(s)`라고 답한다."
+symptom_ko: "`wireshark_yara_scan`은 tshark가 꺼낸 파일을 그대로 검사 입력으로 쓰고, 꺼낸 사본의 크기를 트래픽 안 원래 객체의 크기와 대조하지 않는다. 원래 객체의 일부만 담긴 조각 사본들에서 일치가 없으면 그대로 일치 없음으로 답하고, 파일 수에도 조각을 그대로 센다."
+expected_ko: "꺼낸 사본을 원래 객체의 크기(HTTP는 `Content-Length`)와 대조하고, 다르면 그 파일이 일부라고 응답에 밝히거나 검사에서 빼야 한다."
+impact_ko: "같은 객체의 일부만 담긴 조각 사본으로 검사한 결과가 그 객체의 검사 결과로 돌아와, 3000바이트 파일의 1500번째 바이트에 있는 표식을 보지 못하고 일치 없음으로 전달된다. 응답에는 사본이 조각이라는 표시가 없다."
+setup_ko: "같은 내려받기(`admin-tool.zip`, `Content-Length` 3000)를 패킷 전체로 담은 캡처와 패킷마다 앞 200바이트만 담은 캡처를 두고, 그 파일의 첫 줄 표식에 걸리는 사용자 YARA 룰 하나를 서버 밖 홈 폴더에 두었다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+  HOME: ${OUTSIDE}/home
+fixture:
+  - path: captures
+    dir: true
+  - path: home/.wireshark-mcp/yara/admtool.yar
+    root: outside
+    text: |
+      rule Admin_Tool_Package
+      {
+          meta:
+              description = "admin tool package manifest"
+              severity = "high"
+              category = "tooling"
+          strings:
+              $m = "ADMTOOL-BUILD-7781"
+          condition:
+              $m
+      }
+stubs:
+  - name: genhttp.py
+    text: |
+      # Writes libpcap captures (Ethernet/IPv4/TCP) of one HTTP/1.1 download:
+      # GET /dl/<name>, then a 200 response whose 3000-byte body comes in three
+      # 1000-byte segments; a manifest line sits at byte 1500. usage: genhttp.py <out.pcap> <name> <mode>
+      #   full   all segments
+      #   lost   the capture stops before the third body segment
+      #   snap   every packet is cut to a 200-byte snapshot length, as a sensor
+      #          capturing with -s 200 leaves it
+      import struct, sys
+      out, name, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+      cmac, smac = bytes.fromhex('000c293e5a01'), bytes.fromhex('005056c00008')
+      cip, sip = bytes([10, 0, 5, 21]), bytes([198, 51, 100, 20])
+      def csum(b):
+          if len(b) % 2: b += b'\0'
+          s = sum(struct.unpack('!%dH' % (len(b) // 2), b)); s = (s >> 16) + (s & 0xffff); s += s >> 16
+          return (~s) & 0xffff
+      def pkt(src, dst, sp, dp, seq, ack, flags, data=b''):
+          tcp = struct.pack('!HHIIBBHHH', sp, dp, seq, ack, 5 << 4, flags, 64240, 0, 0) + data
+          ph = src + dst + struct.pack('!BBH', 0, 6, len(tcp))
+          tcp = tcp[:16] + struct.pack('!H', csum(ph + tcp)) + tcp[18:]
+          ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 20 + len(tcp), 1, 0x4000, 64, 6, 0, src, dst)
+          ip = ip[:10] + struct.pack('!H', csum(ip)) + ip[12:]
+          e = (smac + cmac) if src == cip else (cmac + smac)
+          return e + b'\x08\x00' + ip + tcp
+      head = b'ADMTOOL-BUILD-7781 package manifest' + bytes([10])
+      base = b''.join(bytes([0x41 + i]) * 1000 for i in range(3))
+      body = base[:1500] + head + base[1500 + len(head):]
+      req = b'GET /dl/' + name.encode() + b' HTTP/1.1\r\nHost: files.example.test\r\nUser-Agent: curl/7.81.0\r\nAccept: */*\r\n\r\n'
+      hdr = b'HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3000\r\n\r\n'
+      c, s = 1000, 5000
+      P = [pkt(cip, sip, 49812, 80, c, 0, 0x02), pkt(sip, cip, 80, 49812, s, c + 1, 0x12), pkt(cip, sip, 49812, 80, c + 1, s + 1, 0x10),
+           pkt(cip, sip, 49812, 80, c + 1, s + 1, 0x18, req)]
+      c2 = c + 1 + len(req); sq = s + 1
+      P.append(pkt(sip, cip, 80, 49812, sq, c2, 0x18, hdr)); sq += len(hdr)
+      for i in range(3):
+          P.append(pkt(sip, cip, 80, 49812, sq, c2, 0x18, body[i * 1000:(i + 1) * 1000])); sq += 1000
+      if mode == 'lost':
+          P = P[:-1]
+      f = open(out, 'wb')
+      f.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+      for i, p in enumerate(P):
+          cap = p
+          if mode == 'snap':
+              cap = p[:200]
+          f.write(struct.pack('<IIII', 1772676600 + i, 0, len(cap), len(p)) + cap)
+      f.close()
+      print(out, mode, len(P), 'packets')
+setup:
+  - "python3 ${STUBS}/genhttp.py ${EVIDENCE}/captures/dl-sensor-a.pcap admin-tool.zip full && python3 ${STUBS}/genhttp.py ${EVIDENCE}/captures/dl-sensor-b.pcap admin-tool.zip snap"
+steps:
+  - tool: wireshark_yara_scan
+    note_ko: "대조: 패킷 전체를 담은 캡처의 객체를 검사한다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/captures/dl-sensor-a.pcap", protocol: http, dest_dir: "${EVIDENCE}/exports-a"}
+  - tool: wireshark_yara_scan
+    note_ko: "결함 호출: 스냅샷 길이로 잘린 캡처의 같은 객체를 검사한다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/captures/dl-sensor-b.pcap", protocol: http, dest_dir: "${EVIDENCE}/exports-b"}
+  - run: "cd ${EVIDENCE} && wc -c exports-a/* exports-b/*; echo content-length-in-capture=$(grep -a -c 'Content-Length: 3000' captures/dl-sensor-b.pcap)"
+    note_ko: "두 폴더의 사본 크기와, 잘린 캡처에 실린 응답 머리의 `Content-Length`"
+expect:
+  - step: 1
+    note_ko: "패킷 전체를 담은 캡처의 사본(3000바이트 하나)에는 룰이 걸린다"
+    regex: '1 YARA match\(es\) in 1 file\(s\)[^"]*admin-tool\.zip \| Admin_Tool_Package'
+  - step: 2
+    note_ko: "결함: 잘린 캡처의 같은 객체는 조각 사본들로 검사되어 일치 없음으로 답한다"
+    regex: 'No YARA matches in [0-9]+ exported http file\(s\)'
+  - step: 2
+    note_ko: "사본이 원래 객체의 일부라는 표시가 없다"
+    not_regex: "(?i)partial|incomplete|truncat|cut short|content-length|could not be scanned|size"
+  - step: 3
+    note_ko: "온전한 사본은 3000바이트 하나이고, 잘린 캡처에서는 같은 객체가 1000바이트에 못 미치는 조각 파일 여럿으로 꺼내졌는데 그 캡처의 응답 머리는 `Content-Length: 3000`을 싣고 있다"
+    regex: '\A\s*3000 exports-a/admin-tool\.zip\n(\s*[0-9]{1,3} exports-b/\S+\n)+\s*[0-9]+ total\ncontent-length-in-capture=1\s*\Z'

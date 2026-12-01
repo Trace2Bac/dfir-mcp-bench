@@ -1,0 +1,102 @@
+# Matrix case P1001-006: start_investigation takes the case ID from the
+# manifest and falls back to the fixed value "UNKNOWN" when the manifest has
+# no case_id (sift_mcp/server.py 7218), then calls _state_manager.load
+# (server.py 7228). load (sift_mcp/state.py 133-150) opens the state.json in
+# the analysis folder as it is when its case_id equals the one asked for, so a
+# second manifest without case_id, for another host's disk image, opens the
+# first investigation's state and the new findings are written next to the
+# old ones. The answer carries case_reuse_warning (server.py 7438-7447), the
+# alert after the state is already reused. README.md 578 lists case_id as a
+# required manifest field, but the server does not refuse a manifest without
+# it. The SessionStart hook checks case-templates/manifest.json only, so the
+# manifests here sit in the evidence folder.
+# The two manifests name small stand-in disk image files; start_investigation
+# does not read disk images (it checks only memory_dumps, server.py 7276-7290).
+case_id: P1001-006
+problem: P1001
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "매니페스트는 분석가가 손으로 쓰는 JSON이라 `case_id`를 빠뜨리는 일이 생길 수 있고, 서버는 그런 매니페스트를 거부하지 않고 고정값 `UNKNOWN`으로 조사를 시작한다. 서버 프로세스는 같은 분석 폴더(`SAVVYDFIR_ANALYSIS_DIR`)를 계속 쓰므로, 다음 세션에서 다른 호스트를 같은 실수로 시작하면 앞 조사의 상태 파일이 열린다."
+coverage: full
+summary: "Two manifests without case_id, for two different hosts' disk images, are started one after the other on the same analysis folder: the second start_investigation answers case_id UNKNOWN with the first investigation's finding count, and state.json then holds both hosts' findings under the one case."
+summary_ko: "`case_id`가 없는 매니페스트 둘(서로 다른 호스트의 디스크 이미지)로 차례로 조사를 시작하면, 둘째 `start_investigation`은 `case_id`를 `UNKNOWN`으로 정해 첫 조사의 상태 파일을 그대로 열고, `state.json`에는 두 호스트의 발견사항이 한 사건으로 함께 남는다."
+symptom_ko: "첫 매니페스트(WS07)로 시작한 조사는 `case_id`가 `UNKNOWN`이다. 서버를 다시 띄운 뒤 다른 호스트(FS01)의 매니페스트로 시작한 조사도 `case_id`가 `UNKNOWN`이고, 응답의 `existing_case_counts`는 첫 조사의 발견사항 1건을 센다. 이어 기록한 FS01 발견사항은 같은 `state.json`에 WS07 발견사항과 나란히 쌓였다."
+expected_ko: "매니페스트에 `case_id`가 없으면 조사를 거부하거나, 서로 다른 증거에서 겹치지 않는 식별자를 만들어야 한다. 같은 식별자의 상태가 있으면 그 상태의 증거가 이번 매니페스트의 증거와 같은지 확인한 뒤에만 이어 써야 한다."
+impact_ko: "FS01 조사의 발견사항과 호출 기록이 WS07 조사의 상태 파일에 섞인다. 그 상태로 만든 발견사항 목록과 수는 두 호스트의 것을 한 조사의 결과로 담는다."
+setup_ko: "분석 폴더는 비어 있다. 증거 폴더에 WS07과 FS01의 디스크 이미지 자리 파일과, 각 이미지를 적되 `case_id`가 없는 매니페스트 둘을 두었다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: disk/ws07.E01
+    text: "stand-in for the WS07 disk image\n"
+  - path: disk/fs01.E01
+    text: "stand-in for the FS01 disk image\n"
+  - path: ws07/manifest.json
+    text: |
+      {
+        "mode": "blind",
+        "investigation_goal": "Determine whether workstation WS07 ran attacker tools on 2024-03-01.",
+        "disk_images": [
+          {"path": "../disk/ws07.E01", "host": "WS07", "image_type": "E01"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: fs01/manifest.json
+    text: |
+      {
+        "mode": "blind",
+        "investigation_goal": "Determine whether file server FS01 was used for data staging on 2024-03-02.",
+        "disk_images": [
+          {"path": "../disk/fs01.E01", "host": "FS01", "image_type": "E01"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "WS07 매니페스트로 조사 시작"
+    args:
+      manifest_path: ${EVIDENCE}/ws07/manifest.json
+  - tool: add_finding
+    note_ko: "WS07 조사의 발견사항 기록"
+    args:
+      case_id: UNKNOWN
+      artifact_type: prefetch
+      evidence_kind: DISK_ARTIFACT
+      description: "WS07: RCLONE.EXE prefetch shows execution on 2024-03-01 21:14 UTC"
+      confidence: 0.7
+      artifact_path: ${EVIDENCE}/disk/ws07.E01
+  - restart: true
+    note_ko: "다음 세션: 서버를 다시 띄운다"
+  - tool: start_investigation
+    note_ko: "결함 호출: 다른 호스트 FS01의 매니페스트로 새 조사 시작"
+    args:
+      manifest_path: ${EVIDENCE}/fs01/manifest.json
+  - tool: add_finding
+    note_ko: "FS01 조사의 발견사항 기록"
+    args:
+      case_id: UNKNOWN
+      artifact_type: mft
+      evidence_kind: DISK_ARTIFACT
+      description: 'FS01: D:\Share\Finance\export.7z created 2024-03-02 02:40 UTC'
+      confidence: 0.6
+      artifact_path: ${EVIDENCE}/disk/fs01.E01
+  - run: "python3 -c \"import json,sys; s=json.load(open(sys.argv[1])); print('case_id', s.get('case_id')); [print('finding', f.get('description')) for f in s.get('findings', [])]\" ${DB_DIR}/analysis/state.json"
+    note_ko: "비교: 상태 파일의 사건 식별자와 발견사항"
+expect:
+  - step: 1
+    note_ko: "첫 조사의 사건 식별자는 고정값 `UNKNOWN`이다"
+    regex: '"case_id":\s*"UNKNOWN"'
+  - step: 4
+    note_ko: "FS01 조사도 같은 `UNKNOWN`으로 열리고, 앞 조사의 발견사항 1건을 센다"
+    regex: '"case_id":\s*"UNKNOWN"[\s\S]*"existing_case_counts":\s*\{\s*"findings_count":\s*1'
+  - step: 6
+    note_ko: "상태 파일 하나에 WS07과 FS01의 발견사항이 함께 있다"
+    regex: 'case_id UNKNOWN\n(.*\n)*finding WS07: RCLONE\.EXE[^\n]*\n(.*\n)*finding FS01: D:'

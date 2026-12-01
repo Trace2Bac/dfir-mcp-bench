@@ -1,0 +1,155 @@
+# Matrix case P3194-010 (with P3194-005 and P3194-009 under a real write
+# failure): AuditWriter._write_entry (sift_common audit.py 239-266) appends
+# one JSON line with write, flush and fsync; when the write fails part-way it
+# returns False and leaves the bytes it got onto the disk, and the next entry
+# is appended after them with no look at the file's end. On a full case disk
+# the line of one run_command is cut; sift-mcp answers that call with
+# "Audit write failed" (sift_mcp/server.py 468-469). Once space is freed, the
+# next run_command is written and answered with its audit_id, but its JSON
+# starts on the cut line, so that line does not parse.
+# Readers then lose it without a word: forensic-mcp's record_finding traces
+# each cited audit_id with the provenance loader (sift_common provenance.py
+# 91-129, `except ValueError: continue`; forensic_mcp case/manager.py
+# 1383-1406) and refuses it as "not found in audit trail"; case-mcp's
+# audit_summary (case_mcp/server.py 637-646) is vhir-cli's
+# audit_summary_data (Valhuntir d9ab927 src/vhir_cli/commands/audit_cmd.py
+# 173-213, a case-mcp dependency) and counts without the line, its warning
+# going to standard error only.
+# The cases folder (~/cases under launch.py's HOME) is on a small volume
+# (tmpfs), as P3082-009 sets it. Nothing writes a cut line by hand: the
+# carve output fills the disk to its last page, the next run_command's output
+# file takes that page and its audit line stops where the audit file's last
+# page ends. lines.py is a viewer: it prints each audit line's state.
+case_id: P3194-010
+problem: P3194
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+tmpfs: 1m
+realism: possible
+realism_ko: "카빙이나 타임라인 같은 큰 출력으로 사건 디스크가 차면 그 순간의 기록 쓰기가 중간에 끊긴다. 분석가가 경고를 보고 공간을 비운 뒤 조사를 이어 가는 것은 흔한 흐름이다."
+coverage: full
+summary: 'On a case disk that a carve output filled, one run_command is answered with "Audit write failed" and its audit line is cut; after the carve file is removed the next run_command is recorded and answered with its audit_id, but its entry starts on the cut line. record_finding citing that audit_id is refused as "not found in audit trail", while a finding citing an earlier intact entry is not, and audit_summary counts sift-mcp {"run_command": 2} for four runs; no answer says a line of the trail could not be read.'
+summary_ko: "카빙 출력으로 사건 디스크가 찬 상태에서 `run_command` 하나는 \"Audit write failed\"로 답하고 그 기록 줄은 끊긴다. 공간을 비운 뒤의 `run_command`는 기록되고 `audit_id`도 돌려받지만, 그 항목은 끊긴 줄 뒤에 이어 붙는다. 그 `audit_id`를 인용한 `record_finding`은 \"audit trail에 없다\"며 거부되고(앞의 온전한 항목을 인용하면 거부되지 않는다), `audit_summary`는 네 번 실행한 `run_command`를 두 건으로 센다. 어느 응답도 읽지 못한 기록 줄이 있다고 말하지 않는다."
+symptom_ko: "기록 쓰기가 중간에 끊기면 쓰다 만 줄이 남고, 다음 항목이 그 끝에 이어 붙어 그 줄 전체가 JSON으로 읽히지 않는다. 출처 추적과 기록 요약은 그 줄을 알리지 않고 건너뛰어, 기록됐다고 답한 호출을 \"기록에 없다\"고 거부하거나 빼고 센다."
+expected_ko: "읽지 못한 줄이 있으면 건너뛴 줄과 위치를 응답에 알리고, 인용한 id가 그 줄에 있으면 \"없다\"가 아니라 \"기록이 손상됐다\"고 답해야 한다."
+impact_ko: "모델은 기록됐다는 응답을 받은 호출의 `audit_id`가 잘못됐다고 알고 인용을 빼거나 다른 id를 찾는다. 기록 요약은 실제보다 적은 실행을 보여 주고, 기록이 손상된 사실은 응답으로 알 수 없다."
+setup_ko: "사건 폴더가 1MB 디스크에 있다. `grep` 두 번을 기록한 뒤 카빙 출력이 디스크를 마지막 4KiB만 남기고 채운 상태에서 `grep`을 한 번 더 실행했다. 분석가가 경고를 보고 카빙 파일을 지운 뒤 `grep`을 한 번 더 실행하고, 그 결과를 발견사항으로 기록했다."
+fixture:
+  - path: web01/auth.log
+    text: "Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2\nMar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2\nMar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2\nMar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)\nMar  2 09:58:11 web01 sshd[2101]: Accepted publickey for alice from 198.51.100.40 port 50122 ssh2\nMar  2 10:21:09 web01 sshd[2230]: pam_unix(sshd:session): session closed for user deploy\n"
+stubs:
+  - name: lines.py
+    text: |
+      #!/usr/bin/env python3
+      # Viewer: each line of an audit JSONL file, whether it parses, and whether it holds an id.
+      import json, sys
+      path, wanted = sys.argv[1], sys.argv[2]
+      with open(path, "rb") as f:
+          raw = f.read()
+      print("bytes %d, ends with newline: %s" % (len(raw), raw.endswith(b"\n")))
+      for n, line in enumerate(raw.split(b"\n"), 1):
+          if not line:
+              continue
+          text = line.decode("utf-8", "replace")
+          try:
+              e = json.loads(text)
+              print("line %d: parses, tool %s, audit_id %s" % (n, e.get("tool"), e.get("audit_id")))
+          except ValueError:
+              starts = text.count('{"ts": ')
+              print("line %d: does not parse, %d bytes, entries started on it: %d, holds the saved id: %s" % (n, len(line), starts, "yes" if wanted in text else "no"))
+              print("  starts: " + text[:160])
+setup:
+  - "mkdir -p ${DB_DIR}/home && ln -s ${FULL} ${DB_DIR}/home/cases"
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기(사건 폴더는 작은 디스크에 있다)"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: run_command
+    note_ko: "준비: 실패한 로그인 찾기(온전히 기록되는 호출)"
+    args: {command: ["grep", "Failed password", "${EVIDENCE}/web01/auth.log"], purpose: "Find failed SSH logins on web01"}
+    save: {OK_ID: audit_id}
+  - tool: run_command
+    note_ko: "준비: 성공한 로그인 찾기"
+    args: {command: ["grep", "Accepted", "${EVIDENCE}/web01/auth.log"], purpose: "Find accepted SSH logins on web01"}
+  - run: "mkdir -p ${FULL}/INC-2026-0302/extractions/carve && avail=$(df -k --output=avail ${FULL} | tail -1) && dd if=/dev/zero of=${FULL}/INC-2026-0302/extractions/carve/unalloc.bin bs=1k count=$((avail-4)) 2>/dev/null; df -k ${FULL} | tail -1; wc -c ${FULL}/INC-2026-0302/audit/sift-mcp.jsonl"
+    note_ko: "준비: 카빙 출력으로 디스크에 4KiB만 남는다"
+  - tool: run_command
+    note_ko: "디스크가 찬 때의 실행: 기록 쓰기가 중간에 끊긴다"
+    args: {command: ["grep", "sshd", "${EVIDENCE}/web01/auth.log"], purpose: "List all sshd events on web01"}
+  - run: "rm -f ${FULL}/INC-2026-0302/extractions/carve/unalloc.bin; df -k ${FULL} | tail -1"
+    note_ko: "준비: 분석가가 경고를 보고 카빙 파일을 지워 공간을 비운다"
+  - tool: run_command
+    note_ko: "공간을 비운 뒤의 실행: 기록되고 `audit_id`를 돌려받는다"
+    args: {command: ["grep", "session opened", "${EVIDENCE}/web01/auth.log"], purpose: "Find SSH sessions opened on web01"}
+    save: {B_ID: audit_id}
+  - run: "python3 ${STUBS}/lines.py ${FULL}/INC-2026-0302/audit/sift-mcp.jsonl ${B_ID}"
+    note_ko: "확인: 기록 파일의 줄마다 JSON으로 읽히는지와 넷째 실행의 `audit_id`가 든 줄"
+  - tool: record_finding
+    note_ko: "비교 호출: 온전한 기록 항목을 인용한 발견사항"
+    args:
+      finding:
+        title: "Failed root logins on web01 from 203.0.113.9"
+        observation: "web01 sshd logged failed passwords for root and admin from 203.0.113.9 at 10:14 on 2 March."
+        interpretation: "Password guessing against web01 from 203.0.113.9."
+        confidence: MEDIUM
+        confidence_justification: "Two failures from one address in seconds; the full log volume has not been reviewed."
+        type: finding
+        audit_ids: ["${OK_ID}"]
+        event_timestamp: "2026-03-02T10:14:03Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep 'Failed password'"
+          content: "Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2"
+          audit_id: "${OK_ID}"
+  - tool: record_finding
+    note_ko: "결함 호출: 기록됐다고 답한 실행의 `audit_id`를 인용한 발견사항"
+    args:
+      finding:
+        title: "SSH session opened for deploy on web01"
+        observation: "web01 sshd opened a session for deploy from 203.0.113.9 at 10:15:41 on 2 March."
+        interpretation: "The address that guessed passwords logged in as deploy."
+        confidence: MEDIUM
+        confidence_justification: "The session follows the failures from the same address; the session's activity has not been reviewed."
+        type: finding
+        audit_ids: ["${B_ID}"]
+        event_timestamp: "2026-03-02T10:15:41Z"
+        host: web01
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+      artifacts:
+        - source: "web01 /var/log/auth.log"
+          extraction: "grep 'session opened'"
+          content: "Mar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)"
+          audit_id: "${B_ID}"
+  - tool: audit_summary
+    note_ko: "결함 호출: 기록 요약"
+    args: {}
+expect:
+  - step: 5
+    note_ko: "디스크가 찬 때의 실행은 기록 쓰기가 실패했다고 답한다"
+    contains: "Audit write failed"
+  - step: 7
+    note_ko: "공간을 비운 뒤의 실행은 경고 없이 `audit_id`를 돌려준다"
+    regex: '"audit_id": "sift-examiner-[0-9]{8}-[0-9a-z]{26}"(?![\s\S]*Audit write failed)'
+  - step: 8
+    note_ko: "그 `audit_id`는 기록 파일에 있지만, 끊긴 줄에 이어 붙어 그 줄이 JSON으로 읽히지 않는다"
+    regex: 'line [0-9]+: does not parse, [0-9]+ bytes, entries started on it: 2, holds the saved id: yes'
+  - step: 9
+    note_ko: "온전한 항목을 인용하면 기록에 없다는 거부가 없다"
+    not_contains: "not found in audit trail"
+  - step: 10
+    note_ko: "기록됐다고 답한 실행을 인용하면 기록에 없다며 거부된다"
+    regex: "audit_id 'sift-examiner-[0-9]{8}-[0-9a-z]{26}' not found in audit trail"
+  - step: 10
+    note_ko: "거부 응답은 기록이 손상됐다고 말하지 않는다"
+    not_regex: '(?i)corrupt|damaged|truncat|unreadable|could not be (read|parsed)|skipped'
+  - step: 11
+    note_ko: "기록 요약은 네 번 실행한 `run_command`를 두 건으로 센다"
+    regex: '"sift-mcp":\s*\{\s*"run_command":\s*2\s*\}'
+  - step: 11
+    note_ko: "기록 요약에는 건너뛴 줄이 있다는 표시가 없다"
+    not_regex: '(?i)corrupt|skipped|unreadable|damaged|truncat'

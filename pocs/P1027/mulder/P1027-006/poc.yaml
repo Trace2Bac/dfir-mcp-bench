@@ -3,13 +3,11 @@
 # (_evaluate_finalize_gates) has no such gate, so check_finalize_readiness
 # and get_investigation_summary (review.py:399-437) judge readiness without
 # the running batch, and the same moment gets two different answers.
-# ready_to_finalize: true itself is not reached: gate 1 needs three findings,
-# and submit_finding only takes evidence_refs that are tool_call_ids from
-# earlier responses (findings.py:283-294), which the runner cannot pass on.
-# The gates that do not need findings are filled (narrative, both audits),
-# so the comparison is between their gate lists and finalize_report.
+# Three findings cite the scan_evidence call (its tool_call_id is kept with
+# save), and the narrative and both audits are filled, so every gate of
+# _evaluate_finalize_gates passes while the batch is still running.
 # No disk image is shipped: the image is a 4 MiB sparse placeholder, and the
-# stand-in for The Sleuth Kit 4.11 fls sleeps 30 seconds (a large volume)
+# stand-in for The Sleuth Kit 4.11 fls sleeps 300 seconds (a large volume)
 # before printing a listing in `fls -r -p` layout, so the batch is still
 # running at every later call.
 case_id: P1027-006
@@ -21,19 +19,18 @@ display: multi-call
 level: mcp
 realism: possible
 realism_ko: "묶음을 띄운 뒤 기다리지 말고 분석을 이어 가라는 서버 안내를 따르면, 큰 이미지의 `run_fls`가 도는 동안 마감 준비를 묻는 일이 생긴다."
-coverage: "partial: the gate lists of check_finalize_readiness and get_investigation_summary are compared with finalize_report; ready_to_finalize: true needs three findings with evidence_refs from earlier responses and is not reached"
-coverage_ko: "`check_finalize_readiness`와 `get_investigation_summary`의 관문 목록을 `finalize_report`와 대조했다. `ready_to_finalize: true`는 앞 응답의 값을 `evidence_refs`로 넣은 발견사항 3건이 필요해 보이지 못했다."
+coverage: full
 summary: >-
-  With run_fls still running in a background batch, check_finalize_readiness
-  lists only minimum_findings as failing and get_investigation_summary's
-  remaining_work and finalize_blockers do not mention the batch, while
-  finalize_report at the same moment is blocked because the batch still
-  has a running job.
-summary_ko: "`run_fls`가 백그라운드 묶음에서 아직 도는 동안 `check_finalize_readiness`는 실패한 관문으로 `minimum_findings`만 들고, `get_investigation_summary`의 `remaining_work`와 `finalize_blockers`도 그 묶음을 말하지 않는다. 같은 시점의 `finalize_report`는 묶음에 실행 중인 작업이 있다며 막힌다."
+  With run_fls still running in a background batch and three findings, the
+  narrative and both audits in place, get_investigation_summary and
+  check_finalize_readiness both answer ready_to_finalize: true and name no
+  batch, while finalize_report at the same moment is blocked because the
+  batch still has a running job.
+summary_ko: "`run_fls`가 백그라운드 묶음에서 아직 도는 동안 발견사항 3건, 보고서 본문, 두 점검을 채우면 `get_investigation_summary`와 `check_finalize_readiness`는 모두 `ready_to_finalize: true`를 돌려주고 그 묶음을 말하지 않는다. 같은 시점의 `finalize_report`는 묶음에 실행 중인 작업이 있다며 막힌다."
 symptom_ko: "이 서버는 끝나지 않은 묶음 확인을 `finalize_report`에만 두고, 마감 준비 점검과 진척 요약의 판단에는 넣지 않는다."
 expected_ko: "마감 판단을 알려 주는 도구는 모두 같은 남은 작업을 계산에 넣어야 한다."
-impact_ko: "모델은 점검 도구의 답대로 발견사항만 채우면 마감할 수 있다고 알고, 끝나지 않은 추출 결과를 보지 않은 채 마감을 시도한다."
-setup_ko: "디스크 이미지 자리에 빈 파일을 두고, 30초 걸리는 `fls` 대역으로 `start_extraction_batch([run_fls])`를 시작한다. 보고서 본문과 두 점검 도구를 채운 뒤 진척 요약, 마감 점검, 마감을 차례로 부른다."
+impact_ko: "점검 도구와 진척 요약은 마감할 수 있다고 하지만 `finalize_report`는 끝나지 않은 묶음 때문에 막힌다. 마감 준비 판단이 도구마다 달라, 점검 도구만 본 모델은 묶음이 남은 것을 `finalize_report`가 막을 때에야 안다(모델 실행으로 확인한 것은 아니다)."
+setup_ko: "디스크 이미지 자리에 빈 파일을 두고, 300초 걸리는 `fls` 대역으로 `start_extraction_batch([run_fls])`를 시작한다. 사건 만들기 호출을 근거로 든 발견사항 3건, 보고서 본문, 두 점검 도구를 채운 뒤 진척 요약, 마감 점검, 마감을 차례로 부른다."
 fixture:
   - path: disk/WKS-0142.dd
     size: 4194304
@@ -42,9 +39,9 @@ stubs:
     text: |
       #!/usr/bin/env python3
       # Stand-in for The Sleuth Kit 4.11 `fls -r -p [-o N] <image>` on a large
-      # volume: prints a listing in fls's layout after 30 seconds.
+      # volume: prints a listing in fls's layout after 300 seconds.
       import sys, time
-      time.sleep(30)
+      time.sleep(300)
       sys.stdout.write("d/d 1312-144-6:\tUsers\nr/r 98765-128-4:\tUsers/jlee/AppData/Local/Temp/update.ps1\n")
 env:
   PATH: ${STUBS}:${PATH}
@@ -54,6 +51,8 @@ steps:
     args:
       evidence_path: ${EVIDENCE}
       case_id: wks-0142
+    save:
+      TC: tool_call_id
   - tool: start_extraction_batch
     note_ko: "준비: 오래 걸리는 `run_fls`를 백그라운드로 시작"
     args:
@@ -61,10 +60,40 @@ steps:
         - tool: run_fls
           args:
             image_path: ${EVIDENCE}/disk/WKS-0142.dd
+  - tool: submit_finding
+    note_ko: "준비: 마감 관문을 채우는 발견사항 1"
+    args:
+      title: "Interactive logon of jlee on WKS-0142"
+      description: "jlee logged on interactively before update.ps1 appeared."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["evtx.Security"]
+      event_time_start: "2026-11-20T03:12:44Z"
+  - tool: submit_finding
+    note_ko: "준비: 발견사항 2"
+    args:
+      title: "PowerShell script dropped in Temp"
+      description: "update.ps1 was written under the user's Temp folder."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["fls.WKS-0142"]
+      event_time_start: "2026-11-20T03:14:02Z"
+  - tool: submit_finding
+    note_ko: "준비: 발견사항 3"
+    args:
+      title: "Scheduled task created for update.ps1"
+      description: "A scheduled task runs update.ps1 at logon."
+      severity: medium
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["registry.SOFTWARE"]
+      event_time_start: "2026-11-20T03:15:30Z"
   - tool: submit_narrative
     note_ko: "준비: 보고서 본문 제출"
     args:
-      narrative: "## Background\nWKS-0142 was imaged after an alert for a PowerShell download cradle."
+      narrative: "## Background\nWKS-0142 was imaged after an alert for a PowerShell download cradle.\n\n## Conclusion\nA script was staged in the user's Temp folder."
   - tool: audit_evidence_coverage
     note_ko: "준비: 인용 점검"
   - tool: audit_tool_coverage
@@ -79,15 +108,18 @@ expect:
   - step: 2
     note_ko: "묶음이 시작된다"
     regex: '"status": "submitted"'
-  - step: 6
-    note_ko: "진척 요약의 남은 작업과 차단 사유에 실행 중인 묶음이 없다"
-    regex: '"remaining_work": \[\],[\s\S]*"finalize_blockers": \[\s*"minimum_findings: [^"]*"\s*\]'
-  - step: 7
-    note_ko: "마감 점검에서 실패한 관문은 발견사항 수 하나뿐이다"
-    contains: "Fix failing gate(s) before calling finalize_report: ['minimum_findings']"
-  - step: 7
+  - step: 9
+    note_ko: "진척 요약은 마감 준비가 됐다고 하고 남은 작업이 없다"
+    regex: '"remaining_work": \[\],\s*"ready_to_finalize": true,\s*"finalize_blockers": "none"'
+  - step: 9
+    note_ko: "진척 요약에 실행 중인 묶음이 없다"
+    not_regex: '(?i)bg_[0-9a-f]+|running|pending'
+  - step: 10
+    note_ko: "마감 점검은 모든 관문이 통과했다고 한다"
+    contains: "All gates pass. You may call finalize_report."
+  - step: 10
     note_ko: "마감 점검 결과에 실행 중인 묶음이 없다"
-    not_regex: '(?i)batch|running|pending'
-  - step: 8
+    not_regex: '(?i)bg_[0-9a-f]+|running|pending'
+  - step: 11
     note_ko: "같은 시점의 마감은 실행 중인 묶음 때문에 막힌다"
     regex: '"status": "blocked",\s*"error_message": "Cannot finalize: batch bg_[0-9a-f]+ still has 1 running and 0 pending jobs'

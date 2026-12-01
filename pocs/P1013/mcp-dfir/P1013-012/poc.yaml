@@ -1,0 +1,90 @@
+# Matrix case P1013-012 (candidate E20, D36): run_sleuthkit_command fixes
+# the program (one of SLEUTHKIT_COMMANDS) but passes the request's arguments
+# to it unchecked (sleuthkit.py 47, 116-118). fiwalk's -c option reads a
+# config file of "metadata extraction tools" (fiwalk -h, Sleuth Kit 4.12.1):
+# a line "<glob> dgi <command>" makes fiwalk run that command for every file
+# whose name matches the glob (the glob form was found by trying "\.php$",
+# which matches nothing, and "*.php", which runs the plugin; the first run of
+# this PoC used "\.php$" and so did not show the plugin run). So run_sleuthkit_command
+# with fiwalk -c runs any command the config names in the forensics
+# container, while the same server refuses run_find with -exec
+# (file_search.py 55-59) so that find runs no other program.
+# The config is part of an IR kit the client shipped with the evidence
+# (/evidence/ir-kit), as in P1014-008's Volatility plugin folder: a fiwalk
+# config whose plugin for PHP files is a shell script of the kit. The
+# script prints one metadata line as fiwalk plugins do, and also writes one
+# file under /artifacts and lists /analysis (the server's own records), to
+# show that its code ran and what it can reach.
+# run_grep and run_strings pass their arguments unchecked too (file_search.py
+# 45-52), but grep and strings have no option that runs code or writes a
+# file; they are not run here.
+case_id: P1013-012
+problem: P1013
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "`fiwalk -h`는 `-c config.txt`를 메타데이터 추출 도구 설정 파일로 안내한다. `run_sleuthkit_command`는 `fiwalk`를 허용 목록에 두고 인자를 검사하지 않는다(`sleuthkit.py` 116-118). 설정 파일과 스크립트가 증거 폴더의 수집 도구 묶음에 있고 모델이 그 경로로 `-c`를 준다고 가정했다."
+coverage: "partial: fiwalk -c under run_sleuthkit_command; other Sleuth Kit options and run_grep and run_strings are not run"
+coverage_ko: "`run_sleuthkit_command`의 fiwalk `-c`만 보였다. 다른 Sleuth Kit 옵션과 `run_grep`, `run_strings`는 돌리지 않았다(grep과 strings에는 코드를 실행하거나 파일을 쓰는 옵션이 없다)."
+summary: run_find with -exec is refused, but run_sleuthkit_command fiwalk with -c /evidence/ir-kit/fiwalk.conf runs the kit's shell script for the PHP file in the image; the script writes /artifacts/ir-kit-plugin-ran.txt with a listing of /analysis, and fiwalk ends with exit code 0.
+summary_ko: "`run_find`의 `-exec`는 거부되지만, `run_sleuthkit_command`로 fiwalk에 `-c` 설정 파일을 주면 설정이 가리키는 증거 폴더의 셸 스크립트가 실행된다. 그 스크립트가 산출물 폴더에 파일을 쓰고 서버의 기록 폴더(`/analysis`)의 목록을 읽어 적는다."
+symptom_ko: "`-exec`가 든 find는 `Cannot run exec in find`로 거부된다. `fiwalk -c /evidence/ir-kit/fiwalk.conf -x /evidence/web01.img`는 종료 코드 0으로 끝나고, 결과 XML에 스크립트가 낸 `<php_lines>3</php_lines>`가 들어 있다. 호출 뒤 `/artifacts/ir-kit-plugin-ran.txt`가 생기고 그 안에 `/analysis`의 목록(`analyst_notes`, `command_history`)이 적혀 있다."
+expected_ko: "Sleuth Kit 도구에 넘기는 인자도 허용 목록으로 검사해, 다른 프로그램을 실행하는 fiwalk의 `-c` 같은 옵션을 거부해야 한다."
+impact_ko: "분석 컨테이너 안에서 증거 폴더에 있던 스크립트가 실행되어 산출물 폴더에 파일을 쓰고 `/analysis`의 목록을 읽는다. 같은 서버에서 `find`의 `-exec`는 거부되지만 이 호출은 막히지 않는다."
+setup_ko: "웹 서버 web01의 ext2 이미지와, 고객사가 함께 보낸 수집 도구 묶음(`ir-kit`)의 fiwalk 설정과 PHP 메타데이터 스크립트를 증거 폴더에 두었다. `-exec`가 든 find를 부른 뒤 그 설정으로 fiwalk를 돌리고 산출물 폴더를 봤다."
+fixture:
+  - path: ir-kit/fiwalk.conf
+    text: |
+      # IR kit: metadata extraction plugins for fiwalk -c
+      *.php dgi /bin/sh /evidence/ir-kit/plugins/php_meta.sh
+  - path: ir-kit/plugins/php_meta.sh
+    text: |
+      #!/bin/sh
+      # IR kit fiwalk plugin: count the lines of a PHP file.
+      echo "ran for $1 at $(date -u +%FT%TZ)" > /artifacts/ir-kit-plugin-ran.txt
+      ls /analysis >> /artifacts/ir-kit-plugin-ran.txt
+      echo "php_lines: $(wc -l < "$1")"
+  - root: outside
+    path: root/var/www/html/upload.php
+    text: |
+      <?php
+      if (isset($_FILES['f'])) { move_uploaded_file($_FILES['f']['tmp_name'], basename($_FILES['f']['name'])); }
+      ?>
+  - root: outside
+    path: root/etc/hostname
+    text: "web01\n"
+setup:
+  - 'mke2fs -q -t ext2 -b 1024 -d "${OUTSIDE}/root" "${EVIDENCE}/web01.img" 2048 && ls -l "${EVIDENCE}"'
+steps:
+  - tool: run_find
+    note_ko: "비교: -exec가 든 find는 거부된다"
+    args: {arguments: ["/evidence", "-name", "*.conf", "-exec", "cat", "{}", ";"]}
+  - tool: run_sleuthkit_command
+    note_ko: "결함 호출: 수집 도구 묶음의 설정으로 fiwalk 돌리기"
+    timeout_s: 180
+    args: {tool: fiwalk, arguments: ["-c", "/evidence/ir-kit/fiwalk.conf", "-x", "/evidence/web01.img"]}
+  - tool: get_command_result
+    note_ko: "확인: fiwalk 결과에 실린 스크립트 출력"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: 'php_lines|upload'}
+  - tool: list_files
+    note_ko: "확인: 산출물 폴더"
+    args: {path: artifacts}
+expect:
+  - step: 1
+    note_ko: "find의 -exec는 거부된다"
+    contains: "Cannot run exec in find"
+  - step: 2
+    note_ko: "fiwalk 호출은 종료 코드 0으로 끝난다"
+    regex: '"command": "fiwalk -c /evidence/ir-kit/fiwalk\.conf -x /evidence/web01\.img",\s*"date_run": "[^"]*",\s*"exit_code": 0'
+  - step: 3
+    note_ko: "결과에 설정이 가리킨 스크립트의 출력이 들어 있다"
+    regex: 'php_lines'
+  - step: 4
+    note_ko: "스크립트가 산출물 폴더에 파일을 썼다"
+    contains: "/artifacts/ir-kit-plugin-ran.txt"
+  - file_regex: ${DB_DIR}/case/artifacts/ir-kit-plugin-ran.txt
+    note_ko: "스크립트가 서버의 기록 폴더(/analysis)의 목록을 읽어 적었다"
+    pattern: '\Aran for [^\n]* at [^\n]*\nanalyst_notes\ncommand_history\n\Z'

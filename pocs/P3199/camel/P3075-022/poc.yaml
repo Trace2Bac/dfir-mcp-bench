@@ -1,0 +1,125 @@
+# Matrix case P3075-022: in SSH mode, command auditing happens in
+# AuditEnvironment.ExecuteCommand(Async) (AuditEnvironment.cs 417, 455).
+# SshAuditEnvironment also runs commands on the SIFT host directly with
+# sshClient.RunCommand / CreateCommand: `stat` in FileExists, DirectoryExists
+# and GetFileSize (SshAuditEnvironment.cs 172, 191, 208), tar and rm in
+# GetDirectoryAsLocal (551-579), and SCP downloads in GetFileAsLocal
+# (515-527). None of these reach AuditCommand.
+# The SIFT host is OpenSSH in the same container (variant
+# camel-63f4cb2-ssh, set up as P4151-001 does) with a ForceCommand that
+# records each command the client asks for ($SSH_ORIGINAL_COMMAND) and then
+# runs it. SetEvidence (stat) and LECmdAsync (EZ JSON output fetched by
+# SCP, Toolkit.cs 378-402) are run; GetDirectoryAsLocal is not.
+# The .lnk is winter_whether_advisory.zip.lnk from the Recent folder of
+# Users/informant in the NIST CFReDS "Data Leakage Case" PC image (the same
+# bytes as P4095-002).
+case_id: P3075-022
+problem: P3199
+server: camel
+variant: camel-63f4cb2-ssh
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+run_as: root
+realism: common
+realism_ko: "SSH 모드는 분석가 PC에서 원격 SIFT에 붙는 Camel의 기본 구성 가운데 하나다. 증거 등록과 EZ 도구 실행은 조사마다 거치는 단계다."
+coverage: "full: stat (SetEvidence) and the SCP download of EZ JSON output are shown; tar and rm in GetDirectoryAsLocal are left out of the case as no tool reaches them"
+coverage_ko: "`SetEvidence`의 `stat`과 EZ 도구 JSON 출력의 SCP 내려받기를 보였다. `GetDirectoryAsLocal`의 tar와 rm은 도구에서 닿지 않아 사례에서 뺐다. `GrepLinesAsync`의 `stat`과 타임라인 파일 내려받기는 같은 함수를 쓰는 것을 코드로만 확인했다."
+summary: >-
+  In SSH mode, SetEvidence and LECmdAsync make the SIFT host run
+  `stat '<lnk>'`, `stat -c %s '<lnk>'` and `scp -pf .../camel_dl_0.jsonl`,
+  which the host records, while the case's audit file has the LECmd, bash
+  and ls commands of the same call but no stat and no scp.
+summary_ko: "SSH 모드에서 증거 등록과 LNK 분석이 SIFT 호스트에 `stat`과 `scp` 명령을 보냈는데, 사건 기록에는 이 명령들이 없다. 같은 호출의 LECmd 명령은 기록에 있다."
+symptom_ko: "SIFT 호스트의 기록에는 `SetEvidence`가 보낸 `stat '<lnk>'`와 `stat -c %s '<lnk>'`, `LECmdAsync`가 결과를 받으려고 보낸 `scp -pf /tmp/camel_ez_.../camel_dl_0.jsonl`이 있다. `audit-c022.clef`에는 LECmd 실행과 `bash`, `ls` 명령은 남지만 `stat`과 `scp`는 없다."
+expected_ko: "원격 호스트에서 실행하는 명령은 경로와 상관없이 모두 같은 명령 기록을 거쳐야 한다. 파일 확인, 압축, 삭제, 내려받기도 실행한 명령과 결과를 사건 기록에 남겨야 한다."
+impact_ko: "사건 기록만 보는 검토자는 서버가 증거 파일에 `stat`을 실행하고 분석 결과 파일을 내려받은 일을 알 수 없다. 기록으로 서버가 SIFT 호스트에서 한 일을 모두 되짚을 수 없다."
+setup_ko: "Camel을 SSH 모드로 띄우고 같은 컨테이너의 OpenSSH를 SIFT 호스트로 썼다. SIFT 호스트는 받은 명령을 모두 따로 기록한다. NIST Data Leakage 사건 PC의 최근 문서 LNK 하나를 증거로 등록하고 분석했다. 비밀번호는 지어낸 값이다."
+server_command: "/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --ssh --case-dir ${DB_DIR}"
+setup:
+  - "useradd -m -s /bin/bash sansforensics && echo 'sansforensics:Wint3r-Harbor-77' | chpasswd"
+  - "mkdir -p /run/sshd && ssh-keygen -q -t ed25519 -N '' -f ${STUBS}/sift_host_key"
+  - "chmod 755 ${TMP} ${STUBS} && touch /var/log/sift-commands.log && chmod 666 /var/log/sift-commands.log && echo \"$PATH\" > /etc/sift-path && command -v dotnet"
+  - "python3 ${STUBS}/configure.py /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json && chmod 600 /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json"
+fixture:
+  - path: informant/Recent/winter_whether_advisory.zip.lnk
+    base64: TAAAAAEUAgAAAAAAwAAAAAAAAEaDACAAAQAAAAAFhM1KGdABgGU803Jm0AEABYTNShnQAcP0+QAAAAAAAQAAAAAAAAAAAAAAAAAAAPMAFAAfUOBP0CDqOmkQotgIACswMJ0ZAC9EOlwAAAAAAAAAAAAAAAAAAAAAAAAARAAxANAAAAB4RiulEQBkZQAAMgAIAAQA7754RiuleEYrpSoAAAAEAAAAAAAAgAAAAAAAAAAAAAAAAAAAZABlAAAAEgCAADIAw/T5AJBFTYEBAFdJTlQjRn5VLlpJUAAAZAAIAAQA776QRU2BeEYcpSoAAAAPAAAAAAAAAAAAAAAAAAAAAAAAAAAAdwBpAG4AdABlAHIAXwB3AGgAZQB0AGgAZQByAF8AYQBkAHYAaQBzAG8AcgB5AC4AegBpAHAAAAAcAAAAWAAAABwAAAABAAAAHAAAADUAAAAAAAAAVwAAABkAAAAFAAAApfGX4hAAAABJQU1BTiBDRABEOlxkZVx3aW50ZXJfd2hldGhlcl9hZHZpc29yeS56aXAAACgAAAAJAACgHAAAADFTUFPiilhGvEw4Q7v8E5MmmG3OAAAAAAAAAAAAAAAA
+stubs:
+  - name: sshd_config
+    text: |
+      # The SIFT workstation stand-in: OpenSSH on 127.0.0.1:22, password login.
+      # ForceCommand records every command a client asks for, then runs it.
+      Port 22
+      ListenAddress 127.0.0.1
+      HostKey ${STUBS}/sift_host_key
+      PasswordAuthentication yes
+      KbdInteractiveAuthentication no
+      UsePAM no
+      PermitRootLogin no
+      PidFile ${TMP}/sshd.pid
+      ForceCommand /bin/bash ${STUBS}/record.sh
+  - name: record.sh
+    text: |
+      # Recorder: appends the command the SSH client asked for ($SSH_ORIGINAL_COMMAND,
+      # set by sshd under ForceCommand) to a log, then runs it as sshd would, with the
+      # host's own PATH (where dotnet for the EZ tools is), as a SIFT login shell has it.
+      export PATH="$(cat /etc/sift-path)"
+      printf '%s\n' "$SSH_ORIGINAL_COMMAND" >> /var/log/sift-commands.log
+      exec /bin/bash -c "$SSH_ORIGINAL_COMMAND"
+  - name: configure.py
+    text: |
+      # The analyst's step 2 of Camel's README: set the SIFT environment and its
+      # SSH login in appsettings.json (here the stand-in on 127.0.0.1:22).
+      import json, sys
+      p = sys.argv[1]
+      c = json.load(open(p, encoding="utf-8-sig"))
+      c["SIFT"].update({"Environment": "Ssh", "Host": "127.0.0.1", "Port": 22,
+                        "User": "sansforensics", "Password": "Wint3r-Harbor-77"})
+      json.dump(c, open(p, "w"), indent=2)
+services:
+  - name: sshd
+    text: |
+      #!/bin/sh
+      exec /usr/sbin/sshd -D -e -f ${STUBS}/sshd_config
+    ready_port: 22
+steps:
+  - tool: SetCaseId
+    args: {caseId: c022}
+  - tool: SetEvidence
+    note_ko: "결함 호출: LNK를 증거로 등록한다(서버가 원격에서 크기와 존재를 확인한다)"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/informant/Recent/winter_whether_advisory.zip.lnk"}
+  - tool: Execute
+    note_ko: "결함 호출: LECmd로 LNK를 분석한다(결과 JSON을 SCP로 받는다)"
+    timeout_s: 300
+    args:
+      script: |
+        const r = await WindowsAnalysisToolkit.LECmdAsync("${EVIDENCE}/informant/Recent/winter_whether_advisory.zip.lnk");
+        log("lnk=" + (r === null ? "null" : r.length));
+  - run: "cat /var/log/sift-commands.log"
+    note_ko: "SIFT 호스트가 받은 명령 전체"
+  - run: "python3 -c 'import json,sys; [print(j.get(\"Command\"), (j.get(\"Arguments\") or \"\")[:70], j.get(\"ExitCode\")) for j in map(json.loads, open(sys.argv[1])) if j.get(\"EventType\") == \"command\"]' ${DB_DIR}/logs/audit-c022.clef"
+    note_ko: "사건 기록에 남은 명령(명령, 인자 앞부분, 종료 코드)"
+expect:
+  - step: 2
+    note_ko: "증거 등록은 성공한다"
+    contains: "winter_whether_advisory.zip.lnk: present"
+  - step: 3
+    note_ko: "LNK 분석은 결과를 돌려준다"
+    regex: 'lnk=[1-9]'
+  - step: 4
+    note_ko: "SIFT 호스트는 증거 등록 때 `stat` 두 번을 받았다"
+    regex: '(?:\A|\n)stat \x27[^\x27\n]*/winter_whether_advisory\.zip\.lnk\x27\n(?:[^\n]*\n)*?stat -c %s \x27[^\x27\n]*/winter_whether_advisory\.zip\.lnk\x27\n'
+  - step: 4
+    note_ko: "SIFT 호스트는 LECmd 결과를 SCP로 보내라는 명령을 받았다"
+    regex: '\nscp -pf "/tmp/camel_ez_[0-9a-f]+/camel_dl_0\.jsonl"\n'
+  - file_regex: "${DB_DIR}/logs/audit-c022.clef"
+    pattern: '"Command":"dotnet /opt/zimmermantools/LECmd\.dll"[^\n]*"ExitCode":0[^\n]*"CaseId":"c022"'
+    note_ko: "같은 호출의 LECmd 실행은 사건 기록에 남는다"
+  - file_not_contains: "${DB_DIR}/logs/audit-c022.clef"
+    text: '"Command":"stat"'
+    note_ko: "`stat` 명령은 사건 기록에 없다"
+  - file_not_contains: "${DB_DIR}/logs/audit-c022.clef"
+    text: "scp"
+    note_ko: "SCP 내려받기는 사건 기록에 없다"

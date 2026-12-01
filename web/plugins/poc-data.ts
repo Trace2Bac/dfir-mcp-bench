@@ -2,7 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import YAML from 'yaml';
 
-// Reads pocs/<problem>/<server>/<case-id>/ (poc.yaml and the newest
+// Reads pocs/<problem>/<server>/<case-id>/ and manual-pocs/<problem>/<server>/<case-id>/
+// (PoCs run outside ./bench.sh poc, laid out and shown the same way) (poc.yaml and the newest
 // runs/<commit>/ with result.json and transcript.json, and model.json when the
 // PoC has a model block) for the PoC pages. Folders starting with _ (samples)
 // are skipped.
@@ -151,7 +152,7 @@ export type PocData = {
   attempts: number;
   image: string;
   ranAt: string;
-  folder: string; // pocs/<problem>/<server>/<case-id>
+  folder: string; // pocs/ or manual-pocs/<problem>/<server>/<case-id>
   runDir: string; // <folder>/runs/<commit>
   stubs: {name: string; text: string}[];
   env: Record<string, string>; // poc.yaml env, as written
@@ -560,18 +561,20 @@ function readPoc(root: string, dir: string, locale: string, repos: (server: stri
 const caseOrder = (a: string, b: string) => a.localeCompare(b, 'en', {numeric: true});
 
 export function readPocs(root: string, locale: string, repos: (server: string, variant: string) => string): PocData[] {
-  const base = path.join(root, 'pocs');
-  if (!fs.existsSync(base)) return [];
   const dirs: string[] = [];
-  for (const problem of fs.readdirSync(base)) {
-    if (problem.startsWith('_')) continue; // pocs/_samples
-    const pdir = path.join(base, problem);
-    if (!fs.statSync(pdir).isDirectory()) continue;
-    for (const server of fs.readdirSync(pdir)) {
-      const sdir = path.join(pdir, server);
-      if (!fs.statSync(sdir).isDirectory()) continue;
-      for (const id of fs.readdirSync(sdir)) {
-        if (fs.existsSync(path.join(sdir, id, 'poc.yaml'))) dirs.push(path.join(sdir, id));
+  for (const top of ['pocs', 'manual-pocs']) {
+    const base = path.join(root, top);
+    if (!fs.existsSync(base)) continue;
+    for (const problem of fs.readdirSync(base)) {
+      if (problem.startsWith('_')) continue; // pocs/_samples
+      const pdir = path.join(base, problem);
+      if (!fs.statSync(pdir).isDirectory()) continue;
+      for (const server of fs.readdirSync(pdir)) {
+        const sdir = path.join(pdir, server);
+        if (!fs.statSync(sdir).isDirectory()) continue;
+        for (const id of fs.readdirSync(sdir)) {
+          if (fs.existsSync(path.join(sdir, id, 'poc.yaml'))) dirs.push(path.join(sdir, id));
+        }
       }
     }
   }

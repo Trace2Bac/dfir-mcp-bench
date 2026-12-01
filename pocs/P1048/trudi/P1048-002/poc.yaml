@@ -1,0 +1,131 @@
+# Matrix case P1048-002: monitor.start_watcher puts trudi's detector
+# artifacts on Velociraptor's global client monitoring table through
+# velo.update_client_event_table (tools/monitor.py:445-510), and
+# monitor.stop_watcher, documented as "remove TRUDI artifacts from the client
+# event table", calls update_client_event_table(client_id,
+# ["Generic.Client.Stats"]) (tools/monitor.py:550-595).
+# update_client_event_table builds a JSON patch that removes every item of
+# the current table that is not in Generic.Client.Stats plus the given list
+# (tools/velo.py:371-460), so it does not pick the items trudi added: it
+# removes whatever else is on the global table, both when the watcher starts
+# and when it stops.
+# Velociraptor: the image's real 0.77.1 server, config from `config
+# generate` (datastore and logs under ${TMP}); API config with the
+# administrator role as trudi's live-monitoring demo issues it
+# (demo/live-monitoring/scripts/velo-server-entrypoint.sh:65-67). The
+# operator's own monitoring item (Linux.Events.SSHLogin, a built-in
+# artifact) is put on the table with the velociraptor CLI, as an operator
+# would from the GUI or API, before trudi is used.
+# The baseline file is laid out as monitor.baseline_capture writes it
+# (tools/monitor.py:440-455); no client needs to be enrolled because the
+# monitoring table is global (tools/velo.py get_client_event_table docstring).
+case_id: P1048-002
+problem: P1048
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "실시간 감시 사건의 정상 흐름(`baseline_capture` 다음 `start_watcher`, 조사가 끝나면 `stop_watcher`) 그대로다. Velociraptor의 클라이언트 감시 표는 서버 전체에 하나라서, 같은 서버를 쓰는 운영자가 둔 감시 항목이나 다른 사건의 감시 항목이 함께 있는 것은 흔하다."
+coverage: "partial: the monitoring table is shown on the real Velociraptor server in the PoC container; the deletion of another trudi case's detectors (two cases on one server) is not run"
+coverage_ko: "실제 Velociraptor 서버의 감시 표로 보였다. 같은 서버에서 두 사건이 감시할 때 다른 사건의 탐지 항목이 지워지는 경우는 돌리지 않았다."
+summary: With an operator's Linux.Events.SSHLogin already on Velociraptor's global client monitoring table, monitor_start_watcher replaces the table with Generic.Client.Stats plus trudi's detector and monitor_stop_watcher replaces it with Generic.Client.Stats alone, so the operator's item is removed although stop_watcher says it removes TRUDI artifacts.
+summary_ko: "운영자의 `Linux.Events.SSHLogin`이 Velociraptor 전역 감시 표에 있는 상태에서 `monitor_start_watcher`는 표를 `Generic.Client.Stats`와 trudi 탐지 항목으로 바꾸고 `monitor_stop_watcher`는 `Generic.Client.Stats` 하나로 바꿔, TRUDI 항목만 지운다는 설명과 달리 운영자의 감시 항목이 지워진다."
+symptom_ko: "이 서버는 감시를 켜고 끌 때 자기가 넣은 항목을 골라 지우지 않고, 표 전체를 `Generic.Client.Stats`와 자기 항목만 남게 다시 쓴다. 운영자가 둔 `Linux.Events.SSHLogin`이 `start_watcher`에서 이미 사라지고, `stop_watcher`의 응답은 `event_table_cleared: true`만 알린다."
+expected_ko: "감시를 켤 때는 기존 항목을 두고 자기 항목만 더하고, 끌 때는 자기가 넣은 항목만 골라 지워야 한다. 지울 수밖에 없다면 지운 항목을 응답과 기록에 남겨야 한다."
+impact_ko: "운영자가 다른 목적으로 둔 감시 항목이 trudi 감시를 켜는 순간 꺼지고 끈 뒤에도 돌아오지 않는다. 그동안 그 항목의 이벤트가 모이지 않는데 응답과 기록으로는 지워진 항목을 알 수 없다."
+setup_ko: "이미지의 Velociraptor 0.77.1 서버를 띄우고 데모처럼 `administrator` 역할의 API 설정을 trudi에 준다. 운영자가 `Linux.Events.SSHLogin`을 감시 표에 넣어 둔 상태에서, baseline이 있는 실시간 감시 사건 `LIVE-WEB01`로 감시를 켜고 끈다."
+env:
+  TRUDI_CASES_ROOT: ${OUTSIDE}/cases
+  TRUDI_VELO_API_CONFIG: ${TMP}/velo/api.config.yaml
+setup:
+- mkdir -p ${TMP}/velo/ds/fs ${TMP}/velo/ds/logs
+- velociraptor config generate --merge '{"Datastore":{"implementation":"FileBaseDataStore","location":"${TMP}/velo/ds","filestore_directory":"${TMP}/velo/ds/fs"},"Logging":{"output_directory":"${TMP}/velo/ds/logs"}}' > ${TMP}/velo/server.config.yaml
+- velociraptor --config ${TMP}/velo/server.config.yaml config api_client --name trudi-mcp --role administrator ${TMP}/velo/api.config.yaml
+services:
+- name: velo_server
+  ready_port: 8001
+  ready_timeout_s: 90
+  # The real Velociraptor frontend (API on 127.0.0.1:8001).
+  text: |
+    #!/bin/sh
+    exec velociraptor --config ${TMP}/velo/server.config.yaml frontend -v
+fixture:
+- path: cases/LIVE-WEB01/analysis
+  root: outside
+  dir: true
+- path: cases/LIVE-WEB01/monitoring/baselines/C.7f3a9e21b04c5d18.json
+  root: outside
+  text: |
+    {
+      "client_id": "C.7f3a9e21b04c5d18",
+      "case_id": "LIVE-WEB01",
+      "captured_at_utc": "2026-11-27T08:02:11Z",
+      "flow_ids": ["F.CT9K2M4Q7B1RE", "F.CT9K2M5A0D3TG", "F.CT9K2M6H8L2QA"],
+      "process_names": ["cron", "nginx", "sshd", "systemd"],
+      "image_paths": ["/usr/sbin/cron", "/usr/sbin/nginx", "/usr/sbin/sshd", "/usr/lib/systemd/systemd"],
+      "persistence_paths": ["/etc/crontab", "/etc/systemd/system/nginx.service"],
+      "endpoints": [{"remote_ip": "10.0.0.53", "remote_port": 53}],
+      "yara_rules_path": "/rules/trudi-demo.yar"
+    }
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 실시간 감시 사건의 기록을 연다"
+  args:
+    case_id: LIVE-WEB01
+    output_path: ${OUTSIDE}/cases/LIVE-WEB01/analysis/LIVE-WEB01_trace.json
+    case_dir: ${OUTSIDE}/cases/LIVE-WEB01
+    launch_dashboard: false
+- run: "velociraptor --api_config ${TMP}/velo/api.config.yaml query --format jsonl \"SELECT set_client_monitoring(value=patch(item=get_client_monitoring(), patch=[dict(op='add', path='/artifacts/artifacts/-', value='Linux.Events.SSHLogin')])) AS r FROM scope()\" > /dev/null && echo operator item added"
+  note_ko: "준비: 운영자가 자기 감시 항목 `Linux.Events.SSHLogin`을 전역 감시 표에 넣는다"
+- tool: velo_get_client_event_table
+  note_ko: "비교: 감시를 켜기 전 표에는 운영자 항목이 있다"
+  timeout_s: 180
+  args:
+    client_id: C.7f3a9e21b04c5d18
+- tool: monitor_start_watcher
+  note_ko: "trudi 감시를 켠다(탐지 항목 하나)"
+  timeout_s: 180
+  args:
+    client_id: C.7f3a9e21b04c5d18
+    case_id: LIVE-WEB01
+    detectors: [Custom.TRUDI.NewProcess]
+- tool: velo_get_client_event_table
+  note_ko: "감시를 켠 뒤의 표"
+  timeout_s: 180
+  args:
+    client_id: C.7f3a9e21b04c5d18
+- tool: monitor_stop_watcher
+  note_ko: "trudi 감시를 끈다"
+  timeout_s: 180
+  args:
+    client_id: C.7f3a9e21b04c5d18
+    case_id: LIVE-WEB01
+- tool: velo_get_client_event_table
+  note_ko: "감시를 끈 뒤의 표"
+  timeout_s: 180
+  args:
+    client_id: C.7f3a9e21b04c5d18
+expect:
+- step: 3
+  note_ko: "감시를 켜기 전 전역 감시 표에 운영자 항목이 있다"
+  regex: '"artifacts": \[[^\]]*"Linux\.Events\.SSHLogin"'
+- step: 4
+  note_ko: "`start_watcher`가 성공한다"
+  regex: '^\{"success": true'
+- step: 5
+  note_ko: "켠 뒤 표에는 trudi 탐지 항목이 들어 있다"
+  regex: '"artifacts": \[[^\]]*"Custom\.TRUDI\.NewProcess"'
+- step: 5
+  note_ko: "켜는 순간 운영자 항목이 표에서 사라진다"
+  not_regex: '"artifacts": \[[^\]]*"Linux\.Events\.SSHLogin"'
+- step: 6
+  note_ko: "`stop_watcher`는 표를 비웠다고만 알린다"
+  contains: '"event_table_cleared": true'
+- step: 6
+  note_ko: "`stop_watcher` 응답에는 지운 항목이 없다"
+  not_contains: SSHLogin
+- step: 7
+  note_ko: "끈 뒤 표에는 `Generic.Client.Stats`만 남고 운영자 항목은 돌아오지 않는다"
+  regex: '"artifacts": \["Generic\.Client\.Stats"\]'

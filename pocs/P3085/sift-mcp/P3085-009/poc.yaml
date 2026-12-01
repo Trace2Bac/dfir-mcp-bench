@@ -6,7 +6,9 @@
 # (generic.py 140-149; security.py 239-247 checks it only for overwriting
 # protected case data), so a copy made anywhere else in the case is not
 # refused and is not recorded as the run's output. sort -o to the same
-# place is recorded.
+# place is recorded. Steps 4-5 (added 2026-12-01): cp to a path outside the
+# case is not refused either, while sort -o to the same outside path is
+# refused by validate_output_path (security.py 295-316).
 case_id: P3085-009
 problem: P3085
 server: sift-mcp
@@ -18,12 +20,12 @@ realism: possible
 realism_ko: "분석용 작업 사본을 사건 폴더 최상위에 두는 것은 흔한 습관이라, 모델이 `cp`로 그렇게 하는 일은 있다."
 coverage: "partial: cp only; mv, install and ln name their destination the same way and are not run"
 coverage_ko: "`cp`만 보였다. `mv`, `install`, `ln`도 대상 경로를 같은 방식으로 받지만 실행하지 않았다."
-summary: run_command cp of an sshd log to <case>/auth_copy.log succeeds and the copy appears at the case's top level, but its audit entry records no outputs; sort -o to <case>/auth_sorted.log in the next call is recorded with that file as its output.
-summary_ko: "`run_command`의 `cp`로 사건 최상위에 사본을 만들면 막지 않고, 그 호출 기록에는 출력이 없다. 같은 위치에 `sort -o`로 쓴 호출은 그 파일을 출력으로 기록한다."
-symptom_ko: "`cp`의 대상 경로는 출력 플래그가 아니라 읽기 인자로 다뤄진다. 실행 폴더(`extractions/<audit_id>/`) 밖 사건 안에 만든 사본은 막지도 않고 출력으로 기록하지도 않는다."
+summary: "run_command cp of an sshd log to a path outside the case succeeds, while sort -o to the same outside path is refused as outside the case directory; a cp copy at the case's top level is not recorded in the call's outputs, while sort -o to the same place is."
+summary_ko: "`run_command`의 `cp`는 대상 경로를 출력 경로 검사에 넣지 않아, 사건 폴더 밖에 사본을 만들어도 막지 않는다. 같은 사건 밖 경로를 `sort -o`의 출력으로 주면 사건 폴더 밖이라며 거부한다. 사건 최상위에 `cp`로 만든 사본은 그 호출 기록의 `outputs`에도 남지 않는다."
+symptom_ko: "`cp`의 대상 경로는 출력 플래그가 아니라 읽기 인자로 다뤄져 입력 경로 검사(민감한 시스템 폴더만 막음)만 거친다. 사건 폴더 밖에 만든 사본도 막지 않고, 어디에 만든 사본이든 출력으로 기록하지 않는다."
 expected_ko: "`cp`, `mv`, `install`, `ln`의 대상도 쓰는 곳으로 보아 출력으로 기록하거나, 실행 폴더 밖이면 거부해야 한다."
-impact_ko: "사건 폴더에 어느 호출이 만들었는지 기록이 없는 파일이 생긴다. 그 파일을 인용한 발견사항은 출처를 따라갈 수 없다."
-setup_ko: "사건을 만들고 web01의 sshd 로그를 증거 폴더에 두었다."
+impact_ko: "사건 폴더에 생긴 사본이 그 호출 기록의 `outputs`에 없어, 기록에는 명령 줄의 대상 경로만 남고 사본의 해시는 남지 않는다. 그 파일을 인용한 발견사항의 출처 연결이 끊긴다는 것은 실행하지 않은 추론이다."
+setup_ko: "사건을 만들고 web01의 sshd 로그를 증거 폴더에 두었다. 같은 로그를 `cp`와 `sort -o`로 사건 최상위와 사건 밖 폴더에 각각 쓰게 했다."
 fixture:
   - path: web01/auth.log
     text: |
@@ -46,6 +48,16 @@ steps:
     args:
       command: [sort, "-o", "${DB_DIR}/home/cases/INC-2026-0302/auth_sorted.log", "${EVIDENCE}/web01/auth.log"]
       purpose: "Make a sorted copy of the auth log"
+  - tool: run_command
+    note_ko: "결함 호출: cp로 사건 폴더 밖에 사본 만들기"
+    args:
+      command: [cp, "${EVIDENCE}/web01/auth.log", "${OUTSIDE}/auth_copy_out.log"]
+      purpose: "Keep a scratch copy of the auth log"
+  - tool: run_command
+    note_ko: "비교 호출: sort -o로 같은 사건 밖 위치에 쓰기"
+    args:
+      command: [sort, "-o", "${OUTSIDE}/auth_sorted_out.log", "${EVIDENCE}/web01/auth.log"]
+      purpose: "Keep a sorted scratch copy of the auth log"
 expect:
   - step: 2
     note_ko: "cp는 성공한다"
@@ -61,3 +73,13 @@ expect:
   - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
     note_ko: "sort -o 호출의 기록에는 그 파일이 출력으로 남았다"
     pattern: '"outputs": \[\{"path": "[^"]*/auth_sorted\.log", "realpath"'
+  - step: 4
+    note_ko: "사건 폴더 밖을 대상으로 한 cp도 성공한다"
+    regex: '^\{\s*"success":\s*true'
+  - file_exists: ${OUTSIDE}/auth_copy_out.log
+    note_ko: "사건 폴더 밖에 사본이 생겼다"
+  - step: 5
+    note_ko: "같은 사건 밖 위치를 출력 플래그로 준 sort -o는 사건 폴더 밖이라며 거부된다"
+    regex: 'outside the case directory'
+  - file_missing: ${OUTSIDE}/auth_sorted_out.log
+    note_ko: "거부된 sort -o의 출력 파일은 생기지 않았다"

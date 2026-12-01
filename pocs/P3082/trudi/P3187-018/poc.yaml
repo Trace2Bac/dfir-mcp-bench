@@ -1,0 +1,142 @@
+# Matrix case P3187-018: ExecutionLog._flush (core/execution_log.py
+# 1060-1149) reads the trace on disk before each write to keep the entries
+# that only the hooks wrote there (user_message, narration, Bash calls), then
+# rewrites the file from memory plus those entries. When the file is missing
+# it adds a system_error entry "trace_file_missing_at_flush" and warns
+# (1083-1116); when the file is there but does not parse (1118-1119:
+# `except (OSError, json.JSONDecodeError, ValueError): disk_entries = []`) it
+# says nothing, keeps nothing of the file, and writes the in-memory entries
+# over it.
+# The trace stops parsing through the defect before it (P3086-006):
+# strings_extract writes its output with a plain open(output_path, "w")
+# (tools/strings_tools.py 54-56) after its own entry was written (run, line
+# 45), and an output_path equal to the trace path replaces the trace with the
+# strings text. The next tool call's _flush then takes that branch.
+# The hook entry is written by trudi's own UserPromptSubmit hook,
+# claude/hooks/log_user_message.py (in the image at /opt/trudi): hook_prompt.py
+# feeds it the documented UserPromptSubmit input on stdin, as Claude Code does
+# when the analyst types a prompt, with cwd in the case folder; the hook finds
+# the trace through the beacon ~/.cache/trudi/session.json that
+# misc_start_execution_log writes. The last steps run the missing-file branch
+# on the same server for comparison.
+case_id: P3187-018
+problem: P3082
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "모델이 `strings_extract`의 `output_path`로 `analysis/` 아래의 trace 파일 이름을 잘못 주면(P3086-006) trace가 strings 글로 덮이고, 같은 세션에서 다음 도구를 부르면 이 경로를 지난다. hook 항목은 trudi 설치 스크립트가 등록하는 hook이 분석가의 입력마다 trace에 쓴다."
+coverage: "partial: the unreadable trace comes from strings_extract overwriting it (P3086-006); a trace that stops parsing in another way is not run. The hook entry is written by log_user_message.py fed the documented UserPromptSubmit input, not by a Claude Code session"
+coverage_ko: "trace가 읽히지 않게 된 까닭은 `strings_extract`의 덮어쓰기(P3086-006) 하나만 보였다. hook 항목은 Claude Code 세션이 아니라, 문서의 UserPromptSubmit 입력을 trudi의 `log_user_message.py`에 넣어 쓰게 했다."
+summary: After strings_extract overwrites the trace with strings text, the next hash_file answers success and its _flush silently rewrites the trace from memory; the trace parses again with the server's entries but without the hook's user_message entry and without any entry saying that the unreadable file was replaced, while the same server writes a trace_file_missing_at_flush entry when the trace file is missing.
+summary_ko: "`strings_extract`가 trace를 strings 글로 덮은 뒤 다음 `hash_file`은 성공으로 답하고, 그 호출의 `_flush`는 읽지 못한 trace를 알림 없이 메모리 항목만으로 다시 쓴다. trace는 다시 JSON으로 읽히고 서버 항목은 돌아오지만, hook이 쓴 `user_message` 항목은 없고 읽지 못한 파일을 갈아 썼다는 항목도 없다. 같은 서버는 trace 파일이 없어졌을 때는 `trace_file_missing_at_flush` 항목을 남긴다."
+symptom_ko: "`_flush`는 디스크의 trace를 JSON으로 읽지 못하면 빈 목록으로 보고, 그 파일을 보존하거나 기록에 알리지 않은 채 메모리의 항목으로 덮어쓴다. 응답과 서버 표준 오류에도 아무 말이 없다."
+expected_ko: "읽지 못한 trace는 따로 보존하고, 파일이 없어졌을 때처럼 hook 항목을 잃었을 수 있다는 항목을 기록에 남기고 알려야 한다."
+impact_ko: "다시 쓰인 trace에는 분석가의 입력(`user_message`) 기록이 없고 빠졌다는 표시도 없어, trace만 읽으면 그 입력이 없었던 것으로 보인다. 덮였던 파일 내용도 남지 않는다."
+setup_ko: "사건 폴더에 메일 본문 텍스트 하나를 두고, trace를 연 뒤 그 파일을 해시하고, 분석가의 입력 하나를 trudi의 UserPromptSubmit hook으로 trace에 넣었다. 이어 `strings_extract`의 `output_path`로 trace 경로를 주어 trace를 덮고, 다른 도구 하나를 불렀다. 비교로 hook 입력을 한 번 더 넣고 trace 파일을 지운 뒤 같은 도구를 불렀다."
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+- path: Users/jdoe/Documents/invoice_reply.txt
+  text: |
+    From: accounts@northwind-supply.example
+    To: jdoe@contoso.example
+    Subject: RE: overdue invoice 40417
+    Please use the new remittance account DE44500105175407324931 from today.
+- path: trace_view.py
+  root: outside
+  text: |
+    # Prints whether the trace parses as JSON, the count of each entry type,
+    # the categories of its system_error entries, and the user_message texts.
+    import collections, json, sys
+    try:
+        entries = json.load(open(sys.argv[1])).get("entries", [])
+    except (OSError, ValueError) as e:
+        print("trace_json=unreadable (%s)" % type(e).__name__)
+        sys.exit(0)
+    types = collections.Counter(e.get("type") for e in entries)
+    print("trace_json=ok entries=%d" % len(entries))
+    print("user_message=%d tool_call=%d" % (types["user_message"], types["tool_call"]))
+    print("system_error=%s" % ",".join(e.get("category", "") for e in entries if e.get("type") == "system_error"))
+    for e in entries:
+        if e.get("type") == "user_message":
+            print("user_message: %s" % e.get("content"))
+- path: hook_prompt.py
+  root: outside
+  text: |
+    # Stand-in for Claude Code's UserPromptSubmit call of trudi's hook: runs
+    # the command trudi registers (python3 <repo>/claude/hooks/
+    # log_user_message.py) with the documented input on stdin.
+    # Arguments: cwd, event uuid, prompt text.
+    import json, subprocess, sys
+    payload = {
+        "session_id": "6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11",
+        "transcript_path": "/home/analyst/.claude/projects/case/6d1f3c2a-8b4e-4f0a-9c7d-2e5b1a9f0c11.jsonl",
+        "cwd": sys.argv[1],
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": sys.argv[3],
+        "uuid": sys.argv[2],
+    }
+    p = subprocess.run(["python3", "/opt/trudi/claude/hooks/log_user_message.py"],
+                       input=json.dumps(payload).encode(), capture_output=True)
+    print("hook exit %d %s" % (p.returncode, p.stderr.decode().strip()))
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다(hook이 읽는 `~/.cache/trudi/session.json`도 이때 쓰인다)"
+  args:
+    case_id: P3187-018
+    output_path: ${DB_DIR}/analysis/P3187-018_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: hash_file
+  note_ko: "준비: 메일 본문 파일을 해시해 서버 항목을 남긴다"
+  args:
+    file_path: ${EVIDENCE}/Users/jdoe/Documents/invoice_reply.txt
+- run: "python3 ${OUTSIDE}/hook_prompt.py ${DB_DIR} a1b2c3d4-0001-4e5f-8a9b-000000000001 'The CFO says she never approved a change of the remittance account. Check invoice_reply.txt.'; python3 ${OUTSIDE}/trace_view.py ${DB_DIR}/analysis/P3187-018_trace.json"
+  note_ko: "준비: 분석가의 입력을 trudi의 UserPromptSubmit hook으로 trace에 넣는다"
+- tool: strings_extract
+  note_ko: "앞선 결함(P3086-006): strings 결과의 output_path로 trace 경로를 준다"
+  args:
+    file_path: ${EVIDENCE}/Users/jdoe/Documents/invoice_reply.txt
+    output_path: ${DB_DIR}/analysis/P3187-018_trace.json
+- run: python3 ${OUTSIDE}/trace_view.py ${DB_DIR}/analysis/P3187-018_trace.json
+  note_ko: "trace가 strings 글로 덮여 JSON으로 읽히지 않는다"
+- tool: hash_file
+  note_ko: "결함 호출: 다음 도구 호출의 기록 쓰기(`_flush`)가 읽지 못한 trace를 다시 쓴다"
+  args:
+    file_path: ${EVIDENCE}/Users/jdoe/Documents/invoice_reply.txt
+- run: "python3 ${OUTSIDE}/trace_view.py ${DB_DIR}/analysis/P3187-018_trace.json; ls -A ${DB_DIR}/analysis; echo server_log_warn=$(grep -ci 'corrupt\\|unreadable' ${TMP}/server.log)"
+  note_ko: "대조: 다시 쓰인 trace의 항목, analysis/ 폴더, 서버 표준 오류의 경고 수"
+- run: "python3 ${OUTSIDE}/hook_prompt.py ${DB_DIR} a1b2c3d4-0002-4e5f-8a9b-000000000002 'Also hash the reply again for the report.'; python3 ${OUTSIDE}/trace_view.py ${DB_DIR}/analysis/P3187-018_trace.json; rm ${DB_DIR}/analysis/P3187-018_trace.json"
+  note_ko: "비교 준비: hook 입력을 한 번 더 넣고 trace 파일을 지운다"
+- tool: hash_file
+  note_ko: "비교 호출: trace 파일이 없을 때의 기록 쓰기"
+  args:
+    file_path: ${EVIDENCE}/Users/jdoe/Documents/invoice_reply.txt
+- run: "python3 ${OUTSIDE}/trace_view.py ${DB_DIR}/analysis/P3187-018_trace.json; echo missing_warn=$(grep -c 'trace file missing at flush' ${TMP}/server.log)"
+  note_ko: "비교: 파일이 없었을 때 다시 쓰인 trace의 항목과 서버 경고"
+expect:
+- step: 3
+  note_ko: "hook이 쓴 분석가 입력 항목이 trace에 들어갔다"
+  regex: 'hook exit 0[^\n]*\ntrace_json=ok entries=\d+\nuser_message=1 [\s\S]*user_message: The CFO says'
+- step: 5
+  note_ko: "strings_extract 뒤 trace는 JSON으로 읽히지 않는다"
+  contains: "trace_json=unreadable"
+- step: 6
+  note_ko: "결함 호출은 성공으로 답한다"
+  regex: '^\{"success": true'
+- step: 6
+  note_ko: "응답에 trace 손상이나 다시 쓰기 알림이 없다"
+  not_regex: '[Cc]orrupt|unreadable|could not (read|parse)|starting fresh'
+- step: 7
+  note_ko: "다시 쓰인 trace는 읽히고 서버 항목은 있지만 hook이 쓴 분석가 입력 항목이 없다"
+  regex: 'trace_json=ok entries=\d+\nuser_message=0 tool_call=[1-9]'
+- step: 7
+  note_ko: "읽지 못한 파일을 갈아 썼다는 기록 항목이 없고, 서버 표준 오류에도 경고가 없다"
+  regex: 'system_error=(?![^\n]*trace_file)[^\n]*\n[\s\S]*server_log_warn=0\b'
+- step: 10
+  note_ko: "비교: 파일이 없었을 때는 같은 서버가 `trace_file_missing_at_flush` 항목과 경고를 남긴다"
+  regex: 'system_error=[^\n]*trace_file_missing_at_flush[\s\S]*missing_warn=[1-9]'

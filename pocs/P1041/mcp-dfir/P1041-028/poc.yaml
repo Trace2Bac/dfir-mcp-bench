@@ -1,0 +1,93 @@
+# Matrix case P1041-028 (moved here from P3089-006, D12): run_sleuthkit_command
+# passes tsk_recover and its arguments to exec_stream (sleuthkit.py 116-118),
+# which keeps only the command's exit code and stdout (docker_manager.py
+# 67-88); tsk_recover writes the files it exports under /artifacts, the
+# read-write volume (config.py 100-102). Nothing compares an exported copy
+# with the file's size or hash in the image, and a copy cut short stays
+# under its own name; list_files (file_search.py 16-42) shows it like any
+# other file and run_grep reads it as the log.
+# The disk image is an ext2 image of a web server made in setup with
+# mke2fs -d, then cut short as an interrupted acquisition leaves it: the
+# last 40 KiB-or-so of auth.log's blocks, holding svc_backup's logins, are
+# past the end of the image file. tsk_recover then writes the part of
+# auth.log it can read and still exits 0; its message about the rest goes
+# to stderr, which the server does not keep (step 9 runs the same command
+# through the docker stand-in to show it).
+# Replaces the earlier P3089-006 PoC, which reached untar_file only with a
+# /evidence link on the host (see 고칠_점 P3089-006): tsk_recover needs no
+# host path check and runs in the documented layout.
+case_id: P1041-028
+problem: P1041
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "수집이 끊기거나 옮기다 잘린 디스크 이미지를 가정했다. 서버 안내(`instructions`)는 모든 산출물을 `/artifacts`에 저장하라고 하고, `tsk_recover`는 이미지의 파일을 로컬 폴더로 꺼내는 도구로 설명되어 있어, 꺼낸 사본을 grep하는 것은 이 서버의 흐름과 맞다."
+coverage: "partial: an image cut short (tsk_recover reads past its end); a write that fails on a full case disk and unzip_file and untar_file are not run"
+coverage_ko: "끝이 잘린 이미지에서 `tsk_recover`가 파일 뒷부분을 읽지 못한 경우만 보였다. 사건 디스크가 차서 쓰기가 끊긴 경우와 `unzip_file`, `untar_file`은 돌리지 않았다."
+summary: tsk_recover of a web server image cut short exits 0 and leaves /artifacts/web01/var/log/auth.log at 310,272 bytes while the image's inode for it says 352,202; list_files shows the copy as a plain file and a grep of it for svc_backup finds nothing, though the original log ends with svc_backup's failed and accepted logins.
+summary_ko: "끝이 잘린 디스크 이미지에서 `tsk_recover`로 꺼낸 `auth.log` 사본은 이미지의 inode가 적은 크기보다 작은데도 종료 코드 0으로 기록되고 보통 파일로 남는다. 서버는 사본을 원래 파일 크기와 대조하지 않고, 사본을 grep하면 원래 로그 끝의 svc_backup 로그인 기록이 나오지 않는다."
+symptom_ko: "`tsk_recover` 호출은 `exit_code: 0`으로 기록되고 결과 본문은 `Files Recovered: 1`뿐이다. `list_files(artifacts)`에 `auth.log`가 310,272바이트 보통 파일로 나오고, 같은 이미지의 `istat`은 그 파일을 352,202바이트로 적는다. 사본을 `svc_backup`으로 grep하면 종료 코드 1이다."
+expected_ko: "꺼낸 사본을 분석에 넘기기 전에 이미지의 원래 크기나 해시와 대조하고, 다르면 사본을 지우거나 일부라고 표시하고 응답과 기록에 알려야 한다."
+impact_ko: "사본을 `svc_backup`으로 grep하면 로그인 기록이 나오지 않지만, 원래 로그 끝에는 198.51.100.23에서의 로그인 실패와 성공이 있다. 서버 기록은 꺼내기를 종료 코드 0으로 적어, 기록만으로는 사본이 잘렸다는 것을 알 수 없다."
+setup_ko: "웹 서버 web01의 ext2 디스크 이미지를 두었다. 안의 `auth.log` 끝에 공격 IP의 svc_backup 로그인 기록이 있고, 이미지는 수집이 끊긴 것처럼 그 기록이 든 블록 앞에서 잘렸다. 이미지를 `tsk_recover`로 `/artifacts/web01`에 꺼내고, 산출물 목록, 이미지의 inode 크기, 사본 grep 결과를 봤다."
+fixture:
+  - root: outside
+    path: gen.py
+    text: |
+      import sys
+      out = open(sys.argv[1], "w")
+      for i in range(4000):
+          out.write("Mar 14 01:%02d:%02d web01 CRON[%d]: pam_unix(cron:session): session closed for user root\n" % (i // 60 % 60, i % 60, 20000 + i))
+      out.write("Mar 14 02:51:40 web01 sshd[3371]: Failed password for svc_backup from 198.51.100.23 port 40870 ssh2\n")
+      out.write("Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2\n")
+      out.close()
+setup:
+  - 'mkdir -p "${OUTSIDE}/root/var/log" "${OUTSIDE}/root/etc" && echo web01 > "${OUTSIDE}/root/etc/hostname" && python3 "${OUTSIDE}/gen.py" "${OUTSIDE}/root/var/log/auth.log" && wc -c "${OUTSIDE}/root/var/log/auth.log"'
+  - 'mke2fs -q -t ext2 -b 1024 -d "${OUTSIDE}/root" "${OUTSIDE}/web01.img" 4096 && off=$(grep -a -b -o "Failed password for svc_backup" "${OUTSIDE}/web01.img" | head -1 | cut -d: -f1) && head -c $(( (off / 1024 - 40) * 1024 )) "${OUTSIDE}/web01.img" > "${EVIDENCE}/web01.img" && ls -l "${EVIDENCE}"'
+steps:
+  - tool: run_sleuthkit_command
+    note_ko: "준비: 이미지의 파일 목록(auth.log는 inode 16)"
+    args: {tool: fls, arguments: ["-r", "/evidence/web01.img"]}
+  - tool: run_sleuthkit_command
+    note_ko: "결함 호출: 이미지의 파일을 /artifacts/web01로 꺼내기"
+    args: {tool: tsk_recover, arguments: ["-e", "/evidence/web01.img", "/artifacts/web01"]}
+  - tool: get_command_result
+    note_ko: "확인: 서버가 남긴 tsk_recover 결과 본문"
+    args: {command_number: 2, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - tool: list_files
+    note_ko: "확인: 산출물 목록에 나온 사본"
+    args: {path: artifacts}
+  - tool: run_sleuthkit_command
+    note_ko: "비교: 이미지에 적힌 auth.log의 크기"
+    args: {tool: istat, arguments: ["/evidence/web01.img", "16"]}
+  - tool: get_command_result
+    args: {command_number: 3, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: "^size: "}
+  - tool: run_grep
+    note_ko: "결함의 결과: 꺼낸 사본에서 svc_backup 로그인 찾기"
+    args: {arguments: ["svc_backup", "/artifacts/web01/var/log/auth.log"]}
+  - run: 'grep -c svc_backup "${OUTSIDE}/root/var/log/auth.log"'
+    note_ko: "비교: 원래 로그에는 svc_backup 줄이 두 개 있다"
+  - run: 'MCP_DFIR_DOCKER_STATE=${DB_DIR}/docker docker exec case-forensics tsk_recover -e /evidence/web01.img /tmp/again 2>&1; echo "rc=$?"'
+    note_ko: "비교: 같은 명령을 직접 돌리면 tsk_recover가 stderr에 남기는 말"
+expect:
+  - step: 2
+    note_ko: "서버 기록은 꺼내기를 종료 코드 0으로 적는다"
+    regex: '"command": "tsk_recover -e /evidence/web01\.img /artifacts/web01",\s*"date_run": "[^"]*",\s*"exit_code": 0'
+  - step: 4
+    note_ko: "잘린 사본이 보통 파일로 목록에 나온다(310,272바이트)"
+    regex: '"name": "auth\.log",\s*"path": "/artifacts/web01/var/log/auth\.log",\s*"size": 310272\s*\}'
+  - step: 6
+    note_ko: "이미지의 inode는 auth.log를 352,202바이트로 적는다"
+    regex: '^size: 352202\s*$'
+  - step: 7
+    note_ko: "사본에는 svc_backup 줄이 없다"
+    regex: '"exit_code": 1'
+  - step: 8
+    note_ko: "원래 로그에는 있다"
+    regex: '^2\s*$'
+  - step: 9
+    note_ko: "tsk_recover는 읽지 못한 블록을 stderr에만 적고 종료 코드 0으로 끝난다(서버는 stderr를 남기지 않는다)"
+    regex: 'Error writing file: /tmp/again//var/log/auth\.log\n[^\n]*Address missing in partial image[^\n]*\nFiles Recovered: 1\nrc=0'

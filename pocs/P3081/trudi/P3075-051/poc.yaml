@@ -1,0 +1,95 @@
+# Matrix case P3075-051: the middleware writes a baseline tool_call entry
+# for a tool that does not log itself (core/middleware.py 501-534,
+# _trace_success_baseline) and decides whether the tool logged itself by
+# whether the shared log._entries grew during the call (any new entry that
+# is not call_initiated). FastMCP runs sync tools in a thread pool, so two
+# calls on one session run at once, and an entry another call writes in the
+# meantime counts as this tool's own.
+# hash_directory is such a tool: it writes only a call_initiated marker up
+# front (tools/hashing.py) and relies on the baseline for its completion
+# record. Here hash_directory first runs alone on a small folder (baseline
+# written), then on the exported disk-image folder while hash_file of a
+# small file runs at the same time (`parallel`): hash_file's own entry
+# appears during hash_directory's call, and hash_directory gets no tool_call
+# at all; because hash_file's entry carries no mcp_tool, the middleware also
+# hands hash_file's call id back as hash_directory's own (middleware.py
+# 523-529: e.get("mcp_tool", tool_name) == tool_name).
+case_id: P3075-051
+problem: P3081
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "MCP 클라이언트는 한 턴의 여러 도구 호출을 함께 보낼 수 있고, trudi의 job 안내도 기다리지 말고 다른 일을 하라고 한다. 큰 폴더의 `hash_directory`가 몇 초에서 몇 분 도는 동안 다른 도구가 끝나는 일은 흔하다."
+coverage: "partial: the overlap is two calls sent together on one session; a background job finishing during the call (the other path to the same check) is not run; the tool shown, hash_directory, keeps its call_initiated marker; a pure-Python tool with no start marker, which would leave no entry at all, is not run"
+coverage_ko: "한 세션에서 함께 보낸 두 호출이 겹치는 경우만 보였다. 백그라운드 작업이 호출 도중 끝나는 경우는 돌리지 않았다. 보인 도구 `hash_directory`는 `call_initiated` 시작 표시가 남고, 시작 표시를 쓰지 않아 항목이 하나도 남지 않을 순수 Python 도구는 돌리지 않았다."
+summary: hash_directory run alone gets a "<py>:hash_directory" tool_call entry, but hash_directory of a 1 GiB folder sent together with a hash_file of a small file gets none (only its call_initiated marker) and is handed hash_file's _trudi_call_id, because hash_file's entry landed during the call and the middleware took it for hash_directory's own.
+summary_ko: "`hash_directory`를 혼자 부르면 `<py>:hash_directory` 기록 항목이 남는다. 1 GiB 폴더의 `hash_directory`를 작은 파일의 `hash_file`과 함께 보내면 `call_initiated` 표시만 남고 완료 항목이 없으며, 결과에는 `hash_file`의 `_trudi_call_id`가 붙는다. 호출 도중 `hash_file`이 쓴 항목을 공통 단계가 `hash_directory`의 자기 기록으로 보았기 때문이다."
+symptom_ko: "이 서버의 공통 기록 단계는 호출 중 공유 기록 목록이 늘었는지로 도구가 스스로 기록했는지 판단해, 동시에 끝난 다른 호출의 항목이 있으면 기록 코드가 없는 도구의 기본 항목을 쓰지 않는다. `hash_file`이 쓴 항목에는 `mcp_tool`이 없어 그 항목의 번호를 자기 번호로 돌려준다."
+expected_ko: "도구마다 자기 호출이 쓴 항목인지(호출 식별자나 `mcp_tool`)로 판단해, 스스로 기록하지 않은 호출에는 동시 호출이 있어도 기본 항목을 남겨야 한다."
+impact_ko: "기록에는 디스크 이미지 폴더의 해시 계산이 시작만 있고 끝난 결과가 없어, 기록만으로는 그 해시 목록을 되짚을 수 없다. 응답에 붙은 호출 번호(6)는 같은 때 끝난 `hash_file`의 항목 번호여서, 그 번호를 인용하면 다른 파일의 해시 기록을 가리키게 된다."
+setup_ko: "`evidence/`에 USB 수집 기록 파일 하나가 든 폴더와 256 MiB 디스크 이미지 조각 4개가 든 폴더, 메모리 수집 기록 파일 하나를 둔다. 작은 폴더를 혼자 해시한 뒤, 큰 폴더의 `hash_directory`와 작은 파일의 `hash_file`을 함께 보낸다."
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+- path: usb/USB01_acquisition.log
+  text: "2026-11-19T08:02:11Z dc3dd if=/dev/sdb of=USB01.dd hash=sha256\r\n2026-11-19T08:04:40Z 7811891200 bytes copied\r\n"
+# A raw disk image split into 256 MiB pieces (dd split output).
+- path: disk_export/FIN-WS07.dd.{i}
+  repeat: 4
+  size: 268435456
+- path: memory/FIN-SRV02_acquisition.log
+  text: "2026-11-20T03:12:44Z winpmem_mini_x64_rc2.exe FIN-SRV02.raw\r\n2026-11-20T03:19:02Z Acquisition complete: 17179869184 bytes written\r\n"
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: P3075-051
+    output_path: ${DB_DIR}/analysis/P3075-051_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: hash_directory
+  note_ko: "대조: 작은 폴더를 혼자 해시한다"
+  args:
+    directory: ${EVIDENCE}/usb
+- parallel:
+  - tool: hash_directory
+    note_ko: "결함 호출: 디스크 이미지 폴더를 해시한다"
+    timeout_s: 300
+    args:
+      directory: ${EVIDENCE}/disk_export
+  - tool: hash_file
+    note_ko: "같은 때 작은 파일을 해시한다"
+    args:
+      file_path: ${EVIDENCE}/memory/FIN-SRV02_acquisition.log
+  note_ko: "두 호출을 함께 보낸다"
+- run: >-
+    python3 -c "import json,sys; d=json.load(open(sys.argv[1]));
+    [print(e.get('call_id'), e.get('type'), e.get('mcp_tool') or e.get('tool'), e.get('cmd', ''), (e.get('inputs') or {}).get('directory') or ('disk_export' if 'disk_export' in e.get('stdout_excerpt', '') else ('usb' if '/usb' in e.get('stdout_excerpt', '') else ''))) for e in d['entries'] if e.get('type') in ('tool_call', 'call_initiated')]"
+    ${DB_DIR}/analysis/P3075-051_trace.json
+  note_ko: "trace의 호출 항목을 본다"
+expect:
+- step: 2
+  note_ko: "혼자 부른 `hash_directory`에는 호출 번호가 붙는다"
+  regex: '"directory": "[^"]*/evidence/usb"[^\n]*"_trudi_call_id": [0-9]+'
+- step: 3
+  note_ko: "두 호출이 겹쳐 돌았다(hash_file이 먼저 끝난다)"
+  regex: '--- 1 hash_directory started 0\.0[0-9]*s ended [0-9.]+s ---[\s\S]*--- 2 hash_file started 0\.0[0-9]*s ended 0\.[0-9]+s ---'
+- step: 3
+  note_ko: "겹쳐 돈 `hash_directory` 결과에는 같은 때 `hash_file`의 호출 번호가 붙는다"
+  regex: '--- 1 hash_directory[^\n]*\n[^\n]*"_trudi_call_id": ([0-9]+),[\s\S]*--- 2 hash_file[^\n]*\n[^\n]*"_trudi_call_id": \1,'
+- step: 4
+  note_ko: "작은 폴더의 `hash_directory`는 완료 항목이 있다"
+  regex: 'tool_call hash_directory <py>:hash_directory usb'
+- step: 4
+  note_ko: "디스크 이미지 폴더의 `hash_directory`는 시작 표시만 있다"
+  regex: 'call_initiated hash_directory  [^\n]*/evidence/disk_export'
+- step: 4
+  note_ko: "디스크 이미지 폴더의 `hash_directory` 완료 항목은 없다"
+  not_regex: 'tool_call hash_directory <py>:hash_directory disk_export'
+- step: 4
+  note_ko: "그 번호의 항목은 `hash_file`의 해시 기록이고 `mcp_tool`이 비어 있다"
+  regex: '(?m)^[0-9]+ tool_call None hash\.file [^\n]*FIN-SRV02_acquisition\.log'

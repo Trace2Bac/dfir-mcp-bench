@@ -1,0 +1,62 @@
+# Matrix case P1021-036: README.md 29 says WireMCP runs on Mac, Windows and
+# Linux, but the four capture tools default interface to "en0" (index.js 52,
+# 104, 145, 186) and the four capture prompts fill interface = 'en0' when it is
+# not given (index.js 512-594): the prompt tells the model to analyse the
+# traffic "on interface en0" without looking at the interfaces of the host the
+# server runs on. en0 is the macOS name; a Linux host names its interfaces
+# lo, eth0, ens33 and so on. Following the prompt, capture_packets on en0
+# (or with no interface) fails in tshark.
+# The server runs in the bench Linux container (network off, so it has lo
+# only) as root, for the capture permission; capture on lo works there.
+case_id: P1021-036
+problem: P1021
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: multi-call
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "README는 Linux도 지원한다고 적고, 캡처 프롬프트는 인자를 받지 않아도 되게 되어 있다. Linux 분석 호스트에서 인자 없이 프롬프트를 쓰면 macOS 인터페이스 이름 `en0`의 캡처를 안내받는다."
+coverage: "partial: capture_packets_prompt and capture_packets only; the other three prompts and capture tools have the same en0 default and are not called"
+coverage_ko: "`capture_packets_prompt`와 `capture_packets`만 보였다. 같은 기본값 `en0`을 가진 나머지 프롬프트 세 개와 캡처 도구 세 개는 부르지 않았다. Windows 호스트는 보이지 않았다."
+summary: "On a Linux host, capture_packets_prompt without arguments asks for an analysis of the traffic 'on interface en0'; the host has no en0 (its only interface is lo), and capture_packets with no interface, as the prompt and the tool default lead, fails in tshark, while the same tool on lo works."
+summary_ko: "Linux 호스트에서 인자 없이 받은 `capture_packets_prompt`는 `en0` 인터페이스의 트래픽 분석을 안내한다. 이 호스트에는 `en0`이 없어, 안내와 도구 기본값대로 인터페이스 없이 부른 `capture_packets`는 tshark 오류로 끝났다. 같은 도구로 `lo`를 주면 캡처된다."
+symptom_ko: "`capture_packets_prompt`의 안내문은 \"analyze the network traffic on interface en0 for 5 seconds\"다. 호스트의 인터페이스는 `lo`뿐이다. 인터페이스 없이 부른 `capture_packets`는 기본값 `en0`으로 tshark를 돌려 오류로 끝났다."
+expected_ko: "프롬프트와 도구 기본값은 서버가 실행 중인 호스트의 인터페이스(예: `tshark -D`의 첫 인터페이스)에서 정하거나, 인터페이스를 반드시 받게 하고 있는 인터페이스 목록을 함께 안내해야 한다."
+impact_ko: "안내를 따른 캡처는 수행할 수 없다. 모델은 `en0`이 없다는 오류를 받고 다른 인터페이스를 직접 찾아야 한다."
+setup_ko: "네트워크가 끊긴 Linux 컨테이너(인터페이스 `lo`만 있음)에서 서버를 root로 띄우고, 캡처 파일을 쓰는 서버 작업 폴더의 소유자를 root로 바꿨다."
+setup:
+  - chown root:root /mulder-investigation
+steps:
+  - prompt: capture_packets_prompt
+    note_ko: "인자 없이 캡처 프롬프트를 받는다"
+  - run: "ls /sys/class/net"
+    note_ko: "비교: 이 호스트의 캡처 인터페이스"
+  - tool: capture_packets
+    note_ko: "결함 호출: 안내와 기본값대로 인터페이스 없이 캡처"
+    timeout_s: 60
+    args:
+      duration: 2
+  - tool: capture_packets
+    note_ko: "비교: 있는 인터페이스 `lo`로는 캡처된다"
+    timeout_s: 60
+    args:
+      interface: lo
+      duration: 2
+expect:
+  - step: 1
+    note_ko: "프롬프트가 `en0` 캡처를 안내한다"
+    contains: "on interface en0"
+  - step: 2
+    note_ko: "호스트에는 `en0`이 없다"
+    not_regex: '\ben0\b'
+  - step: 3
+    note_ko: "기본값 `en0`으로 부른 캡처는 오류로 끝난다"
+    is_error: true
+  - step: 3
+    note_ko: "오류는 `en0`이라는 장치가 없다는 tshark의 오류다"
+    regex: 'capture device "en0" \(No such device exists\)'
+  - step: 4
+    note_ko: "있는 인터페이스로는 캡처가 된다"
+    regex: '^Captured packet data'

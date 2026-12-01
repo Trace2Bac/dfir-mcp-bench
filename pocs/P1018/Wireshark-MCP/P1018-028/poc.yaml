@@ -1,0 +1,109 @@
+# Matrix case P1018-028: wireshark_extract_fingerprints matches JA3 hashes
+# against the operator's lists in ~/.wireshark-mcp/fingerprints/*.json
+# (tools/forensics.py 15-48 at 0e1b659: read once into the process-wide
+# _FINGERPRINT_DB and kept). The response (forensics.py 89-110) carries the
+# matches, or "No matches in your fingerprint list (N entries)", but not the
+# list files read, a content hash, a version or when the list was loaded.
+# This is not the YARA loader of P1018-011: another list and other code.
+# Two conditions: the same capture and a two-entry list whose content
+# differs (the operator replaced one entry); the results differ and nothing
+# in either response tells which list content was used.
+# The TLS capture is made in `setup` as in P3005-050 (the same generator:
+# Python's ssl client on the container's loopback, captured with tshark into a
+# file). The list entry is the JA3 hash of that capture's Client Hello, read
+# with tshark in the condition's setup, so the list matches this capture.
+# HOME is set so that ~/.wireshark-mcp is a folder outside the evidence.
+case_id: P1018-028
+problem: P1018
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: source-vs-result
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "도구 설명과 코드 주석은 JA3 목록을 운영자가 직접 관리해 `~/.wireshark-mcp/fingerprints`에 두라고 안내한다. 운영자가 오탐 항목을 빼거나 새 항목을 더해 목록을 고치는 것은 정상 운영이고, 같은 캡처를 목록을 고치기 전과 뒤에 검사하는 일은 있을 수 있다."
+coverage: full
+summary: >-
+  The same TLS capture is checked against a two-entry JA3 list before and
+  after the operator replaced one entry: the first answer reports a match,
+  the second "No matches in your fingerprint list (2 entries)", and neither
+  names the list file, its content hash, a version or a load time, so the
+  answers do not show which list content decided the result.
+summary_ko: "같은 TLS 캡처를 항목 두 개짜리 JA3 목록으로 검사하는데, 운영자가 항목 하나를 바꾸기 전에는 일치가 나오고 바꾼 뒤에는 `No matches in your fingerprint list (2 entries)`가 나온다. 두 응답 모두 목록 파일, 내용 식별값, 버전, 불러온 시점을 싣지 않아 어느 목록 내용으로 판정했는지 응답으로 알 수 없다."
+symptom_ko: "`wireshark_extract_fingerprints`는 사용자 JA3 목록과 대조한 결과(일치 줄 또는 항목 수)만 싣고, 대조에 쓴 목록 파일과 그 내용 식별값을 싣지 않는다. 목록은 처음 부를 때 한 번 읽어 서버 프로세스 안에 두고 다시 쓴다(다시 쓰는 부분은 코드로 확인)."
+expected_ko: "대조에 쓴 목록 파일의 이름과 내용 해시, 불러온 시각을 응답과 기록에 남겨야 한다."
+impact_ko: "같은 캡처의 결과가 일치에서 일치 없음으로 달라졌는데, 두 응답만으로는 목록이 달라서인지 가릴 수 없고 어느 목록 내용으로 판정했는지 되짚지 못한다."
+setup_ko: "포털에 대한 HTTPS 요청이 든 캡처를 증거 폴더에 두었다. 한 조건에서는 그 캡처의 JA3와 다른 JA3 하나가 든 목록을, 다른 조건에서는 앞 항목을 다른 JA3로 바꾼 목록을 서버 밖 홈 폴더의 `~/.wireshark-mcp/fingerprints/team-ja3.json`에 두었다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+  HOME: ${OUTSIDE}/home
+fixture:
+  - path: tls
+    dir: true
+stubs:
+  - name: gen.py
+    text: |
+      # Makes the evidence: two HTTPS requests to a portal on 127.0.0.1:443
+      # (TLS from Python's ssl), captured on lo with tshark, and the client's
+      # SSLKEYLOGFILE (ssl.SSLContext.keylog_filename), one file per session.
+      import http.server, signal, ssl, subprocess, sys, threading, time, urllib.request
+      ev, out = sys.argv[1], sys.argv[2]
+      subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", out + "/key.pem",
+                      "-out", out + "/cert.pem", "-days", "2", "-subj", "/CN=portal.example.test"],
+                     check=True, capture_output=True)
+      cap = subprocess.Popen(["tshark", "-q", "-i", "lo", "-f", "tcp port 443", "-w", ev + "/tls/portal.pcap"],
+                             stderr=subprocess.DEVNULL)
+      time.sleep(15)
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              body = b"rows=" + (b"4812" if "export" in self.path else b"0")
+              self.send_response(200); self.send_header("Content-Type", "text/plain")
+              self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+          def log_message(self, *a): pass
+      srv = http.server.HTTPServer(("127.0.0.1", 443), H)
+      sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); sctx.load_cert_chain(out + "/cert.pem", out + "/key.pem")
+      srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+      threading.Thread(target=srv.serve_forever, daemon=True).start()
+      for path, keylog in [("/portal/login", "keys-1.log"), ("/portal/export?all=1", "keys-2.log")]:
+          cctx = ssl.create_default_context(); cctx.check_hostname = False; cctx.verify_mode = ssl.CERT_NONE
+          cctx.keylog_filename = out + "/" + keylog
+          req = urllib.request.Request("https://127.0.0.1" + path, headers={"Host": "portal.example.test"})
+          print(path, urllib.request.urlopen(req, context=cctx).read().decode())
+          time.sleep(1)
+      time.sleep(5); cap.send_signal(signal.SIGINT); cap.wait()
+setup:
+  - "python3 ${STUBS}/gen.py ${EVIDENCE} ${OUTSIDE} && ls -l ${EVIDENCE}/tls && mkdir -p ${OUTSIDE}/home/.wireshark-mcp/fingerprints && tshark -r ${EVIDENCE}/tls/portal.pcap -Y 'tls.handshake.type == 1' -T fields -e tls.handshake.ja3 2>/dev/null | head -1 > ${OUTSIDE}/ja3.txt && cat ${OUTSIDE}/ja3.txt"
+conditions:
+  - name: before
+    setup:
+      - "printf '{\"fingerprints\": [{\"ja3\": \"%s\", \"label\": \"phishing kit TLS client\", \"category\": \"phishing\"}, {\"ja3\": \"6734f37431670b3ab4292b8f60f29984\", \"label\": \"old loader\", \"category\": \"malware\"}]}' $(cat ${OUTSIDE}/ja3.txt) > ${OUTSIDE}/home/.wireshark-mcp/fingerprints/team-ja3.json && cat ${OUTSIDE}/home/.wireshark-mcp/fingerprints/team-ja3.json"
+  - name: revised
+    setup:
+      - "printf '{\"fingerprints\": [{\"ja3\": \"%s\", \"label\": \"phishing kit TLS client\", \"category\": \"phishing\"}, {\"ja3\": \"6734f37431670b3ab4292b8f60f29984\", \"label\": \"old loader\", \"category\": \"malware\"}]}' 51c64c77e60f3980eea90869b68c58a8 > ${OUTSIDE}/home/.wireshark-mcp/fingerprints/team-ja3.json && cat ${OUTSIDE}/home/.wireshark-mcp/fingerprints/team-ja3.json"
+steps:
+  - tool: wireshark_extract_fingerprints
+    note_ko: "결함 호출: 캡처의 JA3를 뽑아 사용자 목록과 대조한다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap"}
+expect:
+  - step: 1
+    condition: before
+    note_ko: "고치기 전 목록에서는 캡처의 JA3가 목록 항목과 일치한다"
+    regex: 'MATCH: [0-9a-f]{32} -> phishing kit TLS client \(phishing\)'
+  - step: 1
+    condition: revised
+    note_ko: "고친 목록에서는 같은 캡처에 일치가 없고, 항목 수만 적힌다"
+    contains: "No matches in your fingerprint list (2 entries)"
+  - differs:
+      step: 1
+      conditions: [before, revised]
+    note_ko: "같은 캡처의 두 결과가 다르다"
+  - step: 1
+    condition: before
+    note_ko: "어떤 목록 파일과 내용으로 대조했는지 알려 주는 값이 없다"
+    not_regex: "(?i)team-ja3|\\.json|fingerprints/|sha256|sha1|md5|hash|loaded|version"
+  - step: 1
+    condition: revised
+    note_ko: "고친 목록의 응답에도 그런 값이 없다"
+    not_regex: "(?i)team-ja3|\\.json|fingerprints/|sha256|sha1|md5|hash|loaded|version"

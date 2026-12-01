@@ -10,6 +10,10 @@
 # reports for a dump format or OS build it cannot stack. The server keeps
 # the first 300 characters of stderr as error_message, which here are
 # Volatility's progress lines; the failure shows in status and error_type.
+# The last step reads the case's record, ${DB_DIR}/<case>.audit.jsonl: every
+# tool_call entry has the same keys (log_tool_call, audit.py 125-143) with no
+# outcome or error field, and output_hash is the hash of the results dict, so
+# the failed run_volatility entry looks like the successful scan_evidence one.
 case_id: P3081-021
 problem: P3081
 server: mulder
@@ -19,20 +23,35 @@ display: multi-call
 level: mcp
 realism: common
 realism_ko: "Volatility 플러그인은 지원하지 않는 덤프 형식이나 심볼이 없는 OS 빌드에서 흔히 실패하고, 그때 Volatility는 요구 조건을 채우지 못했다는 오류로 끝난다."
-coverage: "partial: an unsatisfied-requirement failure is shown; a timeout or any other plugin error takes the same path"
-coverage_ko: "요구 조건을 채우지 못한 실패만 보인다. 시간 초과나 다른 플러그인 오류도 같은 경로를 탄다. 메모리 덤프는 자리표시다."
+coverage: "partial: an unsupported-plugin failure is shown; the record file is read and its run_volatility entry has the same keys as the successful scan_evidence entry and no outcome or error; a timeout or any other plugin error takes the same path in the code and is not run"
+coverage_ko: "요구 조건을 채우지 못한 실패만 보인다. 기록 파일을 읽어 실패한 `run_volatility` 항목이 성공한 `scan_evidence` 항목과 같은 칸만 갖고 결과나 오류 칸이 없음을 보였다. 시간 초과나 다른 플러그인 오류도 코드상 같은 경로를 타지만 돌리지 않았다. 메모리 덤프는 자리표시다."
 summary: >-
   run_volatility("pslist") on a dump Volatility cannot stack answers status
   success with the plugin's error inside preview, and audit_tool_coverage
   then lists run_volatility under tools_run for that dump.
-summary_ko: "Volatility가 계층을 세우지 못하는 덤프에 `run_volatility(\"pslist\")`를 부르면 최상위 `status`가 `success`이고 플러그인 오류는 `preview` 안에만 있다. 이어 부른 `audit_tool_coverage`는 그 덤프의 `tools_run`에 `run_volatility`를 넣는다."
+summary_ko: "Volatility가 계층을 세우지 못하는 덤프에 `run_volatility(\"pslist\")`를 부르면 서버는 플러그인 실패를 `error_type: plugin_unsupported`로 분류하고도 성공 응답 함수 `tool_response`로 돌려주어, 최상위 `status`가 `success`이고 오류는 `preview` 안에만 있다. 사건의 호출 기록(`<사건>.audit.jsonl`)에 남은 그 호출의 항목은 성공한 `scan_evidence` 항목과 같은 칸(`tool_call_id`, `tool_name`, `params`, `output_hash`, `duration_ms`, `timestamp`, `type`)만 갖고 결과나 오류 문구가 없다. 이어 부른 `audit_tool_coverage`는 이 기록을 읽어 그 덤프의 `tools_run`에 `run_volatility`를 넣는다."
 symptom_ko: "이 서버의 `run_volatility`는 플러그인이 실패해도 성공 응답 함수(`tool_response`)로 감싸, 응답 최상위와 기록 항목이 성공과 같은 모양이 된다."
 expected_ko: "플러그인 실패는 오류 응답으로 돌려주고 기록에도 실패로 남겨야 한다."
-impact_ko: "모델은 응답 최상위와 `audit_tool_coverage`를 믿고 메모리 프로세스 목록을 이미 분석했다고 잘못 안다."
+impact_ko: "호출 기록만으로는 이 `run_volatility` 호출이 실패했는지, 왜 실패했는지 알 수 없다. 기록을 읽는 `audit_tool_coverage`도 그 호출을 실행한 것으로 셌다."
 setup_ko: "Volatility가 처리하지 못하는 워크스테이션 메모리 덤프(자리표시) 하나를 넣었다. Volatility는 이미지에 든 실제 프로그램이다."
 fixture:
   - path: ws0142-memory.raw
     size: 1048576
+  - path: audit_view.py
+    root: outside
+    text: |
+      # Prints, for each tool_call entry of the case record, its tool, whether
+      # it is the call whose response id is given, and its keys; then how many
+      # record lines carry any outcome or error text.
+      import json, sys
+      lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+      for l in lines:
+          e = json.loads(l)
+          if e.get("type") == "tool_call":
+              mark = " (response id)" if e.get("tool_call_id") == sys.argv[2] else ""
+              print("%s%s keys=%s" % (e.get("tool_name"), mark, ",".join(sorted(e))))
+      words = ("status", "error", "plugin_unsupported", "fail")
+      print("record_lines_with_outcome=%d" % sum(1 for l in lines if any(w in l for w in words)))
 steps:
   - tool: scan_evidence
     note_ko: "준비: 사건 만들기"
@@ -45,8 +64,12 @@ steps:
       plugin: pslist
       memory_path: ${EVIDENCE}/ws0142-memory.raw
     timeout_s: 300
+    save:
+      TC: tool_call_id
   - tool: audit_tool_coverage
     note_ko: "기록을 다시 읽는 감사 도구"
+  - run: python3 ${OUTSIDE}/audit_view.py ${DB_DIR}/ir-2026-131.audit.jsonl ${TC}
+    note_ko: "대조: 사건의 호출 기록 파일에서 각 호출 항목의 칸과 실패 흔적을 본다"
 expect:
   - step: 2
     note_ko: "응답 최상위 `status`는 `success`다"
@@ -60,3 +83,9 @@ expect:
   - step: 3
     note_ko: "감사 도구는 그 덤프에 `run_volatility`를 실행한 것으로 센다"
     regex: '"path": "[^"]*ws0142-memory\.raw",\s*"artifact_type": "memory_dump",\s*"tools_run": \[\s*"run_volatility"\s*\]'
+  - step: 4
+    note_ko: "기록에서 실패한 `run_volatility` 항목은 성공한 `scan_evidence` 항목과 같은 칸만 갖고 결과나 오류 칸이 없다"
+    regex: '(?m)^scan_evidence keys=(\S+)\n[\s\S]*^run_volatility \(response id\) keys=\1$'
+  - step: 4
+    note_ko: "기록 어디에도 실패 상태나 오류 문구가 없다"
+    regex: 'record_lines_with_outcome=0\n'

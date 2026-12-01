@@ -1,0 +1,60 @@
+# Matrix case P1034-028: Bunzip2Async (UnixToolsToolkit.cs 29-38) writes
+# next to the input when outputFile is not given (the input path with
+# ".bz2" stripped, as docs/Camel.core.md 413-415 says). Its guard,
+# FailIfEvidenceSpoliationRisk(output), refuses only a path equal to a
+# registered evidence file or to the folder that holds it
+# (AuditEnvironment.cs 249-268), so a new file inside the evidence folder
+# passes. Here the registered evidence is web01's auth log as the provider
+# shipped it, auth.log.bz2, and the model decompresses it directly; the
+# decompressed auth.log appears in the evidence folder.
+# The archive is bzip2 output (Python's bz2 module, the same format as
+# bzip2 1.0.8) of 40 sshd log lines, 3960 bytes.
+case_id: P1034-028
+problem: P1034
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "호스팅 업체나 고객이 로그를 `.bz2`로 묶어 보내는 일은 흔하고, 받은 압축 파일을 그대로 증거로 등록하는 것도 자연스럽다. `Bunzip2Async`는 출력 위치를 주지 않으면 입력 옆에 풀도록 정해져 있고 문서도 그렇게 설명한다."
+coverage: "partial: Bunzip2Async with no outputFile on a registered .bz2; an explicit output path inside the evidence folder takes the same guard and is not run"
+coverage_ko: "등록한 `.bz2`를 출력 위치 없이 푼 경우만 보였다. 증거 폴더 안의 다른 파일 이름을 출력 위치로 준 경우도 같은 확인을 지나지만 실행하지 않았다."
+summary: >-
+  With web01's auth.log.bz2 registered as evidence, Bunzip2Async on it with
+  no output path succeeds and writes auth.log into the evidence folder;
+  the write guard refuses only the evidence file itself or its folder path.
+summary_ko: "증거로 등록한 `auth.log.bz2`를 출력 위치 없이 풀자 쓰기 보호에 걸리지 않고 증거 폴더에 `auth.log`가 새로 생겼다."
+symptom_ko: "`SetEvidence`로 `web01/auth.log.bz2`를 등록한 뒤 `Bunzip2Async`를 출력 위치 없이 부르면 오류 없이 `OutputPath`가 증거 폴더의 `web01/auth.log`인 결과를 돌려준다. 증거 폴더에는 3,960바이트의 `auth.log`가 생긴다."
+expected_ko: "쓰기 위치가 등록 증거의 폴더 안이면 증거 파일과 같은 경로가 아니어도 거부하거나, 출력 위치를 주지 않은 호출은 증거 폴더 밖의 작업 폴더에 풀어야 한다."
+impact_ko: "증거 폴더에 증거가 아닌 파일이 생겨 증거 폴더의 구성이 바뀐다. 쓰기 보호를 켰다는 응답을 받은 분석가는 증거 폴더에 쓰기가 생기지 않는다고 믿는다."
+setup_ko: "증거 폴더 `web01`에 업체가 보낸 `auth.log.bz2`가 있고, 이 파일을 증거로 등록했다."
+fixture:
+  - path: web01/auth.log.bz2
+    base64: QlpoOTFBWSZTWVPwUT0AA/zfgEAQQAF/8CACAAo/bt6gQAKdWJDMHDSom0j//VVN6onqPUwBAASnqn6qCiGjQ0HpDCYGMJiaDBGIZGEwKiplNoqGgNDIeoNH6pncRwI/Yj8iPQR8BGBHQR4ySp0klTPZux87y9PXNiAAAAc86Ek4EbCLwIxeMQjAi6kW5guYLmCqqqvz0dAMGVVVVVVtZpVVVVVXWs0qqqqqrrQooop98w04ZmjSb881VVAYQGNxG3iI32WEVat0Iu1WrVq1sI22dtaxjGO4jOc50IzvVq1atKKKKKb771VVbIooooooooptttVaAwmqqqquTD9pgpgpg4YHIGHHHHFVVVVVVVVVVfQDDYM222jMyoqQMNOqq6AYdmVMMMMMtuWXlsAAAAA0VKrbJKnGSVM5JUu7u7u8bAAAAc8888+Yj8CP8I+4juI/QjIj6iPkI6EdxHiI0I/gjsEdBH9EZEdxHQjoR6COhGBG4j2iORFEUR0I0I3EUR6gjIRwI4CNhGhHYRcXckU4UJBT8FE9
+steps:
+  - tool: SetEvidence
+    note_ko: "받은 압축 로그를 증거로 등록한다"
+    args:
+      evidence:
+        - {filePath: "${EVIDENCE}/web01/auth.log.bz2"}
+  - tool: Execute
+    note_ko: "결함 호출: 등록한 압축 로그를 출력 위치 없이 푼다"
+    args:
+      script: |
+        try { log(JSON.stringify(await UnixToolsToolkit.Bunzip2Async("${EVIDENCE}/web01/auth.log.bz2"))); }
+        catch (e) { log("refused: " + e); }
+  - run: "ls -l ${EVIDENCE}/web01"
+    note_ko: "증거 폴더의 구성을 본다"
+expect:
+  - step: 1
+    note_ko: "압축 로그가 증거로 등록됐다"
+    contains: "Registered 1 evidence item(s)"
+  - step: 2
+    note_ko: "풀기는 거부되지 않고 출력이 증거 폴더에 있다"
+    regex: '"OutputPath":"[^"]*/evidence/web01/auth\.log"'
+  - file_exists: "${EVIDENCE}/web01/auth.log"
+    note_ko: "증거 폴더에 증거가 아닌 파일이 새로 생겼다"
+  - step: 3
+    note_ko: "증거 폴더에 풀린 파일이 함께 있다"
+    regex: '3960 [^\n]* auth\.log\n'

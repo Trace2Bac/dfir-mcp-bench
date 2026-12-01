@@ -1,0 +1,59 @@
+# Matrix case P1032-011: login_accounting's description fixes its input as a
+# wtmp / btmp utmp-format file (services/mcp/src/server.rs 1148-1175) and
+# names "not a utmp-format file" as a cause of SubprocessFailed. The tool
+# itself only checks that the path is a regular file
+# (services/mcp/src/tools/login_accounting.rs 143-180), runs
+# `last -f <path> -F -w` and parses whatever comes out (206-235); it does not
+# look at the file's size or record layout. util-linux `last` (in the image)
+# reads any file as 384-byte utmp records and exits 0, so a text log handed
+# in by mistake comes back as normal login rows.
+case_id: P1032-011
+problem: P1032
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: response
+level: mcp
+realism: possible
+realism_ko: "`/var/log`에는 `wtmp`, `btmp` 옆에 `auth.log`, `lastlog` 같은 로그인 관련 파일이 함께 있어, 다른 파일을 이 도구에 넘기는 실수는 있을 수 있다."
+coverage: full
+summary: login_accounting on a text auth.log returns no error and one login row with user "auth.log", line "begins" (the "auth.log begins ..." footer that last prints for a file with no records), instead of saying the file is not utmp-format.
+summary_ko: "`login_accounting`에 글자로 된 `auth.log`를 넘기면 오류 없이, `last`가 레코드 없는 파일에 붙이는 \"auth.log begins ...\" 줄을 사용자 `auth.log`, 줄 `begins`인 로그인 행 하나로 돌려준다. 파일이 utmp 형식이 아니라는 말은 없다."
+symptom_ko: "이 서버의 `login_accounting`은 받은 파일이 utmp 형식인지 확인하지 않고 `last`의 출력을 그대로 해석해 정상 결과로 돌려준다."
+expected_ko: "파일 크기가 utmp 레코드 크기의 배수인지, 레코드 형식이 맞는지 확인하고, 맞지 않으면 utmp 형식이 아니라고 알려야 한다."
+impact_ko: "wtmp가 아닌 파일의 결과가 로그인 기록으로 전달되어, 로그인 기록을 본 것처럼 있지 않은 로그인 행이 근거로 쓰이고 실제 로그인 기록은 보지 않은 채 남는다."
+setup_ko: "`var/log/auth.log`에 SSH 로그인 줄 몇 개가 든 글자 로그를 두었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar  3 02:11:04 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:11:07 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:12:30 web01 sshd[2230]: Accepted password for root from 203.0.113.7 port 51102 ssh2
+      Mar  3 02:12:30 web01 sshd[2230]: pam_unix(sshd:session): session opened for user root(uid=0) by (uid=0)
+steps:
+  - tool: case_open
+    note_ko: "준비: 호스트에서 꺼낸 로그 폴더의 파일을 사건으로 등록"
+    args:
+      image_path: ${EVIDENCE}/var/log/auth.log
+    save:
+      CASE: id
+  - tool: login_accounting
+    note_ko: "결함 호출: wtmp가 아닌 글자 로그를 넘긴다"
+    args:
+      case_id: ${CASE}
+      accounting_path: ${EVIDENCE}/var/log/auth.log
+  - run: last -f ${EVIDENCE}/var/log/auth.log -F -w; echo "last exit $?"; wc -c < ${EVIDENCE}/var/log/auth.log
+    note_ko: "같은 파일에 대한 `last`의 출력, 종료 코드와 파일 크기"
+expect:
+  - step: 2
+    note_ko: "오류가 아니라 정상 결과로 돌아온다"
+    regex: '"rows":\s*\['
+  - step: 2
+    note_ko: "utmp 형식이 아니라는 말이 없다"
+    not_regex: '(?i)not a utmp|SubprocessFailed|last exited|invalid format'
+  - step: 2
+    note_ko: "`last`가 파일 끝에 붙이는 안내 줄이 사용자 `auth.log`의 로그인 행으로 돌아온다"
+    contains: '"user":"auth.log","line":"begins"'
+  - step: 3
+    note_ko: "`last`는 글자 파일에도 0으로 끝난다(형식을 따로 확인하지 않으면 걸러지지 않는다)"
+    contains: "last exit 0"

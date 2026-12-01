@@ -1,0 +1,127 @@
+# Matrix case P3199-001: the server runs external programs on every
+# extraction call (strings, fls, icat, vol, log2timeline), but its call
+# record keeps only what the tool received. AuditLog.log_tool_call writes
+# tool_call entries with tool_name, params, output_hash, duration_ms and
+# timestamp (audit.py 124-148), and log_ingestion_step writes ingestion
+# entries with an extractor label such as "strings" (audit.py 159-179).
+# run_cli_tool gets the full cmd list but passes only params to the record
+# (server/helpers.py 599-672, used by run_strings, tools/extract/misc.py
+# 622-643). For Volatility, run_volatility runs the platform `vol` found on
+# PATH (extractors/volatility.py 17-56) while run_volatility_batch uses the
+# volatility3 library inside the server, and the record of either call does
+# not say which ran.
+# No Windows memory image is shipped (a 1 MiB placeholder). The stub named
+# vol stands in for a platform Volatility 3 (as SIFT's /usr/local/bin/vol)
+# and prints the quick text renderer's layout for windows.pslist.PsList; it
+# also appends each call's argv to ${OUTSIDE}/vol-calls.log, so the command
+# the server ran is on disk beside the record. strings is the image's own
+# GNU binutils.
+case_id: P3199-001
+problem: P3199
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: side-effect
+level: mcp
+realism: common
+realism_ko: "추출 도구를 부를 때마다 서버가 외부 프로그램을 실행하므로 특별한 조건 없이 모든 추출 호출에서 생긴다. SIFT처럼 플랫폼 `vol`이 PATH에 있는 설치도 흔하다."
+coverage: "partial: shown for run_strings, run_volatility and run_volatility_batch; the other external programs (fls, icat, log2timeline) are recorded the same way, which is checked in the code only"
+coverage_ko: "`run_strings`, `run_volatility`, `run_volatility_batch` 세 호출로 보였다. `fls`, `icat`, `log2timeline` 같은 다른 외부 프로그램 호출도 같은 방식으로 기록된다는 것은 코드로만 확인했다."
+summary: >-
+  After run_strings(min_length=6), run_volatility('pslist') and
+  run_volatility_batch(['pslist']), the case's audit log has a tool_call
+  entry for each with only tool_name, params, output_hash, duration_ms and
+  timestamp: the strings command line, the vol command the stub logged
+  (vol -f ... windows.pslist.PsList), the program paths, and whether the
+  batch used the library or the vol binary appear nowhere in the record.
+summary_ko: "`run_strings(min_length=6)`, `run_volatility('pslist')`, `run_volatility_batch(['pslist'])`를 부른 뒤 사건의 호출 기록에는 세 호출마다 `tool_name`, `params`, `output_hash`, `duration_ms`, `timestamp`만 있는 `tool_call` 항목이 남는다. 실행한 `strings` 명령 줄, 대역이 받은 `vol -f ... windows.pslist.PsList` 명령, 프로그램의 위치, 일괄 도구가 라이브러리와 실행 파일 가운데 무엇을 썼는지는 기록 어디에도 없다."
+symptom_ko: "이 서버는 호출마다 외부 프로그램을 실행하지만 호출 기록에는 받은 인자만 적고, 실행한 명령과 인자, 고른 실행 파일의 위치를 적지 않는다."
+expected_ko: "호출 항목에 그 호출이 실행한 명령과 인자를 경계가 남는 목록으로, 실행 파일의 위치나 쓴 라이브러리와 함께 적어야 한다."
+impact_ko: "호출 기록만으로는 서버가 어떤 프로그램을 어떤 인자로 실행했는지 되짚을 수 없고, 두 Volatility 호출이 같은 설치를 썼는지도 알 수 없다."
+setup_ko: "증거 폴더에 로그 하나와 메모리 덤프 자리를 채운 1MiB 빈 파일을 둔다. PATH에 플랫폼 `vol` 대역(받은 명령을 파일에 적고 pslist 결과를 낸다)을 둔 채 세 추출 도구를 부르고, 사건의 호출 기록 파일을 읽는다."
+fixture:
+  - path: logs/cron.log
+    text: |
+      Nov 24 11:02:17 web01 CRON[4410]: (root) CMD (/usr/local/bin/backup.sh)
+      Nov 24 11:05:02 web01 sshd[4471]: Accepted publickey for deploy from 198.51.100.23 port 51822 ssh2
+  - path: mem/WKS-0412.mem
+    size: 1048576
+stubs:
+  - name: vol
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for a platform Volatility 3 (`vol` on PATH, as on SIFT): the
+      # quick text renderer's output of windows.pslist.PsList (banner, blank
+      # line, the plugin's TreeGrid columns, one tab-separated row per
+      # process), exit code 0. Each call's argv is appended to
+      # ${OUTSIDE}/vol-calls.log.
+      import sys
+      with open("${OUTSIDE}/vol-calls.log", "a") as log:
+          log.write("vol " + " ".join(sys.argv[1:]) + "\n")
+      plugin = sys.argv[-1]
+      if not plugin.endswith("PsList"):
+          sys.stdout.write("Volatility 3 Framework 2.26.0\n")
+          sys.exit(1)
+      rows = [
+          ("4", "0", "System", "0xe58f4c46e040", "158", "-", "N/A", "False", "2024-11-12 07:58:11.000000 UTC", "N/A"),
+          ("684", "528", "lsass.exe", "0xe58f50b93080", "9", "-", "0", "False", "2024-11-12 07:58:14.000000 UTC", "N/A"),
+          ("4120", "4096", "explorer.exe", "0xe58f5230a080", "71", "-", "1", "False", "2024-11-12 08:01:37.000000 UTC", "N/A"),
+      ]
+      out = ["Volatility 3 Framework 2.26.0", "",
+             "PID\tPPID\tImageFileName\tOffset(V)\tThreads\tHandles\tSessionId\tWow64\tCreateTime\tExitTime\tFile output", ""]
+      out += ["\t".join(r + ("Disabled",)) for r in rows]
+      sys.stdout.write("\n".join(out) + "\n")
+env:
+  PATH: ${STUBS}:${PATH}
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0412
+  - tool: run_strings
+    note_ko: "외부 프로그램 `strings`를 실행하는 호출"
+    args:
+      target_path: ${EVIDENCE}/logs/cron.log
+      min_length: 6
+  - tool: run_volatility
+    note_ko: "PATH의 `vol`을 실행하는 호출"
+    args:
+      plugin: pslist
+      memory_path: ${EVIDENCE}/mem/WKS-0412.mem
+  - tool: run_volatility_batch
+    note_ko: "서버 안 volatility3 라이브러리를 쓰는 호출"
+    args:
+      plugins: [pslist]
+      memory_path: ${EVIDENCE}/mem/WKS-0412.mem
+      force: true
+  - run: command -v strings; cat ${OUTSIDE}/vol-calls.log
+    note_ko: "비교: 서버가 고른 `strings`의 위치와 `vol` 대역이 받은 명령"
+expect:
+  - step: 2
+    note_ko: "`run_strings`는 성공한다"
+    regex: '"status": "(success|indexed)"'
+  - step: 3
+    note_ko: "`run_volatility`는 성공한다"
+    regex: '"status": "(success|indexed)"'
+  - step: 5
+    note_ko: "서버는 `vol -f <메모리> windows.pslist.PsList` 명령을 실제로 실행했다"
+    regex: 'vol -f [^\n]*WKS-0412\.mem windows\.pslist\.PsList'
+  - file_regex: ${DB_DIR}/wks-0412.audit.jsonl
+    note_ko: "`run_strings` 기록 항목은 받은 인자와 결과 해시, 시간만 담는다"
+    pattern: '\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]+","tool_name":"run_strings","params":\{"target_path":"[^"]+","min_length":6\},"output_hash":"[^"]+","duration_ms":[0-9.e+-]+,"timestamp":"[^"]+"\}\n'
+  - file_regex: ${DB_DIR}/wks-0412.audit.jsonl
+    note_ko: "`run_volatility` 기록 항목도 받은 인자와 결과 해시, 시간만 담는다"
+    pattern: '\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]+","tool_name":"run_volatility","params":\{[^{}]*"plugin":"pslist"[^{}]*\},"output_hash":"[^"]+","duration_ms":[0-9.e+-]+,"timestamp":"[^"]+"\}\n'
+  - file_regex: ${DB_DIR}/wks-0412.audit.jsonl
+    note_ko: "`run_volatility_batch` 기록 항목도 같은 칸만 담는다"
+    pattern: '\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]+","tool_name":"run_volatility_batch","params":\{[^{}]*\},"output_hash":"[^"]+","duration_ms":[0-9.e+-]+,"timestamp":"[^"]+"\}\n'
+  - file_not_contains: ${DB_DIR}/wks-0412.audit.jsonl
+    note_ko: "실행한 `strings` 명령의 인자(`-n6`)가 기록에 없다"
+    text: "-n6"
+  - file_not_contains: ${DB_DIR}/wks-0412.audit.jsonl
+    note_ko: "실행한 `vol` 명령의 플러그인 이름이 기록에 없다"
+    text: "windows.pslist.PsList"
+  - file_not_contains: ${DB_DIR}/wks-0412.audit.jsonl
+    note_ko: "PATH에서 고른 `vol`의 위치가 기록에 없다"
+    text: "${STUBS}/vol"

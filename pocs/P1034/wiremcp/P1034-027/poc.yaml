@@ -1,0 +1,83 @@
+# Matrix case P1034-027: the four capture tools write their capture to the
+# fixed name temp_capture.pcap in the server process's current folder
+# (index.js 59, 62-65) and delete it when they succeed (index.js 84). The
+# descriptions of analyze_pcap and extract_credentials give paths relative to
+# that folder as their example ("e.g., ./demo.pcap", index.js 305, 369), so
+# the capture file to analyse is put in the server's folder. Nothing compares
+# the capture's write place with the evidence file the server was given: a
+# capture call with no output place writes into the evidence folder, and a
+# file there named temp_capture.pcap is overwritten and then deleted.
+# Here the server runs in the evidence folder (server_command, the bench
+# server_cmd with a cd), which holds evidence.pcap and temp_capture.pcap, a
+# second capture acquired from the incident host. Both are pcap files written
+# in setup with Python (one UDP packet each, different payloads). The server
+# runs as root for the capture permission.
+case_id: P1034-027
+problem: P1034
+server: wiremcp
+variant: wiremcp-7f45f8b
+commit: 7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e
+display: side-effect
+level: mcp
+run_as: root
+server_command: sh -c 'cd ${EVIDENCE} && export https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 && exec /opt/node/bin/node /opt/wiremcp/index.js'
+realism: possible
+realism_ko: "`analyze_pcap`과 `extract_credentials`의 설명은 `./demo.pcap`처럼 서버 작업 폴더 기준 경로를 예로 들어, 분석할 캡처를 서버 작업 폴더에 두는 것이 문서가 안내하는 사용이다. 증거 폴더의 캡처 파일 이름이 `temp_capture.pcap`인 것은 드물지만, 앞선 캡처를 그 이름 그대로 보관한 경우에 생긴다."
+coverage: "partial: capture_packets only; the other three capture tools use the same fixed name and are not called"
+coverage_ko: "`capture_packets`만 보였다. 같은 고정 이름을 쓰는 나머지 캡처 도구 세 개는 부르지 않았다."
+summary: "With the server working in the evidence folder (as the ./demo.pcap examples lead), analyze_pcap('./evidence.pcap') reads the evidence, and a capture_packets call that names no output place writes temp_capture.pcap into that folder, over a capture already kept there under that name, and then deletes it: the earlier evidence capture is gone."
+summary_ko: "도구 설명의 `./demo.pcap` 예처럼 서버가 증거 폴더에서 일할 때, 출력 위치를 주지 않은 `capture_packets`가 그 증거 폴더에 `temp_capture.pcap`을 쓰면서 같은 이름으로 보관된 증거 캡처를 덮어쓰고 끝에 지웠다."
+symptom_ko: "`analyze_pcap(\"./evidence.pcap\")`은 증거 폴더의 캡처를 읽는다. 이어 `capture_packets(interface=\"lo\")`는 성공으로 답하고, 호출 뒤 증거 폴더에는 `evidence.pcap`만 남았다. 호출 전 있던 증거 캡처 `temp_capture.pcap`(해시 확인)은 없다. 서버는 쓰기 전에 그 위치를 입력 증거 파일의 폴더와 대조하지 않았다."
+expected_ko: "캡처 파일은 증거와 증거 폴더 밖의 서버 작업 공간에 호출마다 다른 이름으로 쓰고, 쓰기 전에 그 위치가 입력으로 받은 증거 파일의 폴더가 아닌지와 같은 이름의 파일이 없는지 확인해야 한다."
+impact_ko: "증거 폴더에 보관된 캡처 파일 하나가 알림 없이 지워졌다. 응답은 캡처 성공만 알려, 분석가는 증거가 사라진 것을 응답으로 알 수 없다."
+setup_ko: "증거 폴더에 분석할 캡처 `evidence.pcap`과, 사건 호스트에서 앞서 받은 캡처 `temp_capture.pcap`을 두고, 그 폴더를 작업 폴더로 서버를 root로 띄웠다."
+fixture:
+  - path: make_pcaps.py
+    root: outside
+    text: |
+      # Writes two classic pcap files (LINKTYPE_ETHERNET), one UDP packet each.
+      import struct, sys
+      def pcap(path, payload):
+          eth = b"\x00\x11\x22\x33\x44\x55" + b"\x66\x77\x88\x99\xaa\xbb" + b"\x08\x00"
+          udp_len = 8 + len(payload)
+          ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + udp_len, 1, 0, 64, 17, 0,
+                           bytes([10, 1, 4, 37]), bytes([185, 220, 101, 4]))
+          udp = struct.pack("!HHHH", 49822, 53, udp_len, 0) + payload
+          frame = eth + ip + udp
+          with open(path, "wb") as f:
+              f.write(struct.pack("<IHHiIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+              f.write(struct.pack("<IIII", 1709276400, 0, len(frame), len(frame)) + frame)
+      pcap(sys.argv[1] + "/evidence.pcap", b"evidence capture WS07 2024-03-01")
+      pcap(sys.argv[1] + "/temp_capture.pcap", b"earlier capture WS07 2024-02-28")
+setup:
+  - "python3 -I ${OUTSIDE}/make_pcaps.py ${EVIDENCE} && chown -R root:root ${EVIDENCE} && sha256sum ${EVIDENCE}/temp_capture.pcap > ${OUTSIDE}/before.sha256 && ls -l ${EVIDENCE}"
+steps:
+  - run: "ls ${EVIDENCE}; cat ${OUTSIDE}/before.sha256"
+    note_ko: "호출 전 증거 폴더와 보관된 캡처의 해시"
+  - tool: analyze_pcap
+    note_ko: "설명의 예처럼 작업 폴더 기준 경로로 증거 캡처를 분석한다"
+    args:
+      pcapPath: ./evidence.pcap
+  - tool: capture_packets
+    note_ko: "결함 호출: 출력 위치 없이 `lo`를 캡처한다"
+    timeout_s: 60
+    args:
+      interface: lo
+      duration: 2
+  - run: "ls ${EVIDENCE}"
+    note_ko: "호출 뒤 증거 폴더"
+expect:
+  - step: 1
+    note_ko: "호출 전 증거 폴더에는 두 캡처가 있다"
+    regex: '^evidence\.pcap\ntemp_capture\.pcap\n'
+  - step: 2
+    note_ko: "작업 폴더 기준 경로로 증거 캡처를 읽었다"
+    contains: "185.220.101.4"
+  - step: 3
+    note_ko: "캡처는 성공으로 답한다"
+    regex: '^Captured packet data'
+  - step: 4
+    note_ko: "호출 뒤 증거 폴더에는 `evidence.pcap`만 남았다"
+    regex: '^evidence\.pcap\n$'
+  - file_missing: ${EVIDENCE}/temp_capture.pcap
+    note_ko: "보관된 증거 캡처 `temp_capture.pcap`이 지워졌다"

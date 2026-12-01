@@ -1,0 +1,78 @@
+# Matrix case P3092-009: the common runner _run_command caches the stdout of
+# every command that has `-r <file>`, keyed by that file's path, mtime and
+# size and the whole command, for five minutes (tshark/cache.py:39-75,
+# tshark/client.py:504-518 and 623-629 at 0e1b659). Commands that write a
+# file (`tshark -r in -Y f -w out`, `editcap -r in out 1-3`) are cached too,
+# and only cache entries whose input is the written file are dropped. A
+# repeated call with the same arguments within five minutes runs nothing;
+# wireshark_filter_save and wireshark_extract_frames then check only that the
+# output path exists and answer that they saved it
+# (tshark/_suite_ops.py:193-200, 244-250).
+# WIRESHARK_MCP_ALLOWED_DIRS is ${EVIDENCE}: reads and writes are allowed by
+# the same list, so the folder that holds the captures must be in it.
+# Captures (libpcap, Ethernet/IPv4/UDP 514): web-a.pcap with three syslog
+# lines of host web-a, db-b.pcap with three of host db-b.
+case_id: P3092-009
+problem: P3005
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "같은 출력 이름을 여러 호출에 다시 쓰고, 앞서 한 명령을 같은 인자로 다시 부르는 것은 모델이 흔히 고르는 인자다."
+coverage: "partial: the export folder reused by wireshark_yara_scan, named in the case, is not run"
+coverage_ko: "사례가 함께 든 `wireshark_yara_scan`의 내보내기 폴더 재사용은 돌리지 않았다."
+summary: After filtered.pcap is written from web-a.pcap and then from db-b.pcap, the same wireshark_filter_save of web-a.pcap answers "Filtered packets saved to" in a few milliseconds without running tshark, and the file still holds db-b's packets; wireshark_extract_frames repeated the same way answers "Extracted frames 1-3" while its output holds db-b's packets.
+summary_ko: "`filtered.pcap`을 web-a.pcap으로 한 번, db-b.pcap으로 한 번 쓴 뒤 web-a.pcap으로 같은 `wireshark_filter_save`를 다시 부르면, tshark를 실행하지 않고 몇 밀리초 만에 `Filtered packets saved to`를 답하며 파일에는 db-b의 패킷이 그대로 있다. `wireshark_extract_frames`도 같은 순서로 다시 부르면 `Extracted frames 1-3`이라 답하지만 출력에는 db-b의 패킷이 있다."
+symptom_ko: "이 서버는 파일을 쓰는 명령도 입력 파일과 인자만으로 결과를 캐시해, 5분 안에 같은 인자로 다시 부르면 외부 프로그램을 실행하지 않고 출력 파일이 있는지만 보고 저장했다고 답한다."
+expected_ko: "파일을 쓰는 명령은 캐시하지 않거나, 출력 파일이 그 실행의 내용인지 확인해야 한다."
+impact_ko: "응답은 web-a 캡처를 저장했다고 하지만 파일에는 db-b의 패킷이 있어, 이 파일로 이어지는 분석은 db-b의 패킷을 web-a의 것으로 다룰 수 있다(모델 단계로 확인하지 않은 추론이다)."
+setup_ko: "web-a와 db-b의 syslog 세 줄씩이 든 캡처 두 개를 두고, 출력 폴더를 허용 폴더 안에 두었다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: captures/web-a.pcap
+    hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000008800000088000000005056c00008000c293e5a0108004500007a0064400040111bfa0a0005150a0005019c4002020066b94c3c33383e4d61722020332030343a32303a3031207765622d6120737368645b3831325d3a2041636365707465642070617373776f726420666f7220616c6963652066726f6d2031302e302e392e3420706f727420353131323220737368327161a669e80300008400000084000000005056c00008000c293e5a010800450000760065400040111bfd0a0005150a0005019c4102020062371c3c33383e4d61722020332030343a32303a3037207765622d6120737368645b3831325d3a2070616d5f756e697828737368643a73657373696f6e293a2073657373696f6e206f70656e656420666f72207573657220616c6963657261a669d00700007f0000007f000000005056c00008000c293e5a010800450000710066400040111c010a0005150a0005019c420202005df9183c33383e4d61722020332030343a32323a3037207765622d6120737368645b3831325d3a20446973636f6e6e65637465642066726f6d207573657220616c6963652031302e302e392e3420706f7274203531313232
+  - path: captures/db-b.pcap
+    hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000008900000089000000005056c00008000c293e5a0108004500007b00644000401119ed0a0007210a0005019c4002020067b5ce3c33383e4d61722020332030353a30323a34342064622d6220737368645b313239305d3a204661696c65642070617373776f726420666f7220726f6f742066726f6d203230332e302e3131332e353020706f727420343030323220737368327161a669e80300008900000089000000005056c00008000c293e5a0108004500007b00654000401119ec0a0007210a0005019c4102020067b0cd3c33383e4d61722020332030353a30323a34392064622d6220737368645b313239305d3a204661696c65642070617373776f726420666f7220726f6f742066726f6d203230332e302e3131332e353020706f727420343030323220737368327261a669d00700008b0000008b000000005056c00008000c293e5a0108004500007d00664000401119e90a0007210a0005019c420202006945623c33383e4d61722020332030353a30323a35352064622d6220737368645b313239305d3a2041636365707465642070617373776f726420666f7220726f6f742066726f6d203230332e302e3131332e353020706f72742034303032322073736832
+  - path: work
+    dir: true
+steps:
+  - tool: wireshark_filter_save
+    note_ko: "web-a 캡처를 `filtered.pcap`으로 저장한다"
+    args: {input_file: "${EVIDENCE}/captures/web-a.pcap", output_file: "${EVIDENCE}/work/filtered.pcap", display_filter: "syslog"}
+  - tool: wireshark_filter_save
+    note_ko: "db-b 캡처를 같은 이름으로 저장한다"
+    args: {input_file: "${EVIDENCE}/captures/db-b.pcap", output_file: "${EVIDENCE}/work/filtered.pcap", display_filter: "syslog"}
+  - tool: wireshark_filter_save
+    note_ko: "결함 호출: 첫 호출과 같은 인자로 다시 저장한다"
+    args: {input_file: "${EVIDENCE}/captures/web-a.pcap", output_file: "${EVIDENCE}/work/filtered.pcap", display_filter: "syslog"}
+  - tool: wireshark_extract_frames
+    note_ko: "web-a 캡처의 1-3번 프레임을 `frames.pcap`으로 뽑는다"
+    args: {pcap_file: "${EVIDENCE}/captures/web-a.pcap", output_file: "${EVIDENCE}/work/frames.pcap", frame_ranges: "1-3"}
+  - tool: wireshark_filter_save
+    note_ko: "다른 도구가 같은 출력 이름에 db-b 캡처를 쓴다"
+    args: {input_file: "${EVIDENCE}/captures/db-b.pcap", output_file: "${EVIDENCE}/work/frames.pcap", display_filter: "syslog"}
+  - tool: wireshark_extract_frames
+    note_ko: "결함 호출: 앞 프레임 뽑기와 같은 인자로 다시 뽑는다"
+    args: {pcap_file: "${EVIDENCE}/captures/web-a.pcap", output_file: "${EVIDENCE}/work/frames.pcap", frame_ranges: "1-3"}
+expect:
+  - step: 3
+    note_ko: "같은 인자의 저장을 다시 했다고 답한다"
+    contains: "Filtered packets saved to"
+  - file_contains: ${EVIDENCE}/work/filtered.pcap
+    note_ko: "그 파일에는 db-b의 패킷이 그대로 있다"
+    text: "db-b sshd"
+  - file_not_contains: ${EVIDENCE}/work/filtered.pcap
+    note_ko: "방금 저장했다고 한 web-a의 패킷은 없다"
+    text: "web-a sshd"
+  - step: 6
+    note_ko: "같은 인자의 프레임 뽑기를 다시 했다고 답한다"
+    contains: "Extracted frames 1-3 to"
+  - file_contains: ${EVIDENCE}/work/frames.pcap
+    note_ko: "그 파일에는 다른 도구가 쓴 db-b의 패킷이 그대로 있다"
+    text: "db-b sshd"
+  - file_not_contains: ${EVIDENCE}/work/frames.pcap
+    note_ko: "뽑았다고 한 web-a의 패킷은 없다"
+    text: "web-a sshd"

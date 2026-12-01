@@ -1,0 +1,69 @@
+# Matrix case P3005-054: PsortAsync (TimelineToolkit.cs 71-76) exports the
+# events of the storage file it is given, with no look at how that file was
+# made. Log2TimelineAsync (47-59) returns false when log2timeline fails and
+# leaves the storage file it created; the failed run's command line, with
+# its exit code and completed=false, is in the server's own audit file
+# (Runtime.cs 192-195), so the server could know the storage file is from a
+# run that did not finish. Here the parser list is "evtx", which this plaso
+# does not have (its Windows event log parser is winevtx), as in
+# P3089-003; the source is a Linux triage collection whose syslog holds a
+# sudo line. psort then exports the left storage file as an ordinary,
+# finished timeline.
+case_id: P3005-054
+problem: P3005
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "parser 이름은 모델이 쓰는 인자이고, 'evtx'처럼 흔한 줄임말을 쓰기 쉽다. 실패한 `Log2TimelineAsync` 뒤에 같은 저장 파일로 `PsortAsync`를 부르는 것은 SDK 문서의 타임라인 흐름(log2timeline 다음 psort) 그대로다."
+coverage: "partial: a log2timeline run that fails on an unknown parser name; a run cut by a timeout or cancellation is not run"
+coverage_ko: "없는 parser 이름으로 실패한 실행만 보였다. 시간 제한이나 취소로 끊긴 실행은 실행하지 않았다."
+summary: >-
+  Log2TimelineAsync with the parser list "evtx" returns false and its
+  command is in the audit file with a non-zero exit, but PsortAsync on the
+  storage file it left returns an empty timeline as an ordinary result,
+  with no sign that the storage file is from a failed run.
+summary_ko: "log2timeline이 실패하고 그 사실이 서버 기록에 남았는데, 같은 저장 파일로 부른 psort는 빈 타임라인을 보통 결과로 돌려주었다."
+symptom_ko: "`Log2TimelineAsync(dir, \"${DB_DIR}/t.plaso\", \"evtx\")`는 false를 돌려주고, 서버 기록 파일에는 그 명령이 0이 아닌 종료 코드와 `\"Completed\":false`로 남는다. 이어 `PsortAsync(\"${DB_DIR}/t.plaso\")`는 오류나 경고 없이 빈 배열 `[]`을 돌려준다. syslog에 있던 sudo 줄은 결과에 없다."
+expected_ko: "저장 파일을 읽기 전에 그 파일을 만든 실행이 끝까지 성공했는지 서버 기록이나 저장 파일의 세션 정보로 확인하고, 실패한 실행의 파일이면 거부하거나 응답에 그 사실을 알려야 한다."
+impact_ko: "모델이나 분석가는 빈 타임라인을 수집본에 사건이 없다는 결과로 읽을 수 있다. 응답에는 이 저장 파일이 실패한 실행에서 남았다는 표시가 없다."
+setup_ko: "웹 서버의 수집본(/etc/hostname, /var/log/syslog)을 두었다. syslog에는 deploy 계정의 sudo 줄이 있다."
+fixture:
+  - path: web01/etc/hostname
+    text: "web01\n"
+  - path: web01/var/log/syslog
+    mtime: "2025-03-15T01:20:00Z"
+    text: |
+      Mar 14 09:13:40 web01 sudo:   deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/apt install nmap
+steps:
+  - tool: Execute
+    note_ko: "앞 실행: 없는 parser 이름으로 log2timeline을 돌려 실패한다"
+    timeout_s: 600
+    args:
+      script: |
+        log("l2t=" + await TimelineAnalysisToolkit.Log2TimelineAsync("${EVIDENCE}/web01", "${DB_DIR}/t.plaso", "evtx"));
+  - tool: Execute
+    note_ko: "결함 호출: 남은 저장 파일을 psort로 내보낸다"
+    timeout_s: 600
+    args:
+      script: |
+        const ev = await TimelineAnalysisToolkit.PsortAsync("${DB_DIR}/t.plaso");
+        log("psort=" + JSON.stringify(ev));
+expect:
+  - step: 1
+    note_ko: "log2timeline은 실패해 false다"
+    contains: "l2t=false"
+  - file_regex: "${DB_DIR}/logs/audit-default.clef"
+    pattern: '"Command":"[^"]*log2timeline[^"]*","Arguments":"[^"]*t\.plaso[^"]*","Sudo":[a-z]+,"ExitCode":[1-9][0-9]*,"Completed":false'
+    note_ko: "서버 기록에는 이 저장 파일을 만든 실행이 실패했다고 남아 있다"
+  - step: 2
+    note_ko: "psort는 그 저장 파일을 오류 없이 빈 타임라인으로 돌려준다"
+    contains: "psort=[]"
+  - step: 2
+    note_ko: "응답에는 실패한 실행의 파일이라는 표시가 없다"
+    not_regex: '(?i)fail|incomplete|warn'
+  - file_regex: "${DB_DIR}/logs/audit-default.clef"
+    pattern: '"Command":"/usr/bin/psort\.py","Arguments":"[^"]*t\.plaso\x27","Sudo":false,"ExitCode":0,"Completed":true'
+    note_ko: "빈 결과는 psort 실패를 빈 배열로 바꾼 것이 아니라 psort가 그 저장 파일을 정상으로 읽은 결과다"

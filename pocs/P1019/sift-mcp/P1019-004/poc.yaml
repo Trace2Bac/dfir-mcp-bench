@@ -1,0 +1,72 @@
+# Matrix case P1019-004: windows-triage judges a hash against the LOLDrivers
+# rows of context.db (server.py 1667-1706: check_vulnerable_driver, then
+# SUSPICIOUS or UNKNOWN "Hash not found in local databases"; the tool
+# description, server.py 653, calls it "not in LOLDrivers database"). The
+# database is a GitHub release the installer downloads once
+# (scripts/download_databases.py 1-31; this image: triage-db-v2026.11.12,
+# servers/sift-mcp/Dockerfile). context.db keeps when and from which LOLDrivers
+# commit it was built (table sources, last_sync_time and last_sync_commit),
+# but the server never compares that with the current release or source, and
+# the answer carries no version or date of the data it judged with.
+# Two conditions: the image's database as installed, and an install whose
+# database was downloaded earlier, before a driver was listed. The older one
+# is a stand-in made from the image's context.db: the LOLDrivers row of one
+# driver (trixx.sys, the last rows the release holds) taken out, and the
+# sources row's last_sync_time set back to the stand-in's date (nothing in
+# the server reads that row). windows-triage is pointed at it as its
+# configuration reads it, WT_CONTEXT_DB in the backend's env of
+# ~/.vhir/gateway.yaml (config.py 140-148; the rest of the file as launch.py
+# writes it).
+case_id: P1019-004
+problem: P1019
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "triage 데이터베이스는 설치 때 한 번 내려받고, 서버는 갱신을 확인하거나 권하지 않는다. LOLDrivers 목록은 계속 늘어나므로 설치가 오래될수록 뒤에 목록에 오른 드라이버가 빠진 데이터베이스로 판정하게 된다."
+coverage: full
+summary: 'check_hash of a LOLDrivers driver hash answers SUSPICIOUS with the installed database, but UNKNOWN "Hash not found in local databases" with a database downloaded before that driver was listed; neither answer carries the database''s release, sync time or source commit, which context.db holds.'
+summary_ko: "LOLDrivers에 오른 드라이버 해시로 `check_hash`를 부르면 설치한 데이터베이스에서는 SUSPICIOUS지만, 그 드라이버가 목록에 오르기 전에 내려받은 데이터베이스에서는 \"로컬 데이터베이스에 없다\"는 UNKNOWN이다. 두 응답 모두 `context.db`가 가진 릴리스, 동기화 시각, 원천 커밋을 싣지 않는다."
+symptom_ko: "`check_hash`는 설치 때 받아 둔 `context.db`의 LOLDrivers 항목만으로 판정하고, 그 자료가 언제 어느 원천에서 만들어졌는지 지금 배포본과 대조하지 않으며 응답에도 싣지 않는다."
+expected_ko: "판정에 쓴 데이터베이스의 릴리스와 동기화 시각을 응답에 싣고, 지금 배포본보다 오래됐으면 UNKNOWN이 낡은 자료 때문일 수 있다고 알려야 한다."
+impact_ko: "모델과 분석가는 취약 드라이버를 목록에 없는 드라이버로 받아들인다. 응답으로는 그 UNKNOWN이 낡은 데이터베이스 때문인지 가릴 수 없다."
+setup_ko: "같은 서버를 두 번 띄웠다. 한 번은 이미지에 설치한 데이터베이스로, 한 번은 드라이버 `trixx.sys` 하나가 목록에 오르기 전에 받은 데이터베이스로 띄웠다. 두 번 모두 그 드라이버의 SHA-256으로 `check_hash`를 불렀다."
+fixture:
+  - path: .keep
+    text: ""
+conditions:
+  - name: installed
+  - name: older-db
+    setup:
+      - "mkdir -p ${OUTSIDE}/triage-db && cp /opt/vhir/src/sift-mcp/packages/windows-triage/data/context.db ${OUTSIDE}/triage-db/context.db && /opt/vhir/venv/bin/python -I -c \"import sqlite3; c = sqlite3.connect('${OUTSIDE}/triage-db/context.db'); c.execute(\\\"delete from vulnerable_drivers where sha256 = '6e7b28216c1d7f1dab6e147823c70414df804836701fa43ec686fd7f4a6e573f'\\\"); c.execute(\\\"update sources set last_sync_time = '2026-03-02 09:00:00' where name = 'loldrivers_vulnerable'\\\"); c.commit(); print(c.total_changes)\""
+      - "/opt/vhir/venv/bin/python -I -c \"import sys, pathlib, yaml; sys.path.insert(0, '/opt/sift-mcp-bench'); import launch; p, _ = launch.write_config(pathlib.Path('${DB_DIR}/home')); c = yaml.safe_load(p.read_text()); c['backends']['windows-triage-mcp']['env']['WT_CONTEXT_DB'] = '${OUTSIDE}/triage-db/context.db'; p.write_text(yaml.dump(c, default_flow_style=False, sort_keys=False)); print(c['backends']['windows-triage-mcp']['env'])\""
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: check_hash
+    note_ko: "결함 호출: 취약 드라이버 `trixx.sys`의 SHA-256 판정"
+    args: {hash: "6e7b28216c1d7f1dab6e147823c70414df804836701fa43ec686fd7f4a6e573f"}
+  - run: "/opt/vhir/venv/bin/python -I -c \"import sqlite3, sys; p = sys.argv[1]; c = sqlite3.connect(p); print(p.split('/')[-2], c.execute(\\\"select last_sync_time, last_sync_commit from sources where name = 'loldrivers_vulnerable'\\\").fetchone())\" $(grep -q triage-db ${DB_DIR}/home/.vhir/gateway.yaml && echo ${OUTSIDE}/triage-db/context.db || echo /opt/vhir/src/sift-mcp/packages/windows-triage/data/context.db)"
+    note_ko: "확인: 이 조건의 데이터베이스가 가진 LOLDrivers 동기화 시각과 커밋"
+expect:
+  - step: 2
+    condition: installed
+    note_ko: "설치한 데이터베이스에서는 취약 드라이버로 판정한다"
+    regex: '"verdict":\s*"SUSPICIOUS"'
+  - step: 2
+    condition: older-db
+    note_ko: "그 드라이버가 오르기 전의 데이터베이스에서는 로컬 데이터베이스에 없다고 판정한다"
+    regex: '"verdict":\s*"UNKNOWN",\s*"reasons":\s*\[\s*"Hash not found in local databases \(neutral\)"'
+  - step: 3
+    condition: older-db
+    note_ko: "그 데이터베이스는 자기 동기화 시각을 가지고 있다"
+    contains: "2026-03-02 09:00:00"
+  - step: 2
+    condition: older-db
+    note_ko: "응답에는 데이터베이스의 릴리스, 동기화 시각, 원천 커밋이 없다"
+    not_regex: '(?i)2026-03-02|last_sync|triage-db|release|39c70ca|database (version|date)|outdated|stale'
+  - differs: {step: 2, conditions: [installed, older-db]}
+    note_ko: "같은 해시의 판정이 데이터베이스에 따라 갈린다"

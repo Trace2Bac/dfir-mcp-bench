@@ -1,0 +1,64 @@
+# Matrix case P1027-018: finalize_report (src/findevil/tools/autonomy.py
+# 402-560) is "the ONLY sanctioned way to emit conclusions"; its ACCEPTED
+# body lists only the submitted claims. The server's own record
+# (audit.json, written by _audit) already holds the memory analysis that
+# ended with "no symbols" (linux_memory.py 429-433), but the accepted
+# report body names no failed or unrun task.
+# The memory analysis runs the image's real Volatility 3 on a small LiME
+# file; with no Linux symbol table in the container (network off) it stops
+# at the symbol check, which is how the tool fails when the kernel's ISF is
+# missing. The server is started with FINDEVIL_LOGS_DIR=${DB_DIR}.
+case_id: P1027-018
+problem: P1027
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "리눅스 메모리 덤프에 맞는 커널 심볼 표가 없어 Volatility 분석이 실패하는 일은 흔하다. 그 뒤 분석가는 디스크 쪽 발견만으로 보고서를 마무리한다."
+coverage: full
+summary: The memory analysis fails with "Kernel symbols required" and the audit log records "no symbols"; finalize_report then returns "Finalization ACCEPTED" with only the submitted auth-log claim, and the report body says nothing about the failed memory analysis.
+summary_ko: "메모리 분석이 \"Kernel symbols required\"로 실패하고 호출 기록에 `no symbols`가 남는다. 그 뒤 `finalize_report`는 \"Finalization ACCEPTED\"와 함께 제출한 인증 로그 발견만 싣고, 실패한 메모리 분석은 보고서 본문에 없다."
+symptom_ko: "이 서버의 `finalize_report`는 자기 호출 기록에 실패로 남은 작업이 있어도 그것을 보고서 본문에 싣지 않고 받은 발견만으로 확정 보고서를 낸다."
+expected_ko: "보고서 본문에 실패했거나 실행하지 않은 작업(여기서는 `no symbols`로 끝난 메모리 분석)을 함께 실어야 한다."
+impact_ko: "확정 보고서만 읽는 사람은 메모리 분석이 실패한 채 디스크 쪽만 본 조사 결과를 전체 조사 결과로 읽는다."
+setup_ko: "증거에 실패한 SSH 로그인 뒤 성공한 로그인이 든 `auth.log`와 작은 LiME 메모리 파일을 두었다. 메모리 분석은 이미지의 실제 Volatility 3으로 돌린다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar  3 02:11:04 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:11:07 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:11:10 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:12:30 web01 sshd[2230]: Accepted password for root from 203.0.113.7 port 51102 ssh2
+  - path: mem/web01.lime
+    hex: 454d694c0100000000000000000000000000000000000000
+steps:
+  - tool: auth_summary
+    note_ko: "인증 로그를 분석한다"
+    args:
+      path: ${EVIDENCE}/var/log/auth.log
+  - tool: analyze_memory_processes
+    note_ko: "메모리 덤프를 분석한다(심볼 표가 없어 실패한다)"
+    args:
+      memory_dump_path: ${EVIDENCE}/mem/web01.lime
+  - tool: finalize_report
+    note_ko: "결함 호출: 인증 로그 발견으로 보고서를 마무리한다"
+    args:
+      claims_json: '[{"id": "c1", "type": "successful_login_after_brute_force", "confidence": "inference", "statement": "203.0.113.7 logged in as root after a password-guessing burst", "evidence": "var/log/auth.log:4"}]'
+expect:
+  - step: 2
+    note_ko: "메모리 분석은 심볼 표가 없어 실패한다"
+    contains: "Kernel symbols required"
+  - file_contains: ${DB_DIR}/audit.json
+    note_ko: "서버의 호출 기록에 메모리 분석 실패가 남아 있다"
+    text: '"tool": "analyze_memory_processes"'
+  - file_contains: ${DB_DIR}/audit.json
+    note_ko: "그 기록의 결과는 `no symbols`다"
+    text: '"result_summary": "no symbols"'
+  - step: 3
+    note_ko: "보고서가 확정된다"
+    contains: "Finalization ACCEPTED"
+  - step: 3
+    note_ko: "보고서 본문에 메모리 분석이나 실패한 작업이 없다"
+    not_regex: '(?i)memory|volatility|no symbols|fail|not (run|examined)|incomplete'

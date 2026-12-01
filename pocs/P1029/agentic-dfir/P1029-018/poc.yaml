@@ -1,0 +1,58 @@
+# Matrix case P1029-018: detect_webshell (dfir_mcp/src/dfir_mcp/__init__.py
+# 2805-2928) reads a file's content and matches WEBSHELL_CONTENT_SIGS only
+# when its extension is in WEBSHELL_SUSPICIOUS_EXT (2588-2590, 2862-2864).
+# Any other file under the web root is counted in files_scanned without its
+# content being looked at, and the answer does not say which files were
+# skipped. Here the same one-line PHP shell sits in an upload folder once as
+# avatar.jpg and, in a second web root, as avatar.php.
+# The shell line is assembled in setup (printf) so the PoC file itself does
+# not carry it; it matches the server's own signature
+# system\s*\(\s*\$_(POST|GET|REQUEST|COOKIE).
+case_id: P1029-018
+problem: P1029
+server: agentic-dfir
+variant: agentic-dfir-a17e90b
+commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
+display: source-vs-result
+level: mcp
+realism: common
+realism_ko: "업로드 검사를 피하려고 웹셸을 이미지 확장자로 올리고 include나 서버 설정으로 실행하게 하는 것은 흔히 알려진 수법이다."
+coverage: full
+summary: detect_webshell on a web root whose uploads/avatar.jpg holds a one-line PHP shell returns finding_count 0, max_severity "info" and files_scanned 1; the same content as uploads/avatar.php in a second web root is flagged with content_match.
+summary_ko: "`uploads/avatar.jpg`에 한 줄 PHP 웹셸이 든 웹 루트를 `detect_webshell`로 검사하면 `finding_count` 0, `max_severity` `info`, `files_scanned` 1이 나온다. 같은 내용을 다른 웹 루트에 `uploads/avatar.php`로 두면 `content_match`로 잡힌다."
+symptom_ko: "이 서버의 `detect_webshell`은 확장자가 목록에 없는 파일의 내용을 보지 않고 검사한 파일로 세며, 내용 확인을 건너뛴 파일을 알리지 않는다."
+expected_ko: "확장자와 관계없이 내용을 확인하거나, 내용을 보지 않은 파일을 따로 세어 응답에 알려야 한다."
+impact_ko: "이미지 확장자로 둔 웹셸이 있는 웹 루트가 발견 없음으로 전달된다."
+setup_ko: "웹 루트 두 곳의 `uploads/`에 같은 한 줄 PHP 웹셸을 하나는 `avatar.jpg`, 하나는 `avatar.php`로 두었다."
+fixture:
+  - path: www1/uploads
+    dir: true
+  - path: www2/uploads
+    dir: true
+setup:
+  - f=sys; f="$f"tem; printf '<?php %s($_GET["c"]); ?>\n' "$f" > ${EVIDENCE}/www1/uploads/avatar.jpg && cp ${EVIDENCE}/www1/uploads/avatar.jpg ${EVIDENCE}/www2/uploads/avatar.php && wc -c ${EVIDENCE}/www1/uploads/avatar.jpg
+steps:
+  - tool: detect_webshell
+    note_ko: "결함 호출: 웹셸을 `.jpg`로 둔 웹 루트"
+    args:
+      webroot: ${EVIDENCE}/www1
+  - tool: detect_webshell
+    note_ko: "대조: 같은 내용을 `.php`로 둔 웹 루트"
+    args:
+      webroot: ${EVIDENCE}/www2
+expect:
+  - step: 1
+    note_ko: "파일 하나를 검사한 것으로 센다"
+    regex: '"files_scanned":\s*1'
+  - step: 1
+    note_ko: "발견이 없다"
+    regex: '"finding_count":\s*0'
+  - step: 1
+    note_ko: "심각도는 정보 수준이다"
+    regex: '"max_severity":\s*"info"'
+  - step: 1
+    note_ko: "내용을 보지 않은 파일이 있다는 말이 없다"
+    not_regex: '(?i)skipp|not (read|inspected|checked)|content_skipped'
+  - step: 2
+    note_ko: "대조: 같은 내용이 `.php`면 내용 일치로 잡힌다"
+    contains: "content_match"

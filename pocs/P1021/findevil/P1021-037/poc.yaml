@@ -1,0 +1,66 @@
+# Matrix case P1021-037: assess_coverage (src/findevil/tools/autonomy.py
+# 167-179, 295-304) tells the analyst to "run analyze_memory_summary, then
+# the relevant Volatility 3 tools" for every memory image it finds. The
+# server can tell whether Volatility runs (_vol_available, linux_memory.py
+# 120-130) but does not check before giving that advice. On a host without
+# Volatility every plugin call comes back rc=127 (153-158), and
+# analyze_memory_summary (919-1050) then builds its report from empty
+# results: 0 processes, no banner, "No strong memory-resident compromise
+# indicators".
+# The host without Volatility: the server is started with a PATH that
+# leaves out /usr/local/bin, where the image keeps `vol`
+# (_resolve_vol_bin: FINDEVIL_VOL, then vol on PATH, then the venv's bin).
+case_id: P1021-037
+problem: P1021
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "Volatility 3는 서버 의존성 밖에서 따로 설치하는 프로그램이라, 로그와 디스크 분석만 갖춘 호스트에서 서버를 띄우는 일은 있을 수 있다. 그 호스트에서도 증거에 메모리 덤프가 있으면 서버는 메모리 분석을 안내한다."
+coverage: full
+summary: On a host without Volatility, assess_coverage finds the memory image and says to run analyze_memory_summary; following that advice returns a triage report with no banner, 0 processes and "No strong memory-resident compromise indicators", and assess_coverage then counts the memory image as examined.
+summary_ko: "Volatility가 없는 호스트에서 `assess_coverage`는 메모리 덤프를 찾아 `analyze_memory_summary`를 돌리라고 안내한다. 안내대로 부르면 배너 없음, 프로세스 0개와 \"No strong memory-resident compromise indicators\"가 담긴 분류 보고서가 나오고, 그 뒤 `assess_coverage`는 메모리 덤프를 검사한 것으로 센다."
+symptom_ko: "이 서버는 Volatility가 실행되는지 확인할 수단이 있는데도 확인하지 않고 메모리 분석을 안내하고, 안내한 도구는 Volatility 없이 빈 결과로 분류 보고서를 낸다."
+expected_ko: "Volatility를 실행할 수 없으면 메모리 분석을 안내하지 말고 그 사실을 알려야 한다."
+impact_ko: "안내를 따른 분석가는 분석하지 못한 메모리 덤프를 \"이상 징후 없음\"으로 받고, 조사 범위 점검에서도 그 덤프는 검사한 것으로 표시된다."
+setup_ko: "Volatility가 없는 호스트(실행 경로에서 `vol`을 뺐다)에서 서버를 띄우고, 증거에 작은 LiME 메모리 파일을 두었다."
+server_command: env PATH=/opt/findevil/.venv/bin:/usr/sbin:/usr/bin:/sbin:/bin FINDEVIL_EVIDENCE_DIR=${EVIDENCE} FINDEVIL_LOGS_DIR=${DB_DIR} /opt/findevil/.venv/bin/python -m findevil
+fixture:
+  - path: mem/web01.lime
+    hex: 454d694c0100000000000000000000000000000000000000
+steps:
+  - tool: assess_coverage
+    note_ko: "결함 호출: 조사 범위를 점검해 다음 작업 안내를 받는다"
+    args: {}
+  - tool: analyze_memory_summary
+    note_ko: "안내대로 메모리 분석을 부른다"
+    args:
+      memory_dump_path: ${EVIDENCE}/mem/web01.lime
+  - tool: analyze_memory_processes
+    note_ko: "같은 덤프에 개별 도구를 부르면 Volatility가 없다고 나온다(실행 조건)"
+    args:
+      memory_dump_path: ${EVIDENCE}/mem/web01.lime
+  - tool: assess_coverage
+    note_ko: "다시 점검한다"
+    args: {}
+expect:
+  - step: 1
+    note_ko: "메모리 덤프를 찾아 `analyze_memory_summary`를 돌리라고 안내한다"
+    regex: 'memory image\*\* present \(`mem/web01\.lime`\) but never examined → run analyze_memory_summary'
+  - step: 1
+    note_ko: "안내에 Volatility가 없다는 말이 없다"
+    not_regex: '(?i)not installed|unavailable|volatility .*missing'
+  - step: 3
+    note_ko: "실행 조건: 이 호스트에는 Volatility가 없다"
+    contains: "not installed on PATH"
+  - step: 2
+    note_ko: "안내한 도구는 실패를 알리지 않고 빈 결과로 분류 보고서를 낸다"
+    contains: "- Processes: 0 (0 anomalies)"
+  - step: 2
+    note_ko: "메모리 침해 징후가 없다는 판정이 나온다"
+    contains: "No strong memory-resident compromise indicators"
+  - step: 4
+    note_ko: "다시 점검하면 메모리 덤프를 검사한 것으로 표시한다"
+    contains: "| memory image | `mem/web01.lime` | ✅ examined |"

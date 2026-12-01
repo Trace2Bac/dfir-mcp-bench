@@ -557,6 +557,7 @@ export default function benchDataPlugin(
         path.join(root, 'servers', '*', 'patches.yaml'),
         path.join(root, 'servers', '*', 'upstream', '*.diff'),
         path.join(root, 'pocs', '**', '*.{json,yaml}'),
+        path.join(root, 'manual-pocs', '**', '*.{json,yaml}'),
       ];
     },
 

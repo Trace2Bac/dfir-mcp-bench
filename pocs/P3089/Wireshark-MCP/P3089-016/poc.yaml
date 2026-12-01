@@ -11,6 +11,13 @@
 # tshark and mergecap are 3.6.2 (Debian package of the image; the matrix
 # analysis used 4.0.17); their exit codes on a cut-short input and what they
 # have written by then depend on the version.
+# Second condition (review grade na, 2026-12-01): a capture large enough that
+# tshark does not finish within the server's fixed 30-second timeout
+# (_run_command timeout=30, client.py 559-574 kills the process and returns a
+# TimeoutError without touching the output path). setup writes it with
+# python3 into the ${FULL} folder (a tmpfs, only to keep a few hundred MB off
+# the disk); the run step compares the packets left in the output with the
+# packets of the input.
 # WIRESHARK_MCP_ALLOWED_DIRS is ${EVIDENCE}: reads and writes are allowed by
 # the same list, so the folder that holds the capture must be in it.
 case_id: P3089-016
@@ -21,16 +28,42 @@ commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "캡처 프로그램을 강제로 끝내면 마지막 패킷이 잘린 캡처가 남는 일은 흔하고, 코드 주석도 pkill로 끝낸 sniffer를 예로 든다."
-coverage: full
-summary: On a capture cut short inside its last packet, wireshark_filter_save and wireshark_merge_pcaps both answer a failure (exit code 2, "cut short"), yet filtered.pcap and merged.pcap are left under the requested names with six packets each, and wireshark_get_file_info reads them as normal captures with no mark that they come from a failed run.
-summary_ko: "마지막 패킷이 잘린 캡처로 `wireshark_filter_save`와 `wireshark_merge_pcaps`를 부르면 둘 다 실패(종료 코드 2, `cut short`)로 답하지만, 요청한 이름의 `filtered.pcap`과 `merged.pcap`이 패킷 6개씩 담은 채 남는다. `wireshark_get_file_info`는 이 파일들을 실패한 실행에서 나왔다는 표시 없이 정상 캡처로 읽는다."
-symptom_ko: "이 서버의 공통 실행 함수는 외부 프로그램이 실패하면 실패를 돌려주지만, 그 프로그램이 이미 쓴 출력 파일은 지우거나 미완성으로 표시하지 않아 요청한 이름 그대로 남긴다."
+realism_ko: "캡처 프로그램을 강제로 끝내면 마지막 패킷이 잘린 캡처가 남는 일은 흔하고, 코드 주석도 pkill로 끝낸 sniffer를 예로 든다. 수백 MB가 넘는 캡처를 거르는 데 30초가 넘게 걸리는 일도 흔하고, 시간 제한은 도구 인자로 바꿀 수 없다."
+coverage: "partial: the non-zero exit path of wireshark_filter_save and wireshark_merge_pcaps and the timeout path of wireshark_filter_save are run; the output-limit and exception paths and wireshark_capture are not run; the export folder of wireshark_export_objects and wireshark_yara_scan is a separate case (P1041-027)"
+coverage_ko: "`wireshark_filter_save`와 `wireshark_merge_pcaps`의 0이 아닌 종료 코드 경로와 `wireshark_filter_save`의 시간 제한 경로만 돌렸다. 출력 상한과 예외 경로, `wireshark_capture`는 돌리지 않았다. 내보내기 폴더에 남는 객체 파일은 다른 사례(P1041-027)에서 본다."
+summary: "On a capture cut short inside its last packet, wireshark_filter_save and wireshark_merge_pcaps both answer a failure (exit code 2, \"cut short\"), yet filtered.pcap and merged.pcap are left under the requested names with six packets each, and wireshark_get_file_info reads them as normal captures with no mark that they come from a failed run. On a capture too large to filter within the server's fixed 30-second timeout, wireshark_filter_save answers a TimeoutError and kills tshark, and the output is left under the requested name holding only part of the matching packets (6782 of 12000 in this run)."
+summary_ko: "마지막 패킷이 잘린 캡처로 `wireshark_filter_save`와 `wireshark_merge_pcaps`를 부르면 둘 다 실패(종료 코드 2, `cut short`)로 답하지만, 요청한 이름의 `filtered.pcap`과 `merged.pcap`이 남고 `wireshark_get_file_info`는 이 파일들을 실패한 실행에서 나왔다는 표시 없이 정상 캡처로 읽는다. 이 두 파일은 입력의 온전한 패킷 6개를 모두 담았다. 30초 시간 제한에 걸리는 큰 캡처로 `wireshark_filter_save`를 부르면 서버는 `TimeoutError`로 답하고 tshark를 끝내는데, 요청한 이름의 출력 파일은 필터에 맞는 패킷 1만 2천 개 가운데 일부(이 실행에서 6782개)만 담은 채 남는다."
+symptom_ko: "이 서버의 공통 실행 함수는 외부 프로그램이 실패하거나 시간 제한에 걸리면 실패를 돌려주지만, 그 프로그램이 이미 쓴 출력 파일은 지우거나 미완성으로 표시하지 않아 요청한 이름 그대로 남긴다. 시간 제한으로 끝낸 실행의 출력에는 입력의 일부 패킷만 들어 있다."
 expected_ko: "실패한 실행의 출력은 지우거나 미완성 이름으로 옮겨야 한다."
-impact_ko: "모델은 나중에 그 이름의 파일을 다시 읽어 일부 패킷만 든 파일을 완성된 파생 캡처로 잘못 안다."
-setup_ko: "web-a의 syslog 여섯 줄 뒤 일곱 번째 패킷이 중간에서 잘린 캡처를 두고, 허용 폴더를 증거 폴더로 두었다."
+impact_ko: "실패로 답한 호출의 출력이 요청한 이름으로 남아, 나중에 그 파일을 읽는 호출은 실패한 실행의 출력이라는 것을 알 수 없다. 시간 제한으로 끝난 실행의 파일은 입력의 일부 패킷만 담고 있어, 그 파일로 이어지는 분석은 빠진 패킷이 있는 결과를 전체 결과로 다루게 된다(뒤 문장은 실행하지 않은 추론이다). 잘린 입력의 두 파일은 입력의 온전한 패킷 6개를 모두 담았다."
+setup_ko: "web-a의 syslog 여섯 줄 뒤 일곱 번째 패킷이 중간에서 잘린 캡처를 증거 폴더에 두었다. 다른 폴더에는 syslog 패킷 1200만 개(1천 개마다 하나가 로그인 실패 줄)가 든 큰 캡처를 만들어 두었다. 허용 폴더는 두 폴더다."
+tmpfs: 3g
+setup:
+  - |
+    mkdir -p ${FULL}/big ${FULL}/work && python3 - ${FULL}/big/syslog-0305.pcap <<'PY'
+    import struct, sys
+    n = 12000000
+    eth = bytes.fromhex('005056c00008000c293e5a010800')
+    def mk(pl):
+        udp = struct.pack('>HHHH', 40001, 514, 8 + len(pl), 0)
+        ip = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(udp) + len(pl), 1, 0x4000, 64, 17, 0, bytes([10, 0, 5, 22]), bytes([10, 0, 5, 1]))
+        return eth + ip + udp + pl
+    ok = mk(b'<38>sshd: ok')
+    bad = mk(b'<38>sshd: login failed')
+    f = open(sys.argv[1], 'wb')
+    f.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+    base = 1772676600
+    recs = []
+    for i in range(n):
+        pkt = bad if i % 1000 == 999 else ok
+        recs.append(struct.pack('<IIII', base + i // 1000, (i % 1000) * 1000, len(pkt), len(pkt)) + pkt)
+        if len(recs) == 200000:
+            f.write(b''.join(recs)); recs = []
+    f.write(b''.join(recs)); f.close()
+    print('packets', n, 'failed', n // 1000)
+    PY
 env:
-  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE},${FULL}
 fixture:
   - path: captures/web-a-cut.pcap
     hex: d4c3b2a1020004000000000000000000ffff0000010000007061a669000000006400000064000000005056c00008000c293e5a010800450000560064400040111c1e0a0005150a0005019c40020200427bb73c33383e4d61722020332030343a32303a3031207765622d6120737368645b3831325d3a206c696e652031206f66207468652073657373696f6e7161a669e80300006400000064000000005056c00008000c293e5a010800450000560065400040111c1d0a0005150a0005019c410202004279b63c33383e4d61722020332030343a32303a3032207765622d6120737368645b3831325d3a206c696e652032206f66207468652073657373696f6e7261a669d00700006400000064000000005056c00008000c293e5a010800450000560066400040111c1c0a0005150a0005019c420202004277b53c33383e4d61722020332030343a32303a3033207765622d6120737368645b3831325d3a206c696e652033206f66207468652073657373696f6e7361a669b80b00006400000064000000005056c00008000c293e5a010800450000560067400040111c1b0a0005150a0005019c430202004275b43c33383e4d61722020332030343a32303a3034207765622d6120737368645b3831325d3a206c696e652034206f66207468652073657373696f6e7461a669a00f00006400000064000000005056c00008000c293e5a010800450000560068400040111c1a0a0005150a0005019c440202004273b33c33383e4d61722020332030343a32303a3035207765622d6120737368645b3831325d3a206c696e652035206f66207468652073657373696f6e7561a669881300006400000064000000005056c00008000c293e5a010800450000560069400040111c190a0005150a0005019c450202004271b23c33383e4d61722020332030343a32303a3036207765622d6120737368645b3831325d3a206c696e652036206f66207468652073657373696f6e7661a669000000009600000096000000005056c00008000c293e5a0108004500008f03e74000401118620a0005150a000501a0280202007b
@@ -49,6 +82,13 @@ steps:
   - tool: wireshark_get_file_info
     note_ko: "같은 이름의 출력 파일을 다시 읽는다"
     args: {pcap_file: "${EVIDENCE}/work/merged.pcap"}
+  - tool: wireshark_filter_save
+    note_ko: "결함 호출: 30초 안에 끝나지 않는 큰 캡처로 필터 저장을 한다"
+    timeout_s: 240
+    args: {input_file: "${FULL}/big/syslog-0305.pcap", output_file: "${FULL}/work/big-filtered.pcap", display_filter: "syslog.msg contains \"failed\""}
+  - run: 'ls -l ${FULL}/work; left=$(capinfos -c -M ${FULL}/work/big-filtered.pcap 2>&1 | sed -n "s/^Number of packets: *//p"); total=12000; echo "left=$left total=$total"; if [ -n "$left" ] && [ "$left" -lt "$total" ]; then echo FEWER_THAN_INPUT; fi'
+    note_ko: "남은 출력 파일의 패킷 수를 입력의 패킷 수와 견준다"
+    timeout_s: 240
 expect:
   - step: 1
     note_ko: "필터 저장은 잘린 입력 때문에 실패로 답한다"
@@ -69,3 +109,11 @@ expect:
   - step: 4
     note_ko: "남은 파일을 다시 읽으면 패킷 6개짜리 정상 캡처로 나온다"
     contains: "Number of packets:   6"
+  - step: 5
+    note_ko: "큰 캡처의 필터 저장은 시간 제한으로 끝났다고 답한다"
+    contains: "\"type\": \"TimeoutError\""
+  - file_exists: ${FULL}/work/big-filtered.pcap
+    note_ko: "시간 제한으로 끝낸 실행의 출력이 요청한 이름 그대로 남았다"
+  - step: 6
+    note_ko: "남은 출력 파일에는 패킷이 있지만 입력에서 필터에 맞는 1만 2천 개보다 적다"
+    regex: 'left=[1-9][0-9]* total=12000\nFEWER_THAN_INPUT'

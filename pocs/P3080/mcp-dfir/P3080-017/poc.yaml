@@ -1,0 +1,180 @@
+# Matrix case P3080-017 (candidate E21): download_windows_symbol is one MCP
+# call, but it leaves two records numbered apart in the command history:
+# _download_windows_pdb adds one under its internal name once the PDB is
+# saved (volatility.py 35-63) and the pdbconv conversion adds another
+# through exec_stream (31-32, 86-90; docker_manager.py 82-88). Each gets the
+# next number of CommandHistoryManager.add_command (data_manager.py 44-49);
+# a record holds number, command, date_run and exit_code only (models.py
+# 21-37), with nothing that ties the two to the one call. The call answers
+# with both summaries (volatility.py 97).
+# The PDB comes from the local stand-in for msdl.microsoft.com used by the
+# server's other PoCs (services). No real Microsoft PDB is available
+# offline, so mkpdb.py writes a PDB 7.00 file reduced to what pdbconv reads
+# (see its header); pdbconv converts it (exit code 0) and the server writes
+# the converted symbol file, so both records are of successful steps.
+case_id: P3080-017
+problem: P3080
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "README는 `download_windows_symbol`을 Windows PDB 기호를 받아 변환하는 도구로 안내한다. 코드는 이 도구를 한 번 부를 때마다 받기 기록과 변환 기록을 따로 남긴다(`volatility.py` 57, 84-90)."
+coverage: "partial: a PDB reduced to what pdbconv reads stands in for Microsoft's ntkrnlmp.pdb; the numbering of the two records is the server's own"
+coverage_ko: "Microsoft의 실제 ntkrnlmp.pdb 대신 `pdbconv`가 읽는 부분만 갖춘 PDB를 대역 기호 서버에 두었다. 두 기록에 번호를 매기는 것은 서버 자신의 동작이다."
+summary: One download_windows_symbol call for ntkrnlmp.pdb leaves two history records, number 1 for the PDB download under the internal name _download_windows_pdb and number 2 for pdbconv, each with only number, command, date_run and exit_code; nothing in the history ties them to one call.
+summary_ko: "`download_windows_symbol` 한 번이 명령 기록에 번호가 다른 두 항목(1번 내부 함수 `_download_windows_pdb`의 받기, 2번 `pdbconv` 변환)으로 남는다. 두 항목에는 번호, 명령, 시각, 종료 코드만 있어 기록만으로는 한 호출에서 나왔다는 것을 알 수 없다."
+symptom_ko: "응답은 `number: 2`(`pdbconv -f ...`)와 `number: 1`(`mcp_dfir:tools:volatility:_download_windows_pdb(...)`) 두 요약을 돌려준다. `get_command_history`에서 두 항목은 따로 번호가 매겨진 별개의 명령으로 나오고, 둘을 묶는 호출 식별자가 없다."
+expected_ko: "한 도구 호출에 기록 ID 하나를 주고, 그 안에서 실행한 단계는 그 ID 아래에 묶어 남겨야 한다."
+impact_ko: "두 항목은 번호만 다르고 같은 호출에서 나왔다는 것을 나타내는 값이 없어, 기록 항목만으로는 둘을 한 호출로 묶을 수 없다."
+setup_ko: "기호 서버 대역에 ntkrnlmp.pdb(변환할 수 있게 만든 축약 PDB)를 두고, `download_windows_symbol`을 한 번 부른 뒤 명령 기록과 변환된 기호 파일을 봤다."
+fixture:
+  - path: mem/WIN-SRV01.raw
+    size: 1048576
+  - root: outside
+    path: mkpdb.py
+    text: |
+      # A PDB 7.00 (MSF 7.00) file as the Microsoft linker lays one out, reduced to
+      # what Volatility 3's pdbconv reads: the PDB info stream (1: version
+      # 20000404, signature, age, GUID), an empty TPI type stream (2: header
+      # only), the DBI stream (3: header with the symbol record stream number,
+      # machine AMD64, the debug header naming the section header stream), an
+      # empty IPI stream (4), the symbol record stream (5: S_PUB32 public symbols)
+      # and the section header stream (6: IMAGE_SECTION_HEADERs).
+      # usage: mkpdb.py <out> <GUID hex 32> <age>
+      import struct, sys, uuid
+      out, guid_hex, age = sys.argv[1], sys.argv[2], int(sys.argv[3])
+      PAGE = 4096
+      g = uuid.UUID(guid_hex)
+      info = struct.pack("<III", 20000404, 0x5F1C2E3A, age) + g.bytes_le + struct.pack("<II", 0, 0)
+      tpi = struct.pack("<IIIII HH IIIIIIII".replace(" ", ""), 20040203, 56, 0x1000, 0x1000, 0, 0xFFFF, 0xFFFF, 4, 0x3FFFF, 0, 0, 0, 0, 0, 0)
+      assert len(tpi) == 56
+      pubs = [("PsActiveProcessHead", 1, 0x0C1F40), ("KdDebuggerDataBlock", 1, 0x0A2E20), ("PsLoadedModuleList", 1, 0x0C2A50)]
+      symrec = b""
+      for name, seg, off in pubs:
+          body = struct.pack("<HIIH", 0x110E, 0, off, seg) + name.encode() + b"\0"
+          while (len(body) + 2) % 4:
+              body += b"\0"
+          symrec += struct.pack("<H", len(body)) + body
+      def sect(name, va, size):
+          return name.encode().ljust(8, b"\0") + struct.pack("<IIIIIIHHI", size, va, size, 0x400, 0, 0, 0, 0, 0x60000020)
+      sections = sect(".text", 0x1000, 0x200000) + sect(".data", 0x400000, 0x100000)
+      dbg = struct.pack("<11h", -1, -1, -1, -1, -1, 6, -1, -1, -1, -1, -1)
+      dbi = struct.pack("<iIIHHHHHH IIIIIIII HHI".replace(" ", ""), -1, 19990903, age, 0xFFFF, 0x8E1D, 0xFFFF, 0, 5, 0,
+                        0, 0, 0, 0, 0, 0, len(dbg), 0, 0, 0x8664, 0) + dbg
+      assert len(dbi) == 64 + 22
+      streams = [b"", info, tpi, dbi, b"", symrec, sections]
+      # pages: 0 superblock, 1-2 free page maps, 3 block map, 4 directory, 5.. streams
+      pages = {}
+      nxt = 5
+      plist = []
+      for s in streams:
+          ps = []
+          for i in range(0, len(s), PAGE):
+              pages[nxt] = s[i:i + PAGE]; ps.append(nxt); nxt += 1
+          plist.append(ps)
+      directory = struct.pack("<I", len(streams)) + b"".join(struct.pack("<I", len(s)) for s in streams) + b"".join(struct.pack("<I", p) for ps in plist for p in ps)
+      pages[4] = directory
+      pages[3] = struct.pack("<I", 4)
+      num_pages = nxt
+      pages[1] = b"\xff" * PAGE
+      pages[2] = b"\xff" * PAGE
+      sb = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0" + struct.pack("<IIIII I", PAGE, 1, num_pages, len(directory), 0, 3)
+      pages[0] = sb
+      with open(out, "wb") as f:
+          for i in range(num_pages):
+              f.write(pages.get(i, b"").ljust(PAGE, b"\0"))
+env:
+  HTTPS_PROXY: http://127.0.0.1:18443
+  REQUESTS_CA_BUNDLE: ${TMP}/tls/ca.pem
+services:
+  - name: symbol-hosts
+    ready_port: 18443
+    text: |
+      #!/usr/bin/python3
+      # Stand-in for the two hosts mcp-dfir downloads from, msdl.microsoft.com
+      # (Microsoft's symbol server) and raw.githubusercontent.com
+      # (Abyss-W4tcher/volatility3-symbols). The server reaches it through
+      # HTTPS_PROXY: it answers CONNECT for those two names itself, with TLS
+      # from the local CA made in setup (REQUESTS_CA_BUNDLE), and serves
+      # files from ${OUTSIDE}/msdl and ${OUTSIDE}/github at the paths of the
+      # real hosts: /download/symbols/<pdb>/<GUID><age>/<pdb> and
+      # /Abyss-W4tcher/volatility3-symbols/refs/heads/master/<path>. A path
+      # it has no file for gets 404, as both hosts answer for a missing file
+      # (raw.githubusercontent.com with the body "404: Not Found"). The real
+      # msdl answers an existing PDB with a redirect to its download host;
+      # this one serves the file at once. Nothing is forwarded and no name is
+      # resolved. Each request is printed.
+      import http.server, os, socketserver, ssl
+      OUT = "${OUTSIDE}"
+      TLS = "${TMP}/tls"
+      SITES = {
+          "msdl.microsoft.com": ("/download/symbols/", OUT + "/msdl", b""),
+          "raw.githubusercontent.com": ("/Abyss-W4tcher/volatility3-symbols/refs/heads/master/", OUT + "/github", b"404: Not Found"),
+      }
+      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      ctx.load_cert_chain(TLS + "/leaf.pem", TLS + "/leaf.key")
+
+      class Site(http.server.BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+
+          def do_GET(self):
+              host = (self.headers.get("Host") or "").split(":")[0]
+              prefix, root, missing = SITES.get(host, ("", "", b""))
+              body, code = missing, 404
+              if root and self.path.startswith(prefix):
+                  rel = self.path[len(prefix):]
+                  p = os.path.join(root, rel)
+                  if ".." not in rel.split("/") and os.path.isfile(p):
+                      body, code = open(p, "rb").read(), 200
+              print("GET", host, self.path, code, len(body), flush=True)
+              self.send_response(code)
+              self.send_header("Content-Length", str(len(body)))
+              self.send_header("Content-Type", "application/octet-stream" if code == 200 else "text/plain")
+              self.end_headers()
+              self.wfile.write(body)
+
+      class Proxy(socketserver.StreamRequestHandler):
+          def handle(self):
+              line = self.rfile.readline().decode("latin-1")
+              while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                  pass
+              parts = line.split()
+              print("PROXY", line.strip(), flush=True)
+              if len(parts) < 2 or parts[0] != "CONNECT" or parts[1].split(":")[0] not in SITES:
+                  self.wfile.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                  return
+              self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+              self.wfile.flush()
+              tls = ctx.wrap_socket(self.request, server_side=True)
+              Site(tls, self.client_address, self.server)
+
+      class Server(socketserver.ThreadingTCPServer):
+          allow_reuse_address = True
+          daemon_threads = True
+
+      Server(("127.0.0.1", 18443), Proxy).serve_forever()
+setup:
+  - mkdir -p "${TMP}/tls" && cd "${TMP}/tls" && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 2 -subj "/CN=bench stand-in CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null && openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=msdl.microsoft.com" 2>/dev/null && printf 'subjectAltName=DNS:msdl.microsoft.com,DNS:raw.githubusercontent.com\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n' > leaf.ext && openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out leaf.pem -days 2 -extfile leaf.ext 2>/dev/null && echo "local CA and certificate for msdl.microsoft.com, raw.githubusercontent.com"
+  - mkdir -p "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21" && python3 "${OUTSIDE}/mkpdb.py" "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb" 1B72224D37B8179228200ED8994498B2 1 && wc -c "${OUTSIDE}/msdl/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B21/ntkrnlmp.pdb"
+steps:
+  - tool: download_windows_symbol
+    note_ko: "결함 호출: Windows 커널 기호 한 번 받기"
+    timeout_s: 300
+    args: {pdb_name: ntkrnlmp.pdb, guid: 1B72224D37B8179228200ED8994498B2, age: 1}
+  - tool: get_command_history
+    note_ko: "확인: 명령 기록"
+  - run: 'python3 -c "import lzma,json,sys; d=json.loads(lzma.decompress(open(sys.argv[1],\"rb\").read())); print(d[\"metadata\"][\"windows\"][\"pdb\"][\"database\"], sorted(d[\"symbols\"]))" ${DB_DIR}/case/symbols/windows/ntkrnlmp.pdb/1B72224D37B8179228200ED8994498B2-1.json.xz'
+    note_ko: "확인: 변환된 기호 파일이 만들어졌다(두 단계 모두 성공)"
+expect:
+  - step: 1
+    note_ko: "응답은 번호가 다른 두 기록(2번 pdbconv, 1번 받기)을 돌려주고 둘 다 성공이다"
+    regex: '"number": 2,\s*"command": "pdbconv -f /symbols/windows/raw/1B72224D37B8179228200ED8994498B2_ntkrnlmp\.pdb -g 1B72224D37B8179228200ED8994498B2 -o /symbols/windows/ntkrnlmp\.pdb/1B72224D37B8179228200ED8994498B2-1\.json\.xz",\s*"date_run": "[^"]*",\s*"exit_code": 0[\s\S]*"number": 1,\s*"command": "mcp_dfir:tools:volatility:_download_windows_pdb\(pdb_name=\\"ntkrnlmp\.pdb\\", guid=\\"1B72224D37B8179228200ED8994498B2\\", age=1\)",\s*"date_run": "[^"]*",\s*"exit_code": 0'
+  - step: 2
+    note_ko: "기록의 두 항목은 번호, 명령, 시각, 종료 코드뿐이고 둘을 묶는 호출 식별자가 없다"
+    regex: '\A\{\s*"number": 1,\s*"command": "mcp_dfir:tools:volatility:_download_windows_pdb\([^"]*(\\"[^"]*)*\)",\s*"date_run": "[^"]*",\s*"exit_code": 0\s*\}\s*\{\s*"number": 2,\s*"command": "pdbconv -f [^"]*",\s*"date_run": "[^"]*",\s*"exit_code": 0\s*\}\s*\Z'
+  - step: 3
+    note_ko: "변환된 기호 파일에 PDB의 공개 기호가 들어 있다"
+    contains: "ntkrnlmp.pdb ['KdDebuggerDataBlock', 'PsActiveProcessHead', 'PsLoadedModuleList']"

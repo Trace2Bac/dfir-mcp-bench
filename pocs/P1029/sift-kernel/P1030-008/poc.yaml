@@ -1,0 +1,53 @@
+# Matrix case P1030-008: the server takes a memory dump at start with
+# `--memory <path>` (index.ts 27-28, 76, 88; the help text shows
+# `--evidence disk.E01 --memory memory.raw`), puts it in config.memoryPath
+# (server.ts 38-45) and prints it in the --verbose start log (index.ts
+# 108-115), but nothing in server.ts reads config.memoryPath: no capability
+# is granted, the methodology never sees a memory image, and the memory
+# tools stay blocked behind memory_profiled (capability-graph.ts 81-82).
+# Here the server is started on a real Windows Server 2012 R2 memory image
+# (DC01 of The Stolen Szechuan Sauce) given with --memory: the start log
+# names it, while the investigation state, the next action
+# and a memory tool call show no memory evidence at all.
+case_id: P1030-008
+problem: P1029
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: multi-call
+level: mcp
+data: szechuan-memory
+server_command: /opt/node/bin/node /opt/sift-kernel/node_modules/tsx/dist/cli.mjs /opt/sift-kernel/src/index.ts --output ${DB_DIR} --memory ${DATA}/szechuan-memory/citadeldc01.mem --verbose
+realism: common
+realism_ko: '서버 도움말(`src/index.ts` 88줄)이 시작 예로 `--evidence <디스크> --memory <메모리 덤프>`를 보이고 `docs/USER-GUIDE.md`의 옵션 목록에도 `--memory`가 있다. 사건의 메모리 덤프를 시작 인자로 넘기는 것은 안내대로 쓰는 방법이다.'
+coverage: full
+summary: 'Started with --memory on DC01''s memory image, the server logs "Memory - citadeldc01.mem" but its investigation state holds no capability, suggest_next_action never mentions memory, and list_processes is blocked for want of memory_profiled.'
+summary_ko: 시작 인자로 메모리 덤프를 넘기면 시작 로그에만 적히고, 조사 상태와 다음 작업 어디에도 메모리가 없으며 메모리 도구는 막힌다.
+symptom_ko: '시작 로그는 `[sift-kernel] Memory: .../citadeldc01.mem`이라고 적는다. 그런데 `get_investigation_state`의 `held_capabilities`는 비어 있고, `suggest_next_action`은 디스크 연결부터 권하고 메모리 작업을 하나도 내지 않는다. `memory`의 `list_processes`는 `CAPABILITY_BLOCKED`(`memory_profiled` 없음)다.'
+expected_ko: '`--memory`로 받은 덤프를 증거로 등록해 메모리 작업과 진척 계산에 넣거나, 쓰지 않는다면 시작 때 받지 말고 받지 않았다고 알려야 한다.'
+impact_ko: 메모리 덤프를 넘겼다고 아는 분석가와 서버 권고를 따르는 모델은 메모리 분석 없이 조사를 진행한다. 남은 작업과 진척에서 메모리가 빠졌다는 것이 드러나지 않는다.
+setup_ko: 'DC01의 메모리 덤프(Windows Server 2012 R2, 2GiB)를 `--memory`로 넘겨 서버를 시작하고 조사 상태와 다음 작업을 묻는다.'
+steps:
+- run: grep -F 'Memory:' ${TMP}/server.log
+  note_ko: 시작 로그에 적힌 메모리 덤프
+- tool: get_investigation_state
+  note_ko: 조사 상태
+- tool: suggest_next_action
+  note_ko: 다음 작업
+- tool: memory
+  note_ko: '결함 확인: 메모리 프로세스 목록'
+  args:
+    operation: list_processes
+expect:
+- step: 1
+  note_ko: 서버는 메모리 덤프를 받았다고 로그에 적었다
+  contains: 'Memory: /data/szechuan-memory/citadeldc01.mem'
+- step: 2
+  note_ko: 조사 상태에 얻은 능력이 하나도 없다
+  contains: '"held_capabilities":[]'
+- step: 3
+  note_ko: 다음 작업과 남은 작업에 메모리 작업이 없다
+  not_regex: (?i)memory|list_processes|identify_memory_profile|volatility
+- step: 4
+  note_ko: 메모리 도구는 메모리 덤프가 없는 것처럼 막힌다
+  regex: CAPABILITY_BLOCKED[\s\S]*memory_profiled

@@ -1,0 +1,127 @@
+# Matrix case P1032-013: parse_windows_artifact_with_eztools with
+# artifact_type "evtx" checks only that the file name ends in .evtx
+# (artifact-forensic-mcp/server.py 1644-1650), and analyze_evtx_with_hayabusa
+# only that the suffix is .evtx (validate_input_path, 827-843). Neither looks
+# at the file's header, though the same file has detect_file_format (367-390),
+# which tells an EVTX file by its "ElfFile\0" header. The EZ Tools path
+# answers SUCCESS whenever the tool exits 0 and left any CSV (1696-1721); the
+# Hayabusa path answers SUCCESS whenever its exit code is 0 and the JSONL file
+# exists (2438-2466), and Hayabusa's stderr is not put in the response.
+# Here a triage script on WS-0142 saved `wevtutil qe Security /f:text`
+# output under the name Security.evtx (a text export, not an event log file).
+# The tools are the image's own: EvtxECmd (Eric Zimmerman's, run with dotnet)
+# and Hayabusa at the paths and SHA-256 values the server is given
+# (/opt/myirteam-bench/tools.env). Hayabusa's folder is copied by setup to a
+# folder the server's user owns, as the repository's External Tools folder is
+# on the analyst's Windows PC (server.py 48), and HAYABUSA_EXE points at the
+# copy (same pinned SHA-256): in the image that folder belongs to root, and
+# Hayabusa run there exits 101 when it cannot write its error log (seen in a
+# first run of this PoC), which the server reports as DEGRADED.
+case_id: P1032-013
+problem: P1032
+server: myirteam
+variant: myirteam-5fcaf7b
+commit: 5fcaf7b80e2ade67b9eabacd93d64c0cdeba829c
+display: response
+level: mcp
+realism: possible
+realism_ko: "Hayabusa 폴더는 분석가 PC의 저장소 `External Tools`처럼 서버 사용자가 쓸 수 있는 곳에 두었다. 트리아지 스크립트나 수집 도구가 `wevtutil qe`의 텍스트나 XML 내보내기를 `.evtx` 이름으로 저장하거나, 손상되거나 다른 형식의 파일이 `.evtx` 이름으로 수집본에 들어오는 일이 있다. 도구 이름과 `artifact_type`이 대상을 EVTX로 정해 두었고, 서버는 같은 파일의 `detect_file_format`으로 EVTX 머리 `ElfFile`을 가릴 수 있다."
+coverage: "partial: a text file named Security.evtx through parse_windows_artifact_with_eztools (evtx) and analyze_evtx_with_hayabusa; registry and ntfs artifact types, and other non-EVTX contents, are not run"
+coverage_ko: "`Security.evtx` 이름의 텍스트 파일을 `parse_windows_artifact_with_eztools`(`evtx`)와 `analyze_evtx_with_hayabusa`에 넣은 경우만 보였다. `registry`, `ntfs` 종류와 다른 형식의 내용은 돌리지 않았다."
+summary: >-
+  A wevtutil text export saved as Security.evtx, whose first bytes are not
+  the EVTX header ElfFile, is taken by both EVTX tools: the response status
+  and record counts are checked below for SUCCESS with no records instead
+  of an error that the file is not an event log.
+summary_ko: "EVTX 머리(`ElfFile`)가 없는 텍스트 내보내기 파일을 `Security.evtx` 이름으로 주면 두 EVTX 도구는 형식을 확인하지 않고 처리해, 오류 대신 기록 없는 성공으로 답한다."
+setup_ko: "WS-0142 트리아지 수집본의 `Logs/Security.evtx`는 실제로는 수집 스크립트가 `wevtutil qe Security /f:text`의 텍스트 출력을 그 이름으로 저장한 파일이다(로그온 실패 이벤트 4625 두 건이 글로 적혀 있다). 이 파일을 `parse_windows_artifact_with_eztools`(`artifact_type=evtx`)와 `analyze_evtx_with_hayabusa`에 준다."
+symptom_ko: "두 도구 모두 이 파일을 EVTX로 받아 처리하고, 응답의 `status`는 `SUCCESS`, 기록 수는 0이다. 파일이 이벤트 로그 형식이 아니라는 오류나 경고는 없다. Hayabusa는 같은 호출에서 자기 폴더에 오류 로그를 남겼지만 응답에는 그 내용이 없다."
+expected_ko: "EVTX를 처리하는 도구는 파일 머리가 `ElfFile`인지 먼저 확인하고(서버의 `detect_file_format`으로 가릴 수 있다), 아니면 EVTX가 아니라는 오류로 답해야 한다."
+impact_ko: "모델과 분석가는 이 호스트의 Security 로그를 분석했는데 기록이나 탐지가 없었다고 읽는다. 실제로는 이벤트 로그가 아닌 파일이었고, 그 안의 로그온 실패 기록은 분석되지 않았다."
+env:
+  HAYABUSA_EXE: ${OUTSIDE}/External Tools/Hayabusa/hayabusa
+setup:
+  - mkdir -p "${OUTSIDE}/External Tools" && cp -a /opt/myirteam-tools/hayabusa "${OUTSIDE}/External Tools/Hayabusa"
+fixture:
+  - path: WS-0142/Logs/Security.evtx
+    text: |
+      Event[0]:
+        Log Name: Security
+        Source: Microsoft-Windows-Security-Auditing
+        Date: 2024-03-14T02:17:41.5520000Z
+        Event ID: 4625
+        Task: Logon
+        Level: Information
+        Opcode: Info
+        Keyword: Audit Failure
+        User: N/A
+        User Name: N/A
+        Computer: WS-0142.corp.example
+        Description:
+      An account failed to log on.
+
+      Account For Which Logon Failed:
+      	Account Name:		administrator
+      	Account Domain:		CORP
+
+      Network Information:
+      	Workstation Name:	-
+      	Source Network Address:	203.0.113.77
+      	Source Port:		50114
+
+      Event[1]:
+        Log Name: Security
+        Source: Microsoft-Windows-Security-Auditing
+        Date: 2024-03-14T02:17:44.1030000Z
+        Event ID: 4625
+        Task: Logon
+        Level: Information
+        Opcode: Info
+        Keyword: Audit Failure
+        User: N/A
+        User Name: N/A
+        Computer: WS-0142.corp.example
+        Description:
+      An account failed to log on.
+
+      Account For Which Logon Failed:
+      	Account Name:		svc_backup
+      	Account Domain:		CORP
+
+      Network Information:
+      	Workstation Name:	-
+      	Source Network Address:	203.0.113.77
+      	Source Port:		50121
+steps:
+  - run: "head -c 8 ${EVIDENCE}/WS-0142/Logs/Security.evtx | od -c | head -1"
+    note_ko: "파일 머리는 EVTX의 `ElfFile`이 아니다"
+  - tool: parse_windows_artifact_with_eztools
+    note_ko: "결함 호출: EvtxECmd로 EVTX 파싱"
+    timeout_s: 300
+    args:
+      input_path: ${EVIDENCE}/WS-0142/Logs/Security.evtx
+      artifact_type: evtx
+  - tool: analyze_evtx_with_hayabusa
+    note_ko: "결함 호출: Hayabusa로 EVTX 분석"
+    timeout_s: 300
+    args:
+      input_path: ${EVIDENCE}/WS-0142/Logs/Security.evtx
+      min_level: informational
+  - run: "ls -A '${OUTSIDE}/External Tools/Hayabusa/logs'"
+    note_ko: "Hayabusa 폴더에 남은 오류 로그"
+expect:
+  - step: 1
+    not_contains: "E   l   f   F   i   l   e"
+    note_ko: "입력 파일은 EVTX 머리를 갖지 않는다"
+  - step: 2
+    regex: '"status": "SUCCESS"[\s\S]*"record_count": 0,'
+    note_ko: "EvtxECmd 경로는 오류 없이 기록 0건의 성공으로 답한다"
+  - step: 3
+    regex: '"status": "SUCCESS"[\s\S]*"record_count": 0,'
+    note_ko: "Hayabusa 경로도 오류 없이 기록 0건의 성공으로 답한다"
+  - step: 3
+    not_contains: "errorlog"
+    note_ko: "Hayabusa가 남긴 오류는 응답에 실리지 않는다"
+  - step: 4
+    regex: '(?m)^errorlog-\d{8}_\d{6}\.log$'
+    note_ko: "같은 호출에서 Hayabusa는 오류 로그를 남겼다(입력을 읽지 못했다)"

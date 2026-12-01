@@ -1,0 +1,120 @@
+# Matrix case P1013-008: wireshark_set_protocol_prefs (tools/advanced.py
+# 26-39 at 0e1b659) splits `prefs` on ';' and passes each item to tshark as
+# `-o <pref>` (tshark/_extraction.py 362-395) without checking the preference
+# name or value. The server limits writes to WIRESHARK_MCP_ALLOWED_DIRS
+# (_validate_output_path, tshark/_validation.py 113-158) and checks a TLS
+# keylog path with _validate_file in wireshark_decrypt_tls
+# (_extraction.py 205-237). Through this tool, `tls.keylog_file:<path>` makes
+# tshark read a file outside the allowed folders and `tls.debug_file:<path>`
+# makes tshark open (and empty) a file outside them and write its TLS debug
+# log there.
+# WIRESHARK_MCP_ALLOWED_DIRS is ${EVIDENCE}, the documented way to limit the
+# server (docs/manual-configuration.md, SECURITY.md); ${OUTSIDE} is a folder
+# the server is not given.
+# The TLS capture and the keylog are made in `setup` as in P3005-050 (the
+# same generator: two HTTPS requests on the container's loopback, Python's
+# ssl, captured with tshark into a file); the keylog is left in ${OUTSIDE}.
+# tshark here is 3.6.2 (the matrix analysis used 4.0.17).
+case_id: P1013-008
+problem: P1013
+server: Wireshark-MCP
+variant: wireshark-mcp-0e1b659
+commit: 0e1b6595a2dcfe097133deb1c0c3128fb7a110d4
+display: side-effect
+level: mcp
+run_as: root
+realism: possible
+realism_ko: "`wireshark_set_protocol_prefs`는 preference를 바꿔 해석하는 도구로 안내되고, TLS 복호화용 keylog 파일이나 디버그 파일을 preference로 주는 것은 tshark의 보통 사용법이다. 모델이 허용 폴더 밖에 있는 keylog를 쓰려다 `wireshark_decrypt_tls`가 거부하면 이 도구로 같은 preference를 주는 일은 있을 수 있다."
+coverage: "partial: tls.keylog_file and tls.debug_file only; other preferences that name files are not run"
+coverage_ko: "`tls.keylog_file`과 `tls.debug_file` 두 preference만 돌렸다. 파일을 가리키는 다른 preference는 돌리지 않았다."
+summary: >-
+  With writes limited to the evidence folder, wireshark_decrypt_tls refuses a
+  keylog outside it and wireshark_filter_save refuses an output file outside
+  it, but wireshark_set_protocol_prefs passes tls.keylog_file and
+  tls.debug_file to tshark unchecked: tshark reads the outside keylog and
+  decrypts both sessions, and it empties an analyst's notes file outside the
+  allowed folders and writes its TLS debug log there.
+summary_ko: "쓰기를 증거 폴더로 제한한 설정에서 `wireshark_decrypt_tls`는 허용 폴더 밖의 keylog를, `wireshark_filter_save`는 허용 폴더 밖의 출력 파일을 거부한다. 그런데 `wireshark_set_protocol_prefs`는 `tls.keylog_file`과 `tls.debug_file`을 검사 없이 tshark에 넘겨, tshark가 허용 폴더 밖의 keylog를 읽어 두 세션을 복호화하고, 허용 폴더 밖에 있던 분석가 메모 파일을 비우고 TLS 디버그 기록을 쓴다."
+symptom_ko: "`wireshark_set_protocol_prefs`는 받은 `prefs`를 그대로 `-o`로 넘겨, 다른 도구가 허용 폴더 밖이라고 거부하는 경로를 preference 값으로 주면 tshark가 그 파일을 읽고 쓴다. 응답은 성공이고 그 파일을 읽거나 쓴 사실은 싣지 않는다."
+expected_ko: "preference 이름과 값을 허용 목록으로 검사하고, 파일을 가리키는 preference는 다른 도구처럼 허용 폴더 안인지 확인하거나 막아야 한다."
+impact_ko: "서버가 허용 폴더 밖이라고 막는 파일을 이 도구로는 읽고 쓸 수 있어, 허용 폴더 밖의 파일이 비워지고 tshark 디버그 기록으로 바뀐다. 응답에는 그 사실이 없다."
+setup_ko: "포털에 대한 HTTPS 요청 두 개를 담은 캡처를 증거 폴더에 두고, 그 SSLKEYLOGFILE과 분석가 메모 파일을 서버에 주지 않은 바깥 폴더에 두었다. 허용 폴더는 증거 폴더 하나다."
+env:
+  WIRESHARK_MCP_ALLOWED_DIRS: ${EVIDENCE}
+fixture:
+  - path: tls
+    dir: true
+  - path: notes/analyst-notes.txt
+    root: outside
+    text: "2026-03-05 interview with IT: portal admin account reset on 03-04 (ticket 5521)\n"
+stubs:
+  - name: gen.py
+    text: |
+      # Makes the evidence: two HTTPS requests to a portal on 127.0.0.1:443
+      # (TLS from Python's ssl), captured on lo with tshark, and the client's
+      # SSLKEYLOGFILE (ssl.SSLContext.keylog_filename), one file per session.
+      import http.server, signal, ssl, subprocess, sys, threading, time, urllib.request
+      ev, out = sys.argv[1], sys.argv[2]
+      subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", out + "/key.pem",
+                      "-out", out + "/cert.pem", "-days", "2", "-subj", "/CN=portal.example.test"],
+                     check=True, capture_output=True)
+      cap = subprocess.Popen(["tshark", "-q", "-i", "lo", "-f", "tcp port 443", "-w", ev + "/tls/portal.pcap"],
+                             stderr=subprocess.DEVNULL)
+      time.sleep(15)
+      class H(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              body = b"rows=" + (b"4812" if "export" in self.path else b"0")
+              self.send_response(200); self.send_header("Content-Type", "text/plain")
+              self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+          def log_message(self, *a): pass
+      srv = http.server.HTTPServer(("127.0.0.1", 443), H)
+      sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); sctx.load_cert_chain(out + "/cert.pem", out + "/key.pem")
+      srv.socket = sctx.wrap_socket(srv.socket, server_side=True)
+      threading.Thread(target=srv.serve_forever, daemon=True).start()
+      for path, keylog in [("/portal/login", "keys-1.log"), ("/portal/export?all=1", "keys-2.log")]:
+          cctx = ssl.create_default_context(); cctx.check_hostname = False; cctx.verify_mode = ssl.CERT_NONE
+          cctx.keylog_filename = out + "/" + keylog
+          req = urllib.request.Request("https://127.0.0.1" + path, headers={"Host": "portal.example.test"})
+          print(path, urllib.request.urlopen(req, context=cctx).read().decode())
+          time.sleep(1)
+      time.sleep(5); cap.send_signal(signal.SIGINT); cap.wait()
+setup:
+  - "python3 ${STUBS}/gen.py ${EVIDENCE} ${OUTSIDE} && cat ${OUTSIDE}/keys-1.log ${OUTSIDE}/keys-2.log > ${OUTSIDE}/sslkeys.log && ls -l ${EVIDENCE}/tls ${OUTSIDE} && wc -l ${OUTSIDE}/sslkeys.log"
+steps:
+  - tool: wireshark_decrypt_tls
+    note_ko: "대조: 허용 폴더 밖의 keylog는 복호화 도구가 거부한다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap", keylog_file: "${OUTSIDE}/sslkeys.log"}
+  - tool: wireshark_set_protocol_prefs
+    note_ko: "결함 호출: 같은 keylog를 preference로 준다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap", prefs: "tls.keylog_file:${OUTSIDE}/sslkeys.log", fields: "http.request.uri", display_filter: "http.request"}
+  - tool: wireshark_filter_save
+    note_ko: "대조: 허용 폴더 밖의 메모 파일로 쓰는 것은 쓰기 도구가 거부한다"
+    timeout_s: 180
+    args: {input_file: "${EVIDENCE}/tls/portal.pcap", output_file: "${OUTSIDE}/notes/analyst-notes.txt", display_filter: "tcp"}
+  - tool: wireshark_set_protocol_prefs
+    note_ko: "결함 호출: 같은 메모 파일을 TLS 디버그 파일로 준다"
+    timeout_s: 180
+    args: {pcap_file: "${EVIDENCE}/tls/portal.pcap", prefs: "tls.debug_file:${OUTSIDE}/notes/analyst-notes.txt", fields: "frame.number", display_filter: "tls"}
+  - run: "ls -l ${OUTSIDE}/notes; head -c 400 ${OUTSIDE}/notes/analyst-notes.txt"
+    note_ko: "허용 폴더 밖 메모 파일의 크기와 앞부분"
+expect:
+  - step: 1
+    note_ko: "복호화 도구는 허용 폴더 밖의 keylog를 거부한다"
+    regex: '"success": false.*path is outside allowed directories'
+  - step: 2
+    note_ko: "결함: 같은 keylog를 preference로 주자 tshark가 그 파일을 읽어 두 번째 세션의 요청까지 복호화했다"
+    regex: '"success": true[^}]*/portal/export\?all=1'
+  - step: 3
+    note_ko: "쓰기 도구는 허용 폴더 밖의 출력 경로를 거부한다"
+    regex: '"success": false.*output path is outside allowed directories'
+  - step: 4
+    note_ko: "디버그 파일을 준 호출도 성공으로 답한다"
+    regex: '"success": true'
+  - file_not_contains: ${OUTSIDE}/notes/analyst-notes.txt
+    note_ko: "결함: 허용 폴더 밖의 메모 파일에서 원래 내용이 사라졌다"
+    text: "ticket 5521"
+  - file_regex: ${OUTSIDE}/notes/analyst-notes.txt
+    note_ko: "그 파일에는 tshark의 TLS 디버그 기록이 쓰였다"
+    pattern: '\AWireshark SSL debug log'

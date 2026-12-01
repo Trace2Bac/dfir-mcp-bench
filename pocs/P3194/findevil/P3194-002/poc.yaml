@@ -1,13 +1,17 @@
-# Matrix case P3194-002: the server instructions and tool descriptions say to
-# use the audit trail as the record of what ran, but get_audit_trail skips
-# every line that does not parse as JSON without saying so. _audit only
-# appends one line through logging.FileHandler (no atomic write, no check of
-# the last line on reopen), so when a write was cut short (disk full) and the
-# server is started again, its first new entry is glued to the cut line and
-# that call disappears from the trail with no mark.
-# The fixture is ${DB_DIR}/audit.json as such a run leaves it: one whole
-# entry in server._audit's format, then the start of a hash_file entry with
-# no newline. The server is started with FINDEVIL_LOGS_DIR=${DB_DIR}.
+# Matrix case P3194-002: get_audit_trail (src/findevil/tools/self_correction.py
+# 618-631) skips every line that does not parse as JSON and does not say so.
+# The audit log is written by findevil's _audit (src/findevil/server.py
+# 35-56): one json.dumps line per call through a logging.FileHandler opened
+# in append mode, with no check of the file's last byte when it is opened
+# again. Here FINDEVIL_LOGS_DIR is on a 64 KiB drive (`tmpfs: 64k` at
+# ${FULL}). After a first call, a memory dump copy fills the drive; tmpfs
+# still lets the server finish the page audit.json already holds, so the
+# hash_file line that crosses the page end is written only up to it (a
+# short write, then ENOSPC that logging only prints to stderr). The server
+# is restarted (the client reconnects) while the drive is still full, the
+# dump copy is removed, and the next call's line is appended right after
+# the cut bytes. No line of audit.json is written by the PoC.
+# get_audit_trail then leaves out the call made after the restart.
 case_id: P3194-002
 problem: P3194
 server: findevil
@@ -15,47 +19,115 @@ variant: findevil-d1a8d25
 commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
 display: multi-call
 level: mcp
+tmpfs: 64k
 realism: possible
-realism_ko: "기록 파일은 한 줄씩 덧붙이기만 하므로, 디스크가 가득 차 마지막 줄이 일부만 쓰인 채 서버를 다시 띄우는 일이 있을 수 있다."
+realism_ko: "메모리 덤프나 추출 파일 같은 큰 분석 출력이 기록 폴더와 같은 디스크를 채우는 일은 있다. 디스크가 찬 동안에도 분석가는 도구를 부르고, 그 뒤 클라이언트를 다시 붙이면 서버가 새로 뜬다."
 coverage: full
-summary: With an audit.json whose last line was cut off mid-write, hash_file runs normally, but get_audit_trail then reports "1 matching entries" and no hash_file call, because the new entry was appended to the cut line and the joined line is skipped without a note.
-summary_ko: "마지막 줄이 쓰다 끊긴 `audit.json`에서 `hash_file`은 정상으로 끝나지만, 그 뒤 `get_audit_trail`은 \"1 matching entries\"만 내고 방금 한 `hash_file` 호출을 보이지 않는다. 새 항목이 끊긴 줄 뒤에 붙었고, 이어 붙은 그 줄을 말없이 건너뛰기 때문이다."
-symptom_ko: "이 서버의 `get_audit_trail`은 JSON으로 읽히지 않는 줄을 건너뛰고 건너뛴 줄이 있다고 알리지 않아, 실제로 실행된 호출이 기록에서 표시 없이 빠진다."
-expected_ko: "읽지 못한 줄의 수와 위치를 알려야 한다."
-impact_ko: "모델은 방금 한 해시 계산이 기록에 없다고, 기록이 이번 조사의 전체라고 잘못 안다."
-setup_ko: "`audit.json`에 온전한 `list_evidence` 기록 한 줄과, 쓰다 끊겨 줄바꿈이 없는 `hash_file` 기록 앞부분을 미리 넣었다. 증거에는 `var/log/auth.log`를 두었다."
+summary: With the audit drive full, a hash_file line is written only up to the end of the page audit.json holds; after a restart and with space freed, the next hash_file line is glued to the cut bytes and get_audit_trail leaves that call out without saying that a line could not be read.
+summary_ko: "기록 디스크가 찬 동안 `hash_file` 기록 한 줄이 일부만 쓰인다. 서버를 다시 띄우고 공간을 비운 뒤의 `hash_file` 기록은 그 끊긴 줄 뒤에 붙고, `get_audit_trail`은 그 호출을 빼고 보이며 읽지 못한 줄이 있다는 말을 하지 않는다."
+symptom_ko: "이 서버는 쓰다 끊긴 기록 줄을 다시 뜰 때 확인하지 않고 그 뒤에 새 줄을 이어 쓰며, `get_audit_trail`은 JSON으로 읽히지 않는 줄을 알리지 않고 건너뛴다."
+expected_ko: "읽지 못한 줄이 있으면 그 수와 위치를 조회 결과에 알려야 한다."
+impact_ko: "모델은 재시작 뒤에 계산한 해시가 기록에 없고 조회 결과가 이번 조사의 전체라고 잘못 안다."
+setup_ko: "기록 폴더를 64 KiB 디스크에 두고, 첫 호출 뒤 같은 디스크에 메모리 덤프 사본을 쌓아 디스크를 채운다. 디스크가 찬 동안 증거 파일을 열두 번 해시하고, 서버를 다시 띄운 뒤 덤프 사본을 지우고 앞서 해시하지 않은 `syslog`를 해시한다."
+server_command: env FINDEVIL_EVIDENCE_DIR=${EVIDENCE} FINDEVIL_LOGS_DIR=${FULL}/logs /opt/findevil/.venv/bin/python -m findevil
 fixture:
-  - path: audit.json
-    root: db
-    fill: true
-    text: |-
-      {"timestamp": "2026-11-27T23:58:30.114208+00:00", "tool": "list_evidence", "params": {"subdir": ""}, "result_summary": "9 lines"}
-      {"timestamp": "2026-11-27T23:58:41.902114+00:00", "tool": "hash_file", "params": {"path": "${EVIDENCE}/var/log/auth.log"}, "result_summary": "## MD5\n9b1c
   - path: var/log/auth.log
     text: |
       Mar  3 02:11:04 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:11:07 web01 sshd[2211]: Failed password for root from 203.0.113.7 port 51022 ssh2
+      Mar  3 02:11:10 web01 sshd[2214]: Invalid user admin from 203.0.113.7 port 51040
+      Mar  3 02:11:12 web01 sshd[2214]: Failed password for invalid user admin from 203.0.113.7 port 51040 ssh2
       Mar  3 02:12:30 web01 sshd[2230]: Accepted password for root from 203.0.113.7 port 51102 ssh2
+  - path: var/www/access.log
+    text: "203.0.113.45 - - [18/Nov/2026:02:14:07 +0000] \"GET /wp-login.php HTTP/1.1\" 200 4523 \"-\" \"Mozilla/5.0\"\n"
+  - path: var/log/syslog
+    text: "Mar  3 02:13:01 web01 CRON[2301]: (root) CMD (/usr/local/bin/backup.sh)\n"
+  - path: var/www/error.log
+    text: "[Tue Nov 18 02:14:09.112233 2026] [php:error] [pid 2211] [client 203.0.113.45:50122] PHP Warning:  include(/var/www/html/wp-content/uploads/x.php): failed to open stream\n"
 steps:
+  - tool: list_evidence
+    note_ko: "조사를 시작하며 증거 목록을 본다(기록 한 줄이 쓰인다)"
+    args: {}
+  - run: cat /dev/zero > ${FULL}/logs/web01.mem.part 2>/dev/null; df -k ${FULL} | tail -1
+    note_ko: "결함 조건: 기록 폴더와 같은 디스크에 메모리 덤프 사본이 쌓여 디스크가 찬다"
   - tool: hash_file
-    note_ko: "다시 띄운 서버에서 해시를 계산한다"
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(1번째)"
     args:
       path: ${EVIDENCE}/var/log/auth.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(2번째)"
+    args:
+      path: ${EVIDENCE}/var/www/access.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(3번째)"
+    args:
+      path: ${EVIDENCE}/var/www/error.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(4번째)"
+    args:
+      path: ${EVIDENCE}/var/log/auth.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(5번째)"
+    args:
+      path: ${EVIDENCE}/var/www/access.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(6번째)"
+    args:
+      path: ${EVIDENCE}/var/www/error.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(7번째)"
+    args:
+      path: ${EVIDENCE}/var/log/auth.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(8번째)"
+    args:
+      path: ${EVIDENCE}/var/www/access.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(9번째)"
+    args:
+      path: ${EVIDENCE}/var/www/error.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(10번째)"
+    args:
+      path: ${EVIDENCE}/var/log/auth.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(11번째)"
+    args:
+      path: ${EVIDENCE}/var/www/access.log
+  - tool: hash_file
+    note_ko: "디스크가 찬 동안 증거 파일을 해시한다(12번째)"
+    args:
+      path: ${EVIDENCE}/var/www/error.log
+  - run: wc -c < ${FULL}/logs/audit.json; tail -c 1 ${FULL}/logs/audit.json | od -An -c
+    note_ko: "기록 파일 크기와 마지막 바이트를 본다(줄바꿈으로 끝나는지)"
+  - restart: true
+    note_ko: "클라이언트를 다시 붙인다(서버 재시작)"
+  - run: rm ${FULL}/logs/web01.mem.part; df -k ${FULL} | tail -1
+    note_ko: "덤프 사본을 지워 공간을 비운다"
+  - tool: hash_file
+    note_ko: "다시 띄운 서버에서 앞서 해시하지 않은 `syslog`를 해시한다"
+    args:
+      path: ${EVIDENCE}/var/log/syslog
   - tool: get_audit_trail
     note_ko: "결함 호출: 기록을 조회한다"
-    args: {}
+    args:
+      filter_tool: hash_file
 expect:
-  - step: 1
+  - step: 2
+    note_ko: "디스크가 찼다"
+    regex: '100% /full'
+  - step: 15
+    note_ko: "서버가 쓴 기록 파일의 마지막 바이트가 줄바꿈이 아니다(한 줄이 일부만 쓰였다)"
+    not_regex: '\\n\s*$'
+  - step: 18
     note_ko: "해시 계산은 정상으로 끝난다"
     contains: "## SHA256"
-  - step: 2
-    note_ko: "기록은 한 건만 나온다"
-    contains: "# Audit trail (1 matching entries, showing last 1)"
-  - step: 2
-    note_ko: "방금 한 `hash_file` 호출이 기록에 없다"
-    not_contains: "`hash_file`"
-  - step: 2
+  - step: 19
+    note_ko: "기록 조회에 방금 한 `syslog` 해시가 없다"
+    not_contains: "var/log/syslog"
+  - step: 19
     note_ko: "읽지 못한 줄이 있다는 말이 없다"
-    not_regex: "(?i)skip|malformed|corrupt|could not parse|unparse|invalid"
-  - file_regex: ${DB_DIR}/audit.json
-    note_ko: "새 `hash_file` 기록은 파일에 있지만 끊긴 줄 뒤에 붙어 있다"
-    pattern: '9b1c\{"timestamp": "[^"]+", "tool": "hash_file"'
+    not_regex: "(?i)skip|malformed|corrupt|could not parse|unparse|invalid|truncat"
+  - file_regex: ${FULL}/logs/audit.json
+    note_ko: "재시작 뒤 `hash_file` 기록은 파일에 있지만 서버가 쓰다 끊은 줄 뒤에 줄바꿈 없이 붙어 있다"
+    pattern: '[^\n}]\{"timestamp": "[^"]+", "tool": "hash_file"'

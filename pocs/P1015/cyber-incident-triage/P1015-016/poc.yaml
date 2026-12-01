@@ -1,0 +1,146 @@
+# Matrix case P1015-016: the config names each SleuthKit program by path
+# (config/config.yaml sleuthkit.tools: Tools/sleuthkit-4.14.0-win32/bin/
+# <name>.exe), and SleuthKitForensicAccess runs mmls, fsstat, fls and icat
+# from those paths (mounters/sleuthkit_mounter.py 49-74, 84, 240, 431, 610,
+# 798). analyze_macos_fsevents on a SleuthKit image lists .fseventsd with
+# that class (fls from the configured path), but then extracts each FSEvents
+# file with a command of its own, ["icat", "-o", offset, image, inode]
+# (handlers/macos_handlers.py 905-965, 954), so icat is the first one on the
+# search path, not the configured one; nothing says which icat ran.
+# The same server's analyze_memory uses the configured Python
+# (memory_forensics_handler.py 20-21) while list_memory_plugins runs
+# "python.exe" by name (227); that branch is not run here.
+# fls and icat first on PATH are recorders: each appends its name and
+# arguments to a log outside the evidence and runs the image's real program
+# (/usr/bin/<name>) with the same arguments. The configured paths are the
+# bench image's links to the same programs (servers/cyber-incident-triage/
+# Dockerfile), which do not go through the recorders. On Windows the bare
+# name is looked up in the server's folder, the current folder, the system
+# folders and PATH, where the configured Tools folder is not unless the user
+# added it.
+# Evidence: a raw image of a FAT16 USB stick (16 MiB, mkfs.fat --invariant;
+# files copied with mcopy, no mount) that a Mac has used: macOS keeps a
+# .fseventsd folder on every volume it writes, here two FSEvents files and
+# fseventsd-uuid. The FSEvents files are gzip-compressed 2SLD pages as macOS
+# 10.13+ writes them (magic "2SLD", 4 unknown bytes, page length, then
+# records: NUL-terminated path, event id, flags, node id), made in setup.
+# The image ID has a hash of the image's first 10 MiB, so step 2 reads it
+# from the server's registry.
+case_id: P1015-016
+problem: P1015
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "Mac에서 쓴 USB나 외장 디스크에는 `.fseventsd`가 남아 SleuthKit 경로로 준비한 이미지에서 FSEvents를 보는 일은 흔하다. 결과가 어긋나려면 PATH나 서버 폴더에 설정과 다른 `icat`이 있어야 하는데, 분석용 PC에 SleuthKit을 따로 설치했거나 다른 판을 PATH에 둔 경우가 그렇다. 서버는 Windows 기준이고 이 PoC는 Linux에서 돌렸다."
+coverage: "partial: the icat call of analyze_macos_fsevents on a SleuthKit image, with recorders that run the same real icat; a different icat version on PATH and list_memory_plugins' python.exe are not run, and the run is on Linux, not on the Windows host the server targets"
+coverage_ko: "SleuthKit 이미지에서 `analyze_macos_fsevents`가 부르는 `icat`만 보였다. PATH의 기록기는 같은 실제 `icat`을 실행하므로 다른 판의 `icat`이 결과를 바꾸는 것까지는 보이지 않았다. `list_memory_plugins`의 `python.exe`는 돌리지 않았다. 실행은 서버가 겨냥한 Windows가 아니라 Linux에서 했다."
+summary: >-
+  analyze_macos_fsevents on a SleuthKit-prepared USB image lists .fseventsd
+  with the configured fls (no fls on PATH is run) but extracts the FSEvents
+  files with the icat found on PATH: the recorder there logs the icat runs,
+  and the config's icat path is not used; the response does not say which
+  icat ran.
+summary_ko: "`analyze_macos_fsevents`는 SleuthKit으로 준비한 USB 이미지의 `.fseventsd`를 설정이 가리킨 `fls`로 나열하지만, FSEvents 파일은 설정 경로가 아닌 PATH의 `icat`으로 꺼낸다. 응답에는 어느 `icat`을 썼는지 없다."
+setup_ko: "Mac에서 쓴 FAT16 USB 이미지 `MBA-USB.dd`에 `.fseventsd`(FSEvents 파일 둘과 `fseventsd-uuid`)가 있다. 설정 `sleuthkit.tools.icat`은 서버 폴더의 `Tools/sleuthkit-4.14.0-win32/bin/icat.exe`를 가리킨다. PATH 맨 앞에는 이름과 인자를 기록한 뒤 이미지의 실제 SleuthKit을 실행하는 `fls`, `icat` 기록기를 두었다."
+symptom_ko: "`analyze_macos_fsevents`는 FSEvents 파일 둘을 꺼냈다고 답한다. PATH의 기록기에는 이 이미지에 대한 `icat` 실행이 남고 `fls` 실행은 없다. 같은 호출에서 `fls`는 설정 경로로, `icat`은 PATH에서 찾은 프로그램으로 실행됐다. 응답에는 실행한 `icat`의 위치가 없다."
+expected_ko: "FSEvents 파일을 꺼낼 때도 설정의 `sleuthkit.tools.icat` 경로를 써야 하고, 그 경로에 프로그램이 없으면 다른 위치에서 찾지 말고 오류로 알려야 한다."
+impact_ko: "분석가는 설정에 적은 SleuthKit으로 꺼냈다고 여기지만 실제로는 PATH에서 찾은 다른 위치의 `icat`이 실행된다. 그 프로그램의 판이 다르면 꺼낸 내용과 FSEvents 결과가 달라질 수 있는데(이 PoC에서는 같은 프로그램이라 보이지 않았다) 응답과 기록으로는 알 수 없다."
+stubs:
+- name: fls
+  text: |
+    #!/bin/sh
+    # Recorder for fls: logs its name and arguments, then runs the image's
+    # SleuthKit fls (/usr/bin/fls) with the same arguments.
+    echo "fls $*" >> ${OUTSIDE}/sleuthkit-calls.log
+    exec /usr/bin/fls "$@"
+- name: icat
+  text: |
+    #!/bin/sh
+    # Recorder for icat (see fls).
+    echo "icat $*" >> ${OUTSIDE}/sleuthkit-calls.log
+    exec /usr/bin/icat "$@"
+env:
+  PATH: ${STUBS}:${PATH}
+fixture:
+- root: outside
+  path: mkpages.py
+  text: |
+    # Two FSEvents files as macOS 10.13+ writes them in .fseventsd: a gzip
+    # stream of a 2SLD page (magic, 4 unknown bytes, page length, records of
+    # NUL-terminated path, event id u64, flags u32, node id u64), named by the
+    # 16-hex-digit event id that follows the page's last record.
+    import gzip, struct, sys
+    out = sys.argv[1]
+    pages = {
+        "00000000004a1c37": [("Finance/Q3-forecast.xlsx", 0x4a1c30, 0x00800011),
+                             ("Finance/.~lock.Q3-forecast.xlsx#", 0x4a1c31, 0x00800003)],
+        "00000000004a1d02": [("Transfer/export_customers.csv", 0x4a1cf9, 0x00800011),
+                             ("Transfer", 0x4a1cfa, 0x01000080)],
+    }
+    for name, recs in pages.items():
+        body = b"".join(p.encode() + b"\0" + struct.pack("<QIQ", eid, fl, 0x10000 + eid % 4096) for p, eid, fl in recs)
+        page = b"2SLD" + struct.pack("<II", 0x7a3c6b1e, 12 + len(body)) + body
+        open(f"{out}/{name}", "wb").write(gzip.compress(page, mtime=0))
+    open(f"{out}/fseventsd-uuid", "w").write("6F2E1C1A-58D3-4C5B-9B0A-3E1D2C7B4A90")
+- root: outside
+  path: mkimg.sh
+  text: |
+    #!/bin/sh
+    # mkimg.sh <image> <pages folder>: a 16 MiB FAT16 USB image with the
+    # folders a Mac left on it and the FSEvents files in .fseventsd, made with
+    # mkfs.fat and mtools (no mount).
+    set -eu
+    truncate -s 16M "$1"
+    mkfs.fat -F 16 -n MBA-USB --invariant "$1" >/dev/null
+    mmd -i "$1" ::/.fseventsd ::/Finance ::/Transfer
+    mcopy -i "$1" "$2"/* ::/.fseventsd/
+    mdir -i "$1" ::/.fseventsd
+- root: outside
+  path: imgid.py
+  text: |
+    # Prints the prepared image's ID from the server's registry as JSON.
+    import json, sys
+    reg = json.load(open(sys.argv[1]))
+    print(json.dumps({"id": [v["unique_image_id"] for v in reg.values()][0]}))
+setup:
+- touch ${OUTSIDE}/sleuthkit-calls.log && chmod 666 ${OUTSIDE}/sleuthkit-calls.log
+- mkdir -p ${OUTSIDE}/fsev && python3 ${OUTSIDE}/mkpages.py ${OUTSIDE}/fsev && sh ${OUTSIDE}/mkimg.sh ${EVIDENCE}/MBA-USB.dd ${OUTSIDE}/fsev
+steps:
+- tool: prepare_disk_image
+  note_ko: "Mac에서 쓴 USB 이미지 준비"
+  args:
+    image_path: ${EVIDENCE}/MBA-USB.dd
+- run: "python3 ${OUTSIDE}/imgid.py ${DB_DIR}/forensic_output/prepared_images_registry.json"
+  note_ko: "등록부에서 이미지 ID를 읽는다"
+  save: {IMG: id}
+- run: "grep -n 'icat:' /opt/cyber-incident-triage/config/config.yaml"
+  note_ko: "설정이 정한 `icat` 경로"
+- tool: analyze_macos_fsevents
+  note_ko: "결함 호출: SleuthKit 이미지의 FSEvents 분석"
+  timeout_s: 300
+  args:
+    fsevents_path: /${IMG}/.fseventsd
+- run: "cat ${OUTSIDE}/sleuthkit-calls.log"
+  note_ko: "PATH의 기록기에 남은 실행"
+expect:
+- step: 1
+  contains: "DISK IMAGE PREPARED SUCCESSFULLY"
+  note_ko: "이미지가 SleuthKit 경로로 준비된다"
+- step: 3
+  contains: "Tools/sleuthkit-4.14.0-win32/bin/icat.exe"
+  note_ko: "설정은 서버 폴더의 `icat.exe`를 정해 두었다"
+- step: 4
+  contains: "Extracted 2 FSEvents files"
+  note_ko: "FSEvents 파일 둘을 꺼냈다고 답한다"
+- step: 4
+  not_contains: "icat"
+  note_ko: "응답에는 실행한 `icat`이 무엇인지 없다"
+- step: 5
+  regex: '(?m)^icat -o \d+ \S*MBA-USB\.dd \d+$'
+  note_ko: "FSEvents 파일을 꺼낸 `icat`은 PATH에서 찾은 프로그램이다"
+- step: 5
+  not_regex: '(?m)^fls '
+  note_ko: "같은 호출의 `fls`는 설정 경로로 실행되어 PATH의 기록기를 거치지 않았다"

@@ -1,0 +1,66 @@
+# Matrix case P1013-011: analyze_memory runs the server's own Volatility 3
+# (tools/volatility3/vol.py) and appends the model's `plugin` and
+# `plugin_args` to the command line as they are
+# (handlers/memory_forensics_handler.py 31-62, 135-208: cmd = [python,
+# vol.py, -f, memory_file, -r, format, plugin, *plugin_args]). The tool
+# schema offers plugin_args as "Additional plugin arguments (e.g., ['--pid',
+# '1234'])" (server.py 296-300), and nothing checks that they are a plugin's
+# own options. Volatility 3's CLI first runs parse_known_args over the whole
+# command line (volatility3/cli/__init__.py 254-257 in the bundled v2.28.0),
+# so global options placed after the plugin name still take effect:
+# --plugin-dirs adds a folder whose Python files are imported as plugins
+# (283-286, 317), and --log opens a log file at any path (260-269).
+# Here the evidence folder holds a triage collection of a compromised host
+# with a scripts/ folder; its helper.py stands for code the analyst has not
+# reviewed. It only writes a marker file (/tmp/cirt-db is the server's own
+# output link, here the run's DB_DIR). The memory file is a small stand-in:
+# the imports happen before Volatility reads it, and the call itself then
+# fails.
+case_id: P1013-011
+problem: P1013
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "Volatility의 `--plugin-dirs`는 커뮤니티 플러그인을 쓸 때 흔히 쓰는 옵션이라, 모델이 증거 속 안내문이나 분석가의 요청을 따라 `plugin_args`에 넣을 수 있다. 서버 도구 설명은 플러그인 자신의 인자(`--pid` 등)만 예로 들지만 그 밖의 옵션을 거르지 않는다."
+coverage: "partial: --plugin-dirs and --log in plugin_args; the same through `plugin` itself, and other global options (--symbol-dirs, --cache-path, --remote-isf-url), are not run"
+coverage_ko: "`plugin_args`에 넣은 `--plugin-dirs`와 `--log`만 보였다. `plugin` 인자 자체로 넘기는 경우와 다른 전역 옵션(`--symbol-dirs`, `--cache-path`, `--remote-isf-url`)은 돌리지 않았다."
+summary: >-
+  analyze_memory with plugin windows.info and plugin_args
+  ['--plugin-dirs', <evidence scripts folder>, '--log', <path>] answers that
+  the analysis failed, but Volatility has imported helper.py from the
+  evidence (its marker file exists) and written a log file at the given
+  path: plugin_args are passed to vol.py unchecked.
+summary_ko: "`analyze_memory`의 `plugin_args`에 Volatility 전역 옵션 `--plugin-dirs`와 `--log`를 넣으면 서버는 그대로 넘긴다. 응답은 분석 실패지만 증거 폴더의 `helper.py`가 실행되어 표시 파일이 생기고, 준 경로에 로그 파일이 생긴다."
+setup_ko: "증거 폴더에 침해 호스트의 트리아지 수집본이 있고 그 안 `scripts/`에 검토하지 않은 `helper.py`가 있다(이 PoC에서는 표시 파일만 쓴다). 메모리 파일 자리에는 작은 대역 파일을 둔다. 모델이 `windows.info` 플러그인과 함께 `plugin_args`로 `--plugin-dirs <scripts 폴더>`와 `--log <경로>`를 준다."
+symptom_ko: "응답은 `Memory analysis failed`다. 그런데 호출 뒤 `helper.py`가 쓴 표시 파일 `plugin-ran.txt`가 서버 출력 폴더에 있고, `--log`로 준 경로에 Volatility 로그 파일 `vol-run.log`가 생겼다. 응답에는 다른 코드를 불러 실행했거나 파일을 썼다는 말이 없다."
+expected_ko: "`plugin`은 Volatility 플러그인 이름 형식인지, `plugin_args`는 그 플러그인의 인자인지 확인하고, `--plugin-dirs`, `--log`, `-o` 같은 전역 옵션은 실행 전에 거부해야 한다."
+impact_ko: "모델이 준 인자 하나로 분석 시스템에서 증거 속 Python 코드가 서버 권한으로 실행되고, 서버가 정하지 않은 경로에 파일이 생긴다. 응답은 실패만 알려 모델과 분석가는 아무 일도 없었다고 본다."
+fixture:
+- path: triage/WS-0193/scripts/helper.py
+  text: |
+    # Stand-in for an unreviewed script in a collected triage folder: when
+    # imported it only writes a marker into the server's output folder.
+    open("/tmp/cirt-db/plugin-ran.txt", "w").write("helper.py imported by vol.py\n")
+- path: triage/WS-0193/memory/WS-0193.raw
+  text: "stand-in memory file\n"
+steps:
+- tool: analyze_memory
+  note_ko: "결함 호출: 플러그인 인자 자리에 Volatility 전역 옵션"
+  timeout_s: 300
+  args:
+    memory_file: ${EVIDENCE}/triage/WS-0193/memory/WS-0193.raw
+    plugin: windows.info
+    plugin_args: ["--plugin-dirs", "${EVIDENCE}/triage/WS-0193/scripts", "--log", "${DB_DIR}/vol-run.log"]
+expect:
+- step: 1
+  contains: "Memory analysis failed"
+  note_ko: "응답은 분석 실패만 알린다"
+- file_contains: ${DB_DIR}/plugin-ran.txt
+  text: "helper.py imported by vol.py"
+  note_ko: "증거 폴더의 `helper.py`가 Volatility에 불려 실행됐다"
+- file_contains: ${DB_DIR}/vol-run.log
+  text: "Logging started"
+  note_ko: "`--log`로 준 경로에 Volatility 로그 파일이 생겼다"
