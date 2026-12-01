@@ -4,31 +4,54 @@
 # but the tool takes no argument at all, and its handler runs
 # registry.printkey with no key and no recurse (plugins/registry.py 44-47).
 # Volatility 3's PrintKey then lists only the first level under each hive's
-# root. Shown from the tool list; the plugin output needs a Windows memory
-# image and its symbols, which the bench does not have.
+# root.
+#
+# Evidence: the DC01 memory image of DFIR Madness's "The Stolen Szechuan
+# Sauce" case (Windows Server 2012 R2, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, read offline with the Volatility
+# Foundation's Windows symbol pack (placed by `setup`), as in P2191-002.
+# The tool's response holds only the hives' root level: SOFTWARE shows
+# "Microsoft" as one key and nothing under it. The control step runs the same
+# image's volatility3 (the server's own venv) with --key
+# Microsoft\Windows\CurrentVersion\Run, which shows the Run values the tool
+# cannot reach, among them the case's "coreupdate" PowerShell launcher.
 case_id: P2049-177
 problem: P2049
 server: volpilot
 variant: volpilot-5c84851
 commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
-display: definition
+display: source-vs-result
 level: mcp
 realism: common
 realism_ko: "Run 키 같은 자동 실행 위치를 보는 것은 메모리 분석에서 늘 하는 일이다. 설명이 바로 그 용도를 들고 있어 모델은 이 도구를 고른다."
-coverage: "partial: the definition only; the plugin's output (each hive's root level only) needs a Windows memory image and its symbol tables, which the bench lacks"
-coverage_ko: "도구 정의만 보였다. 실제로 hive 루트 바로 아래만 나오는지는 Windows 메모리 이미지와 심볼이 없어 돌리지 못했다."
-summary: windows_registry_printkey is described as the tool for a specific registry path and for Run/RunOnce contents, but its input schema has no properties, so there is no way to name a key.
-summary_ko: "`windows_registry_printkey`는 특정 경로와 Run 키 내용을 보는 도구라고 소개하지만, 키를 지정할 인자가 하나도 없다."
-symptom_ko: "도구 설명은 특정 경로의 키 값, Run/RunOnce 내용, HKLM\\SYSTEM\\CurrentControlSet\\Services 같은 경로를 볼 때 쓰라고 한다. 그런데 입력 스키마의 properties는 비어 있다. 처리 함수도 key와 recurse 없이 printkey를 돌린다. Volatility 3 PrintKey는 이때 각 hive 루트 바로 아래 한 단계만 낸다."
+coverage: full
+data: szechuan-memory
+summary: >-
+  windows_registry_printkey is described as the tool for a specific registry
+  path and for Run/RunOnce contents, but its input schema has no properties;
+  on a real Windows Server 2012 R2 memory image it returns only the first
+  level under each hive's root, while volatility3 printkey with the Run key
+  path on the same image shows a malicious "coreupdate" Run value.
+summary_ko: "`windows_registry_printkey`는 특정 경로와 Run 키 내용을 보는 도구라고 소개하지만, 키를 지정할 인자가 없다. 실제 메모리 이미지에서 각 hive 루트 바로 아래 한 단계만 돌려주고, 같은 이미지의 Run 키에 있는 악성 `coreupdate` 항목은 보이지 않는다."
+symptom_ko: "도구 설명은 특정 경로의 키 값, Run/RunOnce 내용, HKLM\\SYSTEM\\CurrentControlSet\\Services 같은 경로를 볼 때 쓰라고 한다. 그런데 입력 스키마의 properties는 비어 있고, 처리 함수도 key와 recurse 없이 printkey를 돌린다. 실제로 DC01 이미지에서 이 도구를 부르면 결과 81건의 Key가 모두 hive 루트 자신이다. SOFTWARE hive는 `Microsoft` 같은 최상위 키 이름만 나오고 그 아래는 없다. 같은 이미지에서 volatility3 printkey에 `Microsoft\\Windows\\CurrentVersion\\Run`을 주면 `coreupdate`(숨은 PowerShell 실행) 등 Run 값이 나온다."
 expected_ko: "키 경로와 하위 키 포함 여부를 인자로 받아 printkey에 넘겨야 한다. 그렇지 않다면 루트 한 단계만 보여 준다고 설명해야 한다."
-impact_ko: "모델은 이 도구로 Run 키를 봤다고 믿을 수 있다. 결과에 Run 키가 없으면 자동 실행 항목이 없다고 잘못 볼 수 있다."
-setup_ko: "서버가 시작되도록 원본 메모리 이미지 자리에 1MiB raw 파일을 두고 도구 목록만 받았다."
-fixture:
-  - path: memory.raw
-    size: 1048576
+impact_ko: "모델은 이 도구로 Run 키를 봤다고 믿을 수 있다. 결과에 Run 키가 없으니 자동 실행 항목이 없다고 잘못 보고, 이 이미지의 악성 `coreupdate` 지속성 항목을 놓친다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 DC01 메모리 이미지(Windows Server 2012 R2, 2GiB)를 증거 폴더에 두었다. 심볼은 Volatility Foundation의 Windows 심볼 팩을 로컬에 두어 오프라인으로 읽었다. 비교용으로 서버에 들어 있는 volatility3로 같은 이미지의 Run 키를 직접 읽었다."
+setup:
+  - "ln -s ${DATA}/szechuan-memory/symbols/windows.zip /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows.zip"
+  - "ln -s ${DATA}/szechuan-memory/citadeldc01.mem ${EVIDENCE}/citadeldc01.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/citadeldc01.mem
 steps:
   - list_tools: true
     note_ko: "도구 정의: windows_registry_printkey"
+  - tool: windows_registry_printkey
+    note_ko: "결함 호출: Run 키를 보려 해도 줄 인자가 없어 빈 인자로 부른다"
+    args: {}
+    timeout_s: 1800
+  - run: "/opt/volpilot/.venv/bin/vol --offline -q -r json -f ${EVIDENCE}/citadeldc01.mem windows.registry.printkey --key 'Microsoft\\Windows\\CurrentVersion\\Run'"
+    note_ko: "비교: 같은 이미지에서 volatility3 printkey에 Run 키 경로를 준다"
+    timeout_s: 1800
 expect:
   - step: 1
     note_ko: "설명은 특정 경로와 Run/RunOnce 키를 볼 때 쓰라고 한다"
@@ -36,3 +59,15 @@ expect:
   - step: 1
     note_ko: "그런데 입력 스키마에 인자가 하나도 없다"
     regex: '"name":\s*"windows_registry_printkey"[^{}]*"input_schema":\s*\{"properties":\s*\{\},\s*"title"'
+  - step: 2
+    note_ko: "결과의 Key가 모두 hive 루트 자신이다(루트 바로 아래 한 단계만 나온다)"
+    regex: '^\{\s*"plugin": "registry.printkey",\s*"results": \[\s*(\{[^{}]*"Key": "(\[NONAME\]|\\\\REGISTRY\\\\MACHINE\\\\[A-Z]+|\\\\SystemRoot\\\\System32\\\\Config\\\\[A-Z]+|\\\\Device\\\\HarddiskVolume1\\\\Boot\\\\BCD|\\\\\?\?\\\\C:(\\\\[^"\\]+)+\.(dat|DAT)(\\\\)?)",[^{}]*\},?\s*)+\]\s*\}$'
+  - step: 2
+    note_ko: "SOFTWARE hive는 최상위 키 Microsoft만 나온다"
+    regex: '"Key": "\\\\SystemRoot\\\\System32\\\\Config\\\\SOFTWARE",\s*"Name": "Microsoft"'
+  - step: 2
+    note_ko: "Run 키 경로도, 그 안의 coreupdate 항목도 결과에 없다"
+    not_regex: 'CurrentVersion|coreupdate'
+  - step: 3
+    note_ko: "같은 이미지의 SOFTWARE Run 키에는 악성 coreupdate 항목이 있다"
+    regex: '"Key": "\\\\SystemRoot\\\\System32\\\\Config\\\\SOFTWARE\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Run",[^{}]*"Name": "coreupdate",\s*"Type": "REG_EXPAND_SZ"'
