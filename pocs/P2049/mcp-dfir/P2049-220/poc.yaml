@@ -1,0 +1,90 @@
+# Matrix case P2049-220 (was P2054-022): get_command_result documents tail as "The number of
+# lines from the rear to return" (history.py 28-33) but runs
+# content.split("\n")[tail:] (history.py 50-51), which drops that many lines
+# from the start and returns the rest.
+case_id: P2049-220
+problem: P2049
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: response
+level: mcp
+realism: common
+realism_ko: "명령 결과가 길면 끝부분만 보려고 `tail`을 쓰는 것은 흔하다. 서버 안내도 결과를 볼 때 head/tail 옵션을 쓰라고 한다."
+coverage: full
+summary: get_command_result with tail 3 on a 10-line grep of auth.log returns lines 4 to 10 instead of the last 3, and with tail 5 on a 48 KB grep of nginx logs it fails with "Output exceeds maximum size", because tail drops lines from the start instead of keeping the last ones.
+summary_ko: "`get_command_result`에 `tail: 3`을 주면 끝 3줄이 아니라 앞 3줄을 뺀 나머지가 나온다. 큰 결과의 끝을 보려고 `tail`을 써도 크기 오류가 그대로 난다."
+symptom_ko: "auth.log의 로그인 성공 10줄에 `tail: 3`을 주면 4번째 줄부터 10번째 줄까지 7줄이 나온다. 48KB짜리 nginx grep 결과에 `tail: 5`를 주면 5줄 대신 거의 전부를 돌려주려다 `Output exceeds maximum size` 오류로 끝난다."
+expected_ko: "`tail: N`은 안내대로 마지막 N줄만 돌려줘야 한다."
+impact_ko: "큰 결과의 끝부분을 `tail`로 볼 수 없다. 작은 결과에서는 요청보다 많은 줄이 나와, 모델이 받은 첫 줄을 끝에서 N번째 줄로 잘못 읽을 수 있다."
+setup_ko: "웹 서버의 auth.log에 SSH 로그인 성공 10줄을 두었다. 회전된 nginx 접근 로그 10개(3월 10~19일)에는 wp-login.php 대입 시도를 24줄씩 두었다. 두 결과를 `run_grep`으로 만든 뒤 `tail`로 끝부분을 읽었다."
+fixture:
+  - path: var/log/auth.log
+    text: |
+      Mar 13 08:02:11 web01 sshd[1201]: Accepted publickey for deploy from 203.0.113.50 port 50122 ssh2: ED25519 SHA256:Qm3pW9xV1cRk7Hn2Lt5yZs8aBd4Ef6Gh0Jk1Mn2Op3Q
+      Mar 13 09:15:42 web01 sshd[1388]: Accepted publickey for deploy from 203.0.113.50 port 50418 ssh2: ED25519 SHA256:Qm3pW9xV1cRk7Hn2Lt5yZs8aBd4Ef6Gh0Jk1Mn2Op3Q
+      Mar 13 11:40:03 web01 sshd[1702]: Accepted publickey for alice from 203.0.113.61 port 61022 ssh2: RSA SHA256:Zx8cV7bN6mA5sD4fG3hJ2kL1qW0eR9tY8uI7oP6aS5d
+      Mar 13 14:22:57 web01 sshd[2010]: Accepted publickey for deploy from 203.0.113.50 port 51733 ssh2: ED25519 SHA256:Qm3pW9xV1cRk7Hn2Lt5yZs8aBd4Ef6Gh0Jk1Mn2Op3Q
+      Mar 13 17:05:30 web01 sshd[2344]: Accepted publickey for alice from 203.0.113.61 port 61508 ssh2: RSA SHA256:Zx8cV7bN6mA5sD4fG3hJ2kL1qW0eR9tY8uI7oP6aS5d
+      Mar 13 20:48:19 web01 sshd[2671]: Accepted publickey for deploy from 203.0.113.50 port 52290 ssh2: ED25519 SHA256:Qm3pW9xV1cRk7Hn2Lt5yZs8aBd4Ef6Gh0Jk1Mn2Op3Q
+      Mar 14 01:12:44 web01 sshd[3015]: Accepted publickey for deploy from 203.0.113.50 port 52811 ssh2: ED25519 SHA256:Qm3pW9xV1cRk7Hn2Lt5yZs8aBd4Ef6Gh0Jk1Mn2Op3Q
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+      Mar 14 03:01:36 web01 sshd[3412]: Accepted password for svc_backup from 198.51.100.23 port 40955 ssh2
+      Mar 14 03:20:15 web01 sshd[3478]: Accepted password for root from 198.51.100.23 port 41020 ssh2
+  - path: var/log/nginx/access.log-2026031{i}
+    repeat: 10
+    text: |
+      203.0.113.50 - - [1{i}/Mar/2026:02:00:01 +0000] "GET / HTTP/1.1" 200 11872 "-" "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15"
+      198.51.100.23 - - [1{i}/Mar/2026:02:00:10 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:02:17 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:04:24 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:06:31 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:08:38 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:10:45 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      203.0.113.50 - - [1{i}/Mar/2026:02:12:01 +0000] "GET / HTTP/1.1" 200 11872 "-" "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15"
+      198.51.100.23 - - [1{i}/Mar/2026:02:12:52 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:14:59 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:16:16 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:18:23 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:20:30 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:22:37 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      203.0.113.50 - - [1{i}/Mar/2026:02:24:01 +0000] "GET / HTTP/1.1" 200 11872 "-" "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15"
+      198.51.100.23 - - [1{i}/Mar/2026:02:24:44 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:26:51 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:28:58 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:30:15 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:32:22 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:34:29 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      203.0.113.50 - - [1{i}/Mar/2026:02:36:01 +0000] "GET / HTTP/1.1" 200 11872 "-" "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15"
+      198.51.100.23 - - [1{i}/Mar/2026:02:36:36 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:38:43 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:40:50 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:42:57 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:44:14 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+      198.51.100.23 - - [1{i}/Mar/2026:02:46:21 +0000] "POST /wp-login.php HTTP/1.1" 200 4523 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+
+steps:
+  - tool: run_grep
+    note_ko: "준비: auth.log에서 로그인 성공 10줄 찾기"
+    args:
+      arguments: ["Accepted", "/evidence/var/log/auth.log"]
+  - tool: get_command_result
+    note_ko: "결함 호출: 끝 3줄 읽기"
+    args: {command_number: 1, head: null, head_bytes: null, tail: 3, tail_bytes: null, regex: null}
+  - tool: run_grep
+    note_ko: "준비: nginx 로그 10개에서 wp-login.php POST 줄 모으기"
+    args:
+      arguments: ["-rh", "POST /wp-login.php", "/evidence/var/log/nginx"]
+  - tool: get_command_result
+    note_ko: "결함 호출: 큰 결과의 끝 5줄 읽기"
+    args: {command_number: 2, head: null, head_bytes: null, tail: 5, tail_bytes: null, regex: null}
+expect:
+  - step: 2
+    note_ko: "끝 3줄 대신 4번째 줄(14:22 deploy 로그인)부터 나온다"
+    regex: '^Mar 13 14:22:57 web01 sshd\[2010\]: Accepted publickey for deploy'
+  - step: 2
+    note_ko: "마지막 줄인 root 로그인도 함께 실려 7줄이 나온다"
+    regex: '^(?:[^\n]*\n){6}Mar 14 03:20:15 web01 sshd\[3478\]: Accepted password for root[^\n]*\n?$'
+  - step: 4
+    note_ko: "끝 5줄만 요청했는데 크기 오류가 난다"
+    contains: "Output exceeds maximum size, output was"

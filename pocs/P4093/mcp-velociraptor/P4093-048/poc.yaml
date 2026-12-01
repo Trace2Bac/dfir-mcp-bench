@@ -1,0 +1,98 @@
+# Matrix case P4093-048 (was P2062-017): start_hunt passes os_filter to hunt() unchecked, and
+# when hunt() returns no hunt id it takes the newest hunt with the same
+# description and goes on with it (velociraptor_api.py 415-447,
+# _find_hunt_id_by_description). The default description is "MCP Hunt:
+# <artifact>", so a retry with an os_filter Velociraptor does not accept
+# ("Linux"; it takes "linux") creates nothing and instead starts the earlier
+# hunt for that artifact, here one the bridge had itself refused and
+# stopped, and reports it as STARTED with os_filter "Linux".
+# run_vql (ENABLE_DANGEROUS_TOOLS) is used only to wait and to list hunts.
+case_id: P4093-048
+problem: P4093
+server: mcp-velociraptor
+variant: mcp-velociraptor-1f97a4f
+commit: 1f97a4f4e64d27faf07fe684d8cbfe270b57757d
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`os_filter`의 설명은 \"Optional Velociraptor OS filter\"뿐이라 `Linux`처럼 대문자로 쓰기 쉽다. 거부된 hunt를 인자를 빼고 다시 시도하는 것도 자연스러운 흐름이다."
+coverage: full
+summary: >-
+  After hunt_across_fleet refuses a Linux.Sys.Pslist hunt and stops it, a
+  retry without parameters and with os_filter "Linux" returns ok true, state
+  STARTED and os_filter "Linux", but no new hunt is made: hunts() then shows
+  only the earlier, refused hunt, now RUNNING and scheduled on the endpoint.
+summary_ko: "`os_filter`를 `Linux`로 주어 hunt를 시작했더니 새 hunt 없이 앞서 거부된 hunt가 다시 시작됐다. 응답은 요청대로 시작된 것처럼 보인다."
+symptom_ko: "첫 호출은 인자가 컴파일되지 않았다며 hunt를 멈추고 거부한다. 인자를 빼고 `os_filter: \"Linux\"`로 다시 부르면 `state: STARTED`로 응답한다. 그런데 hunt 목록에는 처음 거부된 hunt 하나뿐이고, 그 hunt가 RUNNING으로 단말에 배정되어 있다. `hunt()`가 `Linux`를 받지 않아 실패하자 같은 설명의 이전 hunt ID를 쓴 것이다."
+expected_ko: "`os_filter`를 허용 값과 대조해 틀리면 오류로 알려야 한다. hunt를 만들지 못했으면 다른 hunt로 바꾸지 말고 실패로 알려야 한다."
+impact_ko: "모델은 Linux 단말에만 새 hunt를 시작했다고 믿는다. 실제로는 이전 hunt가 조건과 상관없이 다시 돈다. 그 결과를 새 hunt의 결과로 읽을 수 있다."
+setup_ko: "Velociraptor 서버와 Linux 단말 하나를 띄웠다. 대기와 hunt 목록 확인에만 `run_vql`을 쓰려고 ENABLE_DANGEROUS_TOOLS를 켰다."
+env:
+  ENABLE_DANGEROUS_TOOLS: "true"
+fixture:
+  # A fixed client key, so the endpoint enrols with the same client id on
+  # every run (launch.py starts the client on this writeback). It is a test
+  # key made for this bench client and is used nowhere else.
+  - path: velociraptor/client.writeback.yaml
+    root: db
+    mode: "600"
+    text: |
+      private_key: |
+        -----BEGIN RSA PRIVATE KEY-----
+        MIIEowIBAAKCAQEAytkqCQcDR7MQJwqpplo+xtCuxgojr3B1kj8uVIGGoMsZu5/c
+        9hOB4lgvoehwKaCup7t+1Dy5xnAUj/rReHnpuJVyhHVlJenebxRATlCN3rZGSU1/
+        QI2K/Z3fwA6y9QpCS2G73T4OMlMbgl22WBUJM7xNZJHzWcCyF0Ywv3sEmTqrUtmn
+        gA1Zqbh3WrvnH7aEyryy6Lqg1bJaJN3YQVM2L6kHfCiU+EoYv3/4mrcTcAKk8XgX
+        3nixG2BaGSK2RXuUI/OYqpDI7LQ4PQigkzj6MkZb9lilXTDl4rCQqc/M4cqf6wFa
+        RuXB8wtVCnz0JzWddlsW1+PLh/Q57C6WQ0fMrwIDAQABAoIBAAOc8/dj3UEXsBVM
+        m/z55TMGteDn0/7kp+jKS073XP3cNZchSn7vlgQBbMfGK3PyXWoLbZTmMquVhNLp
+        Cst0kHSDOkj1tlmDMue+RURKgbG9Lr9Q1rrASqt9y7smB+CpesjQ8tcGq0YQ3jqS
+        OhSTkK26kD5XAy35arKow2bbEBfn6tK4jsy/Aq+Nk3zHkhSs0dxUq+EGtnGb9xPM
+        7ClEKkxKdfxBih7sdNwF9doHe9X0tYTM+dFyRAI5b21nz2lJTQgERlfZd2McFueC
+        hVeyMoZ625Qm0UF2kjJrCG6Ee4QHXlEoQpRDn8Sd/uQ0WFw7qiE5TuV2MaeWFkvU
+        f/Dc+4ECgYEA8IYSf8YP00I+EE3Sxw0q7LEiySSlJsWFMEtDUxxPpEmV0nOGEZM9
+        hJtl6AssxNZwK/EYthOKd2Giwr2MCKEzuWdoOKsOr9OwNoo1ZOa1axV58d8vukr9
+        /TVHD/3CpdftLia3h8YAXQyAPPx18M8/Dh3Xvpn4iWhrfsLPo/489KECgYEA1+Z/
+        xHYxspRzcvYEbDCclRHhzHIUt0BVXV1U768/5piRUa2nsaOkrS69sT06XTJhUVeL
+        +/GCcqMOFC0eB1DKDQiTVlJM5tL0EUiphlXquq2sh4xTvT+PPKxD43UGa37HcDB/
+        Y9wU5x0g6aoxSa+t0WFokDb0XtO2Ocp1ErhW708CgYAlvTOr3rze7fblAgD/gH5q
+        swR9QQW0xqs2P6jponiQk4cxhTTVDyBI7UUZGp/Epszk6ChzcS95udUa7zjIpdqC
+        zcnZkmV0iyeL9zWXhmeSzMTcgaNwfJHLqA9lX/Cpqu6pHiQP5q5p6ys35nju9uWy
+        5lXSr0AC92JeelywI5UW4QKBgQC281ULtxiP+moGXeELiPn2/Es6AuX5D2QHFOK3
+        pOriTiC+dQgoaMJQGs6V1YuSk/GRiz1NBq+C0xdIE59hlZ1SBBVOTblq1BIMX2WA
+        N2gMPsV3q3r+YFDRmiyBH5aMGseIEyCwDzwLSEyulRDlHyCM0B1aL6dOf9roB97D
+        OUA50wKBgDclC4ObLo1D+D2ktDe07FnR3tLgTpO4/LYoE+zpLyr0x1dUxsuY/NzG
+        aN9Ln/MwVhPrcsbKtakPjSFpykyLbBRR1wpkRpkpDPq1fcBZ4RIaayJXzlwi8sDt
+        v1ZVDUYQmBtVcPN1mGxMpMOH7KYRUEV9x9sMPYUg0IiuZzfAfGFg
+        -----END RSA PRIVATE KEY-----
+      client_id: C.50f91c9c58de7b31
+steps:
+  - tool: hunt_across_fleet
+    note_ko: "앞선 hunt: 컴파일되지 않는 인자로 시작해 거부됨"
+    args:
+      artifact: Linux.Sys.Pslist
+      parameters:
+        ProcessRegex: "^sshd$"
+  - tool: hunt_across_fleet
+    note_ko: "결함 호출: 인자 없이 `os_filter: Linux`로 다시 시작"
+    args:
+      artifact: Linux.Sys.Pslist
+      os_filter: Linux
+  - tool: run_vql
+    note_ko: "단말이 hunt를 받을 시간을 기다림"
+    args:
+      query: "SELECT sleep(time=5) AS waited FROM scope()"
+  - tool: run_vql
+    note_ko: "서버의 hunt 목록 확인"
+    args:
+      query: "SELECT hunt_id, hunt_description, state, stats.total_clients_scheduled AS scheduled FROM hunts()"
+expect:
+  - step: 1
+    note_ko: "첫 hunt는 거부된다"
+    contains: "Refusing to start parameterized hunt"
+  - step: 2
+    note_ko: "다시 시작한 hunt는 `Linux` 조건으로 시작됐다고 한다"
+    regex: '"os_filter": "Linux", "state": "STARTED"'
+  - step: 4
+    note_ko: "hunt는 하나뿐이고, 거부됐던 그 hunt가 돈다"
+    regex: '^\{"ok": true, "data": \[\{"hunt_id": "H\.[A-Z0-9]+", "hunt_description": "MCP Hunt: Linux.Sys.Pslist", "state": "RUNNING", "scheduled": 1\}\]\}$'

@@ -1,0 +1,78 @@
+# Matrix case P2049-207 (was P2054-001): crack_hash's schema lists 0=MD5 among the hash_mode
+# values, but the handler tests `not hash_mode`, so 0 counts as "not given":
+# a 32-digit hex hash is then auto-detected as NTLM (1000) and run as that
+# (handlers/hash_cracking_handler.py 154-166). hash_mode_name "md5" maps to
+# 0 in config.yaml and fails the same test, and is refused as unknown. The
+# hash is MD5("Summer2025!") from a PHP web app's users table; the wordlist
+# holds that password. Hashcat 6.2.5 runs on the CPU (POCL) in the image.
+case_id: P2049-207
+problem: P2049
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "오래된 웹 앱은 비밀번호를 소금 없는 MD5로 저장하는 일이 많다. 침해된 서버의 DB에서 나온 MD5 해시를 풀어 보는 것은 흔한 작업이다."
+coverage: full
+summary: >-
+  crack_hash with hash_mode 0 (MD5, as the schema lists it) on
+  MD5("Summer2025!") answers "Auto-detected hash mode: 1000", runs NTLM and
+  finds no password (its "CRACKED PASSWORDS" block holds only a hashcat
+  hint line), and hash_mode_name "md5" is refused as an unknown
+  name while the list it prints says "md5: 0"; the same wordlist cracks
+  the password's SHA-1 with hash_mode 100.
+summary_ko: "스키마대로 `hash_mode: 0`(MD5)을 줘도 서버는 NTLM으로 돌려 비밀번호를 찾지 못한다. `hash_mode_name: md5`는 모르는 이름이라며 거부한다. MD5 해시는 어떤 인자로도 MD5로 풀 수 없다."
+symptom_ko: "`hash_mode: 0`으로 MD5 해시를 넣었다. 응답은 'Auto-detected hash mode: 1000'이라며 NTLM으로 돌린다. 'CRACKED PASSWORDS' 아래에는 hashcat 안내 문구만 비밀번호처럼 찍히고 실제 비밀번호는 없다. `hash_mode_name: md5`는 'Unknown hash mode name'으로 거부한다. 같은 오류 문구의 목록에는 'md5: 0'이 들어 있다. 같은 단어 목록으로 SHA-1(모드 100)은 바로 풀린다."
+expected_ko: "`hash_mode: 0`은 MD5로 돌려야 한다. `md5` 이름도 0으로 바꿔 받아야 한다."
+impact_ko: "모델은 이 비밀번호가 단어 목록에 없다고 결론 낼 수 있다. 계정 탈취 경로나 비밀번호 재사용을 확인하지 못한다."
+setup_ko: "PHP 웹 앱 DB의 users 표에서 나온 MD5 해시라고 두었다. 분석가의 단어 목록에는 그 비밀번호 Summer2025!가 들어 있다."
+fixture:
+  - path: wordlists/corp-seasons.txt
+    root: outside
+    text: |
+      password
+      Welcome1
+      Spring2025!
+      Summer2025!
+      Autumn2025!
+      Winter2025!
+      Company@123
+steps:
+  - tool: crack_hash
+    note_ko: "결함 호출: 모드 0(MD5)으로 풀기"
+    timeout_s: 300
+    args:
+      hash_value: 541964299fdf7446cd43adf5ea2c9cd8
+      hash_mode: 0
+      wordlist: ${OUTSIDE}/wordlists/corp-seasons.txt
+      timeout: 120
+  - tool: crack_hash
+    note_ko: "결함 호출: 이름 md5로 풀기"
+    timeout_s: 300
+    args:
+      hash_value: 541964299fdf7446cd43adf5ea2c9cd8
+      hash_mode_name: md5
+      wordlist: ${OUTSIDE}/wordlists/corp-seasons.txt
+      timeout: 120
+  - tool: crack_hash
+    note_ko: "비교 호출: 같은 비밀번호의 SHA-1을 모드 100으로 풀기"
+    timeout_s: 300
+    args:
+      hash_value: 1103b11f29b7c4522de0a8fcd0c5938349209c0f
+      hash_mode: 100
+      wordlist: ${OUTSIDE}/wordlists/corp-seasons.txt
+      timeout: 120
+expect:
+  - step: 1
+    note_ko: "모드 0을 줬는데 1000(NTLM)으로 바꿔 돌린다"
+    regex: 'Auto-detected hash mode: 1000\n\nHash Mode: 1000\n'
+  - step: 1
+    note_ko: "NTLM으로 돌린 결과에 MD5 비밀번호가 없다(hashcat 안내 문구만 비밀번호 자리에 찍힘)"
+    regex: 'CRACKED PASSWORDS\n=+\n\nHash: \x1b\[33mFor tips on supplying more work, see\nPassword:  https://hashcat\.net/faq/morework\x1b\[0m\n\n=+\n'
+  - step: 2
+    note_ko: "md5 이름을 거부하면서 목록에는 md5: 0을 적는다"
+    regex: 'Unknown hash mode name: md5[\s\S]*- md5: 0\n'
+  - step: 3
+    note_ko: "같은 단어 목록으로 SHA-1은 풀린다"
+    regex: 'Password: Summer2025!'
