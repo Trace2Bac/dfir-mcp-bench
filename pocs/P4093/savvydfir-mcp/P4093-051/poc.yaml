@@ -1,0 +1,134 @@
+# Matrix case P4093-051: extract_srum runs esedbexport with
+# subprocess.run and then only checks that <target>.export exists
+# (server.py 6920-6929); it never looks at the exit code, so an export that
+# failed part-way is parsed as a complete export and answered as success.
+# esedbexport (libesedb) is not in the image; the stub below stands for it,
+# in its export format (as in pocs/P3005/savvydfir-mcp/P3005-045). Here it
+# exports SruDbIdMapTable, writes the first three records of the network
+# usage table, then fails on a damaged record the way libesedb reports it
+# ("Unable to export file." and its error backtrace on stderr) and exits 1,
+# as a dirty SRUDB.dat copied from a live system can.
+# The stub notes each run and its exit code in ${OUTSIDE}/calls.log.
+case_id: P4093-051
+problem: P4093
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "라이브 시스템에서 복사한 SRUDB.dat는 dirty 상태인 경우가 많고, libesedb는 손상된 페이지에서 표 내보내기 도중 실패할 수 있다."
+coverage: "partial: esedbexport is a stub that exports part of a table and exits 1 in its export format; a timeout of esedbexport is not run"
+coverage_ko: "esedbexport는 이미지에 없어, 표 일부만 내보내고 종료 코드 1로 끝나는 대역으로 바꿨다. esedbexport가 시간 제한에 걸리는 경우는 돌리지 않았다."
+summary: "esedbexport exports three network records, fails on the fourth and exits 1, but extract_srum never looks at the exit code: it reads the partial export folder as a complete export, answers status success with network_entries 3, says nothing of the failure, and records exit_code 0 in audit.jsonl."
+summary_ko: "esedbexport가 SRUM 네트워크 표를 세 줄만 내보내고 종료 코드 1로 끝났는데, `extract_srum`은 종료 코드를 보지 않고 내보내기 폴더가 있는지만 보아 그 폴더를 완성된 내보내기로 읽고 `success`와 `network_entries: 3`으로 답했다."
+symptom_ko: "대역은 네트워크 사용 표의 앞 세 줄을 쓴 뒤 `Unable to export file.`을 내고 1로 끝났다. 서버는 종료 코드를 보지 않고 내보내기 폴더가 있으니 성공으로 보았다. `extract_srum` 응답은 `status: success`, `network_entries: 3`이고 실패를 알리는 말이 없다. `audit.jsonl`의 completed 줄도 `exit_code: 0`이다."
+expected_ko: "esedbexport의 종료 코드를 보고, 0이 아니면 오류로 알리거나 일부만 내보낸 결과임을 밝혀야 한다. 기록에도 실제 종료 코드를 적어야 한다."
+impact_ko: "응답만으로는 세 줄이 전체인지 알 수 없어, 모델이 내보내지 못한 뒤쪽 기록(대량 송신 여부)을 놓칠 수 있다(모델의 판단은 실행으로 확인하지 않은 추론이다)."
+setup_ko: "WS07의 SRUM 데이터베이스를 C 드라이브 수집본 자리에 두었다. 이 데이터베이스는 네트워크 표의 넷째 레코드가 손상되어, 내보내기가 세 줄 뒤에 실패한다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+  CALLS_LOG: ${OUTSIDE}/calls.log
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`, as in
+      # pocs/P3005/savvydfir-mcp/P3005-045: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM network usage table on 2024-03-01 (hourly, UTC).
+      # Each run is noted in $CALLS_LOG.
+      echo "esedbexport $*" >> "$CALLS_LOG"
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db." >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      0	1261	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c0064006f00630075006d0065006e00740073005c00720063006c006f006e0065002e00650078006500
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      # The network usage table: the first three records are written, then
+      # reading record 4 fails (a damaged page of the dirty database); the
+      # rclone.exe records of 11:00-13:00 come after it and are not exported.
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	1150406	9203248
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	167562	1005372
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	454969	3184783
+      TSV
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Unable to export file." >&2
+      echo "libesedb_page_tree_get_leaf_value_by_index: unable to retrieve leaf value: 3." >&2
+      echo "libesedb_table_get_record: unable to retrieve leaf value: 3." >&2
+      echo "export_handle_export_table: unable to retrieve record: 3." >&2
+      echo "export_handle_export_file: unable to export table: 7." >&2
+      echo "esedbexport exit 1" >> "$CALLS_LOG"
+      exit 1
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for SRUDB.dat: an ESE database header (checksum, signature
+  # 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does not read it.
+  - path: C/Windows/System32/sru/SRUDB.dat
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+  - path: calls.log
+    root: outside
+    text: ""
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_srum
+    note_ko: "결함 호출: 내보내기가 도중에 실패하는 SRUDB.dat 분석"
+    args:
+      mount_point: ${EVIDENCE}/C
+      case_id: IR-2024-0301-WS07
+expect:
+  - file_contains: ${OUTSIDE}/calls.log
+    note_ko: "esedbexport는 종료 코드 1로 끝났다"
+    text: "esedbexport exit 1"
+  - step: 2
+    note_ko: "서버는 종료 코드를 보지 않아 응답은 성공이다"
+    contains: '"status":"success"'
+  - step: 2
+    note_ko: "내보낸 세 줄만으로 분석했다"
+    contains: '"network_entries":3,'
+  - step: 2
+    note_ko: "응답에 내보내기 실패를 알리는 말이 없다"
+    not_contains: "Unable to export"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록의 completed 줄은 종료 코드 0이라고 적는다"
+    pattern: '"event_type": "completed", "tool": "disk.extract_srum", [^\n]*"exit_code": 0, '
+  - file_exists: /cases/srum/IR_2024_0301_WS07.export/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7
+    note_ko: "서버가 완성본으로 읽은 내보내기 폴더는 일부만 쓴 것이다"

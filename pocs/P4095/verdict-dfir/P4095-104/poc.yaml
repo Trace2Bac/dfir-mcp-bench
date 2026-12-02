@@ -1,0 +1,114 @@
+# Matrix case P4095-104: findevil-agent-mcp (services/agent_mcp/
+# findevil_agent_mcp/server.py) answers every failure of its own as an
+# ordinary tool result: call_tool (170-198) turns an exception of a handler
+# into _error_content(..., kind="handler") (187-196), and _error_content
+# (111-138) returns it as a TextContent {"error": {"kind", "message"}}
+# without isError, so the MCP response status is success. Only an input
+# the MCP SDK's own schema check rejects (before call_tool) comes back with
+# isError true. The bench's mux passes findevil-agent-mcp's responses back
+# unchanged (servers/verdict-dfir/mux.py).
+# Here a case's audit.jsonl is on a full case disk (a 4 KiB folder): the
+# first audit_append fits, the second, the output record of a
+# registry_query with 32 Run and RunOnce values, does not, and
+# AuditLog.append (audit_log.py 172-190) fails with ENOSPC after part of the
+# line is on disk. The failed append answers with isError false; an
+# audit_append without its required kind answers with isError true.
+case_id: P4095-104
+problem: P4095
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: response
+level: mcp
+tmpfs: 4k
+realism: possible
+realism_ko: "사건 폴더가 든 디스크가 분석 출력으로 가득 차는 일은 실제 조사에서 생긴다. 이 서버의 처리기 오류는 모두 같은 길로 나가므로, 기록 파일 경로를 잘못 준 경우처럼 다른 원인의 실패도 같은 응답 상태가 된다."
+coverage: "partial: one handler failure (a full disk under audit_append); every handler exception of findevil-agent-mcp takes the same path"
+coverage_ko: "처리기 실패 하나(`audit_append`의 디스크 가득 참)를 보였다. findevil-agent-mcp의 처리기 예외는 모두 같은 길로 나간다."
+summary: On a full case disk audit_append fails with OSError (No space left on device) after part of its line is written, and findevil-agent-mcp answers {"error":{"kind":"handler",...}} as an ordinary result with isError false, the same status as the successful append before it; only an input the SDK schema check rejects gets isError true.
+summary_ko: "사건 디스크가 가득 차 `audit_append`가 줄 일부만 쓰고 `OSError`(No space left on device)로 실패하자, findevil-agent-mcp는 `{\"error\":{\"kind\":\"handler\",...}}`를 보통 결과로 돌려주었다. 응답 상태는 앞의 성공한 호출과 같은 `isError: false`다. SDK 스키마 검사에 걸린 입력만 `isError: true`였다."
+symptom_ko: "실패한 `audit_append`의 응답은 `isError: false`이고 본문만 `{\"error\":{\"kind\":\"handler\",\"message\":\"OSError: [Errno 28] No space left on device\"}}`다. 같은 도구에 필수 인자 `kind`를 빼고 부르면 `isError: true`다. 기록 파일에는 실패한 기록의 앞부분만 남았다."
+expected_ko: "처리기가 실패하면 MCP 응답의 `isError`를 `true`로 세워, 응답 상태만 보는 클라이언트와 모델도 실패로 알게 해야 한다."
+impact_ko: "응답 상태로 성공과 실패를 가르는 클라이언트와 모델은 이 기록이 체인에 들어갔다고 여기고 다음 단계로 간다. 실제로는 그 기록이 남지 않았고 기록 파일 끝에 깨진 줄이 생겼다."
+setup_ko: "사건의 `audit.jsonl`을 4 KiB 크기의 사건 디스크에 두었다. 도구 호출 시작 기록 하나를 남긴 뒤, Run 키 값 32개가 든 결과 기록을 남기려 했다."
+steps:
+- tool: audit_append
+  note_ko: "준비: 도구 호출 시작 기록(들어간다)"
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_start
+    ts: "2026-11-29T09:00:01Z"
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      args:
+        hive_path: /cases/WS-0142/C/Users/jsmith/NTUSER.DAT
+- tool: audit_append
+  note_ko: "결함 호출: 결과 기록(디스크가 가득 차 실패한다)"
+  args:
+    path: /full/audit.jsonl
+    kind: tool_call_output
+    ts: "2026-11-29T09:00:03Z"
+    payload:
+      tool: registry_query
+      tool_call_id: tc-0001
+      values:
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\Run', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1001\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\Run', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: OneDrive, data: 'C:\Users\jsmith\AppData\Local\Microsoft\OneDrive\OneDrive.exe /background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Teams, data: 'C:\Users\jsmith\AppData\Local\Microsoft\Teams\Update.exe --processStart Teams.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: SecurityHealth, data: '%windir%\system32\SecurityHealthSystray.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: RtkAudUService, data: 'C:\Windows\System32\DriverStore\FileRepository\realtekservice.inf_amd64\RtkAudUService64.exe -background'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: UpdSvc, data: 'C:\Users\Public\upd.exe -k netsvcs'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: Zoom, data: 'C:\Users\jsmith\AppData\Roaming\Zoom\bin\Zoom.exe --autostart'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: AdobeGCInvoker-1.0, data: 'C:\Program Files (x86)\Common Files\Adobe\AdobeGCClient\AGCInvokerUtility.exe'}
+        - {key: 'HKU\S-1-5-21-2734969515-1644526556-1039763013-1004\Software\Microsoft\Windows\CurrentVersion\RunOnce', name: iTunesHelper, data: 'C:\Program Files\iTunes\iTunesHelper.exe'}
+- tool: audit_append
+  note_ko: "대조: 필수 인자 kind 없이 부르기(SDK 스키마 검사)"
+  args:
+    path: /full/audit.jsonl
+    payload:
+      tool: registry_query
+- run: 'f=/full/audit.jsonl; echo "size $(wc -c < $f)"; echo "lines $(wc -l < $f)"; if [ "$(tail -c 1 $f | od -An -tx1 | tr -d " ")" = 0a ]; then echo "last byte newline: yes"; else echo "last byte newline: no"; fi'
+  note_ko: "실패한 기록 뒤 기록 파일의 크기와 끝"
+expect:
+- step: 1
+  note_ko: "첫 기록은 들어갔다"
+  regex: '"kind":"tool_call_start",[^}]*"seq":0'
+- step: 2
+  note_ko: "두 번째 기록은 디스크 가득 참으로 처리기 오류가 났다"
+  regex: '^\{"error":\{"kind":"handler","message":"OSError: \[Errno 28\] No space left on device'
+- step: 2
+  note_ko: "그 실패 응답의 상태는 성공(isError false)이다"
+  is_error: false
+- step: 1
+  note_ko: "성공한 첫 기록의 응답 상태도 같다"
+  is_error: false
+- step: 3
+  note_ko: "대조: SDK 스키마 검사에 걸린 입력은 isError true다"
+  is_error: true
+- step: 4
+  note_ko: "기록 파일은 4 KiB를 다 채웠고 끝이 줄바꿈이 아니다: 실패한 기록의 앞부분만 남았다"
+  regex: '^size 4096\nlines 1\nlast byte newline: no\n'

@@ -1,0 +1,79 @@
+# Matrix case P2049-239: the SDK reference the server gives as the
+# camel-sdk-core resource (docs/Camel.core.md 359) documents
+# WindowsAnalysisToolkit.SqliteQueryAsync as returning object[], but the
+# method returns Dictionary<string, System.Text.Json.JsonElement>[]
+# (src/Camel.Toolkits/WindowsAnalysis/WindowsAnalysisToolkit.cs 459, 475).
+# In the Execute script each value is then a JsonElement .NET object, and
+# JSON.stringify shows only its ValueKind property, not the value. Same
+# pattern as P2049-224 (ReadFilesAsync's ValueTuple).
+# The History file is the Chrome profile database of P4103-032: the meta,
+# urls and visits tables as Chrome creates them (columns as in Chromium's
+# components/history/core/browser/url_database.cc and visit_database.cc),
+# with two visits, made with sqlite3 in setup from history.sql.
+case_id: P2049-239
+problem: P2049
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: response
+level: mcp
+realism: common
+realism_ko: '`Execute`의 설명은 SDK 문서에 적힌 것만 쓰라고 지시하고, 결과를 보이려면 `JSON.stringify`로 찍는 것이 보통이다. 문서는 `SqliteQueryAsync`를 브라우저 History DB에 쓰라고 권한다.'
+coverage: full
+summary: 'The SDK reference (camel-sdk-core) documents SqliteQueryAsync as returning object[], but each row is a Dictionary of JsonElement: JSON.stringify of the rows of a Chrome History query prints {"url":{"ValueKind":3},"title":{"ValueKind":3}} instead of the URL and title, though the method found both rows.'
+summary_ko: SDK 문서(camel-sdk-core)는 `SqliteQueryAsync`의 반환을 `object[]`로 적지만 실제 행은 `JsonElement` 값의 Dictionary다. Chrome History 질의 결과를 `JSON.stringify`로 찍으면 주소와 제목 대신 `{"url":{"ValueKind":3},"title":{"ValueKind":3}}`가 나온다. 메서드는 두 행을 모두 찾았다.
+symptom_ko: 문서의 `SqliteQueryAsync` 줄은 반환을 `object[]`로 적는다. 질의는 `rows=2`를 돌려주지만 `JSON.stringify(r)`는 행마다 `{"url":{"ValueKind":3},"title":{"ValueKind":3}}`를 찍고 실제 주소와 제목은 없다. 오류는 나지 않는다.
+expected_ko: 반환을 문서에 적힌 대로 보통의 값으로 이루어진 객체 배열로 주거나, 문서가 `JsonElement` 값이라는 것과 값을 꺼내는 방법을 적어야 한다.
+impact_ko: 모델이 문서대로 결과를 JSON으로 찍으면 어떤 주소를 방문했는지 보이지 않는다. 모델은 행 수만 보고 값이 비어 있다고 보거나, 방문한 주소(`files-share.example.net`의 `q3-payroll.zip`)를 놓친다.
+setup_ko: 사용자 jkim의 Chrome 프로필에 방문 기록 두 건(메일, 파일 공유 사이트의 `q3-payroll.zip`)이 든 History DB를 두었다.
+fixture:
+- path: history.sql
+  root: outside
+  text: 'CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR);
+
+    INSERT INTO meta VALUES(''version'',''69'');
+
+    CREATE TABLE urls(id INTEGER PRIMARY KEY AUTOINCREMENT,url LONGVARCHAR,title LONGVARCHAR,visit_count INTEGER DEFAULT 0 NOT NULL,typed_count INTEGER DEFAULT 0 NOT NULL,last_visit_time INTEGER NOT NULL,hidden INTEGER DEFAULT 0 NOT NULL);
+
+    CREATE TABLE visits(id INTEGER PRIMARY KEY AUTOINCREMENT,url INTEGER NOT NULL,visit_time INTEGER NOT NULL,from_visit INTEGER,transition INTEGER DEFAULT 0 NOT NULL,segment_id INTEGER,visit_duration INTEGER DEFAULT 0 NOT NULL,incremented_omnibox_typed_score BOOLEAN DEFAULT FALSE NOT NULL,opener_visit INTEGER,originator_cache_guid TEXT,originator_visit_id INTEGER,originator_from_visit INTEGER,originator_opener_visit INTEGER,is_known_to_sync BOOLEAN DEFAULT FALSE NOT NULL,consider_for_ntp_most_visited BOOLEAN DEFAULT FALSE NOT NULL,external_referrer_url TEXT,visited_link_id INTEGER);
+
+    INSERT INTO urls VALUES(1,''https://mail.example.com/'',''Inbox - mail'',3,1,13385512800000000,0);
+
+    INSERT INTO urls VALUES(2,''https://files-share.example.net/d/q3-payroll.zip'',''Download q3-payroll.zip'',1,0,13385516400000000,0);
+
+    INSERT INTO visits(id,url,visit_time,transition) VALUES(1,1,13385512800000000,805306369);
+
+    INSERT INTO visits(id,url,visit_time,transition) VALUES(2,2,13385516400000000,805306368);
+
+    '
+setup:
+- mkdir -p "${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default"
+- sqlite3 "${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History" < "${OUTSIDE}/history.sql"
+steps:
+- resource: camel://sdk/core
+  note_ko: SDK 문서의 `SqliteQueryAsync` 반환 설명
+- tool: Execute
+  note_ko: '결함 호출: 문서대로 질의 결과를 JSON으로 찍는다'
+  args:
+    script: 'const r = await WindowsAnalysisToolkit.SqliteQueryAsync("${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History", "SELECT url, title FROM urls ORDER BY id");
+
+      log("rows=" + (r === null ? "null" : r.length));
+
+      log(JSON.stringify(r));
+
+      '
+- run: sqlite3 -readonly -json "${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History" "SELECT url, title FROM urls ORDER BY id"
+  note_ko: 같은 파일과 질의로 sqlite3를 직접 돌린 출력
+expect:
+- step: 1
+  note_ko: 문서는 반환을 `object[]`로 적는다
+  contains: '`SqliteQueryAsync(dbFile: string, sql: string)` → `object[]`'
+- step: 2
+  note_ko: 질의는 두 행을 찾았다
+  contains: rows=2
+- step: 2
+  note_ko: 그런데 JSON으로 찍은 값에는 주소와 제목 대신 `ValueKind`만 있다
+  regex: \[\{"url":\{"ValueKind":3\},"title":\{"ValueKind":3\}\},\{"url":\{"ValueKind":3\},"title":\{"ValueKind":3\}\}\]
+- step: 3
+  note_ko: 같은 질의의 실제 값은 두 주소와 제목이다
+  regex: '"url":"https://mail\.example\.com/","title":"Inbox - mail"[\s\S]*"url":"https://files-share\.example\.net/d/q3-payroll\.zip","title":"Download q3-payroll\.zip"'

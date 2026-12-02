@@ -1,0 +1,101 @@
+# Matrix case P4095-107: WindowsAnalysisToolkit.SqliteQueryAsync
+# (src/Camel.Toolkits/WindowsAnalysis/WindowsAnalysisToolkit.cs 459-479)
+# runs `sqlite3 -readonly -json <db> <sql>` and deserializes the whole output
+# as one Dictionary<string, JsonElement>[] (475). Its catch { return []; }
+# (477) turns any exception into an empty result, which cannot be told from
+# a query that matched nothing, and the summary promises null on failure
+# (457). With two statements sqlite3 prints one JSON array per statement and
+# exits 0; Deserialize throws on the second array.
+# The History file is the Chrome profile database of P4103-032: the meta,
+# urls and visits tables as Chrome creates them (columns as in Chromium's
+# components/history/core/browser/url_database.cc and visit_database.cc),
+# with two visits, made with sqlite3 in setup from history.sql.
+case_id: P4095-107
+problem: P4095
+server: camel
+variant: camel-63f4cb2
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: 모델은 `Execute` 스크립트에서 SQL을 직접 쓰고, 표 두 개를 한 번에 보려고 세미콜론으로 이은 문장 둘을 넘길 수 있다. sqlite3 셸은 이를 정상으로 실행한다. 같은 `catch`는 sqlite3 출력을 역직렬화하지 못하는 다른 경우에도 걸린다.
+coverage: 'partial: sqlite3 output that is two JSON arrays; any other exception in the method (another output Deserialize cannot read) takes the same catch'
+coverage_ko: sqlite3 출력이 JSON 배열 두 개인 경우만 보였다. 메서드 안의 다른 예외(역직렬화할 수 없는 다른 출력)도 같은 `catch`를 지난다.
+summary: 'SqliteQueryAsync given two SELECT statements on a Chrome History file returns [] with no message: sqlite3 exits 0 with two JSON arrays holding one row each, the method''s Deserialize throws on the second array, and catch { return []; } turns that into an empty result, the same [] a query matching no row returns.'
+summary_ko: Chrome History에 SELECT 문 둘을 이어 `SqliteQueryAsync`에 주면 이유 없이 빈 결과 `[]`가 돌아온다. sqlite3는 행이 하나씩 든 JSON 배열 둘을 내고 정상 종료하는데, 메서드의 역직렬화가 두 번째 배열에서 예외를 내고 `catch { return []; }`가 이를 빈 결과로 바꾼다. 일치하는 행이 없는 질의도 같은 `[]`를 돌려준다.
+symptom_ko: 문장 둘을 이은 질의에 메서드는 `rows=0`, `[]`를 돌려주고 오류나 안내가 없다. 행이 없는 질의도 같은 `rows=0`, `[]`다. 같은 파일과 질의로 sqlite3를 직접 돌리면 종료 코드 0으로 `https://mail.example.com/`과 `files-share.example.net`의 방문 행을 낸다.
+expected_ko: sqlite3 출력을 읽지 못하면 빈 결과가 아니라 실패와 그 이유(출력을 해석하지 못함)를 돌려주어야 한다. 메서드 설명대로 실패를 null로 알리는 것도 빈 결과와는 구별된다.
+impact_ko: 모델은 이 History에 그 주소의 방문 기록이 없다고 읽고, `files-share.example.net`에서 `q3-payroll.zip`을 받은 방문 같은 기록을 놓친다.
+setup_ko: 사용자 jkim의 Chrome 프로필에 방문 기록 두 건(메일, 파일 공유 사이트의 `q3-payroll.zip`)이 든 History DB를 두었다.
+fixture:
+- path: history.sql
+  root: outside
+  text: 'CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR);
+
+    INSERT INTO meta VALUES(''version'',''69'');
+
+    CREATE TABLE urls(id INTEGER PRIMARY KEY AUTOINCREMENT,url LONGVARCHAR,title LONGVARCHAR,visit_count INTEGER DEFAULT 0 NOT NULL,typed_count INTEGER DEFAULT 0 NOT NULL,last_visit_time INTEGER NOT NULL,hidden INTEGER DEFAULT 0 NOT NULL);
+
+    CREATE TABLE visits(id INTEGER PRIMARY KEY AUTOINCREMENT,url INTEGER NOT NULL,visit_time INTEGER NOT NULL,from_visit INTEGER,transition INTEGER DEFAULT 0 NOT NULL,segment_id INTEGER,visit_duration INTEGER DEFAULT 0 NOT NULL,incremented_omnibox_typed_score BOOLEAN DEFAULT FALSE NOT NULL,opener_visit INTEGER,originator_cache_guid TEXT,originator_visit_id INTEGER,originator_from_visit INTEGER,originator_opener_visit INTEGER,is_known_to_sync BOOLEAN DEFAULT FALSE NOT NULL,consider_for_ntp_most_visited BOOLEAN DEFAULT FALSE NOT NULL,external_referrer_url TEXT,visited_link_id INTEGER);
+
+    INSERT INTO urls VALUES(1,''https://mail.example.com/'',''Inbox - mail'',3,1,13385512800000000,0);
+
+    INSERT INTO urls VALUES(2,''https://files-share.example.net/d/q3-payroll.zip'',''Download q3-payroll.zip'',1,0,13385516400000000,0);
+
+    INSERT INTO visits(id,url,visit_time,transition) VALUES(1,1,13385512800000000,805306369);
+
+    INSERT INTO visits(id,url,visit_time,transition) VALUES(2,2,13385516400000000,805306368);
+
+    '
+setup:
+- mkdir -p "${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default"
+- sqlite3 "${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History" < "${OUTSIDE}/history.sql"
+steps:
+- tool: Execute
+  note_ko: '결함 호출: SELECT 문 둘을 이은 질의'
+  args:
+    script: 'const r = await WindowsAnalysisToolkit.SqliteQueryAsync("${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History", "SELECT url FROM urls WHERE id = 1; SELECT urls.url, visits.visit_time FROM visits JOIN urls ON urls.id = visits.url WHERE urls.id = 2");
+
+      log("rows=" + (r === null ? "null" : r.length));
+
+      log("json=" + JSON.stringify(r));
+
+      '
+- tool: Execute
+  note_ko: '대조: 일치하는 행이 없는 질의'
+  args:
+    script: 'const r = await WindowsAnalysisToolkit.SqliteQueryAsync("${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History", "SELECT url FROM urls WHERE url LIKE ''%nomatch.example%''");
+
+      log("rows=" + (r === null ? "null" : r.length));
+
+      log("json=" + JSON.stringify(r));
+
+      '
+- tool: Execute
+  note_ko: '대조: 두 문장을 따로 보낸다'
+  args:
+    script: 'const a = await WindowsAnalysisToolkit.SqliteQueryAsync("${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History", "SELECT url FROM urls WHERE id = 1");
+
+      const b = await WindowsAnalysisToolkit.SqliteQueryAsync("${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History", "SELECT urls.url, visits.visit_time FROM visits JOIN urls ON urls.id = visits.url WHERE urls.id = 2");
+
+      log("first=" + a.length + " second=" + b.length);
+
+      '
+- run: sqlite3 -readonly -json "${EVIDENCE}/Users/jkim/AppData/Local/Google/Chrome/User Data/Default/History" "SELECT url FROM urls WHERE id = 1; SELECT urls.url, visits.visit_time FROM visits JOIN urls ON urls.id = visits.url WHERE urls.id = 2"; echo "exit=$?"
+  note_ko: 같은 파일과 같은 질의로 sqlite3를 직접 돌린다
+expect:
+- step: 1
+  note_ko: 문장 둘을 이은 질의는 빈 결과만 돌려준다
+  regex: \Arows=0\njson=\[\]\n
+- step: 1
+  note_ko: 응답에 실패나 해석 오류의 표시가 없다
+  not_regex: (?i)error|exception|null
+- step: 2
+  note_ko: 정말 일치가 없는 질의도 같은 빈 결과다
+  regex: \Arows=0\njson=\[\]\n
+- step: 3
+  note_ko: 두 문장을 따로 보내면 각각 한 행씩 나온다
+  contains: first=1 second=1
+- step: 4
+  note_ko: sqlite3는 같은 질의를 정상 종료하며 행이 든 JSON 배열 둘을 낸다
+  regex: \[\{"url":"https://mail\.example\.com/"\}\]\n\[\{"url":"https://files-share\.example\.net/d/q3-payroll\.zip","visit_time":13385516400000000\}\]\nexit=0
