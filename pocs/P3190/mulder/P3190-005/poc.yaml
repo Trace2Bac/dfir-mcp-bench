@@ -1,0 +1,139 @@
+# Matrix case P3190-005: the output_hash in a tool_call entry of the call
+# record (<case_id>.audit.jsonl) is not taken from the response. hash_output
+# (helpers.py 234-237) hashes whatever it is given, and list_directory gives
+# it {"count": len(entries)} (artifacts.py 509-516) while its response holds
+# the entries (517-523); read_evidence_file gives it {"size": file_size},
+# the size of the whole file (610, 622-629), while its response holds the
+# content it read, up to max_bytes (589-591, 613-630). README.md 147 says the
+# record keeps "every tool invocation with BLAKE2b output hashes", and the
+# docstring of hash_output calls the value "a BLAKE2b commitment to the
+# complete JSON form of *output*" (helpers.py 235).
+# So two successful calls of one tool that return different results with
+# the same count, or of a file of the same size, get the same output_hash.
+# blake2b-256 of '{"count": 2}' (json.dumps with sort_keys=True, as
+# hash_output does) is 4f35186e...9715 and of '{"size": 881}' is
+# d79e9db1...72ba; the last step computes both with the server's own
+# hash_output in the image.
+# Fixtures: the stock Debian/Ubuntu /etc/cron.d files of e2fsprogs
+# (e2scrub_all) and php-common (php), user crontabs with the header
+# crontab(1) writes (vixie cron, "(- installed on ...)" when read from
+# stdin), and an auth.log in the OpenSSH, systemd-logind and sudo formats.
+case_id: P3190-005
+problem: P3190
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "리눅스 침해 조사에서 지속성을 찾을 때 시스템 cron 폴더와 사용자 crontab 폴더를 차례로 나열하는 것은 기본 절차이고, 두 폴더의 항목 수가 같은 일은 흔하다. 큰 로그를 앞부분만 읽어 형식을 본 뒤 다시 읽는 호출도 생길 수 있다."
+coverage: "partial: list_directory and read_evidence_file are run; the other tools that hash a count or a summary (the windowed_response tools, filter_timeline, export_timeline_slice, yara_scan_files, list_files, get_investigation_summary and others) are seen in the code only"
+coverage_ko: "`list_directory`와 `read_evidence_file`만 실행했다. 건수나 요약에서 해시를 구하는 다른 도구(`windowed_response`를 쓰는 도구, `filter_timeline`, `export_timeline_slice`, `yara_scan_files`, `list_files`, `get_investigation_summary` 등)는 코드로만 보았다."
+summary: >-
+  On the same evidence, list_directory on etc/cron.d (two stock jobs) and on
+  var/spool/cron/crontabs (the root and www-data crontabs) both succeed with
+  different entries, yet their two audit entries carry the same output_hash,
+  the hash of {"count": 2}; read_evidence_file on one auth.log with
+  max_bytes 512 and with the default both succeed with different content,
+  yet both entries carry the hash of {"size": 881}.
+summary_ko: "같은 증거에서 `list_directory`로 `etc/cron.d`(배포판 기본 작업 2개)와 `var/spool/cron/crontabs`(`root`, `www-data`의 crontab)를 나열하면 두 응답의 항목은 다른데 호출 기록의 두 `output_hash`는 `{\"count\": 2}`의 해시로 같다. 같은 `auth.log`를 `read_evidence_file`로 512바이트만 읽은 호출과 전부 읽은 호출도 내용이 다른데 둘 다 `{\"size\": 881}`의 해시를 받는다."
+symptom_ko: "서버는 `list_directory`의 `output_hash`를 응답의 항목이 아니라 항목 수 `{\"count\": 2}`에서 구하고, `read_evidence_file`의 `output_hash`를 읽어 돌려준 내용이 아니라 파일 전체 크기 `{\"size\": 881}`에서 구한다. 그래서 결과가 다른 두 성공 호출이 같은 해시로 기록된다."
+expected_ko: "`output_hash`는 그 호출이 실제로 돌려준 응답(나열한 항목, 읽은 내용)에서 구해야 한다. 요약에서 구한다면 무엇(건수, 크기)에서 구했는지 기록에 밝혀야 한다."
+impact_ko: "기록의 `output_hash`로는 `crontabs` 나열 응답에 `www-data`의 crontab이 있었는지, `auth.log`를 읽은 호출이 `sudo`로 `www-data`의 `crontab`을 바꾼 줄까지 돌려주었는지 확인할 수 없다. README가 출력 해시라고 설명하는 값이 `cron.d` 나열과 `crontabs` 나열에서 같고, 512바이트만 돌려준 읽기와 전부 돌려준 읽기에서도 같다."
+setup_ko: "침해된 리눅스 웹 서버 `web01`에서 모은 증거로 사건을 만들었다. `etc/cron.d`에는 배포판 기본 작업 2개(`e2scrub_all`, `php`)가, `var/spool/cron/crontabs`에는 사용자 crontab 2개(`root`, `www-data`)가 있고, `www-data`의 crontab에는 `/var/tmp/.s/sync.sh`를 10분마다 실행하는 줄이 있다. `var/log/auth.log`는 SSH 로그인 뒤 `sudo`로 `www-data`의 `crontab`을 바꾼 줄까지 담은 881바이트 로그다."
+fixture:
+  - path: web01/etc/cron.d/e2scrub_all
+    text: |
+      30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron
+      10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r
+  - path: web01/etc/cron.d/php
+    text: |
+      # /etc/cron.d/php@PHP_VERSION@: crontab fragment for PHP
+      #  This purges session files in session.save_path older than X,
+      #  where X is defined in seconds as the largest value of
+      #  session.gc_maxlifetime from all your SAPI php.ini files
+      #  or 24 minutes if not defined.  The script triggers only
+      #  when session.save_handler=files.
+      #
+      #  WARNING: The scripts tries hard to honour all relevant
+      #  session PHP options, but if you do something unusual
+      #  you have to disable this script and take care of your
+      #  sessions yourself.
+
+      # Look for and purge old sessions every 30 minutes
+      09,39 *     * * *     root   [ -x /usr/lib/php/sessionclean ] && if [ ! -d /run/systemd/system ]; then /usr/lib/php/sessionclean; fi
+  - path: web01/var/spool/cron/crontabs/root
+    text: |
+      # DO NOT EDIT THIS FILE - edit the master and reinstall.
+      # (/tmp/crontab.Hq2LwS/crontab installed on Tue Jan 13 09:12:40 2026)
+      # (Cron version -- $Id: crontab.c,v 2.13 1994/01/17 03:20:37 vixie Exp $)
+      30 1 * * * /usr/local/sbin/db-backup.sh >/dev/null 2>&1
+  - path: web01/var/spool/cron/crontabs/www-data
+    text: |
+      # DO NOT EDIT THIS FILE - edit the master and reinstall.
+      # (- installed on Mon Mar  2 10:17:44 2026)
+      # (Cron version -- $Id: crontab.c,v 2.13 1994/01/17 03:20:37 vixie Exp $)
+      */10 * * * * /var/tmp/.s/sync.sh >/dev/null 2>&1
+  - path: web01/var/log/auth.log
+    text: |
+      Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2
+      Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2
+      Mar  2 10:14:11 web01 sshd[2213]: Failed password for root from 203.0.113.9 port 51530 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+      Mar  2 10:15:41 web01 systemd-logind[612]: New session 14 of user deploy.
+      Mar  2 10:17:44 web01 sudo:   deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=www-data ; COMMAND=/usr/bin/crontab -
+      Mar  2 10:17:44 web01 sudo: pam_unix(sudo:session): session opened for user www-data(uid=33) by deploy(uid=1001)
+      Mar  2 10:17:51 web01 sudo: pam_unix(sudo:session): session closed for user www-data
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    timeout_s: 300
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-302
+  - tool: list_directory
+    note_ko: "결함 호출 1: 시스템 cron 작업 폴더 나열(항목 2개)"
+    args:
+      path: ${EVIDENCE}/web01/etc/cron.d
+  - tool: list_directory
+    note_ko: "결함 호출 2: 사용자 crontab 폴더 나열(항목 2개, 다른 항목)"
+    args:
+      path: ${EVIDENCE}/web01/var/spool/cron/crontabs
+  - tool: read_evidence_file
+    note_ko: "결함 호출 3: `auth.log` 앞 512바이트만 읽기"
+    args:
+      file_path: ${EVIDENCE}/web01/var/log/auth.log
+      max_bytes: 512
+  - tool: read_evidence_file
+    note_ko: "결함 호출 4: 같은 `auth.log`를 기본값으로 전부 읽기"
+    args:
+      file_path: ${EVIDENCE}/web01/var/log/auth.log
+  - run: |
+      python3 -c "from mulder.server.helpers import hash_output; import os; n = os.path.getsize('${EVIDENCE}/web01/var/log/auth.log'); print('auth.log size', n); print('hash_output({\"count\": 2}) =', hash_output({'count': 2})); print('hash_output({\"size\": %d}) =' % n, hash_output({'size': n}))"
+    note_ko: "비교: 서버의 `hash_output`으로 건수와 크기만 해시한 값"
+expect:
+  - step: 2
+    note_ko: "`cron.d` 나열은 성공하고 `e2scrub_all`, `php` 두 항목을 돌려준다"
+    regex: '"status": "success"[\s\S]*"name": "e2scrub_all"[\s\S]*"name": "php"[\s\S]*"result_count": 2\b'
+  - step: 3
+    note_ko: "`crontabs` 나열도 성공하고 다른 두 항목 `root`, `www-data`를 돌려준다"
+    regex: '"status": "success"[\s\S]*"name": "root"[\s\S]*"name": "www-data"[\s\S]*"result_count": 2\b'
+  - file_regex: ${DB_DIR}/ir-2026-302.audit.jsonl
+    note_ko: "두 나열 항목의 `output_hash`가 `{\"count\": 2}`의 해시로 같다"
+    pattern: '"tool_name":"list_directory","params":\{"path":"[^"]*/web01/etc/cron\.d","recursive":false\},"output_hash":"blake2b:4f35186ea98b49e080a6ecc09d7280604b860033d8276adcefd5a7b0b30a9715"[\s\S]*"tool_name":"list_directory","params":\{"path":"[^"]*/web01/var/spool/cron/crontabs","recursive":false\},"output_hash":"blake2b:4f35186ea98b49e080a6ecc09d7280604b860033d8276adcefd5a7b0b30a9715"'
+  - step: 4
+    note_ko: "512바이트 읽기는 성공하고 잘린 내용을 돌려준다"
+    regex: '"status": "success"[\s\S]*"file_size": 881,\s*"truncated": true'
+  - step: 4
+    note_ko: "잘린 내용에는 `sudo`로 `crontab`을 바꾼 줄이 없다"
+    not_contains: "COMMAND=/usr/bin/crontab -"
+  - step: 5
+    note_ko: "전부 읽기는 성공하고 그 줄까지 돌려준다"
+    regex: '"status": "success"[\s\S]*COMMAND=/usr/bin/crontab -[\s\S]*"file_size": 881,\s*"truncated": false'
+  - file_regex: ${DB_DIR}/ir-2026-302.audit.jsonl
+    note_ko: "두 읽기 항목의 `output_hash`가 `{\"size\": 881}`의 해시로 같다"
+    pattern: '"tool_name":"read_evidence_file","params":\{"file_path":"[^"]*/web01/var/log/auth\.log","max_bytes":512\},"output_hash":"blake2b:d79e9db1e0ce7bb92389b07dce7ce7ed87488f639a695c961913f702904e72ba"[\s\S]*"tool_name":"read_evidence_file","params":\{"file_path":"[^"]*/web01/var/log/auth\.log","max_bytes":1048576\},"output_hash":"blake2b:d79e9db1e0ce7bb92389b07dce7ce7ed87488f639a695c961913f702904e72ba"'
+  - step: 6
+    note_ko: "기록된 두 값은 서버의 `hash_output`에 건수와 크기만 넣은 값이다"
+    regex: 'hash_output\(\{"count": 2\}\) = blake2b:4f35186ea98b49e080a6ecc09d7280604b860033d8276adcefd5a7b0b30a9715[\s\S]*hash_output\(\{"size": 881\}\) = blake2b:d79e9db1e0ce7bb92389b07dce7ce7ed87488f639a695c961913f702904e72ba'

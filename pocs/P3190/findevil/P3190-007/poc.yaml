@@ -1,0 +1,71 @@
+# Matrix case P3190-007: hexdump writes the requested length, not the number
+# of bytes xxd dumped, as the result of its call record
+# (src/findevil/server.py:345-353: `length = min(length, 4096)`, then
+# `_audit("hexdump", {...}, f"{length} bytes")`). xxd stops at the end of the
+# file, so a successful call on a file shorter than `length`, or at an
+# `offset` near its end, returns fewer bytes than the record says.
+# Only successful calls are used here; a call where xxd fails is P3081-004.
+# The server is started with FINDEVIL_LOGS_DIR=${DB_DIR}, so the call record
+# is ${DB_DIR}/audit.json (src/findevil/server.py:27-55).
+case_id: P3190-007
+problem: P3190
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "`hexdump`의 기본 `length`는 512바이트라, 512바이트보다 작은 설정 파일이나 스크립트를 기본값으로 보면 늘 생긴다. 큰 파일을 512바이트씩 넘겨 볼 때 마지막 조각도 마찬가지다."
+coverage: full
+summary: "hexdump on a 29-byte /etc/ld.so.preload with the default length dumps 29 bytes, and on a 600-byte file at offset 512 dumps the last 88 bytes, but audit.json records both successful calls with the result \"512 bytes\", the length requested, so the record does not show how many bytes each call returned."
+summary_ko: "`hexdump`는 29바이트인 `/etc/ld.so.preload`를 기본값으로 덤프하면 29바이트를 내고, 600바이트 파일을 `offset` 512에서 덤프하면 남은 88바이트를 낸다. 그런데 `audit.json`은 성공한 두 호출의 결과를 모두 요청한 크기인 `512 bytes`로 적어, 기록으로는 각 호출이 실제로 낸 바이트 수를 알 수 없다."
+symptom_ko: "이 서버는 `xxd`가 실제로 덤프한 바이트 수가 아니라 요청한 `length`를 `hexdump` 호출 기록의 `result_summary`에 `512 bytes`로 적는다."
+expected_ko: "호출 기록의 결과에는 이번 호출이 실제로 덤프한 바이트 수를 적어야 한다."
+impact_ko: "기록만 보면 29바이트 파일 전체와 88바이트 남은 조각을 각각 512바이트 덤프한 것으로 읽게 되어, 기록의 크기로 그 호출이 실제로 낸 결과를 확인할 수 없다."
+setup_ko: "29바이트짜리 `/etc/ld.so.preload`와 600바이트짜리 실행 파일을 증거 폴더에 두었다."
+fixture:
+  - path: case01/etc/ld.so.preload
+    # 29 bytes: one library path and a newline
+    text: "/usr/local/lib/libsysutil.so\n"
+  - path: case01/usr/local/bin/netd
+    # ELF64 little-endian header start, zero-filled to 600 bytes
+    hex: 7f454c4602010100000000000000000002003e0001000000
+    size: 600
+steps:
+  - tool: hexdump
+    note_ko: "결함 호출: 512바이트보다 작은 설정 파일을 기본값으로 덤프한다"
+    timeout_s: 300
+    args:
+      path: ${EVIDENCE}/case01/etc/ld.so.preload
+  - tool: hexdump
+    note_ko: "600바이트 파일의 처음 512바이트를 덤프한다"
+    timeout_s: 300
+    args:
+      path: ${EVIDENCE}/case01/usr/local/bin/netd
+  - tool: hexdump
+    note_ko: "결함 호출: 이어서 다음 512바이트를 요청한다. 남은 것은 88바이트다"
+    timeout_s: 300
+    args:
+      path: ${EVIDENCE}/case01/usr/local/bin/netd
+      offset: 512
+  - tool: get_audit_trail
+    note_ko: "세 호출의 기록을 다시 읽는다"
+    timeout_s: 300
+    args:
+      filter_tool: hexdump
+expect:
+  - step: 1
+    note_ko: "호출은 성공했고 덤프는 `0x10` 줄의 `ibsysutil.so.`(13바이트)에서 끝난다. 29바이트만 덤프했다"
+    regex: '\n00000010: [0-9a-f ]+ ibsysutil\.so\.\n?\Z'
+  - step: 3
+    note_ko: "호출은 성공했고 덤프는 `0x250` 줄의 8바이트에서 끝난다. `0x200`부터 88바이트만 덤프했다"
+    regex: '\n00000250: 0000 0000 0000 0000 +\.{8}\n?\Z'
+  - file_regex: ${DB_DIR}/audit.json
+    note_ko: "29바이트를 덤프한 호출이 기록 파일에 `512 bytes`로 남는다"
+    pattern: '"tool": "hexdump", "params": \{"path": "[^"]*/case01/etc/ld\.so\.preload", "offset": 0, "length": 512\}, "result_summary": "512 bytes"\}'
+  - file_regex: ${DB_DIR}/audit.json
+    note_ko: "88바이트를 덤프한 호출도 기록 파일에 `512 bytes`로 남는다"
+    pattern: '"tool": "hexdump", "params": \{"path": "[^"]*/case01/usr/local/bin/netd", "offset": 512, "length": 512\}, "result_summary": "512 bytes"\}'
+  - step: 4
+    note_ko: "기록을 다시 읽는 `get_audit_trail`도 두 호출의 결과를 `512 bytes`로 보여 준다"
+    regex: '(?s)/case01/etc/ld\.so\.preload", "offset": 0, "length": 512\}\n  result: 512 bytes\n.*/case01/usr/local/bin/netd", "offset": 512, "length": 512\}\n  result: 512 bytes'

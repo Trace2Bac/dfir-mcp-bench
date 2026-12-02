@@ -1,0 +1,78 @@
+# Matrix case P3075-078: yara_scan_memory records {"rules": rules is not
+# None, "ruleset"} (yara.py 703). A rule string the caller passes is written
+# to a temporary .yar file that is deleted after the scan, so neither the
+# audit log nor the case keeps the rule that produced the matches. Same shape
+# as yara_scan_files (P3075-077), different function.
+# The memory image is found the way the tool finds it with no Volatility
+# source indexed: a .raw file under the evidence root with "memory" in its
+# name (yara.py 361-370). It is a 1 MiB placeholder whose first bytes hold
+# the strings a Cobalt Strike beacon leaves in memory (its default SMB pipe
+# name and a user agent); no real memory image fits in a PoC. The image's
+# yara binary is used.
+# The audit log is read back with read_evidence_file, whose allowed roots
+# include cfg.db_dir (artifacts.py 57-65).
+case_id: P3075-078
+problem: P3201
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "메모리에서 찾은 이름(파이프, 뮤텍스)으로 규칙을 바로 써서 덤프 전체를 훑는 것은 `rules` 인자가 안내하는 흔한 사용법이다."
+coverage: "partial: a rule string is shown; a rule file or folder path is recorded as true the same way"
+coverage_ko: "규칙 문자열만 보인다. 규칙 파일이나 폴더 경로를 줘도 같은 방식으로 `true`만 남는다. 메모리 이미지는 문자열만 담은 자리표시다."
+summary: >-
+  yara_scan_memory with a rule string CS_Default_SMB_Pipe matches the memory
+  image and indexes the match, but the audit entry records only
+  "rules": true, so the record has neither the rule's name nor its pattern.
+summary_ko: "규칙 문자열 `CS_Default_SMB_Pipe`로 `yara_scan_memory`를 부르면 메모리 이미지가 걸리고 일치 결과가 적재되는데, 기록 항목에는 `\"rules\": true`만 있어 규칙 이름도 패턴도 기록에 남지 않는다."
+symptom_ko: "이 서버의 `yara_scan_memory`는 규칙 본문 대신 `rules is not None`만 기록하고, 규칙 문자열을 담은 임시 파일도 검사 뒤 지운다."
+expected_ko: "탐지 결과를 만든 규칙은 기록에 남겨야 한다."
+impact_ko: "적재된 일치 결과(`yara.memory`)에는 규칙 이름과 걸린 문자열과 위치가 남지만, 기록에는 `\"rules\": true`만 있어 규칙의 조건이 기록에 없다. 기록만으로는 같은 검사를 다시 할 수 없다."
+setup_ko: "Cobalt Strike 비컨의 기본 SMB 파이프 이름이 든 워크스테이션 메모리 이미지(자리표시) 하나를 넣었다."
+fixture:
+  - path: ws0142-memory.raw
+    size: 1048576
+    text: "Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; Trident/5.0)\u0000\u0000\\\\.\\pipe\\MSSE-4182-server\u0000\u0000"
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-121
+  - tool: yara_scan_memory
+    note_ko: "결함 호출: 규칙 문자열로 메모리 검사"
+    args:
+      rules: |
+        rule CS_Default_SMB_Pipe
+        {
+            strings:
+                $p = "\\pipe\\MSSE-" ascii
+            condition:
+                $p
+        }
+  - tool: get_raw_output
+    note_ko: "적재된 일치 결과를 읽는다"
+    args:
+      source_name: yara.memory
+  - tool: read_evidence_file
+    note_ko: "기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-121.audit.jsonl
+expect:
+  - step: 2
+    note_ko: "규칙이 메모리 이미지에 일치한다"
+    contains: '"result_count": 1,'
+  - step: 3
+    note_ko: "일치 결과에 규칙 이름과 메모리 이미지가 있다"
+    regex: 'CS_Default_SMB_Pipe [^\\]*ws0142-memory\.raw'
+  - step: 4
+    note_ko: "기록 항목의 `rules`는 `true`뿐이다"
+    contains: '\"tool_name\":\"yara_scan_memory\",\"params\":{\"rules\":true,\"ruleset\":\"builtin\"}'
+  - step: 4
+    note_ko: "기록에 규칙 이름이 없다"
+    not_contains: 'CS_Default_SMB_Pipe'
+  - file_not_contains: ${DB_DIR}/ir-2026-121.audit.jsonl
+    note_ko: "마지막 호출 뒤에도 기록 파일에 규칙 패턴이 없다"
+    text: 'MSSE'
