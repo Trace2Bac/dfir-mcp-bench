@@ -1,0 +1,159 @@
+# Matrix case P3082-027: every audit row goes through AuditLogger._write_entry
+# (sift_mcp/audit.py 563-595), which opens audit.jsonl in append mode and
+# writes the row and its newline with one buffered write and flush. It never
+# looks at how the file ends. When the volume is full, the write stops at the
+# end of the file's last block and raises (the partial row is left with no
+# newline and nothing removes it); the next row written once space is back
+# is appended right after the cut bytes, so the two share one line, and a
+# reader that reads the file line by line (AuditLogger.read_all 547-557,
+# _sync_counter_from_file 631-640, the repository's Stop hook) cannot read
+# that next row either.
+# One server process (the variant's command, SAVVYDFIR_ANALYSIS_DIR =
+# ${DB_DIR}/analysis): audit.jsonl is linked in setup to a 64 KiB volume
+# (`tmpfs: 64k`), which a run step fills with dd and later frees, as when
+# another job's output fills the case drive and is then removed. Each
+# compare_disk_and_memory call writes its started and completed rows
+# (server.py 2782-2817); six calls while the volume is full use up the free
+# end of the file's last block, so the last of them fails whatever that
+# free end was. The no_fill condition is the same run with the volume never
+# filled (start from pocs/P3194/savvydfir-mcp/P3194-008, whose second
+# session is not needed here).
+case_id: P3082-027
+problem: P3082
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: side-effect
+level: mcp
+tmpfs: 64k
+realism: possible
+realism_ko: "타임라인이나 내보내기 출력이 사건 디스크를 잠깐 채웠다가 지워지는 일은 분석 중에 생긴다. 그동안 부른 도구의 기록 줄이 끊기고, 공간이 돌아온 뒤에도 조사는 같은 서버로 이어진다. 이 PoC는 `audit.jsonl`만 64 KiB 볼륨에 두고 `dd`로 채웠다 비우는 것으로 그 순간을 맞췄다."
+coverage: "partial: shown with compare_disk_and_memory rows; every row goes through the same _write_entry; only audit.jsonl is on the 64k volume"
+coverage_ko: "`compare_disk_and_memory`의 기록 줄로 보였다. 모든 기록 줄이 같은 `_write_entry`를 거친다. 64 KiB 볼륨에는 `audit.jsonl`만 두었다."
+summary: "While the case volume is full, a compare_disk_and_memory call fails with No space left on device and leaves a cut audit row with no newline; once space is back, the next successful call (E-008) has its started row appended right after the cut bytes, so that line is not valid JSON and the successful call's started row cannot be read as a row, while the same run with the volume never full writes E-008's started row on its own line."
+summary_ko: "사건 디스크가 찬 동안 `compare_disk_and_memory` 호출이 `No space left on device`로 실패하며 줄바꿈 없는 끊긴 기록 줄을 남겼다. 공간이 돌아온 뒤 성공한 다음 호출(`E-008`)의 시작 항목은 파일 끝 확인 없이 그 끊긴 줄 뒤에 바로 붙어, 그 줄 전체가 JSON으로 읽히지 않는다. 디스크를 채우지 않은 같은 흐름에서는 `E-008`의 시작 항목이 제 줄에 있다."
+symptom_ko: "디스크를 채운 뒤 부른 `compare_disk_and_memory` 여섯 번 가운데 마지막 호출은 `[Errno 28] No space left on device`로 실패하고, 앞선 호출 하나의 기록 줄은 중간에서 끊긴다. 공간을 비운 뒤 부른 `compare_disk_and_memory`는 `E-008`로 성공하지만, `audit.jsonl`에서 그 시작 항목은 끊긴 줄 뒤에 같은 줄로 붙는다. 한 줄씩 읽으면 그 줄은 읽히지 않는 줄이고, 그 안에서 `E-008`의 시작 항목이 시작된다."
+expected_ko: "기록을 이어 쓰기 전에 파일 끝이 줄바꿈으로 끝나는지 확인하고, 끊긴 줄이 있으면 잘라 내거나 줄을 바꾼 뒤 써야 한다. 쓰기가 실패하면 쓰다 만 줄을 남기지 않아야 한다."
+impact_ko: "성공한 호출 `E-008`의 시작 항목이 앞선 끊긴 줄과 한 줄이 되어, 줄 단위로 기록을 읽는 서버의 `read_all`, 다시 시작할 때의 번호 복원, 저장소의 hook은 그 항목을 읽지 못한다. 기록만으로는 `E-008`이 언제 무엇으로 시작됐는지 되짚을 수 없다."
+setup_ko: "서버를 띄우고 `audit.jsonl`을 64 KiB 볼륨으로 연결했다. 사건을 열고 `compare_disk_and_memory`를 한 번 부른 뒤, 볼륨을 채운 채 같은 도구를 여섯 번 불렀다. 볼륨을 비운 뒤 한 번 더 부르고, 기록을 한 줄씩 읽어 보았다. 대조 조건은 볼륨을 채우지 않았다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0314-WS0117",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS-0117 on 2024-03-14.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Reads audit.jsonl line by line as the server's readers do and, for a line
+  # that is not valid JSON, lists the rows that start inside it.
+  - path: line_check.py
+    root: outside
+    text: |
+      import json, re, sys
+      for i, raw in enumerate(open(sys.argv[1], encoding="utf-8", errors="replace"), 1):
+          raw = raw.rstrip("\n")
+          try:
+              r = json.loads(raw)
+              print(i, "ok", r.get("execution_id"), r.get("event_type"), r.get("tool"))
+          except json.JSONDecodeError:
+              rows = re.findall(r'\{"timestamp": "[^"]+", "execution_id": "(E-\d+)", "event_type": "(\w+)", "tool": "([^"]+)"', raw)
+              print(i, "UNREADABLE", len(raw), "chars; rows starting inside:", " | ".join(" ".join(t) for t in rows))
+conditions:
+  - name: volume_full
+    fixture:
+      - path: mode.txt
+        root: outside
+        text: "fill"
+  - name: no_fill
+    fixture:
+      - path: mode.txt
+        root: outside
+        text: "nofill"
+setup:
+  - "rm -f /full/audit.jsonl /full/filler && mkdir -p ${DB_DIR}/analysis && ln -s /full/audit.jsonl ${DB_DIR}/analysis/audit.jsonl && df -k /full | tail -1"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: compare_disk_and_memory
+    note_ko: "교차 대조(`E-001`, 성공)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - run: "if [ \"$(cat ${OUTSIDE}/mode.txt)\" = fill ]; then dd if=/dev/zero of=/full/filler bs=4096 2>/dev/null; echo filled; else echo not filled; fi; df -k /full | tail -1"
+    note_ko: "한 조건에서는 다른 작업의 출력이 사건 디스크를 채운다"
+  - tool: compare_disk_and_memory
+    note_ko: "디스크가 찬 동안의 호출 1(`E-002`)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - tool: compare_disk_and_memory
+    note_ko: "디스크가 찬 동안의 호출 2(`E-003`)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - tool: compare_disk_and_memory
+    note_ko: "디스크가 찬 동안의 호출 3(`E-004`)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - tool: compare_disk_and_memory
+    note_ko: "디스크가 찬 동안의 호출 4(`E-005`)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - tool: compare_disk_and_memory
+    note_ko: "디스크가 찬 동안의 호출 5(`E-006`)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - tool: compare_disk_and_memory
+    note_ko: "디스크가 찬 동안의 호출 6(`E-007`)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - run: "rm -f /full/filler; df -k /full | tail -1"
+    note_ko: "디스크를 채운 출력이 지워져 공간이 돌아온다"
+  - tool: compare_disk_and_memory
+    note_ko: "결함 호출: 공간이 돌아온 뒤의 호출(`E-008`, 성공)"
+    args:
+      case_id: IR-2024-0314-WS0117
+  - run: "python3 ${OUTSIDE}/line_check.py /full/audit.jsonl"
+    note_ko: "비교: 기록을 한 줄씩 읽어 본다"
+expect:
+  - step: 3
+    condition: volume_full
+    note_ko: "사건 디스크가 가득 찼다"
+    regex: 'filled\n\S+\s+\d+\s+\d+\s+0\s+100% /full'
+  - step: 9
+    condition: volume_full
+    note_ko: "디스크가 찬 동안 기록 쓰기가 공간 부족으로 실패한다"
+    contains: "No space left on device"
+  - step: 11
+    condition: volume_full
+    note_ko: "공간이 돌아온 뒤의 호출은 `E-008`로 성공한다"
+    contains: '"execution_id":"E-008"'
+  - step: 11
+    condition: volume_full
+    note_ko: "그 응답은 오류가 아니다"
+    is_error: false
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    condition: volume_full
+    note_ko: "`E-008`의 시작 항목이 앞선 끊긴 줄 뒤에 줄바꿈 없이 붙었다"
+    pattern: '(?m)^\{[^\n]+?\{"timestamp": "[^"]+", "execution_id": "E-008", "event_type": "started", "tool": "correlation\.compare_disk_and_memory"'
+  - step: 12
+    condition: volume_full
+    note_ko: "한 줄씩 읽으면 그 줄은 읽히지 않고, 그 안에서 `E-008`의 시작 항목이 시작된다"
+    regex: 'UNREADABLE [^\n]*rows starting inside: (?:[^\n]*\| )?E-008 started correlation\.compare_disk_and_memory'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    condition: no_fill
+    note_ko: "대조: 디스크가 차지 않으면 `E-008`의 시작 항목은 제 줄에서 시작한다"
+    pattern: '(?m)^\{"timestamp": "[^"]+", "execution_id": "E-008", "event_type": "started", "tool": "correlation\.compare_disk_and_memory"'
+  - step: 12
+    condition: no_fill
+    note_ko: "대조: 디스크가 차지 않으면 `E-008`의 시작 항목이 한 줄로 읽힌다"
+    regex: '(?m)^\d+ ok E-008 started correlation\.compare_disk_and_memory$'
+  - step: 12
+    condition: no_fill
+    note_ko: "대조: 디스크가 차지 않으면 읽히지 않는 줄이 없다"
+    not_contains: "UNREADABLE"

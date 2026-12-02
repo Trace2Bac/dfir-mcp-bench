@@ -1,0 +1,103 @@
+# Matrix case P3080-019: sigma_hunt takes its execution ID and writes the
+# started row (E-NNN, detection.sigma_hunt, command_line
+# "sigma_hunt('<evtx_path>', ...)") before anything else (server.py
+# 4117-4137). Its validation failures (4141-4194), Chainsaw's non-zero exit
+# (4561-4567) and success answer with that ID. When Chainsaw runs past its
+# 300-second limit on a single EVTX file, the TimeoutExpired branch returns
+# {"status": "error", "tool": "sigma_hunt", "error": "Chainsaw timed out
+# after 300 seconds."} with no execution_id field (4425-4431), so the
+# response cannot be tied to the started row of the same call. By code, the
+# other Chainsaw branches that end the call the same way also leave the ID
+# out (directory timeout with no fallback file 4446-4456, fallback timeout
+# 4469-4480, fallback start failure 4481-4489, start failure 4490-4495, no
+# process result 4497-4502).
+# Chainsaw: the server takes the first of "chainsaw", /usr/local/bin/chainsaw,
+# ... that answers `--version` with exit 0 (4206-4221). The stub below is put
+# first on PATH; it answers --version as Chainsaw 2.x does and stays busy on
+# `hunt`, as Chainsaw does on a large or slow EVTX. Its hunt output is never
+# read, so it writes none (start from pocs/P3081/savvydfir-mcp/P3081-025).
+case_id: P3080-019
+problem: P3080
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "Security.evtx가 수 GB인 서버나 오래 쌓인 로그에서는 Chainsaw가 Sigma 규칙 수천 개를 도는 데 5분을 넘길 수 있다. 서버 코드에 폴더 시간 초과 뒤 파일 하나로 다시 도는 경로가 있을 만큼 실제로 겪는 일이다."
+coverage: "partial: Chainsaw is a stub that answers --version and stays busy on hunt; only the single-file timeout branch is run, the other branches without execution_id are seen in the code"
+coverage_ko: "Chainsaw는 `--version`에 답하고 `hunt`에서 끝나지 않는 흉내 스크립트다. 실행으로 보인 것은 파일 하나의 시간 초과 갈래이고, `execution_id` 없이 끝나는 다른 갈래(폴더 시간 초과, 대체 파일 시간 초과, Chainsaw 시작 실패 등)는 코드로만 확인했다."
+summary: "sigma_hunt's rejected call answers with execution_id E-001, the ID of its record; the next sigma_hunt call, whose Chainsaw runs past 300 seconds, answers \"Chainsaw timed out after 300 seconds.\" with no execution_id at all, while audit.jsonl holds that call's started row E-002 with its EVTX path, so the timed-out response cannot be tied to its record."
+summary_ko: "인자를 거부한 `sigma_hunt` 호출은 응답에 자기 기록의 ID `E-001`을 싣는다. Chainsaw가 300초를 넘긴 다음 `sigma_hunt` 호출은 `execution_id` 칸 없이 시간 초과 오류만 돌려주는데, `audit.jsonl`에는 이 호출의 시작 항목 `E-002`가 EVTX 경로와 함께 남아 있어 응답과 기록 항목을 이을 수 없다."
+symptom_ko: "`response_format: markdown`으로 부른 `sigma_hunt`는 거부되고 응답에 `\"execution_id\":\"E-001\"`을 싣는다. Security.evtx로 부른 둘째 호출은 300초 넘게 걸린 뒤 `{\"status\":\"error\",\"tool\":\"sigma_hunt\",\"error\":\"Chainsaw timed out after 300 seconds.\"}`만 돌려준다. `audit.jsonl`에는 그 호출의 시작 항목이 `E-002`, `detection.sigma_hunt`, `sigma_hunt('.../Security.evtx', ...)`로 있다."
+expected_ko: "시간 초과로 끝난 호출도 거부나 실패 응답처럼 시작 항목의 `execution_id`를 응답에 실어야 한다."
+impact_ko: "시간 초과 응답을 받은 모델이나 분석가는 이 실패가 기록의 어느 항목인지 응답에서 알 수 없고, 기록을 보는 쪽은 `E-002`가 이 시간 초과 응답의 호출이라는 것을 도구 이름과 시각으로 짐작해야 한다."
+setup_ko: "사건을 연 뒤의 상황이다. WS07의 Security.evtx 하나를 두고, 5분 안에 끝나지 않는 Chainsaw를 PATH 앞에 두었다. 형식을 잘못 준 `sigma_hunt`를 한 번 부르고, 이어서 Security.evtx로 `sigma_hunt`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: chainsaw
+    text: |
+      #!/bin/sh
+      # Stub of Chainsaw 2.x (WithSecureLabs). `chainsaw --version` prints
+      # "chainsaw <version>" and exits 0, as the release binary does. `chainsaw
+      # hunt ...` stands for a hunt that has not finished: it prints Chainsaw's
+      # banner line and keeps running past sigma_hunt's 300-second limit.
+      case "$1" in
+        --version|-V) echo "chainsaw 2.10.1"; exit 0 ;;
+        hunt) echo "[+] Loading forensic artefacts from: $2" >&2; exec sleep 330 ;;
+        *) echo "error: unrecognized subcommand '$1'" >&2; exit 2 ;;
+      esac
+fixture:
+  - path: manifest.json
+    # The case manifest start_investigation reads (the shape of the
+    # repository's case-templates/manifest.json).
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Find what ran on WS07 on 2024-03-01.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for WS07's Security.evtx: the EVTX file header signature
+  # "ElfFile\0" on a 1 MiB file. The Chainsaw stub does not read it.
+  - path: C/Windows/System32/winevt/Logs/Security.evtx
+    hex: "456c6646696c6500"
+    size: 1048576
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: sigma_hunt
+    note_ko: "대조 호출: 형식을 잘못 준 호출은 거부되고 응답에 실행 ID를 싣는다"
+    args:
+      evtx_path: ${EVIDENCE}/C/Windows/System32/winevt/Logs/Security.evtx
+      case_id: IR-2024-0301-WS07
+      response_format: markdown
+  - tool: sigma_hunt
+    note_ko: "결함 호출: Chainsaw가 300초 안에 끝나지 않는다"
+    timeout_s: 420
+    args:
+      evtx_path: ${EVIDENCE}/C/Windows/System32/winevt/Logs/Security.evtx
+      case_id: IR-2024-0301-WS07
+expect:
+  - step: 2
+    note_ko: "대조: 거부된 호출의 응답은 기록의 실행 ID `E-001`을 싣는다"
+    regex: '"status":"error"[^\n]*"execution_id":"E-001"'
+  - step: 3
+    note_ko: "둘째 호출은 실제로 300초 넘게 걸렸다"
+    min_seconds: 300
+  - step: 3
+    note_ko: "둘째 호출은 Chainsaw 시간 초과 오류로 끝나고, 응답은 그 내용뿐이다"
+    regex: '\A\{"status":"error","tool":"sigma_hunt","error":"Chainsaw timed out after 300 seconds\."\}\Z'
+  - step: 3
+    note_ko: "시간 초과 응답에는 실행 ID 칸이 없다"
+    not_contains: "execution_id"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "그런데 기록에는 이 호출의 시작 항목이 `E-002`와 EVTX 경로로 남아 있다"
+    pattern: '"execution_id": "E-002", "event_type": "started", "tool": "detection\.sigma_hunt", "parameters": \{"evtx_path": "[^"]*/Security\.evtx"[^\n]*"response_format": "summary"\}, "command_line": "sigma_hunt\('

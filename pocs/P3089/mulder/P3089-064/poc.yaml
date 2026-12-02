@@ -1,0 +1,114 @@
+# Matrix case P3089-064 (from P2049-026): extract_and_index registers the
+# source (with the whole output's source_hash and line_count) and then inserts
+# its windows in batches of 5,000 (_INSERT_BATCH_SIZE), and insert_windows
+# commits each batch on its own and rewrites windows_hash to the hash of the
+# windows stored so far (server/extract_helpers.py 156-230, db.py 530-582).
+# When a later batch cannot be written, the source stays under its usual name
+# with the earlier batches only; nothing removes it or marks it partial.
+# verify_evidence_integrity then recomputes the stored windows' hash and
+# compares it with windows_hash only, never with source_hash (db.py
+# 1254-1310, tools/case.py 435-441), so the cut source comes out "verified".
+# The case database <db_dir>/wks-0142.db is linked in the condition's setup to
+# a 40 MiB tmpfs, as a case disk that fills while strings output from a memory
+# image is indexed (condition full). The case DB is SQLite in WAL mode: the
+# first batch's WAL (about 27 MiB here) fits and is committed, copying it into
+# the database file fills the volume, and the second batch cannot be written
+# ("database or disk is full" in mulder.log). Condition whole has no link and
+# shows the same call's complete source (about 42 MiB of database); its setup
+# empties the tmpfs, which the runner keeps between conditions.
+# The memory image is generated in setup: a binary file of NUL-separated
+# printable strings, with a URL only in its last 20 strings.
+case_id: P3089-064
+problem: P3089
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: side-effect
+level: mcp
+realism: possible
+realism_ko: "메모리 이미지나 디스크 이미지의 `strings` 출력은 원본 크기에 맞먹어 사건 DB가 몇 GB로 커지고, 적재 중에 사건 디스크가 가득 차는 일은 실제로 있다. 이 PoC는 사건 DB 파일 자리만 작은 볼륨에 두어 같은 쓰기 오류를 만든다."
+coverage: "partial: only the case database file (and its WAL) is on the small volume, linked in the condition's setup; the batch that fails is the second of two, and the call record file stays on the large disk"
+coverage_ko: "사건 DB 파일(과 그 WAL)만 작은 볼륨에 두었다(조건의 setup에서 만든 링크). 끊긴 곳은 두 묶음 가운데 두 번째이고, 호출 기록 파일은 큰 디스크에 있다."
+tmpfs: 40m
+summary: >-
+  When the case disk fills while run_strings output is indexed, the second
+  batch of windows is not written, but the strings.output source stays in the
+  case under its usual name with its full line_count and only the first 5,000
+  windows, nothing marks it partial, verify_evidence_integrity reports it
+  verified (all_verified), and a string from the end of the output is not
+  found.
+summary_ko: "`run_strings` 출력을 적재하다 사건 디스크가 가득 차 두 번째 묶음을 쓰지 못해도, `strings.output` source는 원래 이름과 전체 `line_count`로 남고 window는 첫 5,000개뿐이다. 일부라는 표시는 없고 `verify_evidence_integrity`는 `verified`(`all_verified`)를 낸다. 출력 끝의 문자열은 검색되지 않는다."
+symptom_ko: "적재가 묶음 사이에서 끊기면 이 서버는 먼저 등록한 source를 지우거나 일부라고 표시하지 않는다. `strings.output`은 출력 전체의 `line_count`(440,020줄)와 `source_hash`를 가진 채 첫 묶음 5,000개 window만 담고 남는다. `windows_hash`는 남은 window의 해시로 바뀌어 `source_hash`와 다르지만, `verify_evidence_integrity`는 두 값을 대조하지 않아 이 source를 `verified`로 낸다."
+expected_ko: "적재가 끝나지 않은 source는 지우거나 일부라고 표시해야 한다. 무결성 검증은 저장된 window를 `source_hash`와도 대조해 끊긴 적재를 드러내야 한다."
+impact_ko: "모델과 분석가는 `strings.output`을 검증된 온전한 출력으로 쓴다. 출력 끝부분에 있던 문자열은 검색에서 0건으로 나와, 증거에 없는 것으로 읽힌다."
+setup_ko: "메모리 이미지 자리에 NUL로 구분한 문자열 440,020개가 든 파일(약 31 MB)을 만들고, 마지막 20개에만 URL `cdn-sync.example.net`을 넣었다. full 조건은 사건 DB 파일 자리를 40 MiB 볼륨에 두고 `run_strings`를 부른다. whole 조건은 링크 없이 같은 호출을 한다."
+setup:
+  - mkdir -p ${EVIDENCE}/mem && awk 'BEGIN{for(i=0;i<440000;i++){k=i%997; printf "svchost.exe -k netsvcs -p -s Schedule %03d kernel32.dll GetProcAddress\n", k} for(i=0;i<20;i++) printf "http://cdn-sync.example.net/upd/c%02d\n", i}' | tr '\n' '\000' > ${EVIDENCE}/mem/WKS-0142.mem && ls -l ${EVIDENCE}/mem/WKS-0142.mem
+conditions:
+  - name: full
+    setup:
+      - ln -s ${FULL}/wks-0142.db ${DB_DIR}/wks-0142.db
+  - name: whole
+    setup:
+      - rm -f ${FULL}/wks-0142.db ${FULL}/wks-0142.db-wal ${FULL}/wks-0142.db-shm
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: wks-0142
+    timeout_s: 300
+  - tool: run_strings
+    note_ko: "결함 호출: 메모리 이미지의 문자열 출력을 사건 DB에 적재한다"
+    args:
+      target_path: ${EVIDENCE}/mem/WKS-0142.mem
+    timeout_s: 580
+  - run: ls -lL ${DB_DIR}/wks-0142.db | awk '{print $5}'; ls ${FULL}; df -k ${FULL} | tail -1; grep -m1 -o 'database or disk is full' ${DB_DIR}/mulder.log || echo 'no db error in mulder.log'
+    note_ko: "사건 DB 파일 크기, 작은 볼륨의 상태, 서버 로그의 DB 쓰기 오류"
+  - tool: list_sources
+    note_ko: "확인 호출: `strings.output` source의 이름, `line_count`, 해시"
+  - tool: get_source_stats
+    note_ko: "확인 호출: `strings.output`에 저장된 window 수"
+  - tool: verify_evidence_integrity
+    note_ko: "확인 호출: 무결성 검증"
+  - tool: search
+    note_ko: "확인 호출: 출력 끝의 20개 문자열에만 있는 `cdn-sync` 검색"
+    args:
+      query: cdn-sync
+expect:
+  - step: 2
+    condition: full
+    note_ko: "`run_strings`는 오류로 끝난다"
+    is_error: true
+  - step: 3
+    condition: full
+    note_ko: "사건 DB 자리의 볼륨이 가득 찼고 서버 로그에 DB 쓰기 오류가 있다"
+    regex: '100% /full\ndatabase or disk is full'
+  - step: 4
+    condition: full
+    note_ko: "`strings.output` source가 원래 이름과 출력 전체의 `line_count`로 남고, `windows_hash`는 `source_hash`와 다르다"
+    regex: '"source_name": "strings\.output",[\s\S]*?"source_hash": "(blake2b:[0-9a-f]+)",[\s\S]*?"line_count": 440020,\s*"windows_hash": "(?!\1")blake2b:[0-9a-f]+"'
+  - step: 5
+    condition: full
+    note_ko: "저장된 window는 첫 묶음 5,000개뿐이다"
+    regex: '"source_name": "strings\.output",\s*"extractor": "strings",\s*"window_count": 5000,'
+  - step: 6
+    condition: full
+    note_ko: "`verify_evidence_integrity`는 끊긴 source를 `verified`로 내고 전체를 `all_verified`로 낸다"
+    regex: '"status": "all_verified"[\s\S]*"source_name": "strings\.output",[\s\S]*?"window_count": 5000,\s*"status": "verified"'
+  - step: 7
+    condition: full
+    note_ko: "출력 끝의 문자열은 0건이다"
+    regex: '"total_matches": 0\b'
+  - step: 4
+    condition: whole
+    note_ko: "끝까지 적재하면 `windows_hash`는 `source_hash`와 같다"
+    regex: '"source_hash": "(blake2b:[0-9a-f]+)",[\s\S]*?"line_count": 440020,\s*"windows_hash": "\1"'
+  - step: 5
+    condition: whole
+    note_ko: "끝까지 적재하면 window는 5,000개보다 많다"
+    regex: '"source_name": "strings\.output",\s*"extractor": "strings",\s*"window_count": (?:500[1-9]|50[1-9]\d|5[1-9]\d\d|[6-9]\d{3}),'
+  - step: 7
+    condition: whole
+    note_ko: "끝까지 적재하면 출력 끝의 문자열이 검색된다"
+    regex: '"total_matches": [1-9]'

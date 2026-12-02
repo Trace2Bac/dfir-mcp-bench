@@ -1,0 +1,77 @@
+# Matrix case P3005-057: VolPilot's dump file handler writes every dump into
+# the one folder VOL_DUMP_DIR (mcp_server.py 21; session.py 34-35) and, when
+# a file of the plugin's preferred_filename is already there, writes this
+# call's bytes to the name with "-1", "-2", ... before the extension
+# (plugins/_file_handler.py 67-75), without changing preferred_filename.
+# volatility3's dumpfiles (2.28.0, the version in VolPilot's uv.lock) closes
+# the handler and then reports file_handle.preferred_filename as the row's
+# Result, which the server returns as it is (plugins/file.py 66-72;
+# mcp_server.py 2189-2196), although the tool description calls Result "final
+# on-disk path of the dumped bytes" (mcp_server.py 2172). So when an earlier
+# dump of the same name is in the shared folder, the response names that
+# earlier file as this call's dump, not the file this call wrote.
+# Two sessions on the same image and dump folder (the restart step: the
+# server's in-memory cache, P3092-008, is gone, the folder stays). A marker
+# file made between the sessions tells which dumps the second call wrote.
+# Evidence: the memory image of DESKTOP-SDN1RPT from DFIR Madness's "The
+# Stolen Szechuan Sauce" case (Windows 10 build 19041, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, with the symbol table for its kernel
+# made at prepare time (setup as in P3088-012). Dumps go to ${DB_DIR}/dumps
+# (bench.sh's VOL_DUMP_DIR), outside the repository.
+case_id: P3005-057
+problem: P3005
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "세션을 다시 열어 같은 파일을 다시 꺼내는 일은 흔하고, 덤프 폴더는 설정 파일에 하나로 정해 두므로 앞 세션의 덤프가 그대로 남아 있다."
+coverage: "partial: one image in two sessions, so both sessions dumped the same image; a same-named earlier file with other content (a dump of another capture of the same host in the shared folder, or an earlier dump changed after it was written) is not run; windows_pedump, which reports the same handler's preferred_filename, is seen in code only"
+coverage_ko: "한 이미지를 두 세션에서 꺼낸 경우만 보였다. 같은 이름의 앞 파일이 다른 내용인 경우(같은 호스트의 다른 수집본 덤프가 같은 폴더에 있거나, 앞 덤프가 쓰인 뒤 바뀐 경우)는 돌리지 않았다. 같은 처리기의 `preferred_filename`을 결과로 싣는 `windows_pedump`는 코드로만 확인했다."
+data: szechuan-memory
+summary: 'On a real Windows 10 memory image, after a first session has dumped Security.evtx into VOL_DUMP_DIR, a second session (server restarted, same folder) dumps it again: the only files written after the first session are the two names with "-1", but the response''s Result gives the names without "-1", the first session''s files, as this call''s dump paths.'
+summary_ko: "실제 Windows 10 메모리 이미지에서 첫 세션이 Security.evtx를 `VOL_DUMP_DIR`에 꺼내 둔 뒤 서버를 다시 띄워 같은 호출을 하면, 첫 세션 뒤에 쓰인 파일은 `-1`이 붙은 두 파일뿐인데 응답의 `Result`는 `-1` 없는 이름, 곧 첫 세션이 쓴 파일을 이번 호출의 덤프로 돌려준다."
+symptom_ko: "처리기 `close()`는 같은 이름의 파일이 있으면 `-1`을 붙인 이름에 쓰지만 플러그인이 정한 `preferred_filename`은 그대로 두고, 응답의 `Result`는 그 이름을 싣는다. 응답은 공용 덤프 폴더에서 이번 호출이 쓴 파일이 아니라 앞 세션이 쓴 파일을 가리킨다."
+expected_ko: "응답의 `Result`에는 이번 호출이 실제로 쓴 이름(`-1`이 붙은 이름)을 싣고, 공용 덤프 폴더에 있던 같은 이름의 파일을 이번 결과로 가리키지 않아야 한다."
+impact_ko: "둘째 응답을 따라 파일을 열면 첫 세션이 쓴 파일을 이번 호출의 덤프로 읽게 되고, 이번 호출이 쓴 `-1` 파일은 응답에 나오지 않는다. 이 PoC는 두 세션이 같은 이미지에서 꺼낸 경우라 앞 파일과 `-1` 파일의 크기와 해시가 같았고, 내용이 다른 앞 파일이 이번 결과로 읽히는 경우는 보이지 않았다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 Windows 10 PC 메모리 이미지를 증거 폴더에 두고 Security.evtx를 꺼낸 뒤, 증거 폴더 밖에 시각 표시 파일을 만들고 서버를 다시 띄워 같은 호출을 했다."
+setup:
+  - "mkdir -p /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows && cp -r ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows/"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+steps:
+  - tool: windows_dumpfiles
+    note_ko: "첫 세션: Security.evtx 꺼내기"
+    args: {filter: '\WSecurity\.evtx$'}
+    timeout_s: 1800
+  - run: "sleep 2; touch ${OUTSIDE}/between; sleep 2; cd ${DB_DIR}/dumps && LC_ALL=C ls -1"
+    note_ko: "첫 세션 뒤에 시각 표시 파일을 만들고 덤프 폴더를 본다"
+  - restart: true
+    note_ko: "서버를 다시 띄운다(다음 세션, 같은 덤프 폴더)"
+    timeout_s: 300
+  - tool: windows_dumpfiles
+    note_ko: "결함 호출: 다음 세션에서 같은 파일 다시 꺼내기"
+    args: {filter: '\WSecurity\.evtx$'}
+    timeout_s: 1800
+  - run: "cd ${DB_DIR}/dumps && echo '[newer]'; find . -type f -newer ${OUTSIDE}/between | LC_ALL=C sort; echo '[older]'; find . -type f ! -newer ${OUTSIDE}/between | LC_ALL=C sort; echo '[size sha256]'; for f in $(LC_ALL=C ls -1); do echo \"$(stat -c %s $f) $(sha256sum $f)\"; done"
+    note_ko: "확인: 시각 표시 파일보다 뒤에 쓰인 덤프와 앞에 쓰인 덤프, 각 파일의 크기와 해시"
+  - run: "cd /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/framework/plugins/windows && grep -n -B4 'preferred_filename' dumpfiles.py pedump.py"
+    note_ko: "참고: 이미지에 든 volatility3가 `Result`에 싣는 값"
+expect:
+  - step: 4
+    note_ko: "다음 세션의 응답은 `-1` 없는 `.vacb` 이름을 이번 덤프로 돌려준다"
+    contains: '"Result": "file.0xbe8e758b2a90.0xbe8e75766b20.SharedCacheMap.Security.evtx.vacb"'
+  - step: 4
+    note_ko: "다음 세션의 응답은 `-1` 없는 `.dat` 이름을 이번 덤프로 돌려준다"
+    contains: '"Result": "file.0xbe8e758b2a90.0xbe8e75744c60.DataSectionObject.Security.evtx.dat"'
+  - step: 4
+    note_ko: "응답에는 이번 호출이 쓴 `-1` 이름이 없다"
+    not_contains: "evtx-1."
+  - step: 5
+    note_ko: "첫 세션 뒤에 쓰인 덤프는 `-1`이 붙은 두 파일뿐이다(이번 호출이 쓴 파일)"
+    regex: '\[newer\]\n\./file\.0xbe8e758b2a90\.0xbe8e75744c60\.DataSectionObject\.Security\.evtx-1\.dat\n\./file\.0xbe8e758b2a90\.0xbe8e75766b20\.SharedCacheMap\.Security\.evtx-1\.vacb\n\[older\]'
+  - step: 5
+    note_ko: "응답이 돌려준 두 이름은 시각 표시 파일보다 앞, 곧 첫 세션에 쓰인 파일이다"
+    regex: '\[older\]\n\./file\.0xbe8e758b2a90\.0xbe8e75744c60\.DataSectionObject\.Security\.evtx\.dat\n\./file\.0xbe8e758b2a90\.0xbe8e75766b20\.SharedCacheMap\.Security\.evtx\.vacb\n\[size sha256\]'

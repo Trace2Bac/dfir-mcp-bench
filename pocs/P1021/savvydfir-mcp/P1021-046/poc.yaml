@@ -1,0 +1,93 @@
+# New case P1021-046 (from P2054-050): the repository's CLAUDE.md, loaded by
+# Claude Code in the repository folder, tells the agent to "Always extract
+# EVTX first using extract_windows_artifacts" with
+# extract_windows_artifacts(mount_point="/mnt/disk", case_id="CASE-ID") and
+# then summarize_evtx(evtx_dir="/cases/CASE-ID/artifacts/raw/evtx",
+# case_id="CASE-ID") (CLAUDE.md 534-539). extract_windows_artifacts
+# (sift_mcp/server.py 7697-7704) takes case_id, image_path (required),
+# families, tsk_device_path, partition_offset_sectors and force_reextract;
+# summarize_evtx (1956-1964) takes image_path (required), channel, case_id,
+# max_entries, start_date, end_date, event_ids and response_format. Neither
+# has mount_point or evtx_dir. The memory-analyst agent file says to run
+# list_dlls(case_id, pid) for each suspicious PID
+# (.claude/agents/memory-analyst.md 169); list_dlls (2570-2574) takes
+# dump_path (required), pid and response_format. FastMCP in the image
+# (4.0.10) rejects unexpected keyword arguments and missing required ones.
+case_id: P1021-046
+problem: P1021
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "README대로 저장소 폴더에서 `claude`를 띄우면 저장소의 `CLAUDE.md`가 세션에 들어간다. 534-539행은 Windows 볼륨을 찾지 못할 때의 해법(\"Solution\")으로 키워드 인자까지 적은 호출 예라, 모델이 그대로 옮겨 부르기 쉽다."
+coverage: "partial: shown for CLAUDE.md 534-539 and memory-analyst.md 169; the Phase 1 and Phase 2 call lists of CLAUDE.md (25-44), which also omit dump_path, source_path and image_path, can be read as shorthand and were not called"
+coverage_ko: "`CLAUDE.md` 534-539행과 memory-analyst 문서 169행의 안내만 불렀다. `CLAUDE.md` 25-44행의 단계별 호출 목록(`list_processes(case_id)`, `build_timeline(case_id)` 등, `dump_path`, `source_path`, `image_path`가 빠짐)은 줄여 적은 꼴로도 읽혀 부르지 않았다."
+summary: "CLAUDE.md's solution extract_windows_artifacts(mount_point=\"/mnt/disk\", case_id=...) and then summarize_evtx(evtx_dir=..., case_id=...) are both rejected (mount_point and evtx_dir unexpected, image_path missing), and memory-analyst's list_dlls(case_id, pid) is rejected (case_id unexpected, dump_path missing)."
+summary_ko: "`CLAUDE.md`가 해법으로 적은 `extract_windows_artifacts(mount_point=\"/mnt/disk\", case_id=...)`와 이어지는 `summarize_evtx(evtx_dir=..., case_id=...)`는 `mount_point`, `evtx_dir`가 없는 인자이고 `image_path`가 빠져 둘 다 거부된다. memory-analyst 문서의 `list_dlls(case_id, pid)`도 `case_id`가 없는 인자이고 `dump_path`가 빠져 거부된다."
+symptom_ko: "`CLAUDE.md` 534-539행대로 부른 `extract_windows_artifacts`는 `image_path`에 `Missing required argument`, `mount_point`에 `Unexpected keyword argument`로, `summarize_evtx`는 `image_path`에 `Missing required argument`, `evtx_dir`에 `Unexpected keyword argument`로 처리되지 않는다. memory-analyst 문서 169행대로 부른 `list_dlls`는 `dump_path`에 `Missing required argument`, `case_id`에 `Unexpected keyword argument`로 처리되지 않는다."
+expected_ko: "저장소 문서와 에이전트 문서의 호출 예를 등록된 도구의 인자에 맞추어, `extract_windows_artifacts(case_id, image_path)`, `summarize_evtx(image_path, case_id)`, `list_dlls(dump_path, pid)`로 적어야 한다."
+impact_ko: "Windows 볼륨을 찾지 못한 경우의 해법을 따른 모델은 EVTX를 스테이징하지도 요약하지도 못하고, 메모리 분석가는 의심 PID의 DLL 목록을 받지 못한다. 모델이 인자를 스스로 고치지 않으면 이 단계들이 실패로 남는다."
+setup_ko: "사건을 열고 `CLAUDE.md`와 memory-analyst 문서의 안내 줄을 보인 뒤, 적힌 인자 그대로 `extract_windows_artifacts`, `summarize_evtx`, `list_dlls`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - run: "sed -n '532,539p' /opt/savvydfir-mcp/CLAUDE.md; echo '---'; sed -n '167,169p' /opt/savvydfir-mcp/.claude/agents/memory-analyst.md"
+    note_ko: "비교: `CLAUDE.md` 532-539행과 memory-analyst 문서 167-169행의 안내"
+  - tool: extract_windows_artifacts
+    note_ko: "결함 호출: `CLAUDE.md` 534행대로 부른다"
+    args:
+      mount_point: /mnt/disk
+      case_id: IR-2024-0301-WS07
+  - tool: summarize_evtx
+    note_ko: "결함 호출: `CLAUDE.md` 538행대로 부른다"
+    args:
+      evtx_dir: /cases/IR-2024-0301-WS07/artifacts/raw/evtx
+      case_id: IR-2024-0301-WS07
+  - tool: list_dlls
+    note_ko: "결함 호출: memory-analyst 문서 169행대로 부른다"
+    args:
+      case_id: IR-2024-0301-WS07
+      pid: 4120
+expect:
+  - step: 2
+    note_ko: "`CLAUDE.md`는 `mount_point`로 `extract_windows_artifacts`를, `evtx_dir`로 `summarize_evtx`를 부르라고 한다"
+    regex: 'extract_windows_artifacts\(mount_point="/mnt/disk", case_id="CASE-ID"\)[\s\S]*summarize_evtx\(evtx_dir="/cases/CASE-ID/artifacts/raw/evtx", case_id="CASE-ID"\)'
+  - step: 2
+    note_ko: "memory-analyst 문서는 `list_dlls(case_id, pid)`를 부르라고 한다"
+    contains: "run `list_dlls(case_id, pid)` if not already done"
+  - step: 3
+    note_ko: "`extract_windows_artifacts`는 `image_path`가 빠졌고 `mount_point`는 없는 인자라 거부된다"
+    regex: 'validation errors for call\[extract_windows_artifacts\][\s\S]*image_path\n  Missing required argument[\s\S]*mount_point\n  Unexpected keyword argument'
+  - step: 4
+    note_ko: "`summarize_evtx`는 `image_path`가 빠졌고 `evtx_dir`는 없는 인자라 거부된다"
+    regex: 'validation errors for call\[summarize_evtx\][\s\S]*image_path\n  Missing required argument[\s\S]*evtx_dir\n  Unexpected keyword argument'
+  - step: 5
+    note_ko: "`list_dlls`는 `dump_path`가 빠졌고 `case_id`는 없는 인자라 거부된다"
+    regex: 'validation errors for call\[list_dlls\][\s\S]*dump_path\n  Missing required argument[\s\S]*case_id\n  Unexpected keyword argument'
+  - step: 3
+    is_error: true
+    note_ko: "세 호출 모두 오류로 끝난다(`extract_windows_artifacts`)"
+  - step: 4
+    is_error: true
+    note_ko: "세 호출 모두 오류로 끝난다(`summarize_evtx`)"
+  - step: 5
+    is_error: true
+    note_ko: "세 호출 모두 오류로 끝난다(`list_dlls`)"

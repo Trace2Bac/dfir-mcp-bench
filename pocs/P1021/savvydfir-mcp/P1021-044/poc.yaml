@@ -1,0 +1,90 @@
+# New case P1021-044 (from P2054-048): environment_preflight
+# (sift_mcp/server.py 7489-7563) checks DFIR_BATCH_PATHS
+# (sift_mcp/tools/disk.py 2674-2678) for RECmd's DFIRBatch.reb and, when none
+# exists, puts fix_hint "Install/copy DFIRBatch.reb or call
+# extract_registry_run_keys(use_batch=False)." in the check and in
+# recommended_next_actions (7540-7550, 7560-7563). extract_registry_run_keys
+# (2058-2065) takes image_path (required), case_id, max_entries, batch_mode,
+# sync_batch and response_format: there is no use_batch. FastMCP in the image
+# (4.0.10) rejects unexpected keyword arguments.
+# The image has DFIRBatch.reb at the first candidate path
+# (servers/savvydfir-mcp/Dockerfile checks it); setup moves it aside so that
+# none of the three candidate paths exists, as on a host whose RECmd was
+# installed without its BatchExamples folder. Moving it needs root, so the
+# PoC runs as root (run_as).
+case_id: P1021-044
+problem: P1021
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`start_investigation`은 `environment_preflight`를 첫 필수 도구로 안내하므로 이 점검은 조사마다 돈다. 안내는 RECmd의 `DFIRBatch.reb`가 세 후보 경로 어디에도 없을 때만 나온다. 서버 자신이 배치 파일이 없을 때를 대비한 처리를 두고 있어 이런 설치를 예상한 것이지만, SIFT의 기본 설치에는 이 파일이 있다."
+coverage: full
+summary: "With DFIRBatch.reb absent, environment_preflight's fix_hint says to call extract_registry_run_keys(use_batch=False); that call is rejected (image_path missing, use_batch unexpected), and with image_path added it is still rejected for use_batch, while the tool list shows the argument is batch_mode."
+summary_ko: "`DFIRBatch.reb`가 없을 때 `environment_preflight`의 `fix_hint`는 `extract_registry_run_keys(use_batch=False)`를 부르라고 안내한다. 그대로 부르면 `image_path`가 빠지고 `use_batch`가 없는 인자라 거부되고, `image_path`를 채워도 `use_batch` 때문에 거부된다. 도구 목록의 인자 이름은 `batch_mode`다."
+symptom_ko: "`environment_preflight`는 `recmd_batch:DFIRBatch.reb` 점검이 실패하자 `fix_hint`와 `recommended_next_actions`에 \"Install/copy DFIRBatch.reb or call extract_registry_run_keys(use_batch=False).\"를 싣는다. 그대로 부른 `extract_registry_run_keys`는 `image_path`에 `Missing required argument`, `use_batch`에 `Unexpected keyword argument` 검증 오류로 처리되지 않는다."
+expected_ko: "점검 결과의 안내를 등록된 도구의 인자에 맞추어 `extract_registry_run_keys(image_path=..., batch_mode=False)`로 적어야 한다."
+impact_ko: "배치 파일이 없는 환경에서 안내를 따른 모델은 레지스트리 지속성 키 추출을 시작하지 못한다. 인자를 스스로 고치지 않으면 이 필수 도구가 실패로 남는다."
+setup_ko: "RECmd의 `DFIRBatch.reb`를 치워 세 후보 경로 어디에도 없게 한 뒤 사건을 열고 `environment_preflight`를 불렀다. 그 안내대로 `extract_registry_run_keys(use_batch=False)`를 부르고, `image_path`를 채워 다시 불렀다."
+run_as: root
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+setup:
+  - "mv /opt/zimmermantools/RECmd/BatchExamples/DFIRBatch.reb ${OUTSIDE}/DFIRBatch.reb.aside && for p in /opt/zimmermantools/RECmd/BatchExamples/DFIRBatch.reb /opt/zimmermantools/BatchExamples/DFIRBatch.reb /usr/local/share/zimmermantools/BatchExamples/DFIRBatch.reb; do test -e $p && echo present $p || echo absent $p; done"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Not opened by any call here; an EWF signature is enough.
+  - path: WS07.E01
+    hex: "45564609 0d0aff00 01010000 00"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: environment_preflight
+    note_ko: "실행 환경 점검으로 안내를 받는다"
+    args:
+      case_id: IR-2024-0301-WS07
+  - tool: extract_registry_run_keys
+    note_ko: "결함 호출: `fix_hint` 그대로 `use_batch=False`로 부른다"
+    args:
+      use_batch: false
+  - tool: extract_registry_run_keys
+    note_ko: "결함 호출: 필수 인자 `image_path`를 채우고 `use_batch=False`로 부른다"
+    args:
+      image_path: ${EVIDENCE}/WS07.E01
+      case_id: IR-2024-0301-WS07
+      use_batch: false
+  - list_tools: true
+    note_ko: "비교: `extract_registry_run_keys`가 받는 인자"
+expect:
+  - step: 2
+    note_ko: "배치 파일 점검이 실패하고, `fix_hint`가 `extract_registry_run_keys(use_batch=False)`를 안내한다"
+    regex: '"name":\s*"recmd_batch:DFIRBatch\.reb",\s*"ok":\s*false[^}]*"fix_hint":\s*"Install/copy DFIRBatch\.reb or call extract_registry_run_keys\(use_batch=False\)\."'
+  - step: 2
+    note_ko: "같은 안내가 `recommended_next_actions`에도 실린다"
+    regex: '"recommended_next_actions":\s*\[[^\]]*"Install/copy DFIRBatch\.reb or call extract_registry_run_keys\(use_batch=False\)\."'
+  - step: 3
+    note_ko: "안내대로 부른 호출은 오류로 끝난다"
+    is_error: true
+  - step: 3
+    note_ko: "`image_path`가 빠졌고 `use_batch`는 없는 인자다"
+    regex: 'validation errors for call\[extract_registry_run_keys\][\s\S]*image_path\n  Missing required argument[\s\S]*use_batch\n  Unexpected keyword argument'
+  - step: 4
+    note_ko: "`image_path`를 채워도 `use_batch` 때문에 거부된다"
+    regex: '1 validation error for call\[extract_registry_run_keys\]\nuse_batch\n  Unexpected keyword argument'
+  - step: 5
+    note_ko: "도구의 배치 인자 이름은 `batch_mode`이고 `use_batch`는 없다"
+    regex: '"name": "extract_registry_run_keys"(?:(?!"name": )[\s\S])*"batch_mode"'

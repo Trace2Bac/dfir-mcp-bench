@@ -1,0 +1,202 @@
+# New case P3005-058 (from P2055-070): extract_srum looks for
+# <mount_point>/Windows/System32/sru/SRUDB.dat and, when it is not there,
+# uses $OUTPUT_BASE/<case_id>/artifacts/raw/srum/SRUDB.dat, the case's
+# staging folder (sift_mcp/server.py 6875-6882), without checking that the
+# staged file came from this mount_point. The staging folder holds whatever
+# extract_windows_artifacts last staged for the case, from any image
+# (raw_base, 7717-7718; file name from the source path, 7610-7646). The
+# response names neither the file read nor the substitution (7130-7154);
+# the findings' artifact_path (7042, 7071) and the audit command line
+# (7111-7114) carry the staged path. extract_shimcache does the same with
+# raw/registry/SYSTEM (6618-6626) but is not run here: with the bench
+# image's rla build it ends in artifact_absent before parsing
+# (pocs/P1032/savvydfir-mcp/P1032-015).
+# WS07.dd is a raw FAT volume made in setup with mkfs.fat and mtools from this
+# image (as pocs/P3005/savvydfir-mcp/P3005-044 made its images), holding the
+# SRUDB.dat placeholder at Windows/System32/sru; TSK's fls and icat, run by
+# extract_windows_artifacts, read it. FS01's mounted volume is the folder
+# FS01/C with an empty Windows/System32/sru folder.
+# esedbexport (libesedb) is not in the image; the stub below writes the two
+# tables the tool reads in esedbexport's export format.
+case_id: P3005-058
+problem: P3005
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "서버의 매니페스트는 디스크 이미지를 여럿 받고, `start_investigation`은 마운트하지 못한 이미지는 `extract_windows_artifacts`로 하이브와 SRUDB.dat를 스테이징하면 SRUM과 ShimCache가 \"자동으로\" 그 파일로 넘어간다고 안내한다. 한 사건에서 한 이미지는 TSK로 스테이징하고 다른 이미지는 마운트해 분석하면 이 상태가 된다. 마운트한 호스트에 SRUDB.dat가 없는 경우(SRUM이 꺼졌거나 지워진 경우)에 생긴다."
+coverage: "partial: shown for extract_srum; extract_shimcache has the same fallback (server.py 6618-6626) but with the bench image's rla build it ends in artifact_absent before parsing, so it was not run; the rows come from an esedbexport stub that does not read the database, so that the staged WS07 file was the one read is shown by the stub's call log, the audit command line and the finding's artifact_path"
+coverage_ko: "`extract_srum`으로만 보였다. `extract_shimcache`도 같은 대체(6618-6626행)를 하지만 bench 이미지의 rla 빌드로는 파싱 전에 `artifact_absent`로 끝나 돌리지 않았다. 행은 데이터베이스를 읽지 않는 `esedbexport` 대역이 만든 것이라, 읽은 파일이 WS07에서 스테이징한 파일이라는 것은 대역의 호출 기록, 호출 기록의 명령 줄, 발견사항의 `artifact_path`로 보였다."
+summary: "In one case, extract_windows_artifacts stages WS07's SRUDB.dat into the case's raw folder; extract_srum on FS01's mounted volume, which has no SRUDB.dat, then exports that staged WS07 file and answers status success with WS07's processes (rclone.exe among the top senders), saying nothing about the substitution; only the audit command line and the finding's artifact_path show the raw path."
+summary_ko: "한 사건에서 `extract_windows_artifacts`가 WS07 이미지의 SRUDB.dat를 사건 raw 폴더에 스테이징한 뒤, SRUDB.dat가 없는 FS01의 마운트 폴더로 `extract_srum`을 부르자 서버는 스테이징된 WS07의 파일을 내보내 `status: success`와 WS07의 프로세스(`rclone.exe` 등)를 돌려주었다. 응답은 다른 파일로 바꿨다는 말이 없고, 호출 기록의 명령 줄과 발견사항의 `artifact_path`에만 raw 폴더 경로가 남는다."
+symptom_ko: "`extract_srum(mount_point=.../FS01/C)`은 FS01 볼륨에 SRUDB.dat가 없는데도 `status: success`와 `network_entries`를 돌려주고, `top_senders`에는 WS07의 `rclone.exe`가 있다. `esedbexport`가 받은 파일은 `/cases/IR-2024-0301-EXFIL/artifacts/raw/srum/SRUDB.dat`(WS07에서 스테이징한 파일) 하나다. 응답에는 이 대체가 나오지 않는다."
+expected_ko: "마운트 폴더에 SRUDB.dat가 없으면 부재로 알리거나, 스테이징된 파일을 쓰려면 그 파일이 이번 `mount_point`와 같은 이미지에서 나왔는지(스테이징 기록의 이미지 경로나 해시) 확인하고, 다른 파일을 읽었다는 것을 응답에 밝혀야 한다."
+impact_ko: "모델은 FS01의 SRUM에서 `rclone.exe`가 데이터를 보냈다고 읽을 수 있다. FS01에 SRUM이 없다는 사실은 응답에 나오지 않고, WS07의 송신 기록이 FS01 분석 결과로 남는다."
+setup_ko: "한 사건에 WS07의 디스크 이미지와 FS01의 마운트 폴더를 두었다. WS07 이미지는 `extract_windows_artifacts`로 SRUM만 스테이징하고, SRUDB.dat가 없는 FS01 마운트 폴더로 `extract_srum`을 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+  PATH: ${STUBS}:${PATH}
+stubs:
+  - name: esedbexport
+    text: |
+      #!/bin/sh
+      # Stub of esedbexport (libesedb 20240420, as SIFT installs it) for
+      # `esedbexport -m all -t <target> <SRUDB.dat>`: like the real tool it writes
+      # <target>.export/ with one tab-separated file per table, named
+      # <table name>.<table number>, with a header row of column names, binary
+      # columns as lower-case hex and date-time columns as
+      # "Mon DD, YYYY HH:MM:SS.nnnnnnnnn". It does not read the database: the rows
+      # are those of WS07's SRUM network usage table on 2024-03-01 (hourly, UTC),
+      # as in pocs/P2055/savvydfir-mcp/P2055-066 and
+      # pocs/P1021/savvydfir-mcp/P1021-025. Each call's database path is
+      # appended to ${OUTSIDE}/esedbexport-calls.log (a record only).
+      target=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -t) target="$2"; shift 2 ;;
+          -m) shift 2 ;;
+          -V) echo "esedbexport 20240420"; exit 0 ;;
+          *) db="$1"; shift ;;
+        esac
+      done
+      [ -f "$db" ] || { echo "Unable to open: $db" >&2; exit 1; }
+      echo "esedbexport 20240420"
+      echo ""
+      echo "$db" >> ${OUTSIDE}/esedbexport-calls.log
+      out="$target.export"
+      mkdir -p "$out"
+      cat > "$out/SruDbIdMapTable.4" <<'TSV'
+      IdType	IdIndex	IdBlob
+      3	1150	010500000000000515000000a1b2c3d4e5f60718293a4b5c51040000
+      0	1187	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c0067006f006f0067006c0065005c006300680072006f006d0065005c006100700070006c00690063006100740069006f006e005c006300680072006f006d0065002e00650078006500
+      0	1204	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c006a0073006d006900740068005c0061007000700064006100740061005c006c006f00630061006c005c006d006900630072006f0073006f00660074005c006f006e006500640072006900760065005c006f006e006500640072006900760065002e00650078006500
+      0	1032	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00770069006e0064006f00770073005c00730079007300740065006d00330032005c0073007600630068006f00730074002e00650078006500
+      0	1261	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00750073006500720073005c007000750062006c00690063005c0064006f00630075006d0065006e00740073005c00720063006c006f006e0065002e00650078006500
+      0	1199	5c006400650076006900630065005c0068006100720064006400690073006b0076006f006c0075006d00650033005c00700072006f006700720061006d002000660069006c00650073005c006d006900630072006f0073006f006600740020006f00660066006900630065005c0072006f006f0074005c006f0066006600690063006500310036005c006f00750074006c006f006f006b002e00650078006500
+      TSV
+      cat > "$out/{973F5D5C-1D90-4944-BE8E-24B94231A174}.7" <<'TSV'
+      AutoIncId	TimeStamp	AppId	UserId	InterfaceLuid	L2ProfileId	L2ProfileFlags	BytesSent	BytesRecvd
+      4021	Mar 01, 2024 09:00:00.000000000	1187	1150	1689399632855040	0	0	2616544	10206213
+      4022	Mar 01, 2024 09:00:00.000000000	1032	1150	1689399632855040	0	0	131516	718479
+      4023	Mar 01, 2024 09:00:00.000000000	1199	1150	1689399632855040	0	0	518859	2471936
+      4024	Mar 01, 2024 10:00:00.000000000	1187	1150	1689399632855040	0	0	3988508	19149484
+      4025	Mar 01, 2024 10:00:00.000000000	1204	1150	1689399632855040	0	0	8626277	42706927
+      4026	Mar 01, 2024 10:00:00.000000000	1032	1150	1689399632855040	0	0	77743	385701
+      4027	Mar 01, 2024 10:00:00.000000000	1199	1150	1689399632855040	0	0	180811	379937
+      4028	Mar 01, 2024 11:00:00.000000000	1187	1150	1689399632855040	0	0	4702965	10899137
+      4029	Mar 01, 2024 11:00:00.000000000	1032	1150	1689399632855040	0	0	333384	1406934
+      4030	Mar 01, 2024 11:00:00.000000000	1261	1150	1689399632855040	0	0	977683	174602
+      4031	Mar 01, 2024 11:00:00.000000000	1199	1150	1689399632855040	0	0	203559	864038
+      4032	Mar 01, 2024 12:00:00.000000000	1187	1150	1689399632855040	0	0	2792101	13092620
+      4033	Mar 01, 2024 12:00:00.000000000	1032	1150	1689399632855040	0	0	357976	2020969
+      4034	Mar 01, 2024 12:00:00.000000000	1261	1150	1689399632855040	0	0	941653	96886
+      4035	Mar 01, 2024 12:00:00.000000000	1199	1150	1689399632855040	0	0	165673	264368
+      4036	Mar 01, 2024 13:00:00.000000000	1187	1150	1689399632855040	0	0	3386630	18371809
+      4037	Mar 01, 2024 13:00:00.000000000	1032	1150	1689399632855040	0	0	164991	483130
+      4038	Mar 01, 2024 13:00:00.000000000	1261	1150	1689399632855040	0	0	993614	87850
+      4039	Mar 01, 2024 13:00:00.000000000	1199	1150	1689399632855040	0	0	144174	239248
+      4040	Mar 01, 2024 14:00:00.000000000	1187	1150	1689399632855040	0	0	1618779	6137667
+      4041	Mar 01, 2024 14:00:00.000000000	1204	1150	1689399632855040	0	0	6850031	9660572
+      4042	Mar 01, 2024 14:00:00.000000000	1032	1150	1689399632855040	0	0	279783	1528503
+      4043	Mar 01, 2024 14:00:00.000000000	1261	1150	1689399632855040	0	0	938185	151759
+      4044	Mar 01, 2024 14:00:00.000000000	1199	1150	1689399632855040	0	0	543342	2443340
+      4045	Mar 01, 2024 15:00:00.000000000	1187	1150	1689399632855040	0	0	1551285	7036784
+      4046	Mar 01, 2024 15:00:00.000000000	1032	1150	1689399632855040	0	0	178604	953413
+      4047	Mar 01, 2024 15:00:00.000000000	1261	1150	1689399632855040	0	0	997576	212244
+      4048	Mar 01, 2024 15:00:00.000000000	1199	1150	1689399632855040	0	0	199976	881624
+      4049	Mar 01, 2024 16:00:00.000000000	1187	1150	1689399632855040	0	0	3569550	8854174
+      4050	Mar 01, 2024 16:00:00.000000000	1032	1150	1689399632855040	0	0	274998	1581793
+      4051	Mar 01, 2024 16:00:00.000000000	1261	1150	1689399632855040	0	0	963179	53090
+      4052	Mar 01, 2024 16:00:00.000000000	1199	1150	1689399632855040	0	0	166838	720885
+      4053	Mar 01, 2024 17:00:00.000000000	1187	1150	1689399632855040	0	0	4726360	6845823
+      4054	Mar 01, 2024 17:00:00.000000000	1032	1150	1689399632855040	0	0	348888	473775
+      4055	Mar 01, 2024 17:00:00.000000000	1261	1150	1689399632855040	0	0	996180	60155
+      4056	Mar 01, 2024 17:00:00.000000000	1199	1150	1689399632855040	0	0	234672	633567
+      4057	Mar 01, 2024 18:00:00.000000000	1187	1150	1689399632855040	0	0	2194623	6253753
+      4058	Mar 01, 2024 18:00:00.000000000	1204	1150	1689399632855040	0	0	7506165	9524973
+      4059	Mar 01, 2024 18:00:00.000000000	1032	1150	1689399632855040	0	0	383057	2014868
+      4060	Mar 01, 2024 18:00:00.000000000	1261	1150	1689399632855040	0	0	1012137	173223
+      4061	Mar 01, 2024 18:00:00.000000000	1199	1150	1689399632855040	0	0	169724	511867
+      4062	Mar 01, 2024 19:00:00.000000000	1187	1150	1689399632855040	0	0	3678836	18460607
+      4063	Mar 01, 2024 19:00:00.000000000	1032	1150	1689399632855040	0	0	359420	1598751
+      4064	Mar 01, 2024 19:00:00.000000000	1261	1150	1689399632855040	0	0	946434	99523
+      4065	Mar 01, 2024 19:00:00.000000000	1199	1150	1689399632855040	0	0	520806	2698170
+      4066	Mar 01, 2024 20:00:00.000000000	1187	1150	1689399632855040	0	0	1466283	3426244
+      4067	Mar 01, 2024 20:00:00.000000000	1032	1150	1689399632855040	0	0	168338	839732
+      4068	Mar 01, 2024 20:00:00.000000000	1261	1150	1689399632855040	0	0	936253	124922
+      4069	Mar 01, 2024 20:00:00.000000000	1199	1150	1689399632855040	0	0	153702	677752
+      4070	Mar 01, 2024 21:00:00.000000000	1261	1150	1689399632855040	0	0	998977	52152
+      4071	Mar 01, 2024 22:00:00.000000000	1261	1150	1689399632855040	0	0	997614	224537
+      TSV
+      echo "Exporting table 4 (SruDbIdMapTable) out of 12."
+      echo "Exporting table 7 ({973F5D5C-1D90-4944-BE8E-24B94231A174}) out of 12."
+      echo "Export completed."
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-EXFIL",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left the network on 2024-03-01. WS07 and the file server FS01 were collected. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  # Placeholder for WS07's SRUDB.dat: an ESE database header (checksum,
+  # signature 0x89ABCDEF, format version 0x620) on a 2 MiB file; the stub does
+  # not read it. Copied into WS07.dd in setup.
+  - path: SRUDB.dat
+    root: outside
+    hex: "00000000 efcdab89 20060000"
+    size: 2097152
+  - path: images
+    dir: true
+  # FS01's mounted volume: the sru folder exists, SRUDB.dat does not.
+  - path: FS01/C/Windows/System32/sru
+    dir: true
+setup:
+  - "/usr/sbin/mkfs.fat -C -n WS07 ${EVIDENCE}/images/WS07.dd 8192 >/dev/null && mmd -i ${EVIDENCE}/images/WS07.dd ::/Windows ::/Windows/System32 ::/Windows/System32/sru && mcopy -i ${EVIDENCE}/images/WS07.dd ${OUTSIDE}/SRUDB.dat ::/Windows/System32/sru/SRUDB.dat && fls -r -p ${EVIDENCE}/images/WS07.dd"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: extract_windows_artifacts
+    note_ko: "WS07 이미지에서 SRUM을 사건 raw 폴더로 스테이징한다"
+    args:
+      case_id: IR-2024-0301-EXFIL
+      image_path: ${EVIDENCE}/images/WS07.dd
+      families: [srum]
+  - run: "ls -A ${EVIDENCE}/FS01/C/Windows/System32/sru | wc -l"
+    note_ko: "비교: FS01 마운트 폴더의 sru 폴더는 비어 있다"
+  - tool: extract_srum
+    note_ko: "결함 호출: SRUDB.dat가 없는 FS01 마운트 폴더로 SRUM을 분석한다"
+    args:
+      mount_point: ${EVIDENCE}/FS01/C
+      case_id: IR-2024-0301-EXFIL
+    timeout_s: 300
+expect:
+  - step: 2
+    note_ko: "WS07 이미지의 SRUDB.dat가 사건 raw 폴더에 스테이징되었다"
+    regex: '"srum":\s*\["/cases/IR-2024-0301-EXFIL/artifacts/raw/srum/SRUDB\.dat"\]'
+  - step: 3
+    note_ko: "FS01 마운트 폴더에는 SRUDB.dat가 없다"
+    regex: '^0\n'
+  - step: 4
+    note_ko: "FS01 호출이 성공으로 답하고 WS07의 프로세스를 돌려준다"
+    regex: '"status":"success"[\s\S]*"top_senders":[\s\S]*"ProcessName":"rclone\.exe"'
+  - step: 4
+    note_ko: "응답에는 스테이징된 파일로 바꿨다는 말이 없다"
+    not_contains: "artifacts/raw/srum"
+  - file_regex: ${OUTSIDE}/esedbexport-calls.log
+    note_ko: "esedbexport는 WS07에서 스테이징한 파일로 한 번 불렸다"
+    pattern: '\A/cases/IR-2024-0301-EXFIL/artifacts/raw/srum/SRUDB\.dat\n\Z'
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "호출 기록은 `mount_point`가 FS01인 실행의 명령 줄에 raw 폴더의 SRUDB.dat를 적는다"
+    pattern: '(?m)^(?=[^\n]*"event_type": "completed")(?=[^\n]*"tool": "disk\.extract_srum")(?=[^\n]*"mount_point": "[^"]*/FS01/C")[^\n]*"command_line": "esedbexport -m all -t /cases/srum/IR_2024_0301_EXFIL /cases/IR-2024-0301-EXFIL/artifacts/raw/srum/SRUDB\.dat'
+  - file_regex: ${DB_DIR}/analysis/state.json
+    note_ko: "발견사항의 `artifact_path`는 raw 폴더의 SRUDB.dat다"
+    pattern: '"artifact_path": "/cases/IR-2024-0301-EXFIL/artifacts/raw/srum/SRUDB\.dat"'

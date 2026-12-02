@@ -1,0 +1,107 @@
+# New case P1021-047 (from P2054-051): two instruction files tell the agent
+# to call operations the server does not register as tools.
+# - The corroboration-analyst agent file (.claude/agents/corroboration-analyst.md)
+#   upgrades findings with update_finding(..., confidence=1.00,
+#   status='CONFIRMED') (171) and says to populate the alternative-hypothesis
+#   fields "via `update_finding`" (300). Its own tools line (4) lists no such
+#   tool, and the server has none: update_finding is a method of
+#   CaseStateManager (sift_mcp/state.py 302).
+# - claude_config/CLAUDE.md, which install.sh copies to ~/.claude/CLAUDE.md as
+#   the global system prompt (install.sh 268-276), gives Phase 7 as
+#   state.generate_narrative() and state.export_findings() (149), next to
+#   state.export_trace(), which is the registered tool export_trace. No
+#   generate_narrative or export_findings tool exists.
+# The runner calls them as MCP tools by those names; FastMCP answers an
+# unknown tool name with an error.
+case_id: P1021-047
+problem: P1021
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "`install.sh`는 `claude_config/CLAUDE.md`를 전역 `~/.claude/CLAUDE.md`로 복사하므로 설치한 모든 세션이 이 7단계 표를 받는다. corroboration-analyst는 보고서 전에 발견사항을 확정하는 에이전트이고, 확정은 이 문서가 `update_finding`으로 하라고 적은 일이다."
+coverage: full
+summary: "Following the corroboration-analyst agent file and the global CLAUDE.md that install.sh deploys, calls to update_finding, generate_narrative and export_findings fail as unknown tools; the server's tool list has none of them, while state.export_trace() in the same table is the registered tool export_trace."
+summary_ko: "corroboration-analyst 에이전트 문서와 `install.sh`가 전역으로 까는 `CLAUDE.md`의 안내대로 `update_finding`, `generate_narrative`, `export_findings`를 부르면 모두 없는 도구 오류로 끝난다. 서버 도구 목록에는 셋 다 없고, 같은 표의 `state.export_trace()`는 등록된 도구 `export_trace`다."
+symptom_ko: "corroboration-analyst 문서 171행과 300행은 `update_finding`으로 발견사항을 CONFIRMED로 올리고 대안 가설 칸을 채우라고 하고, 전역 `CLAUDE.md` 149행은 `state.generate_narrative()`와 `state.export_findings()`로 서술과 발견사항을 내보내라고 한다. 이 이름으로 부른 호출은 `Unknown tool` 오류로 처리되지 않는다."
+expected_ko: "문서가 안내하는 작업을 등록된 도구(`submit_finding`의 `status`와 대안 가설 칸, `generate_report`, `export_trace` 등)로 바꾸어 적거나, 안내한 이름의 도구를 등록해야 한다."
+impact_ko: "corroboration-analyst는 문서대로는 발견사항을 확정하거나 대안 가설 칸을 채울 수 없고, 7단계의 서술과 발견사항 내보내기도 안내대로는 실행되지 않는다. 모델이 다른 도구를 스스로 찾지 않으면 확정 단계와 마무리 단계가 빠진다."
+setup_ko: "사건을 열고 발견사항 하나를 넣었다. corroboration-analyst 문서, 저장소의 `claude_config/CLAUDE.md`, `install.sh`의 해당 줄을 보인 뒤, 문서가 적은 이름으로 `update_finding`, `generate_narrative`, `export_findings`를 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: submit_finding
+    note_ko: "확정 대상이 될 발견사항 하나를 넣는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: disk_execution_persistence
+      assigned_agent: prefetch-analyst
+      finding_type: execution
+      artifact_type: disk
+      evidence_kind: OBSERVATION
+      description: "Prefetch shows RCLONE.EXE first run at 2024-03-01 11:02:14 UTC from C:\\Users\\Public\\Documents."
+      confidence: 0.7
+      artifact_subtype: prefetch
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/prefetch/prefetch_timeline.csv
+  - run: "cd /opt/savvydfir-mcp && sed -n '4p;171p;300p' .claude/agents/corroboration-analyst.md; echo '--- claude_config/CLAUDE.md'; sed -n '149p' claude_config/CLAUDE.md; echo '--- install.sh'; sed -n '268,274p' install.sh"
+    note_ko: "비교: corroboration-analyst 문서, 전역으로 까는 `CLAUDE.md`, `install.sh`의 해당 줄"
+  - tool: update_finding
+    note_ko: "결함 호출: corroboration-analyst 문서 171행대로 발견사항을 CONFIRMED로 올린다"
+    args:
+      finding_id: F-001
+      confidence: 1.0
+      status: CONFIRMED
+  - tool: generate_narrative
+    note_ko: "결함 호출: 전역 `CLAUDE.md` 149행의 `state.generate_narrative()`"
+    args: {}
+  - tool: export_findings
+    note_ko: "결함 호출: 전역 `CLAUDE.md` 149행의 `state.export_findings()`"
+    args: {}
+  - list_tools: true
+    note_ko: "비교: 서버가 등록한 도구 목록"
+expect:
+  - step: 3
+    note_ko: "corroboration-analyst 문서는 도구 목록에 없는 `update_finding`으로 확정하라고 한다"
+    regex: '^tools: mcp__savvydfir__run_analysis, [^\n]*\n[^\n]*update_finding\(mft_finding\[.finding_id.\], confidence=1\.00, status=.CONFIRMED.\)\n[^\n]*populate these structured fields via `update_finding`'
+  - step: 3
+    note_ko: "그 문서의 도구 줄에는 `update_finding`이 없다"
+    regex: '^tools: (?:(?!update_finding)[^\n])*\n'
+  - step: 3
+    note_ko: "전역 `CLAUDE.md`는 `state.generate_narrative()`와 `state.export_findings()`를 안내하고, `install.sh`는 그 파일을 전역 `CLAUDE.md`로 복사한다"
+    regex: '`state\.generate_narrative\(\)`[^\n]*`state\.export_findings\(\)`[^\n]*`state\.export_trace\(\)`[\s\S]*--- install\.sh\n[\s\S]*cp "\$\{SCRIPT_DIR\}/claude_config/CLAUDE\.md" "\$\{CLAUDE_DIR\}/CLAUDE\.md"'
+  - step: 4
+    is_error: true
+    note_ko: "`update_finding`은 없는 도구라 오류로 끝난다"
+  - step: 4
+    regex: 'Unknown tool: .?update_finding'
+    note_ko: "오류는 없는 도구라는 것이다(`update_finding`)"
+  - step: 5
+    regex: 'Unknown tool: .?generate_narrative'
+    note_ko: "오류는 없는 도구라는 것이다(`generate_narrative`)"
+  - step: 6
+    regex: 'Unknown tool: .?export_findings'
+    note_ko: "오류는 없는 도구라는 것이다(`export_findings`)"
+  - step: 7
+    note_ko: "도구 목록에 `update_finding`, `generate_narrative`, `export_findings`가 없다"
+    not_regex: '"name": "(update_finding|generate_narrative|export_findings)"'
+  - step: 7
+    note_ko: "같은 표의 `state.export_trace()`에 맞는 도구 `export_trace`는 있다"
+    contains: '"name": "export_trace"'

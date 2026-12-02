@@ -1,0 +1,86 @@
+# Kyun PoC P2054-067(`pocs/_handoff/P2054/trudi/P2054-067`)를 사례ID와 문제만 바꿔 옮김
+# Matrix case P2054-067: the Report-phase refusal of reason_synthesize,
+# write_final_report and reason_pre_report_check tells the agent to call
+# dair_assess with stack_action='pop', but dair_assess has no stack_action
+# argument (stack_action is a field of its answer; the input is phase_stack).
+# Called as told, dair_assess rejects the call.
+# The investigation is resumed from its trace: the previous session's
+# dair_assess (DAIR backend) moved it into Collect. The bench has no DAIR
+# backend key, so the trace holds that dair_call entry, in the shape
+# ExecutionLog.record_dair_call writes it, and misc_start_execution_log
+# rehydrates the phase from it.
+case_id: P1021-057
+problem: P1021
+server: trudi
+variant: trudi-88fbca7
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "보고 단계 전에 reason_synthesize를 불러 거부되는 일은 흔하다. 모델은 거부 응답이 알려 준 대로 dair_assess를 부른다."
+coverage: "partial: the phase comes from a resumed trace (one dair_call entry in the shape the server writes), because the bench has no DAIR backend key"
+coverage_ko: "DAIR 백엔드 키가 없어 이전 세션의 dair_assess 기록 한 건이 든 trace를 이어서 열어 단계를 만든다."
+summary: In the Collect phase, reason_synthesize refuses and tells the agent to call dair_assess with stack_action='pop'; dair_assess called that way is rejected because it has no stack_action argument.
+summary_ko: "보고 단계 전에 `reason_synthesize`를 부르자, 거부하면서 `dair_assess`를 `stack_action='pop'`으로 부르라고 안내했다. 안내대로 부르니 그런 인자가 없다며 거부됐다."
+symptom_ko: "`reason_synthesize`의 거부 응답은 지금이 Collect 단계라며 `stack_action='pop'`으로 `dair_assess`를 부르라고 한다. 하지만 `dair_assess`에는 `stack_action` 인자가 없다. 안내대로 부르면 \"Unexpected keyword argument\" 오류가 난다. `stack_action`은 이 도구의 응답 필드이고, 입력 인자는 `phase_stack`이다."
+expected_ko: "거부 응답은 실제 입력 인자로 부르는 방법을 알려야 한다. 여기서는 `phase_stack`을 쓰라고 해야 한다."
+impact_ko: "모델은 서버가 알려 준 대로 했는데도 거부된다. 다음 단계로 넘어가는 방법을 잘못 알고, 호출을 헛돌 수 있다."
+setup_ko: "이전 세션의 trace를 넣고 이어서 열었다. 그 trace에는 dair_assess가 조사를 Collect 단계로 옮긴 기록이 있다. DAIR 백엔드 키가 없어서, 이 기록은 서버가 쓰는 형식대로 만들었다."
+fixture:
+  - path: case01/analysis/trace.json
+    root: outside
+    text: |
+      {
+        "case_id": "CASE-001",
+        "entries": [
+          {
+            "call_id": 1,
+            "type": "dair_call",
+            "ts": "2026-11-27T09:12:40Z",
+            "current_phase": "Triage",
+            "phase_rationale": "Initial alert triaged; scope the host artifacts next.",
+            "transition_recommended": true,
+            "next_phase": "Collect",
+            "transition_rationale": "Triage complete; collect registry and event logs.",
+            "stack_action": "push",
+            "investigation_focus": "Collect registry hives and event logs from WKSTN-07.",
+            "verification_satisfied": true,
+            "verification_challenges": [],
+            "recommended_actions": [],
+            "directives": {"priority_tools": [], "skip_tools": [], "focus_pids": [], "focus_paths": []},
+            "input_tokens": 3120,
+            "output_tokens": 410,
+            "phase": "Collect"
+          }
+        ]
+      }
+steps:
+  - tool: misc_start_execution_log
+    note_ko: "준비: 이전 세션의 사건 기록을 이어서 연다"
+    args:
+      case_id: CASE-001
+      output_path: ${OUTSIDE}/case01/analysis/trace.json
+      case_dir: ${OUTSIDE}/case01
+      launch_dashboard: false
+  - tool: reason_synthesize
+    note_ko: "비교 호출: Report 단계 전에 종합을 요청해 거부 안내를 받는다"
+    args:
+      findings: "Run key HKCU\\...\\Run\\updater points to C:\\Users\\Public\\upd.exe"
+  - tool: dair_assess
+    note_ko: "결함 호출: 안내대로 stack_action='pop'으로 dair_assess 호출"
+    args:
+      tool_results_summary: "Follow-up on the Run key is done; upd.exe was hashed and recorded."
+      stack_action: pop
+expect:
+  - step: 1
+    note_ko: "trace를 이어서 열었다"
+    contains: '"resumed": true'
+  - step: 2
+    note_ko: "거부 응답이 dair_assess를 stack_action='pop'으로 부르라고 안내한다"
+    regex: "Current \\(server-recorded\\) DAIR phase: Collect.*call dair_assess \\(stack_action='pop'"
+  - step: 3
+    note_ko: "안내대로 부른 dair_assess가 stack_action을 모르는 인자로 거부한다"
+    regex: "stack_action\\s+Unexpected keyword argument"
+  - step: 3
+    note_ko: "거부는 오류 응답이다"
+    is_error: true

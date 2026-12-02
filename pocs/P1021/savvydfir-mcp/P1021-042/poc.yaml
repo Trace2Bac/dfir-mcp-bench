@@ -1,0 +1,103 @@
+# New case P1021-042 (from P2054-037): the repository's synthesis-analyst
+# agent file tells the agent to "Call `get_findings(case_id,
+# status='ACTIVE', limit=200)` to load the ACTIVE candidate set"
+# (.claude/agents/synthesis-analyst.md 53). The registered tool get_findings
+# (sift_mcp/server.py 3059-3072) has no argument status; its lifecycle filter
+# is finding_status. FastMCP in the image (4.0.10) validates the arguments
+# and rejects an unexpected keyword, so the call as written fails.
+# The two findings are stored through the server's own submit_finding, one
+# ACTIVE and one REJECTED, so that the call with finding_status shows what
+# the guided call was meant to return.
+case_id: P1021-042
+problem: P1021
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "synthesis-analyst는 발견사항을 모아 확정하는 단계의 에이전트이고, 이 줄은 그 첫 단계(STEP 1)의 지시다. 저장소 폴더에서 이 에이전트를 쓰면 매번 이 호출부터 한다."
+coverage: full
+summary: "Following the synthesis-analyst agent file, get_findings(case_id, status='ACTIVE', limit=200) is rejected as an unexpected keyword argument status; the same call with finding_status='ACTIVE' returns the one ACTIVE finding of the two stored."
+summary_ko: "synthesis-analyst 에이전트 문서대로 `get_findings(case_id, status='ACTIVE', limit=200)`를 부르면 `status`가 없는 인자라 호출이 거부된다. 같은 호출을 `finding_status='ACTIVE'`로 바꾸면 저장된 발견사항 두 개 가운데 ACTIVE 하나가 나온다."
+symptom_ko: "`.claude/agents/synthesis-analyst.md` 53행은 `get_findings(case_id, status='ACTIVE', limit=200)`를 부르라고 한다. 그대로 부르면 서버는 `status`에 `Unexpected keyword argument` 검증 오류를 내고 호출을 처리하지 않는다."
+expected_ko: "에이전트 문서의 안내를 등록된 도구의 인자(`finding_status`)에 맞추어야 한다."
+impact_ko: "synthesis-analyst는 첫 단계에서 ACTIVE 발견사항 목록을 받지 못한다. 에이전트가 인자를 스스로 고치지 않으면 이 단계의 입력이 비어 확정 단계가 진행되지 않는다."
+setup_ko: "사건을 열고 `submit_finding`으로 ACTIVE 발견사항 하나와 REJECTED 발견사항 하나를 넣었다. 에이전트 문서의 안내 줄을 보인 뒤 그대로 `get_findings`를 부르고, 대조로 `finding_status`로 다시 불렀다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "IR-2024-0301-WS07",
+        "mode": "blind",
+        "investigation_goal": "Finance data may have left WS07 on 2024-03-01. Find which program sent it out.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: submit_finding
+    note_ko: "ACTIVE 발견사항 하나를 넣는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: disk_execution_persistence
+      assigned_agent: prefetch-analyst
+      finding_type: execution
+      artifact_type: disk
+      evidence_kind: OBSERVATION
+      description: "Prefetch shows RCLONE.EXE first run at 2024-03-01 11:02:14 UTC from C:\\Users\\Public\\Documents."
+      confidence: 0.7
+      artifact_subtype: prefetch
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/prefetch/prefetch_timeline.csv
+      timestamp_observed: "2024-03-01T11:02:14Z"
+  - tool: submit_finding
+    note_ko: "REJECTED 발견사항 하나를 넣는다"
+    args:
+      case_id: IR-2024-0301-WS07
+      lane_id: disk_execution_persistence
+      assigned_agent: prefetch-analyst
+      finding_type: execution
+      artifact_type: disk
+      evidence_kind: OBSERVATION
+      description: "Prefetch shows ONEDRIVE.EXE runs on 2024-03-01; matches the scheduled sync task, not related."
+      confidence: 0.3
+      artifact_subtype: prefetch
+      artifact_path: /cases/IR-2024-0301-WS07/artifacts/prefetch/prefetch_timeline.csv
+      status: REJECTED
+  - run: "sed -n '53p' /opt/savvydfir-mcp/.claude/agents/synthesis-analyst.md"
+    note_ko: "비교: synthesis-analyst 에이전트 문서 53행의 안내"
+  - tool: get_findings
+    note_ko: "결함 호출: 에이전트 문서대로 `status='ACTIVE'`로 부른다"
+    args:
+      case_id: IR-2024-0301-WS07
+      status: ACTIVE
+      limit: 200
+  - tool: get_findings
+    note_ko: "대조 호출: 등록된 인자 `finding_status='ACTIVE'`로 부른다"
+    args:
+      case_id: IR-2024-0301-WS07
+      finding_status: ACTIVE
+      limit: 200
+expect:
+  - step: 3
+    note_ko: "발견사항 두 개가 저장되었다"
+    regex: '"status":\s*"ok"[\s\S]*"finding_id":\s*"F-002"'
+  - step: 4
+    note_ko: "에이전트 문서는 `get_findings(case_id, status='ACTIVE', limit=200)`를 부르라고 한다"
+    contains: "Call `get_findings(case_id, status='ACTIVE', limit=200)` to load the ACTIVE candidate set."
+  - step: 5
+    note_ko: "안내대로 부른 호출은 오류로 끝난다"
+    is_error: true
+  - step: 5
+    note_ko: "`status`가 등록되지 않은 인자라 거부된다"
+    regex: 'validation error[s]? for call\[get_findings\][\s\S]*\nstatus\n  Unexpected keyword argument'
+  - step: 6
+    note_ko: "대조: `finding_status='ACTIVE'`로 부르면 저장된 두 개 가운데 ACTIVE 하나가 나온다"
+    regex: '"status":\s*"ok"[\s\S]*"total_findings":\s*1,'

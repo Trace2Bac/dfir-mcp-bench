@@ -1,0 +1,153 @@
+# Matrix case P3005-055: scan_processes takes the pslist baseline of the
+# same dump from artifacts/pslist/<dump id>/pslist.csv
+# (_load_pslist_pids_for_case, tools/memory.py 1005-1050, called at 1125):
+# it uses the file if it exists, reads its pid column with csv.DictReader
+# and skips rows it cannot parse, and never checks that the file is a
+# complete list. psscan_only_count, psscan_unverified False,
+# requires_deeper_analysis and next_required_tool detect_injection follow
+# from that set (1136-1173). The server has the complete list in its own
+# state: list_processes stores a baseline finding whose pslist_pids holds
+# every PID it read (940-955), but scan_processes does not compare the CSV
+# with it.
+# The cut pslist.csv is made by the server's own write in this PoC
+# (matrix case P3089-045, run first here): list_processes writes it straight
+# to its final path (_persist_rows_as_csv, 212-224), here
+# /cases/SZECHUAN/artifacts/pslist/DESKTOP-SDN1RPT/, which is a link (made in
+# setup) to a 4 KiB tmpfs (`tmpfs: 4k`), as on a case drive that fills while
+# results are written; the write stops at 4096 bytes and the partial file
+# stays (235-240).
+# Evidence: the DESKTOP-SDN1RPT memory image of DFIR Madness's "The Stolen
+# Szechuan Sauce" case (Windows 10, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`. Volatility 3 (the image's vol) reads
+# it offline with its kernel's symbol table (81BC5C37...-1) from the same
+# dataset (DC01's, 6066913D...-1 from the pack windows.zip, is placed too),
+# which setup copies into volatility3's symbols folder. The folder belongs to
+# root, so the server runs as root (`run_as: root`), as it does on a SIFT
+# host (start from pocs/P3089/savvydfir-mcp/P3089-045).
+case_id: P3005-055
+problem: P3005
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: source-vs-result
+level: mcp
+data: szechuan-memory
+run_as: root
+tmpfs: 4k
+realism: possible
+realism_ko: "사건 디스크에 메모리 분석 결과와 타임라인이 쌓이면 CSV를 쓰는 중에 공간이 바닥날 수 있고, 그때 서버는 일부만 쓴 `pslist.csv`를 완성본과 같은 이름으로 남긴다(P3089-045). pslist 뒤에 psscan을 부르는 것은 서버가 권하는 순서이고, `scan_processes`는 그 파일을 스스로 골라 읽는다."
+coverage: "partial: shown with the pslist.csv baseline of scan_processes cut by a full volume"
+coverage_ko: "디스크가 차 끊긴 `pslist.csv`를 `scan_processes`가 기준으로 읽는 경우로 보였다."
+summary: "list_processes read 95 processes and stored the PIDs of all 95 (94 distinct) in its baseline finding, but its pslist.csv was cut at 4096 bytes (62 PIDs); scan_processes on the same dump takes that CSV as its pslist baseline without checking that it is complete, so its finding counts 34 psscan-only processes, the diff against the cut CSV, where the server's own baseline gives 3."
+summary_ko: "`list_processes`는 프로세스 95개를 읽어 그 PID 전부(서로 다른 값 94개)를 상태의 기준 발견사항에 저장했지만, `pslist.csv`는 4096바이트(PID 62개)에서 끊겼다. 같은 덤프의 `scan_processes`는 그 CSV가 완성본인지 보지 않고 pslist 기준으로 읽어, psscan에만 있는 프로세스를 끊긴 CSV 기준의 34개로 적었다. 서버 자신의 기준 발견사항으로 세면 3개다."
+symptom_ko: "`list_processes`는 `process_count` 95로 답하고, 상태 파일의 기준 발견사항 `pslist_pids`에 프로세스 95개의 PID(서로 다른 값 94개)를 남긴다. 덤프 폴더의 `pslist.csv`는 4096바이트에서 끊긴 채 남는다. 이어 부른 `scan_processes`의 발견사항 F-002는 `psscan_only_count` 34, `psscan_unverified: false`, `next_required_tool: detect_injection`을 적는다. 34는 끊긴 CSV에 남은 PID 62개와 psscan PID의 차이와 같고, 서버가 저장한 기준 PID와의 차이는 3이다."
+expected_ko: "다시 읽는 pslist CSV가 끝까지 쓰인 완성본인지 확인해야 한다. 같은 실행의 기준 발견사항(`pslist_pids`)이나 실행 기록의 프로세스 수와 대조해 맞지 않으면 그 파일을 기준으로 쓰지 말고 `psscan_unverified`로 남겨야 한다."
+impact_ko: "모델이나 분석가는 F-002를 보고 pslist에 없는(숨었거나 끝난) 프로세스가 34개 있다고 읽는다. 완전한 목록 기준으로는 3개이므로, 31개는 끊긴 CSV에서 생긴 값이다. 완전한 목록에서도 차이가 있어 `detect_injection`을 요구하는 것은 같다."
+setup_ko: "DESKTOP-SDN1RPT의 메모리 이미지를 두고, 사건의 pslist 결과 폴더를 4 KiB만 남은 볼륨으로 연결했다. 사건을 열고 `list_processes`, 이어 `scan_processes`를 같은 덤프로 부른 뒤, 서버가 저장한 값과 남은 CSV를 비교했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "SZECHUAN",
+        "mode": "blind",
+        "investigation_goal": "Find what the intruder ran on DESKTOP-SDN1RPT.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: count_pids.py
+    root: outside
+    text: |
+      # Reads the PID sets the way scan_processes does (tools/memory.py
+      # 1005-1050: csv.DictReader, int(row["pid"]), unparsable rows skipped):
+      # the cut pslist.csv left in the result folder and the psscan.csv of the
+      # same dump; and, from state.json, the psscan_only_count the server
+      # stored in its scan_processes finding and the pslist_pids of the
+      # baseline finding list_processes stored (tools/memory.py 940-955).
+      import csv, json, sys
+      def pids(path):
+          out = set()
+          with open(path, encoding="utf-8", newline="") as fh:
+              for row in csv.DictReader(fh):
+                  try:
+                      out.add(int(row.get("pid") or 0))
+                  except (TypeError, ValueError):
+                      pass
+          return out
+      def find(o, key):
+          if isinstance(o, dict):
+              if key in o:
+                  return o[key]
+              for v in o.values():
+                  r = find(v, key)
+                  if r is not None:
+                      return r
+          elif isinstance(o, list):
+              for v in o:
+                  r = find(v, key)
+                  if r is not None:
+                      return r
+          return None
+      cut, scan = pids(sys.argv[1]), pids(sys.argv[2])
+      state = json.load(open(sys.argv[3], encoding="utf-8"))
+      findings = state.get("findings", [])
+      f_scan = [x for x in findings if x.get("tool_name") == "memory.scan_processes"]
+      f_list = [x for x in findings if x.get("tool_name") == "memory.list_processes"]
+      baseline_list = find(f_list, "pslist_pids") or []
+      baseline = set(baseline_list)
+      print("state_psscan_only=%s" % find(f_scan, "psscan_only_count"))
+      print("cut_csv_diff=%d" % len(scan - cut))
+      print("cut_csv_pids=%d" % len(cut))
+      print("baseline_entries=%d" % len(baseline_list))
+      print("baseline_pids=%d" % len(baseline))
+      print("baseline_diff=%d" % len(scan - baseline))
+      print("psscan_pids=%d" % len(scan))
+setup:
+  - "S=/usr/local/lib/python3.12/dist-packages/volatility3/symbols; mkdir -p $S/windows/ntkrnlmp.pdb && /usr/bin/python3 -I -c \"import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2], sys.argv[3])\" ${DATA}/szechuan-memory/symbols/windows.zip windows/ntkrnlmp.pdb/6066913DFBAD4EF6B754E136C12BECA3-1.json.xz $S && cp ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb/81BC5C377C525081645F9958F209C527-1.json.xz $S/windows/ntkrnlmp.pdb/ && ls $S/windows/ntkrnlmp.pdb"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem && mkdir -p /cases/SZECHUAN/artifacts/pslist && ln -s /full /cases/SZECHUAN/artifacts/pslist/DESKTOP-SDN1RPT"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: list_processes
+    note_ko: "앞선 결함(P3089-045): 결과 폴더가 모자란 상태에서 프로세스 목록을 만든다"
+    args:
+      dump_path: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+    timeout_s: 1800
+  - run: "ls -l /full; wc -l < /full/pslist.csv"
+    note_ko: "비교: 결과 폴더에 남은 `pslist.csv`의 크기와 줄 수"
+  - tool: scan_processes
+    note_ko: "결함 호출: 같은 덤프로 풀 스캔(남은 `pslist.csv`를 기준으로 읽는다)"
+    args:
+      dump_path: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+    timeout_s: 1800
+  - tool: get_finding
+    note_ko: "풀 스캔의 발견사항을 읽는다"
+    args:
+      case_id: SZECHUAN
+      finding_id: F-002
+  - run: "/usr/bin/python3 -I ${OUTSIDE}/count_pids.py /full/pslist.csv /cases/SZECHUAN/artifacts/psscan/DESKTOP-SDN1RPT/psscan.csv ${DB_DIR}/analysis/state.json"
+    note_ko: "비교: 서버가 저장한 `psscan_only_count`를 끊긴 CSV 기준의 차이, 서버 자신의 기준 발견사항과의 차이와 견준다"
+expect:
+  - step: 2
+    note_ko: "`list_processes`는 프로세스 95개를 읽었다"
+    contains: '"process_count":95'
+  - step: 3
+    note_ko: "결과 폴더에 4096바이트에서 끊긴 `pslist.csv`가 완성본과 같은 이름으로 남았다"
+    regex: '-rw-r--r-- 1 \S+ \S+ 4096 [^\n]* pslist\.csv\n'
+  - step: 5
+    note_ko: "풀 스캔 발견사항은 숨은 프로세스 34개가 있다고 하고 주입 분석을 요구한다"
+    regex: '"psscan_only_count":\s*34\b[\s\S]*"psscan_unverified":\s*false[\s\S]*"next_required_tool":\s*"detect_injection"'
+  - step: 6
+    note_ko: "서버가 저장한 값은 끊긴 CSV를 기준으로 센 차이와 같다"
+    regex: '^state_psscan_only=(\d+)\ncut_csv_diff=\1\n'
+  - step: 6
+    note_ko: "서버가 읽은 CSV에는 PID 62개뿐인데, 서버가 상태에 저장한 기준 발견사항에는 프로세스 95개 전부의 PID(서로 다른 값 94개)가 있다"
+    regex: '\ncut_csv_pids=62\nbaseline_entries=95\nbaseline_pids=94\n'
+  - step: 6
+    note_ko: "서버 자신의 기준 발견사항으로 세면 psscan에만 있는 PID는 34개가 아니라 3개다"
+    regex: '\nbaseline_diff=3\n'

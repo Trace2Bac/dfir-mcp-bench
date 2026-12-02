@@ -1,0 +1,164 @@
+# Matrix case P3194-011: when a case is opened, AuditLog reads the case's call
+# record with _load_existing (audit.py 57-79). A line that is not valid JSON is
+# counted and skipped, and the count goes only to logger.warning, which the
+# `serve` command sends to <db_dir>/mulder.log (cli.py 104-111) and the MCP
+# SDK's log handler to stderr. Nothing is
+# added to the response of the tool that opened the case or to the record, and
+# the skipped line's tool_call_id is not indexed (audit.py 88-93), so
+# submit_finding refuses a finding that cites it as "not found in the audit
+# log" (findings.py 283-294).
+#
+# ${DB_DIR}/ir-2026-152.audit.jsonl holds an earlier session in the server's
+# own format (AuditLog.log_tool_call, separators "," and ":", output_hash from
+# hash_output, helpers.py 226-237): scan_evidence and read_evidence_file on
+# auth.log, then the read_evidence_file entry for cron.log cut off inside its
+# output_hash, with no newline (a write stopped by a full disk or a killed
+# process). No case database is given, so scan_evidence creates one and reads
+# the record (create_case deletes the sidecars only when it deletes a database,
+# app.py 611-616; _build_context builds the AuditLog, app.py 415-421).
+# This session's scan_evidence entry is written onto the cut line, because
+# AuditLog._append does not look at how the file ends (audit.py 114-122): that
+# is another case (P3187-020). This PoC checks the reading side only: after a
+# server restart, open_case reads the record again (load_case, app.py 468-469),
+# the joined line is skipped, and no response says so.
+case_id: P3194-011
+problem: P3194
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "기록은 한 줄씩 덧붙여 쓰므로 디스크가 가득 차거나 쓰는 도중 프로세스가 끝나면 마지막 줄이 잘린 채 남을 수 있고, 서버를 다시 띄워 같은 사건을 열면 기록을 처음부터 새로 읽는다."
+coverage: "partial: the unreadable line is the earlier session's cut line with this session's scan_evidence entry written onto it (the writing side is another case); the loss is shown through submit_finding (refusal and valid_refs); the other users of the same index (audit_tool_coverage, check_finalize_readiness, the report's audit summary) are seen in the code only; the earlier session has no case database (with one, scan_evidence and open_case read the record the same way, seen in the code only)"
+coverage_ko: "읽지 못하는 줄은 앞 세션의 잘린 끝줄에 이번 세션의 `scan_evidence` 항목이 붙은 줄이다(붙여 쓰는 쪽은 다른 사례다). 잃는 것은 `submit_finding`의 거부와 `valid_refs`로만 보였고, 같은 색인을 쓰는 `audit_tool_coverage`, `check_finalize_readiness`, 보고서의 기록 요약은 코드로만 확인했다. 앞 세션에는 사건 DB가 없다. DB가 있어도 `scan_evidence`와 `open_case`가 같은 방식으로 기록을 읽는 것은 코드로만 확인했다."
+summary: >-
+  After an earlier session's call record whose last line was cut short, and
+  this session's scan_evidence entry written onto that line, the server is
+  restarted and the case opened again with open_case: the line is skipped,
+  submit_finding citing that scan_evidence call is refused as "not found in
+  the audit log", and neither open_case nor submit_finding says that a line
+  of the record could not be read; the server writes that only to its own
+  log (mulder.log and stderr).
+summary_ko: "앞 세션 기록의 끝줄이 잘려 있고 그 줄에 이번 세션의 `scan_evidence` 항목이 붙은 뒤 서버를 다시 띄워 `open_case`로 사건을 열면, 서버는 읽지 못한 그 줄을 건너뛴다. 그 `scan_evidence` 호출을 근거로 낸 발견사항은 `not found in the audit log`로 거부되고, `open_case`와 `submit_finding` 응답에는 기록의 줄을 읽지 못했다는 말이 없다. 서버는 그 사실을 서버 로그(`mulder.log`와 표준 오류)에만 쓴다."
+symptom_ko: "이 서버는 사건을 열 때 호출 기록에서 JSON으로 읽히지 않는 줄을 건너뛰고, 건너뛴 줄 수를 서버 로그(`mulder.log`와 표준 오류)에 경고로만 쓴다. 사건을 만들거나 연 응답과 호출 기록에는 아무 표시가 없다."
+expected_ko: "읽지 못한 줄이 있으면 그 수와 줄 위치를 사건을 여는 응답과 호출 기록에 알리고, 그 줄에 있던 ID를 인용한 발견사항을 거부할 때는 기록을 읽지 못한 줄이 있다는 것을 함께 알려야 한다."
+impact_ko: "이번 세션에서 응답으로 받은 `scan_evidence`의 `tool_call_id`가 서버를 다시 띄운 뒤에는 기록에 없는 ID로 거부된다. 응답만 보는 모델은 기록 파일에 그 ID가 있다는 것도 기록의 한 줄을 읽지 못했다는 것도 알 수 없다. 앞 세션의 잘린 `read_evidence_file` 호출도 표시 없이 유효 근거 목록에서 빠진다."
+setup_ko: "증거 폴더에 리눅스 로그 두 개를 두고, 앞 세션 기록 끝에 `cron.log`를 읽은 `read_evidence_file` 항목이 잘린 채(줄바꿈 없이) 남은 호출 기록 파일을 넣었다(사건 DB는 두지 않았다). `scan_evidence`로 사건을 만들고 `auth.log`를 읽은 뒤, 서버를 다시 띄워 `open_case`로 사건을 열고 두 호출을 각각 근거로 발견사항을 낸다. 이번 세션의 첫 항목이 잘린 줄에 붙는 것은 `AuditLog._append`가 끝 줄을 확인하지 않고 이어 쓰기 때문이고(다른 사례), 이 PoC는 그 줄을 다시 읽을 때 알리지 않고 건너뛰는 것만 확인한다."
+fixture:
+  - path: logs/auth.log
+    text: |
+      Nov 29 22:41:07 app02 sshd[3318]: Accepted publickey for deploy from 192.0.2.45 port 50122 ssh2: ED25519 SHA256:Qm4x1Lr8yTnV
+      Nov 29 22:43:52 app02 sudo: deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/bin/crontab -e
+      Nov 29 22:58:14 app02 sshd[3318]: pam_unix(sshd:session): session closed for user deploy
+  - path: logs/cron.log
+    text: |
+      Nov 29 23:00:01 app02 CRON[3521]: (root) CMD (/usr/local/bin/sync_reports.sh)
+      Nov 29 23:15:01 app02 CRON[3570]: (root) CMD (/usr/local/bin/sync_reports.sh)
+  - path: ir-2026-152.audit.jsonl
+    root: db
+    fill: true
+    text: |-
+      {"type":"tool_call","tool_call_id":"tc_51d0a7e4","tool_name":"scan_evidence","params":{"evidence_path":"${EVIDENCE}","case_id":"ir-2026-152","replace":false},"output_hash":"blake2b:4b7dac23c5c317cc8130e555a0308b85cc52aaebabc77fb5a54fbfb8a676c2a1","duration_ms":148.90327500005,"timestamp":"2026-11-30T02:12:44.207813+00:00"}
+      {"type":"tool_call","tool_call_id":"tc_8b2c6f19","tool_name":"read_evidence_file","params":{"file_path":"${EVIDENCE}/logs/auth.log","max_bytes":1048576},"output_hash":"blake2b:d8805429de016617bb93080f448d36bdff97275af3a6c10f45e63025cc112e60","duration_ms":1.8730129999933,"timestamp":"2026-11-30T02:13:09.551260+00:00"}
+      {"type":"tool_call","tool_call_id":"tc_e7a40d52","tool_name":"read_evidence_file","params":{"file_path":"${EVIDENCE}/logs/cron.log","max_bytes":1048576},"output_hash":"blake2b:9433e4
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건을 만들고 앞 세션 기록을 읽어 들인다. 이 호출의 항목은 잘린 끝줄 뒤에 붙는다"
+    timeout_s: 300
+    save:
+      SID: tool_call_id
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-152
+  - tool: read_evidence_file
+    note_ko: "준비: `auth.log`를 읽는다. 이 호출의 항목은 제 줄에 남는다"
+    save:
+      RID: tool_call_id
+    args:
+      file_path: ${EVIDENCE}/logs/auth.log
+  - restart: true
+    note_ko: "서버를 끝내고 다시 띄운다(다음 세션)"
+  - tool: open_case
+    note_ko: "결함 호출: 사건을 다시 연다. 기록 파일을 처음부터 새로 읽는다"
+    timeout_s: 300
+    args:
+      case_id: ir-2026-152
+  - tool: submit_finding
+    note_ko: "1단계에서 응답으로 받은 `scan_evidence`의 ID를 근거로 발견사항을 낸다"
+    args:
+      title: Crontab edited on app02 before scheduled sync jobs
+      description: The evidence folder was scanned and the case created before the auth and cron logs were reviewed.
+      severity: low
+      confidence: inference
+      evidence_refs: ["${SID}"]
+      sources: [logs/auth.log]
+  - tool: submit_finding
+    note_ko: "비교: 2단계에서 받은 `read_evidence_file`의 ID를 근거로 발견사항을 낸다"
+    args:
+      title: deploy edited root crontab on app02
+      description: auth.log shows deploy running crontab -e as root via sudo at 22:43:52.
+      severity: medium
+      confidence: inference
+      evidence_refs: ["${RID}"]
+      sources: [logs/auth.log]
+  - run: |
+      python3 - "${DB_DIR}/ir-2026-152.audit.jsonl" "${SID}" <<'EOF'
+      import json, re, sys
+      path, sid = sys.argv[1], sys.argv[2]
+      bad = []
+      for n, line in enumerate(open(path), 1):
+          if not line.strip():
+              continue
+          try:
+              json.loads(line)
+          except ValueError:
+              bad.append((n, line))
+      print("unreadable lines:", len(bad))
+      for n, line in bad:
+          print("line", n, "ids", " ".join(re.findall(r"tc_[0-9a-f]{8}", line)), "has cited scan_evidence id:", sid in line)
+      EOF
+    note_ko: "기록 파일에서 JSON으로 읽히지 않는 줄과 그 줄의 ID를 본다"
+expect:
+  - step: 1
+    note_ko: "사건이 만들어지고 이 호출의 `tool_call_id`가 응답에 있다"
+    regex: '"status": "success",[\s\S]*"message": "Case ''ir-2026-152'' created\.[\s\S]*"tool_call_id": "tc_[0-9a-f]{8}"'
+  - step: 1
+    note_ko: "앞 세션 기록을 처음 읽은 응답에도 잘린 줄을 읽지 못했다는 말이 없다"
+    not_regex: '(?i)corrupt|parse|unreadable|skipped|integrity|damaged'
+  - step: 3
+    note_ko: "서버가 다시 떴다"
+    regex: '"tools": \["'
+  - step: 4
+    note_ko: "사건이 다시 열린다"
+    regex: '"status": "success",\s*"case_id": "ir-2026-152",'
+  - step: 4
+    note_ko: "사건을 연 응답에 기록의 줄을 읽지 못했다는 말이 없다"
+    not_regex: '(?i)corrupt|parse|unreadable|skipped|integrity|damaged'
+  - step: 5
+    note_ko: "응답으로 받았던 `scan_evidence`의 ID가 기록에 없는 ID로 거부된다"
+    regex: '"status": "error",[\s\S]*"error_message": "Invalid evidence_ref\(s\): tc_[0-9a-f]{8} not found in the audit log"'
+  - step: 5
+    note_ko: "유효 근거 목록에는 앞 세션의 완전한 두 항목이 있다"
+    regex: '"valid_refs": \[(?=[^\]]*"tc_51d0a7e4")(?=[^\]]*"tc_8b2c6f19")'
+  - step: 5
+    note_ko: "앞 세션의 잘린 `read_evidence_file` 호출도 유효 근거 목록에 없다"
+    not_contains: "tc_e7a40d52"
+  - step: 5
+    note_ko: "거부 응답에 기록의 줄을 읽지 못했다는 말이 없다"
+    not_regex: '(?i)corrupt|parse|unreadable|skipped|integrity|damaged'
+  - step: 6
+    note_ko: "같은 세션에서 제 줄에 쓰인 `read_evidence_file`의 ID는 받아들여진다"
+    regex: '"finding_id": "f_[0-9a-f]{8}",\s*"status": "accepted"'
+  - step: 7
+    note_ko: "기록 파일에서 JSON으로 읽히지 않는 줄은 하나다"
+    regex: 'unreadable lines: 1\n'
+  - step: 7
+    note_ko: "그 줄에 앞 세션의 잘린 호출 ID와 5단계에서 거부된 `scan_evidence`의 ID가 있다"
+    regex: 'line 3 ids tc_e7a40d52 tc_[0-9a-f]{8} has cited scan_evidence id: True'
+  - file_regex: ${DB_DIR}/mulder.log
+    note_ko: "서버는 사건을 만들 때와 다시 열 때 모두 읽지 못한 줄 수를 서버 로그 파일에만 경고로 남긴다"
+    pattern: 'WARNING mulder\.audit: Audit log [^\n]*ir-2026-152\.audit\.jsonl: 1 lines failed to parse \(possible corruption\)[\s\S]*WARNING mulder\.audit: Audit log [^\n]*ir-2026-152\.audit\.jsonl: 1 lines failed to parse \(possible corruption\)'
+  - file_not_contains: ${DB_DIR}/ir-2026-152.audit.jsonl
+    note_ko: "호출 기록에는 줄을 읽지 못했다는 항목이 없다"
+    text: "failed to parse"

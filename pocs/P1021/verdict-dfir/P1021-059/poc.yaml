@@ -1,0 +1,93 @@
+# Matrix case P1021-059 (from P2054-072): CLAUDE.md's Investigation Read
+# Order tells the agent to read agent-config/TOOLS.md and MEMORY.md before
+# interpreting results (CLAUDE.md 73-82). Both tell it to tell an
+# acquisition smear from a rootkit (pslist 0 while psscan recovers
+# processes) by what `windows.info` shows: TOOLS.md 107 ("or `windows.info`
+# shows `KeNumberProcessors`=0, the active-list walk failed"), MEMORY.md 21
+# ("with `KeNumberProcessors=0` / garbage `KdVersionBlock` in
+# `windows.info`", "a true DKOM divergence (which has a healthy
+# `windows.info`)"). TOOLS.md 3 says the typed MCP surface is the only verb
+# set the agent has (no execute_shell). The only tool that runs a named
+# Volatility plugin, vol_run, takes plugins from ALLOWED_PLUGINS, which has
+# no windows.info (vol_run.rs 50-103), and refuses any other name before
+# anything runs (vol_run.rs 184-188, 220-224; server.rs 1890-1903). No other
+# tool runs windows.info (no windows.info in services/ at acada5c).
+# The guidance is a criterion to judge by rather than a direct instruction to
+# call a tool; the PoC shows the call it needs being refused.
+# The memory image is 1 MiB of zeros: vol_run checks the allow-list before
+# it looks at the image, and the comparison call with an allow-listed plugin
+# shows the same image passing that check.
+case_id: P1021-059
+problem: P1021
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`vol_pslist`가 0개이고 `vol_psscan`이 프로세스를 찾는 결과는 불완전한 메모리 수집에서 생기며, 그때 문서는 `windows.info`로 판단하라고 한다. 문서가 판단 근거로 드는 것이라 모델이 반드시 그 플러그인을 부르지는 않는다."
+coverage: "partial: the refused windows.info call only; the pslist and psscan divergence that leads the documents to ask for windows.info is not produced (the image is a placeholder)"
+coverage_ko: "`windows.info` 호출이 거부되는 장면만 보였다. 문서가 `windows.info`를 보라고 하는 상황(`vol_pslist` 0개, `vol_psscan`은 프로세스 있음)은 만들지 않았다(이미지는 자리만 채운 파일이다)."
+summary: "TOOLS.md and MEMORY.md tell the agent to tell an acquisition smear from a rootkit by windows.info (KeNumberProcessors, KdVersionBlock), and TOOLS.md says the MCP tools are its only verbs; no listed tool runs windows.info, and vol_run with plugin windows.info is refused as not on the allow-list, while an allow-listed plugin on the same image passes that check."
+summary_ko: "`TOOLS.md`와 `MEMORY.md`는 수집 불량과 루트킷을 `windows.info`로 가르라고 하고 MCP 도구가 유일한 수단이라고 하지만, 도구 목록에 `windows.info`를 돌리는 도구가 없고 `vol_run`에 `windows.info`를 주면 허용 목록에 없다며 거부된다."
+symptom_ko: "문서는 `KeNumberProcessors`, `KdVersionBlock` 같은 `windows.info`의 값을 판단 근거로 들지만, 그 플러그인은 `vol_run`의 허용 목록에 없고 다른 도구도 돌리지 않는다. 안내대로 부르면 실행 전에 `PluginNotAllowed`로 거부된다."
+expected_ko: "판단 근거로 드는 플러그인을 허용 목록에 넣거나, 이 설치에서 얻을 수 있는 다른 근거(`vol_psscan`의 핵심 프로세스 등)로만 판단하도록 문서를 고쳐야 한다."
+impact_ko: "문서가 요구하는 `windows.info` 확인을 이 도구들로는 할 수 없다. 모델은 그 근거 없이 수집 불량인지 루트킷인지를 판단해야 한다."
+setup_ko: "WS-0142의 메모리 이미지 자리에 1 MiB 파일을 두고 `case_open`으로 사건을 열었다. 도구 목록을 받은 뒤 문서대로 `vol_run`에 `windows.info`를 주어 부르고, 허용 목록의 `windows.cmdline`을 같은 이미지에 준 호출과 대조했다."
+fixture:
+  - path: WS-0142/memory/WS-0142.mem
+    size: 1048576
+steps:
+  - tool: case_open
+    note_ko: "준비: WS-0142 메모리 이미지로 사건 열기"
+    args:
+      image_path: ${EVIDENCE}/WS-0142/memory/WS-0142.mem
+      label: WS-0142 memory
+    save:
+      CASE: id
+  - run: 'grep -n -o ''.\{0,40\}windows\.info.\{0,60\}'' /opt/verdict-dfir/agent-config/TOOLS.md /opt/verdict-dfir/agent-config/MEMORY.md; grep -n -o ''No `execute_shell` exists.\{0,90\}'' /opt/verdict-dfir/agent-config/TOOLS.md'
+    note_ko: "설치된 `TOOLS.md`와 `MEMORY.md`의 `windows.info` 안내"
+  - list_tools: true
+    note_ko: "이 서버가 내놓는 도구 목록"
+  - tool: vol_run
+    note_ko: "결함 호출: 문서대로 `windows.info` 확인"
+    timeout_s: 600
+    args:
+      case_id: ${CASE}
+      memory_path: ${EVIDENCE}/WS-0142/memory/WS-0142.mem
+      plugin: windows.info
+  - tool: vol_run
+    note_ko: "비교 호출: 허용 목록의 `windows.cmdline`을 같은 이미지에"
+    timeout_s: 600
+    args:
+      case_id: ${CASE}
+      memory_path: ${EVIDENCE}/WS-0142/memory/WS-0142.mem
+      plugin: windows.cmdline
+expect:
+  - step: 2
+    note_ko: "`TOOLS.md`는 `windows.info`의 `KeNumberProcessors`로 판단하라고 한다"
+    regex: 'TOOLS\.md:107:[^\n]*`windows\.info` shows `KeNumberProcessors`=0'
+  - step: 2
+    note_ko: "`MEMORY.md`도 `windows.info`의 값으로 수집 불량과 루트킷을 가르라고 한다"
+    regex: 'MEMORY\.md:21:[^\n]*in `windows\.info`'
+  - step: 2
+    note_ko: "`TOOLS.md`는 MCP 도구가 유일한 수단이라고 한다"
+    contains: "No `execute_shell` exists"
+  - step: 3
+    note_ko: "도구 목록에 `vol_run`이 있다"
+    contains: '"name": "vol_run"'
+  - step: 3
+    note_ko: "도구 목록 어디에도 `windows.info`가 없다"
+    not_regex: 'windows\.info'
+  - step: 4
+    is_error: true
+    note_ko: "`windows.info` 호출은 오류다"
+  - step: 4
+    note_ko: "오류는 허용 목록에 없다고 한다"
+    contains: 'plugin "windows.info" is not on the vol_run allow-list'
+  - step: 5
+    note_ko: "허용 목록의 플러그인은 같은 이미지로 허용 목록 검사를 지난다"
+    not_contains: "is not on the vol_run allow-list"
+  - step: 5
+    note_ko: "허용 목록의 플러그인은 Volatility 실행까지 간다(자리만 채운 이미지라 실패한다)"
+    contains: "volatility exited"

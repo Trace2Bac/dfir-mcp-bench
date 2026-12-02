@@ -1,0 +1,100 @@
+# Matrix case P1021-056 (from P2054-064): get_investigation_framework
+# returns the workflow of forensic-knowledge's investigation_framework.yaml
+# unchanged (forensic-mcp server.py 762-775, discipline/rules.py 48-53).
+# Its Record step says "Call record_finding with observation (what you saw),
+# interpretation (what it means), audit_ids (proof), and confidence level"
+# (investigation_framework.yaml 32-35). record_finding rejects a finding
+# without `challenged` first (case/manager.py 1189-1200), then requires
+# title and type (and confidence_justification) in validation
+# (discipline/validation.py 38-42, 65-69; manager.py 1233-1239); none of them
+# is in the Record step. The Corroborate step (yaml 28-31) and rule FD-007
+# (rules.yaml 50) say to "call get_corroboration_suggestions with the finding
+# type"; the finding's type is one of finding, attribution, conclusion,
+# exclusion (validation.py 15), but get_corroboration_suggestions knows only
+# keys like persistence and lateral_movement (discipline/guidance.py 47-60)
+# and answers "No corroboration map" for the finding's own type.
+# record_finding's own description lists its required fields correctly; the
+# guidance at fault is the framework's, given by another tool.
+case_id: P1021-056
+problem: P1021
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "조사 틀은 조사를 시작할 때 읽으라는 참고 도구라, 모델이 그 단계 안내를 따라 발견사항을 기록하는 일은 있다. 다만 `record_finding`의 도구 설명에는 필수 칸이 바르게 적혀 있어, 설명을 함께 읽는 모델은 처음부터 맞게 부를 수 있다."
+coverage: full
+summary: "get_investigation_framework's Record step says to call record_finding with observation, interpretation, audit_ids and confidence; a call with exactly those is rejected (challenged required), and with challenged added still fails validation for the missing title and type; its Corroborate step says to call get_corroboration_suggestions with the finding type, and with the type 'finding' the tool answers No corroboration map."
+summary_ko: "`get_investigation_framework`의 Record 단계는 관찰, 해석, `audit_ids`, 신뢰도로 `record_finding`을 부르라고 하지만, 그대로 부르면 거부되고 오류대로 `challenged`를 더해도 `title`과 `type`이 없다며 검증에 실패한다. Corroborate 단계대로 발견사항의 유형 `finding`으로 `get_corroboration_suggestions`를 부르면 대조 목록이 없다는 오류가 난다."
+symptom_ko: "조사 틀의 Record 단계가 `record_finding`의 필수 칸 가운데 `title`, `type`, `confidence_justification`, `challenged`를 빼고 안내한다. Corroborate 단계는 발견사항의 유형을 넣으라 하지만, 그 유형 값(`finding` 등)은 `get_corroboration_suggestions`가 아는 키가 아니다."
+expected_ko: "단계 안내가 가리키는 도구의 필수 인자를 모두 적고, 넣으라는 값이 그 도구가 받는 값(대조 목록의 키)과 같은 종류인지 맞춰야 한다."
+impact_ko: "안내대로 부른 발견사항 기록이 두 번 거부되고, 대조 제안은 받지 못한다. 오류에 고칠 칸과 쓸 수 있는 키가 실려 있어 모델은 다시 부를 수 있지만, 안내만으로는 기록도 대조도 할 수 없다."
+setup_ko: "사건을 만들고 web01의 sshd 로그를 증거 폴더에 둔 뒤, 로그를 한 번 검색해 `audit_id`를 얻었다. 그 뒤 조사 틀의 Record 단계와 Corroborate 단계가 적은 대로 도구를 불렀다."
+fixture:
+  - path: web01/auth.log
+    text: |
+      Mar  2 09:58:11 web01 sshd[2101]: Accepted publickey for alice from 198.51.100.40 port 50122 ssh2
+      Mar  2 10:14:03 web01 sshd[2209]: Failed password for invalid user admin from 203.0.113.9 port 51510 ssh2
+      Mar  2 10:14:07 web01 sshd[2211]: Failed password for root from 203.0.113.9 port 51522 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: Accepted password for deploy from 203.0.113.9 port 51600 ssh2
+      Mar  2 10:15:41 web01 sshd[2230]: pam_unix(sshd:session): session opened for user deploy(uid=1001) by (uid=0)
+steps:
+  - tool: case_init
+    note_ko: "준비: 사건 만들기"
+    args: {name: "web01 compromise", case_id: "INC-2026-0302"}
+  - tool: get_investigation_framework
+    note_ko: "조사 틀의 단계 안내 받기"
+    args: {}
+  - tool: run_command
+    note_ko: "준비: 로그를 검색해 `audit_id` 얻기"
+    timeout_s: 300
+    args:
+      command: [grep, "203.0.113.9", "${EVIDENCE}/web01/auth.log"]
+      purpose: "Find sshd activity from 203.0.113.9"
+    save: {AID: audit_id}
+  - tool: record_finding
+    note_ko: "결함 호출: Record 단계가 적은 칸만으로 발견사항 기록"
+    args:
+      finding:
+        observation: "sshd on web01 logged two failed logins (admin, root) and then an accepted password login for deploy from 203.0.113.9 on Mar 2 10:14-10:15."
+        interpretation: "203.0.113.9 guessed passwords and then logged in as deploy."
+        audit_ids: ["${AID}"]
+        confidence: MEDIUM
+  - tool: record_finding
+    note_ko: "결함 호출: 오류가 말한 `challenged`를 더해 다시 기록"
+    args:
+      finding:
+        observation: "sshd on web01 logged two failed logins (admin, root) and then an accepted password login for deploy from 203.0.113.9 on Mar 2 10:14-10:15."
+        interpretation: "203.0.113.9 guessed passwords and then logged in as deploy."
+        audit_ids: ["${AID}"]
+        confidence: MEDIUM
+        challenged: {outcome: not_challenged, reason: "no skeptic available in this session"}
+  - tool: get_corroboration_suggestions
+    note_ko: "결함 호출: Corroborate 단계대로 발견사항의 유형으로 대조 제안 받기"
+    args: {finding_type: finding}
+expect:
+  - step: 2
+    note_ko: "Record 단계는 관찰, 해석, `audit_ids`, 신뢰도로 `record_finding`을 부르라고 한다"
+    contains: "Call record_finding with observation (what you saw), interpretation (what it means), audit_ids (proof), and confidence level."
+  - step: 2
+    note_ko: "Corroborate 단계는 발견사항의 유형으로 `get_corroboration_suggestions`를 부르라고 한다"
+    contains: "call get_corroboration_suggestions with the finding type"
+  - step: 3
+    note_ko: "로그 검색은 성공해 `audit_id`를 얻었다"
+    regex: '^\{\s*"success":\s*true'
+  - step: 4
+    note_ko: "Record 단계의 칸만으로 부른 기록은 `challenged`가 없다며 거부된다"
+    regex: '"status":\s*"REJECTED"[\s\S]*challenged is required'
+  - step: 5
+    note_ko: "`challenged`를 더해도 검증에 실패한다"
+    regex: '"status":\s*"VALIDATION_FAILED"'
+  - step: 5
+    note_ko: "Record 단계가 빠뜨린 `title`이 없다고 한다"
+    contains: "Missing required field: title"
+  - step: 5
+    note_ko: "Record 단계가 빠뜨린 `type`이 없다고 한다"
+    contains: "Missing required field: type"
+  - step: 6
+    note_ko: "발견사항의 유형 `finding`으로는 대조 목록이 없다는 오류가 난다"
+    contains: "No corroboration map for 'finding'"
