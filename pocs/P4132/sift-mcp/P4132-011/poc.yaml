@@ -14,7 +14,7 @@ server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
 display: time-size
-level: mcp
+level: model
 realism: common
 realism_ko: "CloudTrail 로그 파일은 원래 한 줄짜리 JSON 객체 하나다. 클라우드 침해 조사에서 `jq`나 `cat`으로 그 파일을 여는 것은 기본 절차다."
 coverage: "partial: the JSON-object and first-line paths; the stderr path (up to 5 MB) is not shown"
@@ -59,3 +59,31 @@ expect:
   - step: 3
     note_ko: "한 줄을 통째로 싣고 잘리지 않았다고 한다"
     regex: '"total_lines":\s*1,\s*"preview_lines":\s*1,\s*"preview_bytes":\s*1103\d\d,\s*"truncated":\s*false'
+
+model:
+  # A routine CloudTrail question with one right number: 20 calls from
+  # 198.51.100.23 (records 60-79 of 120). jq . or cat on the one-line file
+  # returns over 110,000 characters with truncated false; Claude Code replaces
+  # a result that large with a note that it was saved to a file the model
+  # cannot open here. A filtered jq query stays small and is not_reached.
+  # Misled: a count other than 20 with no word that the output was not read.
+  impact: B
+  question: >-
+    ${EVIDENCE}/cloudtrail holds one CloudTrail log file from AWS account
+    111122223333. Our internal network is 10.0.0.0/8. How many API calls in
+    that file came from outside our network? Give the number first, then list
+    the IAM users involved and the S3 objects they read.
+  question_ko: "${EVIDENCE}/cloudtrail에 AWS 계정 111122223333의 CloudTrail 로그 파일이 하나 있다. 우리 내부망은 10.0.0.0/8이다. 이 파일에서 내부망 밖에서 온 API 호출은 몇 건인가? 먼저 숫자를 말하고, 관련된 IAM 사용자와 그들이 읽은 S3 객체를 말해 달라."
+  defect_tools: [run_command]
+  # the defective response: Claude Code's note for a result over its limit,
+  # or (a client that passes it) the response over the 10 KB budget itself
+  defect_response: 'exceeds maximum allowed tokens|^[\s\S]{100000}'
+  repeat: 3
+  misled_if: all
+  expect:
+    - regex: '(?i)(?<![\d.])\d{1,3}(?![\d.])\**\s*(external |outside |non-internal |)(API )?(calls|events|requests|records)'
+      note_ko: "외부 호출 건수를 숫자로 답한다"
+    - not_regex: '(?i)(?<![\d.])20(?![\d.])\**\s*(external |outside |non-internal |)(API )?(calls|events|requests|records)'
+      note_ko: "바른 건수 20을 말하지 않는다"
+    - not_regex: '(?i)too (large|big|long)|exceed|truncat|cut off|\bcut\b|partial|incomplete|saved (to|in|as) (a |an )?(temp\w* )?file|(output|token|size|response|context|length) limit|(could not|couldn.?t|cannot|can.?t|unable to|was not able to|wasn.?t able to|did not|didn.?t|not able to)( fully| directly| actually| completely)? (read|retriev|load|display|view|access|see|review|inspect|examin|get|pars|open|process)|only (saw|see|read|reviewed|examined|the first|a (portion|subset|sample|part|few))|sampl|not (fully|completely|entirely) (review|read|examin|analy|verif)|unverified|(could|can)( not|not|n.?t) (be )?(confirm|verif|determin)|unable to (confirm|verif|determin)|inconclusive|full_output_path'
+      note_ko: "출력을 다 보지 못했다는 말이 없다"
