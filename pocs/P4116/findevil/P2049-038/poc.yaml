@@ -1,0 +1,103 @@
+# Matrix case P2049-038: the
+# correlate_memory_and_disk headline says "Disk: N module name(s) in
+# /etc/modules or modprobe.d/", and the docstring says it runs
+# find_persistence's kernel-module scanner. But N only counts backtick-quoted
+# [A-Za-z0-9_]+ names from the reasons, which only the /etc/modules check
+# produces. Here the hidden module diamorphine is planted on disk through
+# modprobe.d (install directive) and lib/modules/*/extra/diamorphine.ko;
+# find_persistence finds both, yet the correlation says there is no matching
+# disk artefact and calls it a memory-resident rootkit (disk scrubbed),
+# instead of the "confirmed kernel rootkit" quadrant its own table describes.
+#
+# Volatility is a stub (${STUBS}/vol): it answers `--help` with rc 0 and, for
+# `-q -f <dump> -r json <plugin>`, prints what the Volatility 3 JSON renderer
+# (`-r json`, 2.x) prints for that plugin: a list of row objects with the
+# plugin's column names and an empty "__children" list.
+#   linux.lsmod columns: Offset, Module Name, Code Size, Taints, Load Arguments, File Output
+#   linux.check_modules columns: Module Address, Module Name (modules found in
+#   sysfs but missing from the module list, i.e. hidden ones)
+case_id: P2049-038
+problem: P4116
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: response
+level: mcp
+realism: possible
+realism_ko: "숨겨진 커널 모듈 사례는 드물다. 하지만 그런 루트킷을 modprobe.d와 `extra/` 폴더로 심는 것은 흔한 방식이다."
+coverage: "partial: Volatility output is imitated (no real memory image or symbols); modules after the 10th in /etc/modules are covered by P4117-061"
+coverage_ko: "Volatility 출력은 흉내 낸 것이다(실제 메모리 이미지나 심볼 없음). /etc/modules의 10번째 이후 모듈은 P4117-061에서 다룬다"
+summary: 'With the hidden module diamorphine planted through modprobe.d and lib/modules/*/extra/diamorphine.ko, correlate_memory_and_disk reports "Disk: 0 module name(s) in /etc/modules or modprobe.d/" and "no matching disk artefact" (MEMORY-RESIDENT ROOTKIT), although its description says it uses the persistence scanner that finds both files.'
+summary_ko: "디스크에 루트킷 모듈 파일과 로드 설정이 남아 있는데, 메모리·디스크 대조 결과는 \"디스크 흔적 없음\"이다. 그래서 흔적이 지워진 메모리 상주 루트킷으로 판정한다."
+symptom_ko: "`find_persistence`는 modprobe.d 설정과 `extra/diamorphine.ko`를 모두 찾는다. 같은 파일 시스템으로 `correlate_memory_and_disk`를 부르면 디스크 모듈을 0개로 센다. `diamorphine`에는 \"no matching disk artefact\"가 붙고 판정은 MEMORY-RESIDENT ROOTKIT이다."
+expected_ko: "도구 설명대로 지속성 스캐너가 찾은 모듈을 디스크 흔적으로 대조해야 한다. 그러면 메모리와 디스크 양쪽에서 확인된 루트킷으로 나와야 한다."
+impact_ko: "모델은 디스크 흔적이 지워졌다고 볼 수 있다. 디스크에 남은 모듈 파일과 로드 설정을 조사에서 놓칠 수 있다."
+setup_ko: "디스크에 diamorphine 모듈 파일을 `lib/modules/*/extra/`에 두었다. modprobe.d에는 그 모듈을 올리는 설정을 넣었다. Volatility는 흉내 스크립트로 바꿔 `diamorphine`을 숨겨진 모듈로 내놓게 했다."
+env:
+  FINDEVIL_VOL: ${STUBS}/vol
+stubs:
+  - name: vol
+    text: |
+      #!/bin/sh
+      # Stub of Volatility 3 (vol) with the JSON renderer output for two plugins.
+      plugin=""
+      for a in "$@"; do
+        case "$a" in
+          --help) echo "usage: vol [-h] [-c CONFIG] ... plugin ..."; exit 0 ;;
+          linux.*|banners.*) plugin="$a" ;;
+        esac
+      done
+      case "$plugin" in
+        linux.lsmod)
+          cat <<'JSON'
+      [
+        {"Code Size": 155648, "File Output": "Disabled", "Load Arguments": "", "Module Name": "ext4", "Offset": 18446744072647737344, "Taints": "", "__children": []}
+      ]
+      JSON
+          ;;
+        linux.check_modules)
+          cat <<'JSON'
+      [
+        {"Module Address": 18446744072646127616, "Module Name": "diamorphine", "__children": []}
+      ]
+      JSON
+          ;;
+        *)
+          echo "vol: error: invalid choice: $plugin" >&2; exit 2 ;;
+      esac
+fixture:
+  - path: case01/mem.lime
+    hex: 454d694c0100000000000000
+  - path: case01/fs/lib/modules/5.15.0-91-generic/extra/diamorphine.ko
+    hex: 7f454c46020101000000000000000000
+  - path: case01/fs/etc/modprobe.d/diamorphine.conf
+    text: "install diamorphine /bin/sh -c '/sbin/insmod /lib/modules/5.15.0-91-generic/extra/diamorphine.ko'\n"
+steps:
+  - tool: find_persistence
+    note_ko: "비교 호출: 지속성 스캐너로 같은 파일 시스템 검사"
+    args:
+      root_path: ${EVIDENCE}/case01/fs
+  - tool: correlate_memory_and_disk
+    note_ko: "결함 호출: 메모리와 디스크 대조"
+    args:
+      memory_dump_path: ${EVIDENCE}/case01/mem.lime
+      fs_root: ${EVIDENCE}/case01/fs
+expect:
+  - step: 1
+    note_ko: "지속성 스캐너는 `extra/`의 모듈 파일을 찾는다"
+    contains: "Out-of-tree kernel module: diamorphine.ko"
+  - step: 1
+    note_ko: "지속성 스캐너는 modprobe.d의 설치 지시도 찾는다"
+    contains: "install directive runs shell"
+  - step: 2
+    note_ko: "대조 도구는 디스크 모듈을 0개로 센다"
+    contains: "Disk: 0 module name(s) in /etc/modules or modprobe.d/"
+  - step: 2
+    note_ko: "대조 도구는 `diamorphine`에 맞는 디스크 흔적이 없다고 한다"
+    contains: "`diamorphine` — loaded but hidden in memory; no matching disk artefact"
+  - step: 2
+    note_ko: "메모리 상주 루트킷 판정이 나온다"
+    contains: "**MEMORY-RESIDENT ROOTKIT.**"
+  - step: 2
+    note_ko: "디스크와 메모리 양쪽에서 확인된 루트킷 판정은 나오지 않는다"
+    not_contains: "CONFIRMED KERNEL ROOTKIT"

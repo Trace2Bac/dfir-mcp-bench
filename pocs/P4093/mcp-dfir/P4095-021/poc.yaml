@@ -1,0 +1,62 @@
+# Matrix case P4095-021: list_files walks the volume with Path.walk
+# (file_search.py 16-42), which ignores errors by default (Python docs:
+# on_error is None), so a sub-folder the server cannot read is left out of
+# the list with no note. Here /var/log/audit, root-only on RHEL-family systems
+# (mode 0700), cannot be read by the server's user; run_find on the same
+# folder reports "Permission denied".
+case_id: P4095-021
+problem: P4093
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "수집 묶음을 sudo로 풀면 원래 권한이 그대로 남는다. RHEL 계열의 /var/log/audit처럼 root만 읽는 폴더는 일반 사용자로 도는 서버가 읽지 못한다."
+coverage: full
+summary: >-
+  list_files on the evidence volume lists auth.log and secure but nothing under var/log/audit, a folder the server cannot read, and says nothing about it; run_find on the same folder exits 1 with "find: ‘/evidence/var/log/audit’: Permission denied".
+summary_ko: "증거 목록을 보면 서버가 읽지 못한 /var/log/audit 폴더가 아무 표시 없이 빠진다. 같은 폴더를 `run_find`로 보면 권한 오류가 난다."
+symptom_ko: "`list_files`가 auth.log, secure 두 파일만 돌려준다. audit 폴더 안의 audit.log는 목록에 없고, 읽지 못한 폴더가 있다는 말도 없다. `run_find`로 같은 곳을 보면 `Permission denied`와 종료 코드 1이 나온다."
+expected_ko: "읽지 못한 폴더가 있으면 목록에 그 경로와 이유를 함께 알려야 한다."
+impact_ko: "모델은 증거에 audit 로그가 없다고 여길 수 있다. 서버 안내대로 증거 목록부터 만들면 audit.log를 분석 대상에서 빼게 된다."
+setup_ko: "RHEL 계열 웹 서버의 /var/log를 증거로 두었다. audit.log에는 svc_backup의 외부 IP 로그인 기록이 있다. audit 폴더는 원래 root 전용(0700)이라, 서버 사용자가 읽지 못하도록 권한을 막아 같은 상황을 만들었다."
+fixture:
+  - path: var/log/secure
+    text: |
+      Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+  - path: var/log/auth.log
+    text: |
+      Mar 14 02:57:08 web01 sshd[3390]: pam_unix(sshd:session): session opened for user svc_backup(uid=1003) by (uid=0)
+  - path: var/log/audit/audit.log
+    text: |
+      type=USER_AUTH msg=audit(1773457028.101:811): pid=3390 uid=0 auid=4294967295 ses=4294967295 subj=system_u:system_r:sshd_t:s0-s0:c0.c1023 msg='op=PAM:authentication grantors=pam_unix acct="svc_backup" exe="/usr/sbin/sshd" hostname=198.51.100.23 addr=198.51.100.23 terminal=ssh res=success'UID="root" AUID="unset"
+      type=USER_LOGIN msg=audit(1773457028.123:812): pid=3390 uid=0 auid=1003 ses=4 subj=system_u:system_r:sshd_t:s0-s0:c0.c1023 msg='op=login id=1003 exe="/usr/sbin/sshd" hostname=? addr=198.51.100.23 terminal=/dev/pts/0 res=success'UID="root" AUID="svc_backup" ID="svc_backup"
+  # Root-only on the original system; the server's user cannot list it here.
+  - path: var/log/audit
+    dir: true
+    mode: "000"
+steps:
+  - tool: list_files
+    note_ko: "결함 호출: 증거 목록 보기"
+    args:
+      path: evidence
+  - tool: run_find
+    note_ko: "비교 호출: 같은 폴더를 find로 보기"
+    args:
+      arguments: ["/evidence/var/log", "-type", "f"]
+  - tool: get_command_result
+    note_ko: "비교: find 결과 읽기"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+expect:
+  - step: 1
+    note_ko: "목록에는 두 파일만 있고 audit 폴더 표시가 없다"
+    regex: '\A(?:\{\s*"name": "(?:secure|auth\.log)",\s*"path": "/evidence/var/log/(?:secure|auth\.log)",\s*"size": \d+\s*\}\s*){2}\Z'
+  - step: 1
+    is_error: false
+  - step: 2
+    note_ko: "find는 종료 코드 1로 끝난다"
+    regex: '"exit_code": 1'
+  - step: 3
+    note_ko: "find는 audit 폴더를 읽지 못했다고 알린다"
+    regex: "find: .?/evidence/var/log/audit.?: Permission denied"

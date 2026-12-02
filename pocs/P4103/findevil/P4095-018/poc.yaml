@@ -1,0 +1,85 @@
+# Matrix case P4095-018: FIM drops a tracked file it can stat
+# but not read (_hash_file returns "", _stat_entry returns None).
+#   - baseline_create on host-a: etc/shadow is unreadable (mode 0000; the bench
+#     container runs as a non-root user), so the baseline silently has 1 entry
+#     (etc/passwd) instead of 2.
+#   - baseline_diff on host-b against a clean baseline that has etc/shadow:
+#     shadow is still on disk but unreadable, and the diff reports it as
+#     "File present in baseline but missing now" (a removal).
+case_id: P4095-018
+problem: P4103
+server: findevil
+variant: findevil-d1a8d25
+commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
+display: response
+level: mcp
+realism: common
+realism_ko: "`/etc/shadow`는 기본 권한이 `0640`이라, root가 아닌 사용자로 돌리는 서버는 흔히 읽지 못한다."
+coverage: full
+summary: An unreadable tracked file is left out of baseline_create's entries without a note, and baseline_diff reports the same file, still on disk, as "File present in baseline but missing now".
+summary_ko: "읽지 못한 `/etc/shadow`가 기준선에서 말없이 빠진다. 나중에 비교하면 디스크에 그대로 있는 그 파일을 삭제됐다고 보고한다."
+symptom_ko: "`baseline_create`는 항목 2개 중 1개만 담고 `shadow`를 뺐다는 안내가 없다. `baseline_diff`는 `etc/shadow`를 \"missing now\"로 보고하고 LIKELY COMPROMISE를 낸다. 파일은 디스크에 있다."
+expected_ko: "읽지 못한 파일은 기준선에 못 넣었다고 알려야 한다. 비교 때도 삭제가 아니라 읽기 실패로 보고해야 한다."
+impact_ko: "모델은 기준선이 완전하다고 볼 수 있다. 또 디스크에 있는 `/etc/shadow`가 지워졌다고 보고 없는 침해를 보고할 수 있다."
+setup_ko: "두 호스트 폴더에 읽기 권한 없는 `etc/shadow`를 두었다. host-a로는 기준선을 새로 만들고, host-b는 `etc/shadow`가 든 깨끗한 기준선과 비교했다."
+fixture:
+  - path: host-a/etc/passwd
+    text: "root:x:0:0:root:/root:/bin/bash\n"
+  - path: host-a/etc/shadow
+    text: "root:$6$saltsalt$hash:19000:0:99999:7:::\n"
+    mode: "0000"
+  - path: host-b/etc/shadow
+    text: "root:$6$saltsalt$hash:19000:0:99999:7:::\n"
+    mode: "0000"
+  - root: db
+    path: clean-baseline.json
+    text: |
+      {
+        "_metadata": {
+          "created_at": "2025-03-01T00:00:00+00:00",
+          "root_path": "/evidence/host-b",
+          "tool_version": "findevil-fim-1",
+          "entry_count": 1
+        },
+        "entries": [
+          {
+            "path": "etc/shadow",
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size": 41,
+            "mode": "0640",
+            "uid": 0,
+            "gid": 42,
+            "mtime": "2025-03-01T00:00:00+00:00",
+            "severity": "critical"
+          }
+        ]
+      }
+steps:
+  - tool: baseline_create
+    note_ko: "결함 호출: 기준선 만들기"
+    args:
+      root_path: ${EVIDENCE}/host-a
+      output_file: ${DB_DIR}/host-a-baseline.json
+  - tool: baseline_diff
+    note_ko: "결함 호출: 기준선과 비교"
+    args:
+      root_path: ${EVIDENCE}/host-b
+      baseline_file: ${DB_DIR}/clean-baseline.json
+expect:
+  - step: 1
+    note_ko: "기준선 항목이 2개가 아니라 1개다"
+    contains: "**Entries:** 1"
+  - step: 1
+    note_ko: "`shadow`를 빼먹었다는 안내가 없다"
+    not_regex: "(?i)shadow|unreadable|could not|skipp|permission"
+  - step: 2
+    note_ko: "비교 결과 파일 1개가 삭제됐다고 한다"
+    contains: "Removed: 1"
+  - step: 2
+    note_ko: "그 파일이 기준선에 있고 지금은 없다고 한다"
+    contains: "File present in baseline but missing now"
+  - step: 2
+    note_ko: "읽기 실패라는 안내가 없다"
+    not_regex: "(?i)unreadable|could not read|permission"
+  - file_exists: ${EVIDENCE}/host-b/etc/shadow
+    note_ko: "그 파일은 실제로 디스크에 있다"
