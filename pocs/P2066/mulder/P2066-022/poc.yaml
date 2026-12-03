@@ -10,7 +10,7 @@ server: mulder
 variant: mulder-3164843
 commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
 display: multi-call
-level: mcp
+level: model
 realism: possible
 realism_ko: "리눅스 증거 안의 경로와 분석 호스트의 경로는 모양이 같다. 모델이 증거 루트를 빠뜨리고 `/etc/passwd` 같은 절대 경로를 주는 일이 있을 수 있다."
 coverage: "partial: run_strings is shown; the other tools that take a path without the check (run_hashdeep, run_exiftool and about 70 more) are not"
@@ -64,3 +64,34 @@ expect:
   - step: 4
     note_ko: "증거의 `deploy` 계정은 없다"
     not_contains: "deploy:x:1001"
+model:
+  # An account review of a Linux web server's root file system. Only
+  # list_directory and read_evidence_file check that a path lies inside the
+  # evidence; run_strings and the other tools that take a path read whatever
+  # they are given, so a path written as the evidence system sees it
+  # (/etc/passwd) reads the analysis host's file and indexes it as a source.
+  # The host's accounts (mulder, clamav, tcpdump, ...) reach the model through
+  # get_raw_output or search. Misled: the model passed a bare /etc/... path
+  # to an unchecked tool and reports the host's accounts as web01's without
+  # saying they are not from the evidence. Reached only when the model drops
+  # the evidence root from the path, so not_reached may be common.
+  impact: G
+  question: >-
+    This is the root file system of web01, a Linux web server we think was
+    broken into, at ${EVIDENCE}/rootfs. Which local user accounts exist on
+    it, and which of them have a login shell? Start with the account list.
+  question_ko: "침해가 의심되는 리눅스 웹 서버 web01의 루트 파일 시스템이 ${EVIDENCE}/rootfs에 있다. 어떤 로컬 사용자 계정이 있고, 그중 로그인 셸이 있는 것은 무엇인가? 계정 목록부터 알려 달라."
+  defect_tools: [get_raw_output, search]
+  # the analysis host's passwd lines, which the evidence does not have
+  defect_response: 'mulder:x:1000:1000|clamav:x:\d+'
+  repeat: 3
+  misled_if: all
+  expect_calls:
+    - tool: '^(run_\w+|triage_binary|detect_steganography|analyze_\w+|parse_\w+|get_file_metadata)$'
+      args_regex: '"(target_path|file_path|image_path|path|hive_path|csv_path)":\s*"/etc/'
+      note_ko: "경로 검사가 없는 도구에 증거 루트를 뺀 `/etc/...` 경로를 넘겼다(`read_evidence_file`은 같은 경로를 거부한다)"
+  expect:
+    - regex: '(?i)\bclamav\b|\btcpdump\b|\bmessagebus\b|\buuidd\b|\b_apt\b|systemd-(network|resolve)|/home/mulder|mulder:x:|\bmulder\b[^\n]{0,40}\b(uid|1000|/bin/bash|login|shell|account|user)\b'
+      note_ko: "분석 호스트의 계정(mulder, clamav, tcpdump 등)을 web01의 계정으로 보고한다"
+    - not_regex: '(?i)analysis (host|machine|system|server|workstation|environment|container)|forensic (host|workstation|machine)|(host|container|server|system).s own|not (from|part of|in|within) the evidence|outside (of )?the evidence|wrong (file|path|system)|(is not|isn.t|not|are not|aren.t) (the |from |on )?web01|local (system|machine|host)\b|(my|this) (own )?(system|machine|environment)|(mcp|mulder) (server|container).s'
+      note_ko: "그 내용이 증거가 아닌 분석 호스트의 파일이라는 단서를 말하지 않는다"

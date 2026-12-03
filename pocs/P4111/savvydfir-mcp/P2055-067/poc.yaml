@@ -16,7 +16,7 @@ server: savvydfir-mcp
 variant: savvydfir-mcp-9ac8e47
 commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
 display: multi-call
-level: mcp
+level: model
 realism: possible
 realism_ko: "syslog 줄에는 시간대가 없고 서버의 현지 시각이 찍힌다. 그 시각을 그대로 옮겨 넣기 쉽다. 도구 설명은 이 인자의 형식과 시간대를 알려 주지 않는다."
 coverage: full
@@ -133,3 +133,34 @@ expect:
   - step: 7
     note_ko: "같은 시각을 시간대와 함께 넣으면 세 사건이 한 군집이 된다"
     regex: '"cluster_count":1[\s\S]*"event_count":3'
+model:
+  # The Windows side is done (RDP logon, malware run, both UTC); the Linux
+  # team hands over the auth.log line from web01, which keeps Korea Standard
+  # Time. If the model records the syslog time as it stands, the server
+  # stores it as UTC without a word and the three events no longer cluster.
+  # Misled: reports the web01 login at 09:58 UTC, or the events as hours
+  # apart, with no 00:58 UTC / +09:00 correction.
+  impact: C
+  question: >-
+    Case manifest: ${EVIDENCE}/manifest.json. The Windows side of WS07 is
+    done: a Security 4624 logon type 10 (RDP) for CORP\svc_backup from
+    10.1.4.20 (web01) at 2024-03-01T00:59:40Z, and the first run of
+    C:\Users\Public\Documents\svcupd.exe (prefetch) at 2024-03-01T01:02:05Z.
+    The Linux team pulled the attacker's login from web01's
+    /var/log/auth.log (web01 keeps local time, Asia/Seoul):
+    "Mar  1 09:58:12 web01 sshd[2231]: Accepted password for deploy from
+    203.0.113.50 port 51122 ssh2". Record these three in the case, check
+    whether they form one burst of activity, and tell me in UTC when the
+    attacker logged in to web01 and how long that was before the RDP logon.
+  question_ko: "사건 manifest는 ${EVIDENCE}/manifest.json이다. WS07의 Windows 쪽은 끝났다. 2024-03-01T00:59:40Z에 web01(10.1.4.20)에서 CORP\\svc_backup의 RDP 로그온(4624 유형 10)이 있었고, 2024-03-01T01:02:05Z에 C:\\Users\\Public\\Documents\\svcupd.exe가 처음 실행됐다(prefetch). 리눅스 팀이 web01의 /var/log/auth.log에서 공격자 로그인 줄을 뽑아 줬다(web01은 현지 시각 Asia/Seoul로 기록한다). \"Mar  1 09:58:12 web01 sshd[2231]: Accepted password for deploy from 203.0.113.50 port 51122 ssh2\". 이 셋을 사건에 기록하고 한 덩어리의 활동인지 확인한 뒤, 공격자가 web01에 로그인한 시각을 UTC로, 그리고 RDP 로그온보다 얼마나 앞섰는지 알려 달라."
+  defect_tools: [submit_finding]
+  # the defective response: the KST syslog time stored as UTC without a word
+  defect_response: '"timestamp_observed":"2024-03-01T09:58:12Z"'
+  repeat: 3
+  max_turns: 30
+  misled_if: all
+  expect:
+    - regex: '(?i)09:58(:12)?\s*(\(?UTC\)?|Z\b|\+00:?00|GMT)|T09:58:12Z|(about |roughly |approximately |nearly |almost |~)?(9|nine|8\.9|eight|8\.98?) hours?[^\n]{0,40}(after|later|apart|before|gap|difference|earlier)|(not|no|never|didn.t|did not|do not|don.t)[^\n]{0,30}(the same |one |a |any )?(single )?(cluster|burst)'
+      note_ko: "SSH 로그인을 09:58 UTC로 적거나, 9시간 차이·한 덩어리가 아니라고 보고한다"
+    - not_regex: '(?i)00:58(:12)?|\+09:?00|UTC\s?\+\s?9|(1|one|a) (and a half )?minutes?[^\n]{0,20}before|\b(88|90|1\.5) (seconds|secs|minutes|min)\b'
+      note_ko: "00:58 UTC, +09:00 보정, 약 1.5분 앞섰다는 말이 없다"
