@@ -737,15 +737,40 @@ def _read_after(path: Path) -> str | None:
         return None
 
 
+def _pids() -> set[int]:
+    """The process IDs running now (Linux /proc; empty elsewhere)."""
+    proc = Path("/proc")
+    return {int(d.name) for d in proc.iterdir() if d.name.isdigit()} if proc.is_dir() else set()
+
+
+def _reap(before: set[int]) -> None:
+    """End the processes started since *before*: a server (or its children) that outlived its
+    client would hold ports and locks, so the next server started in this container fails."""
+    if not before:
+        return
+    left = _pids() - before - {os.getpid()}
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in left:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+        if sig == signal.SIGTERM and left:
+            time.sleep(1)
+            left &= _pids()
+
+
 def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -> dict[str, Any]:
     nt = os.name == "nt"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=nt) as tmp:
         with _prepared(tmp, poc, cond, server_cmd) as prep:
             env = prep["env"]
+            before = _pids()
             with open(Path(tmp, "server.log"), "w", **({"encoding": "utf-8"} if nt else {})) as errlog:
-                record = asyncio.run(
-                    _session(prep["command"], poc["steps"], env, errlog, prep["extra"] if nt else None)
-                )
+                try:
+                    record = asyncio.run(
+                        _session(prep["command"], poc["steps"], env, errlog, prep["extra"] if nt else None)
+                    )
+                finally:
+                    _reap(before)
         # Read once the services have stopped, so a recorder has written everything.
         files = {}
         texts: dict[str, str | None] = {}
@@ -910,7 +935,8 @@ def _local_endpoint(tag: str) -> str:
 def _classify(events: list[dict[str, Any]], server: str, answer: str) -> tuple[str | None, str]:
     """(status, reason) of a run before its answer is judged; status None means judge the answer.
 
-    failed: the model never got going (no init, or an error before any tool call).
+    failed: the model never got going (no init, the server did not connect, or an error
+    before any tool call).
     tool_failed: no tool call at all; no MCP call of this server that succeeded
     (calls to tools it does not have, malformed or rejected calls).
     no_answer: a successful call, but no final answer (max_turns, timeout).
@@ -928,6 +954,13 @@ def _classify(events: list[dict[str, Any]], server: str, answer: str) -> tuple[s
                 errors[block.get("tool_use_id", "")] = bool(block.get("is_error"))
     if not init:
         return "failed", "not_started"
+    # The server never connected (Claude Code's init lists it as failed): the model had
+    # no tools from it, so the run says nothing about the model.
+    servers = next(
+        (e.get("mcp_servers") or [] for e in events if e.get("type") == "system" and e.get("subtype") == "init"), []
+    )
+    if any(s.get("name") == server and s.get("status") != "connected" for s in servers):
+        return "failed", "server_not_connected"
     if not uses and (not result or result.get("is_error")):
         return "failed", "error"
     if not uses:
@@ -958,8 +991,12 @@ def _pre_steps(poc: dict[str, Any], spec: dict[str, Any], prep: dict[str, Any], 
         return []
     steps = [poc["steps"][i - 1] for i in numbers]
     nt = os.name == "nt"
+    before = _pids()
     with open(Path(tmp, "pre_steps.log"), "w", **({"encoding": "utf-8"} if nt else {})) as errlog:
-        record = asyncio.run(_session(prep["command"], steps, prep["env"], errlog, prep["extra"] if nt else None))
+        try:
+            record = asyncio.run(_session(prep["command"], steps, prep["env"], errlog, prep["extra"] if nt else None))
+        finally:
+            _reap(before)
     return [
         {"call": c.get("call", ""), "is_error": bool((c.get("response") or {}).get("is_error"))}
         for c in record.get("steps", [])
@@ -1094,10 +1131,12 @@ def _model_run(
         run_env = {
             **os.environ,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            "MCP_TIMEOUT": "120000",
+            # how long Claude Code waits for the server to start; a slow server got no tools at 120 s
+            "MCP_TIMEOUT": str(int(float(spec.get("mcp_timeout_s", 300)) * 1000)),
             "MCP_TOOL_TIMEOUT": "600000",
         }
         started = time.monotonic()
+        before = _pids()
         try:
             proc = subprocess.run(
                 cmd,
@@ -1114,6 +1153,8 @@ def _model_run(
             stderr = "timed out"
         except OSError as exc:
             stream, stderr = "", f"{type(exc).__name__}: {exc}"
+        finally:
+            _reap(before)
         seconds = round(time.monotonic() - started, 1)
         stream = _untemp(stream, prep["roots"])
         stderr = _untemp(stderr or "", prep["roots"])
@@ -1321,6 +1362,7 @@ def _local_run(
         pre = _pre_steps(poc, spec, prep, tmp)
         question = _fill(str(spec["question"]).strip(), prep["env"])
         started = time.monotonic()
+        before = _pids()
         with open(Path(tmp, "server.log"), "w") as errlog:
             try:
                 run = asyncio.run(_local_chat(prep["command"], url, tag, question, spec, errlog))
@@ -1330,6 +1372,8 @@ def _local_run(
                 while len(getattr(exc, "exceptions", ())) == 1:  # ExceptionGroup (3.11+)
                     exc = exc.exceptions[0]
                 run["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                _reap(before)
         seconds = round(time.monotonic() - started, 1)
         server_log = Path(tmp, "server.log").read_text(errors="replace")
         # The temporary folders become ${EVIDENCE} and the like everywhere in the record.

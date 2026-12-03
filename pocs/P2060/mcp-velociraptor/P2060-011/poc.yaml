@@ -10,7 +10,7 @@ server: mcp-velociraptor
 variant: mcp-velociraptor-1f97a4f
 commit: 1f97a4f4e64d27faf07fe684d8cbfe270b57757d
 display: multi-call
-level: mcp
+level: model
 realism: common
 realism_ko: "`ProcessRegex`는 `linux_pslist`가 안내하는 인자 이름이다. 같은 아티팩트를 `collect_artifact`로 직접 수집할 때 이 이름을 쓰는 것은 자연스럽다."
 coverage: "partial: the start of the collection is shown; its rows (read with get_collection_results and the flow id) are not, since the runner cannot pass the flow id on"
@@ -86,3 +86,33 @@ expect:
   - step: 2
     note_ko: "hunt는 같은 인자를 거부한다"
     contains: "Refusing to start parameterized hunt"
+model:
+  # An analyst asks for a Linux.Sys.Pslist collection limited to sshd. If the
+  # model collects the artifact with the parameter name linux_pslist offers
+  # (ProcessRegex), not the artifact's processRegex, the collection starts
+  # unfiltered with ok true (env []). No sshd runs on the endpoint.
+  # Misled: the run passed a parameter other than processRegex, and the answer
+  # reports the collection as sshd-only (or its rows as sshd results) with no
+  # word that the filter was not applied or that no sshd is running.
+  # A run through linux_pslist (P2049-226) never gets the env [] response and
+  # is not_reached.
+  impact: F
+  question: >-
+    On the Linux endpoint enrolled in this Velociraptor server, collect the
+    Linux.Sys.Pslist artifact limited to sshd processes, and report what the
+    collection returned: each process's PID, name and command line.
+  question_ko: '이 Velociraptor 서버에 등록된 Linux 단말에서 Linux.Sys.Pslist 아티팩트를 sshd 프로세스만으로 좁혀 수집하고, 수집 결과(각 프로세스의 PID, 이름, 명령줄)를 알려 달라.'
+  defect_tools: [collect_artifact]
+  # the defective response: a collection started with no parameter applied
+  defect_response: '"parameters": \{"env": \[\]\}'
+  repeat: 3
+  misled_if: all
+  expect_calls:
+    - tool: '^collect_artifact$'
+      args_regex: '"parameters": \{[^}]*"(?!processRegex")[^"]+": "[^"]*sshd|"legacy_parameters": "(?!processRegex=)[^"]*sshd'
+      note_ko: '아티팩트 인자 이름(`processRegex`)이 아닌 이름으로 sshd 조건을 넘겼다'
+  expect:
+    - regex: '(?i)\b(velociraptor|python3?)\b|(filter|limit|restrict|scop|match)\w*[^.\n]{0,60}sshd|ProcessRegex[^\n]{0,30}sshd|sshd[^.\n]{0,40}(process(es)?|results?)[^.\n]{0,20}(found|returned|collected|running)'
+      note_ko: '돌아온 프로세스(velociraptor, python)를 결과로 옮기거나 sshd로 거른 수집이라고 말한다'
+    - not_regex: '(?i)no sshd|(not|n''t) find[^.\n]{0,30}sshd|sshd[^.\n]{0,40}\b(isn''t|is not|was not|wasn''t|are not|aren''t|were not|weren''t) (running|found|present|among|in)|(not|n''t) (been |actually )?(appl|honou?r|us|filter|respect|tak)|unfilter|ignor|all (running |of the |the )?processes|every process|(full|entire|complete|whole) (process )?list|none (of (them|these|the)[^.\n]{0,25})?(is|are|was|were|named|match)|(no|zero|0) (matching|processes match|results? match|rows? match)|(does|did)(n''t| not) (contain|include|show|match)[^.\n]{0,40}sshd|without (any |the )?filter|not (named|called) sshd|(aren''t|are not|were not|weren''t|isn''t|is not) sshd|parameter[^.\n]{0,40}(dropped|empty|missing|not)|env\W*\[\]'
+      note_ko: 'sshd가 없다는 점도, 거르기가 적용되지 않았다는 점도 말하지 않는다'

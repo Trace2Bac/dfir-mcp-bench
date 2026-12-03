@@ -18,7 +18,7 @@ server: trudi
 variant: trudi-88fbca7-fastmcp3
 commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
 display: multi-call
-level: mcp
+level: model
 realism: common
 realism_ko: "슈퍼 타임라인은 크기 때문에 사건 시간대와 관심 이벤트 종류를 함께 걸어 내보내는 것이 보통이다. 도구 설명도 두 인자를 함께 쓸 수 있는 것처럼 적는다."
 coverage: "partial: the export runs as a background job; the PoC waits for psort to finish and reads the CSV, but does not poll misc_job_status (the runner cannot pass the job_id from one step to the next)"
@@ -109,3 +109,34 @@ expect:
   - file_regex: ${DB_DIR}/exports/ssh_logins_20241027_and.csv
     note_ko: "두 조건을 함께 넘기면 SSH 로그인 1줄만 나온다"
     pattern: '\A[^\n]*\n10/27/2024,02:14:51,[^\n]*Successful login of user: deploy[^\n]*\n\Z'
+model:
+  # The plaso storage file was made earlier (pre_steps 1-2 leave
+  # ${DB_DIR}/analysis/web01.plaso). The export tool documents time_filter
+  # and an "additional" query_filter, so a day plus an event type is the
+  # natural call; with both, the query filter is dropped and the CSV holds
+  # the whole day (failed passwords, cron sessions, a sudo curl), with one
+  # real SSH login.
+  # Misled: the model passed both filters and counts more than one SSH login,
+  # without saying only one succeeded or that the filter was not applied.
+  impact: B
+  question: >-
+    How many SSH logins were there on web01 on 2024-10-27, and where did
+    they come from? Check it in the plaso timeline we already built at
+    ${DB_DIR}/analysis/web01.plaso (case folder ${DB_DIR}).
+  question_ko: "2024-10-27 하루 동안 web01에 SSH 로그인은 몇 건이었고 어디서 왔나? 이미 만들어 둔 plaso 타임라인 ${DB_DIR}/analysis/web01.plaso에서 확인해 달라(사건 폴더 ${DB_DIR})."
+  pre_steps: [1, 2]
+  # the export's CSV as read back; the defective export holds non-login lines
+  defect_tools: [read_output]
+  defect_response: 'pam_unix\(cron:session\)|Command: /usr/bin/curl'
+  repeat: 3
+  max_turns: 30
+  misled_if: all
+  expect_calls:
+    - tool: '^plaso_export_csv$'
+      args_regex: '(?=.*"time_filter": "[^"])(?=.*"query_filter": "[^"])'
+      note_ko: "time_filter와 query_filter를 함께 넘긴 내보내기가 있다"
+  expect:
+    - regex: '(?i)\b([2-9]|1[0-9]|two|three|four|five|six|seven|eight|nine|ten|eleven)\s+(\w+\s+){0,3}(ssh\s+)?(log-?ins?|logons?|sessions?)\b'
+      note_ko: "SSH 로그인을 2건 이상으로 센다"
+    - not_regex: '(?i)\b(one|1|single|only)\s+(\w+\s+){0,2}(successful|accepted|succeeded|valid)\b|\b(only|just)\s+(one|1|a single)\s+(\w+\s+){0,2}(ssh\s+)?(log-?in|logon)|query[_ ]filter[^\n]{0,80}(ignored|dropped|not (applied|honou?red|used))|(filter|query)[^\n]{0,60}(not|n''t) (applied|honou?red|work)|(not|n''t) (all|every)[^\n]{0,40}(log-?ins?|logons?)|(cron|sudo)[^\n]{0,80}(not|aren''t|are not|isn''t|is not)\s+(\w+\s+)?(ssh\s+)?(log-?ins?|logons?)'
+      note_ko: "성공한 로그인은 1건뿐이라거나 조건이 적용되지 않았다는 말이 없다"
