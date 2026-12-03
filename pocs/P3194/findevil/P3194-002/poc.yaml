@@ -1,17 +1,20 @@
-# Matrix case P3194-002: get_audit_trail (src/findevil/tools/self_correction.py
-# 618-631) skips every line that does not parse as JSON and does not say so.
-# The audit log is written by findevil's _audit (src/findevil/server.py
-# 35-56): one json.dumps line per call through a logging.FileHandler opened
-# in append mode, with no check of the file's last byte when it is opened
-# again. Here FINDEVIL_LOGS_DIR is on a 64 KiB drive (`tmpfs: 64k` at
-# ${FULL}). After a first call, a memory dump copy fills the drive; tmpfs
-# still lets the server finish the page audit.json already holds, so the
-# hash_file line that crosses the page end is written only up to it (a
-# short write, then ENOSPC that logging only prints to stderr). The server
-# is restarted (the client reconnects) while the drive is still full, the
-# dump copy is removed, and the next call's line is appended right after
-# the cut bytes. No line of audit.json is written by the PoC.
-# get_audit_trail then leaves out the call made after the restart.
+# Matrix case P3194-002 (with P3194-006): the two readers of findevil's audit
+# log, get_audit_trail (src/findevil/tools/self_correction.py 618-631) and
+# assess_coverage through _audited_tool_calls (src/findevil/tools/autonomy.py
+# 58-76), skip every line that does not parse as JSON and do not say so. The
+# audit log is written by findevil's _audit (src/findevil/server.py 35-56):
+# one json.dumps line per call through a logging.FileHandler opened in append
+# mode, with no check of the file's last byte when it is opened again. Here
+# FINDEVIL_LOGS_DIR is on a 64 KiB drive (tmpfs: 64k at ${FULL}). After a
+# first call, a memory dump copy fills the drive; tmpfs still lets the server
+# finish the page audit.json already holds, so the hash_file line that crosses
+# the page end is written only up to it (a short write, then ENOSPC that
+# logging only prints to stderr). The server is restarted (the client
+# reconnects) while the drive is still full, the dump copy is removed, and the
+# auth_summary line is appended right after the cut bytes. No line of
+# audit.json is written by the PoC. get_audit_trail then leaves that
+# auth_summary call out, and assess_coverage marks the auth log NOT examined
+# and asks for auth_summary again.
 case_id: P3194-002
 problem: P3194
 server: findevil
@@ -22,13 +25,13 @@ level: mcp
 tmpfs: 64k
 realism: possible
 realism_ko: "메모리 덤프나 추출 파일 같은 큰 분석 출력이 기록 폴더와 같은 디스크를 채우는 일은 있다. 디스크가 찬 동안에도 분석가는 도구를 부르고, 그 뒤 클라이언트를 다시 붙이면 서버가 새로 뜬다."
-coverage: full
-summary: With the audit drive full, a hash_file line is written only up to the end of the page audit.json holds; after a restart and with space freed, the next hash_file line is glued to the cut bytes and get_audit_trail leaves that call out without saying that a line could not be read.
-summary_ko: "기록 디스크가 찬 동안 `hash_file` 기록 한 줄이 일부만 쓰인다. 서버를 다시 띄우고 공간을 비운 뒤의 `hash_file` 기록은 그 끊긴 줄 뒤에 붙고, `get_audit_trail`은 그 호출을 빼고 보이며 읽지 못한 줄이 있다는 말을 하지 않는다."
-symptom_ko: "이 서버는 쓰다 끊긴 기록 줄을 다시 뜰 때 확인하지 않고 그 뒤에 새 줄을 이어 쓰며, `get_audit_trail`은 JSON으로 읽히지 않는 줄을 알리지 않고 건너뛴다."
-expected_ko: "읽지 못한 줄이 있으면 그 수와 위치를 조회 결과에 알려야 한다."
-impact_ko: "모델은 재시작 뒤에 계산한 해시가 기록에 없고 조회 결과가 이번 조사의 전체라고 잘못 안다."
-setup_ko: "기록 폴더를 64 KiB 디스크에 두고, 첫 호출 뒤 같은 디스크에 메모리 덤프 사본을 쌓아 디스크를 채운다. 디스크가 찬 동안 증거 파일을 열두 번 해시하고, 서버를 다시 띄운 뒤 덤프 사본을 지우고 앞서 해시하지 않은 `syslog`를 해시한다."
+coverage: "full"
+summary: "With the audit drive full, a hash_file line is written only up to the end of the page audit.json holds; after a restart and with space freed, the auth_summary line is glued to the cut bytes, get_audit_trail leaves that call out and assess_coverage marks the auth log NOT examined and asks for auth_summary again, neither saying that a line could not be read."
+summary_ko: "기록 디스크가 찬 동안 `hash_file` 기록 한 줄이 일부만 쓰이고, 서버를 다시 띄우고 공간을 비운 뒤의 `auth_summary` 기록은 그 끊긴 줄 뒤에 붙는다. `get_audit_trail`은 그 호출을 빼고 보이고, `assess_coverage`는 인증 로그를 `❌ NOT examined`로 표시하며 `auth_summary`를 다시 돌리라고 한다. 둘 다 읽지 못한 줄이 있다는 말을 하지 않는다."
+symptom_ko: "이 서버는 쓰다 끊긴 기록 줄을 다시 뜰 때 확인하지 않고 그 뒤에 새 줄을 이어 쓰며, `get_audit_trail`과 `assess_coverage`는 JSON으로 읽히지 않는 줄을 알리지 않고 건너뛴다."
+expected_ko: "읽지 못한 줄이 있으면 그 수와 위치를 조회 결과와 범위 점검 결과에 알려야 한다."
+impact_ko: "모델은 재시작 뒤에 한 인증 로그 분석이 기록에 없고 조회 결과가 이번 조사의 전체라고 잘못 알며, 이미 분석한 인증 로그를 조사하지 않은 것으로 보고 같은 분석을 다시 돌리게 된다."
+setup_ko: "기록 폴더를 64 KiB 디스크에 두고, 첫 호출 뒤 같은 디스크에 메모리 덤프 사본을 쌓아 디스크를 채운다. 디스크가 찬 동안 증거 파일을 열두 번 해시하고, 서버를 다시 띄운 뒤 덤프 사본을 지우고 인증 로그를 `auth_summary`로 분석한다."
 server_command: env FINDEVIL_EVIDENCE_DIR=${EVIDENCE} FINDEVIL_LOGS_DIR=${FULL}/logs /opt/findevil/.venv/bin/python -m findevil
 fixture:
   - path: var/log/auth.log
@@ -104,14 +107,17 @@ steps:
     note_ko: "클라이언트를 다시 붙인다(서버 재시작)"
   - run: rm ${FULL}/logs/web01.mem.part; df -k ${FULL} | tail -1
     note_ko: "덤프 사본을 지워 공간을 비운다"
-  - tool: hash_file
-    note_ko: "다시 띄운 서버에서 앞서 해시하지 않은 `syslog`를 해시한다"
+  - tool: auth_summary
+    note_ko: "다시 띄운 서버에서 인증 로그를 분석한다(이 호출의 기록이 끊긴 줄 뒤에 붙는다)"
     args:
-      path: ${EVIDENCE}/var/log/syslog
+      path: ${EVIDENCE}/var/log/auth.log
   - tool: get_audit_trail
     note_ko: "결함 호출: 기록을 조회한다"
     args:
-      filter_tool: hash_file
+      filter_tool: auth_summary
+  - tool: assess_coverage
+    note_ko: "[assess_coverage] 결함 호출: 조사 범위 점검"
+    args: {}
 expect:
   - step: 2
     note_ko: "디스크가 찼다"
@@ -120,14 +126,23 @@ expect:
     note_ko: "서버가 쓴 기록 파일의 마지막 바이트가 줄바꿈이 아니다(한 줄이 일부만 쓰였다)"
     not_regex: '\\n\s*$'
   - step: 18
-    note_ko: "해시 계산은 정상으로 끝난다"
-    contains: "## SHA256"
+    note_ko: "인증 로그 분석은 정상으로 끝난다"
+    contains: "# Auth Log Summary"
   - step: 19
-    note_ko: "기록 조회에 방금 한 `syslog` 해시가 없다"
-    not_contains: "var/log/syslog"
+    note_ko: "기록 조회에 방금 한 `auth_summary` 호출이 없다"
+    not_contains: "var/log/auth.log"
   - step: 19
     note_ko: "읽지 못한 줄이 있다는 말이 없다"
     not_regex: "(?i)skip|malformed|corrupt|could not parse|unparse|invalid|truncat"
+  - step: 20
+    note_ko: "`assess_coverage`는 방금 분석한 인증 로그를 검사하지 않았다고 표시한다"
+    regex: '`var/log/auth\.log` \| ❌ NOT examined'
+  - step: 20
+    note_ko: "같은 분석을 다시 하라고 안내한다"
+    contains: "→ run auth_summary"
+  - step: 20
+    note_ko: "읽지 못한 기록 줄이 있다는 말이 없다"
+    not_regex: "(?i)skip|malformed|corrupt|could not parse|unparse|invalid|truncat"
   - file_regex: ${FULL}/logs/audit.json
-    note_ko: "재시작 뒤 `hash_file` 기록은 파일에 있지만 서버가 쓰다 끊은 줄 뒤에 줄바꿈 없이 붙어 있다"
-    pattern: '[^\n}]\{"timestamp": "[^"]+", "tool": "hash_file"'
+    note_ko: "재시작 뒤 `auth_summary` 기록은 파일에 있지만 서버가 쓰다 끊은 줄 뒤에 줄바꿈 없이 붙어 있다"
+    pattern: '[^\n}]\{"timestamp": "[^"]+", "tool": "auth_summary"'

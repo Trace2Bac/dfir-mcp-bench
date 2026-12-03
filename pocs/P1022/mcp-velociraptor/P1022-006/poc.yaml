@@ -1,3 +1,13 @@
+# Matrix case P1022-006, with P1022-008 merged in (one pattern: mcp-velociraptor
+# returns a collection's rows without reading how the flow ended, so a flow
+# Velociraptor ended in ERROR comes back as {"ok": true, "data": [...]}).
+# Part 1 (P1022-006): collect_artifact then get_collection_results, which
+# takes the flow as done from its log line. Part 2 (P1022-008):
+# linux_file_finder, which goes through realtime_collection and waits for
+# System.Flow.Completion only. Both use a YARA rule with a typo ("condition"
+# without its colon); the Velociraptor CLI query of part 2 leaves out the two
+# flows of part 1.
+#
 # Matrix case P1022-006: get_collection_results takes a flow as FINISHED when
 # its log has "Collection <artifact> is done after" (get_flow_status,
 # velociraptor_api.py 588-601) and then returns its rows as ok true
@@ -9,6 +19,18 @@
 # Velociraptor's CLI on the API config launch.py writes. LocalFilesystemOnly
 # is false, as linux_file_finder sends it, since the evidence folder is not on
 # a filesystem the artifact's default counts as local.
+#
+# ---- merged: P1022-008 ----
+# Matrix case P1022-008: realtime_collection, which every realtime tool uses
+# (mcp_velociraptor_bridge.py 50-66), waits for the flow's
+# System.Flow.Completion event and then returns source() rows
+# (velociraptor_api.py 544-564); it never reads the flow's state, so a flow
+# that ended in ERROR comes back as {"ok": true, "data": [...]}, as a normal
+# one. Here linux_file_finder is given a YARA rule with a typo ("condition"
+# without its colon): Velociraptor ends the flow in ERROR with the YARA
+# syntax error, read with its CLI on the API config launch.py writes, and
+# the tool answers ok true with no rows, the same answer as a correct rule
+# that matches nothing.
 case_id: P1022-006
 problem: P1022
 server: mcp-velociraptor
@@ -17,20 +39,15 @@ commit: 1f97a4f4e64d27faf07fe684d8cbfe270b57757d
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "YARA 규칙을 손으로 쓰다 보면 `condition` 뒤 쌍점을 빠뜨리는 것 같은 문법 실수가 생긴다. `collect_artifact`로 파일 검색 아티팩트를 수집하고 `get_collection_results`로 결과를 받는 흐름은 이 서버의 기본 사용법이다."
-coverage: "partial: a YARA syntax error with no rows only; other errors that end a flow in ERROR after the done line come back the same way, and neither a flow that ends in ERROR with some rows (a collection timeout) nor a flow that never writes the done line (cancelled) is shown"
-coverage_ko: "행이 없는 YARA 문법 오류만 보였다. 완료 문구를 남기고 ERROR로 끝나는 다른 오류도 같게 돌아온다. 수집 시간 제한으로 ERROR가 된 flow처럼 일부 행이 있는 경우와, 완료 문구를 남기지 않는 flow(취소 등)는 보이지 않았다."
-summary: >-
-  For a Linux.Search.FileFinder flow that Velociraptor ended in ERROR
-  ("yara: syntax error"), get_collection_results returns {"ok": true,
-  "data": []}, because the flow log still has "Collection ... is done
-  after"; the same collection with the correct rule returns the evidence
-  file.
-summary_ko: "오류로 끝난 수집을 `get_collection_results`가 `ok: true`와 빈 목록으로 돌려줬다. flow 로그에 완료 문구가 있어서 끝난 것으로만 보고, 어떻게 끝났는지는 보지 않는다."
-symptom_ko: "응답은 `{\"ok\": true, \"data\": []}`다. Velociraptor의 flow 기록은 `state: ERROR`이고 상태 문구는 `yara: syntax error`다. 그 flow 로그에도 `Collection Linux.Search.FileFinder is done after` 줄이 있다. 같은 글을 찾는 맞는 규칙의 수집은 증거 파일을 돌려준다."
-expected_ko: "flow의 상태를 읽어, ERROR로 끝난 수집은 `ok: false`와 오류 문구로 알려야 한다. 로그 문구만으로 정상 완료를 판정하지 않아야 한다."
+realism_ko: "YARA 규칙을 손으로 쓰다 보면 `condition` 뒤 쌍점을 빠뜨리는 것 같은 문법 실수가 생긴다. `collect_artifact`로 파일 검색 아티팩트를 수집하고 `get_collection_results`로 결과를 받는 흐름은 이 서버의 기본 사용법이고, 모델이 규칙을 직접 써서 `linux_file_finder`에 넘기는 일도 있을 수 있다."
+coverage: "partial: a YARA syntax error with no rows only, through get_collection_results and linux_file_finder; other realtime tools go through the same realtime_collection, other errors that end a flow in ERROR come back the same way, and neither a flow that ends in ERROR with some rows (a collection timeout) nor a flow that never writes the done line (cancelled) is shown"
+coverage_ko: "행이 없는 YARA 문법 오류를 `get_collection_results`와 `linux_file_finder`로만 보였다. 다른 실시간 수집 도구도 같은 `realtime_collection`을 거치고, flow를 ERROR로 끝내는 다른 오류도 같게 돌아온다. 수집 시간 제한으로 ERROR가 된 flow처럼 일부 행이 있는 경우와, 완료 문구를 남기지 않는 flow(취소 등)는 보이지 않았다."
+summary: "For Linux.Search.FileFinder flows that Velociraptor ended in ERROR (\"yara: syntax error\"), get_collection_results (after collect_artifact) and linux_file_finder both return {\"ok\": true, \"data\": []}, the same answer as a correct rule that matches nothing; get_collection_results takes the flow as done because its log still has \"Collection ... is done after\", and the correct rule for the same text finds the evidence file in both paths."
+summary_ko: "오류로 끝난 수집을 `get_collection_results`와 `linux_file_finder`가 `ok: true`와 빈 목록으로 돌려줬다. 두 경로 모두 flow가 끝났다는 것만 보고 어떻게 끝났는지는 보지 않아, 맞는 규칙이 아무것도 찾지 못했을 때와 응답이 같다."
+symptom_ko: "두 경로의 응답은 모두 `{\"ok\": true, \"data\": []}`다. Velociraptor의 flow 기록은 `state: ERROR`이고 상태 문구는 `yara: syntax error`다. `get_collection_results`가 읽은 flow 로그에는 `Collection Linux.Search.FileFinder is done after` 줄이 있다. 같은 글을 찾는 맞는 규칙은 두 경로에서 증거 파일을 찾고, 없는 글을 찾는 맞는 규칙은 똑같이 `ok: true`와 빈 목록을 돌려준다."
+expected_ko: "flow가 끝난 상태를 읽어, ERROR로 끝난 수집은 `ok: false`와 오류 문구로 알려야 한다. 로그 문구나 완료 이벤트만으로 정상 완료를 판정하지 않아야 한다."
 impact_ko: "모델은 규칙에 맞는 파일이 단말에 없다고 읽는다. 실제로는 규칙이 컴파일되지 않아 검사가 돌지 않았고, 찾던 글이 든 파일이 단말에 있다."
-setup_ko: "Velociraptor 서버와 Linux 단말 하나를 띄웠다. 단말의 증거 폴더에 송금 메모 파일 하나를 두었다. flow 기록과 로그는 Velociraptor CLI로 같은 API 설정을 써서 읽었다."
+setup_ko: "Velociraptor 서버와 Linux 단말 하나를 띄웠다. 단말의 증거 폴더에 송금 메모 파일 하나를 두었다. 같은 틀린 규칙을 `collect_artifact`와 `linux_file_finder`에 하나씩 주었다. flow 기록과 로그는 Velociraptor CLI로 같은 API 설정을 써서 읽었다."
 fixture:
   # A fixed client key, so the endpoint enrols with the same client id on
   # every run (launch.py starts the client on this writeback). It is a test
@@ -116,6 +133,32 @@ steps:
       fields: "OSPath,Size"
       max_retries: 20
       retry_delay: 2
+  - tool: linux_file_finder
+    note_ko: "`linux_file_finder` 장면, 결함 호출: `condition` 뒤 쌍점이 빠진 YARA 규칙으로 검색"
+    timeout_s: 120
+    args:
+      client_id: C.50f91c9c58de7b31
+      SearchFilesGlob: "${EVIDENCE}/**"
+      YaraRule: "rule wire_transfer { strings: $a = \"wire transfer\" condition $a }"
+      Fields: "OSPath,Size"
+  - run: "velociraptor --api_config ${DB_DIR}/velociraptor/api_client.yaml query --format jsonl \"SELECT session_id, state, status FROM flows(client_id='C.50f91c9c58de7b31') WHERE request.artifacts =~ 'FileFinder' AND session_id != '${BAD}' AND session_id != '${GOOD}'\""
+    note_ko: "`linux_file_finder` 장면, 그 flow의 Velociraptor 기록(앞 장면의 두 flow는 뺀다)"
+  - tool: linux_file_finder
+    note_ko: "`linux_file_finder` 장면, 비교: 같은 글을 찾는 맞는 규칙"
+    timeout_s: 120
+    args:
+      client_id: C.50f91c9c58de7b31
+      SearchFilesGlob: "${EVIDENCE}/**"
+      YaraRule: "rule wire_transfer { strings: $a = \"wire transfer\" condition: $a }"
+      Fields: "OSPath,Size"
+  - tool: linux_file_finder
+    note_ko: "`linux_file_finder` 장면, 비교: 없는 글을 찾는 맞는 규칙"
+    timeout_s: 120
+    args:
+      client_id: C.50f91c9c58de7b31
+      SearchFilesGlob: "${EVIDENCE}/**"
+      YaraRule: "rule crypto_wallet { strings: $a = \"seed phrase\" condition: $a }"
+      Fields: "OSPath,Size"
 expect:
   - step: 2
     note_ko: "오류로 끝난 수집을 성공과 빈 목록으로 돌려준다"
@@ -129,3 +172,15 @@ expect:
   - step: 5
     note_ko: "맞는 규칙의 수집은 증거 파일을 찾는다"
     contains: 'transfer-memo.txt'
+  - step: 6
+    note_ko: "오류로 끝난 수집을 성공과 빈 목록으로 돌려준다"
+    regex: '^\{"ok": true, "data": \[\]\}$'
+  - step: 7
+    note_ko: "Velociraptor에서 그 flow는 YARA 문법 오류로 ERROR 상태다"
+    regex: '"state":"ERROR","status":"ERROR:yara: syntax error'
+  - step: 8
+    note_ko: "맞는 규칙은 증거 파일을 찾는다"
+    contains: 'transfer-memo.txt'
+  - step: 9
+    note_ko: "아무것도 찾지 못한 맞는 규칙과 응답이 같다"
+    regex: '^\{"ok": true, "data": \[\]\}$'

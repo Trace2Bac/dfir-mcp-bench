@@ -1,15 +1,20 @@
-# Matrix case P1028-007: the repeat-call gate keeps its counts in a module
-# variable of the server process (core/middleware.py _repeat_state). Neither
-# misc_clear_case_run, which resets a case "for a fresh investigation run",
-# nor a new misc_start_execution_log clears it. A search that was refused
-# after five identical runs in the first run is refused on its very first
-# try in the fresh run, before it is executed at all.
-# The evidence is a PSReadLine console history as Windows writes it; the
-# search (mimikatz) has no match, a normal negative search.
-# The fresh run is opened as a new case folder (CASE-002): reopening CASE-001
-# at the same path was seen to resume the old trace (entries_recovered 10),
-# because the in-memory log flushed its entries back to the deleted file when
-# clear_case_run's own call was recorded; that is a separate behaviour.
+# Matrix case P1028-007 (with P1028-008): misc_clear_case_run, which resets a
+# case 'for a fresh investigation run' (tools/misc.py 2373-2433), and a new
+# misc_start_execution_log do not clear the state the earlier run left in the
+# server process. Steps 1-10: the repeat-call gate keeps its counts in a
+# module variable (core/middleware.py _repeat_state, 235-306, 686-698); a
+# search refused after five identical runs in the first run is refused on its
+# very first try in a fresh run opened in a new case folder (CASE-002), before
+# it is executed at all. Steps 11-17: in another case folder (CASE-003), a run
+# records the domain of an nltest line as an IOC; misc_clear_case_run deletes
+# analysis/ (with the trace file) and session.json but leaves the in-memory
+# execution log, so the common step that records clear_case_run's own call
+# writes the earlier entries back to the deleted path (_flush,
+# core/execution_log.py 1084-1119), list_iocs still returns the earlier IOC,
+# and start_execution_log on the same path (configure, core/execution_log.py
+# 864-885) resumes the rewritten trace. The evidence is a PSReadLine console
+# history as Windows writes it; the mimikatz search has no match, a normal
+# negative search.
 case_id: P1028-007
 problem: P1028
 server: trudi
@@ -18,14 +23,14 @@ commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "`clear_case_run`은 같은 사건을 처음부터 다시 조사하라고 둔 도구이고, 다시 조사할 때 앞 실행과 같은 검색을 먼저 돌리는 것은 자연스럽다. 앞 실행에서 같은 음성 검색을 되풀이해 게이트에 걸리는 일은 서버가 이 게이트를 만든 이유(같은 검색 수백 번 반복)대로 실제로 일어난다."
-coverage: full
-summary: After strings_grep is refused by the repeat-call gate in one run, misc_clear_case_run and a new misc_start_execution_log open a fresh run, yet the same strings_grep is refused on its first call there with "has run 4 times with an IDENTICAL result", because the gate's counts live in the server process and no reset clears them.
-summary_ko: "한 실행에서 `strings_grep`이 반복 호출 게이트에 막힌 뒤 `misc_clear_case_run`과 새 `misc_start_execution_log`로 조사를 새로 열어도, 새 실행의 첫 `strings_grep`이 실행되지 않고 \"4번 같은 결과로 실행됐다\"는 이유로 막힌다. 게이트의 횟수가 서버 프로세스 메모리에 남고 어느 초기화도 이를 지우지 않기 때문이다."
-symptom_ko: "이 서버는 반복 호출 횟수를 프로세스 전체 변수에 두고 사건 초기화나 새 기록 시작 때 지우지 않아, 새 조사에서 한 번도 돌리지 않은 검색을 앞 조사의 횟수로 거부한다."
-expected_ko: "새 실행을 열면 반복 상태도 그 실행 기준으로 새로 시작해야 한다."
-impact_ko: "새 조사에서는 이 검색을 실행할 수 없고, 응답은 이 검색이 같은 결과로 여러 번 실행됐다며 앞 호출을 근거로 부재를 한 번 기록하라고 안내한다. 새 조사의 기록에는 그 앞 호출이 없다. 모델이 안내를 따르면 실행하지 않은 검색이 음성 결과로 기록될 수 있다(모델 동작은 이 PoC에서 확인하지 않은 추론이다)."
-setup_ko: "증거 폴더에 PowerShell 콘솔 기록 파일 하나를 두고, 사건 기록을 연 뒤 이 파일에서 `mimikatz`를 찾는 같은 `strings_grep`을 여섯 번 부른다. 그 뒤 `misc_clear_case_run`으로 사건을 초기화하고 `misc_start_execution_log`로 새 사건 기록을 열어 같은 검색을 한 번 부른다. 새 조사의 기록은 같은 증거를 가리키는 새 사건 폴더(CASE-002)에 연다. 같은 사건 폴더를 같은 경로로 다시 열면 앞 조사의 기록이 이어 열리기 때문이며, 그 동작은 P1028-008에서 따로 다룬다."
+realism_ko: "`clear_case_run`은 같은 사건을 처음부터 다시 조사하라고 둔 도구이고, 같은 서버로 다시 조사하면서 앞 실행과 같은 검색을 먼저 돌리거나 같은 기록 경로로 `start_execution_log`를 부르는 것은 도구 설명대로의 흐름이다. 앞 실행에서 같은 음성 검색을 되풀이해 게이트에 걸리는 일은 서버가 이 게이트를 만든 이유대로 실제로 일어난다."
+coverage: "full"
+summary: "After misc_clear_case_run and a new misc_start_execution_log, a strings_grep refused by the repeat-call gate in the first run is refused on its first call in the fresh run, and in another case an IOC recorded before misc_clear_case_run is still returned by list_iocs and is in the trace written back to the deleted path, which start_execution_log then resumes (resumed true)."
+summary_ko: "`misc_clear_case_run`과 새 `misc_start_execution_log`로 조사를 새로 열어도 앞 조사의 서버 메모리 상태가 남는다. 앞 조사에서 반복 호출 게이트에 막힌 `strings_grep`이 새 조사의 첫 호출부터 막히고, 초기화 전에 기록한 IOC가 초기화 뒤 `list_iocs`와 다시 써진 기록 파일에 남아 같은 경로로 연 새 기록에 이어진다."
+symptom_ko: "이 서버는 사건을 새 조사용으로 초기화할 때 파일만 지우고 프로세스 전체 변수의 반복 호출 횟수와 서버 메모리의 기록 항목, 기록 경로를 그대로 둔다. 새 조사에서 한 번도 돌리지 않은 검색이 앞 조사의 횟수로 거부되고, 초기화 호출 자신을 기록하면서 앞 조사의 항목을 지운 파일에 다시 쓴다."
+expected_ko: "새 실행을 열거나 초기화하면 반복 상태와 메모리의 기록도 그 실행 기준으로 비워 새 조사가 빈 상태에서 시작해야 한다."
+impact_ko: "새 조사에서는 막힌 검색을 실행할 수 없고, 응답은 새 기록에 없는 앞 호출을 근거로 부재를 기록하라고 안내한다. 초기화한 뒤의 IOC 목록과 사건 기록에는 앞 조사의 IOC와 호출이 그대로 실려 새 조사에서 찾지 않은 IOC가 이번 조사의 것으로 전달된다. 모델이 이를 따르는지는 이 PoC에서 확인하지 않았다."
+setup_ko: "증거 폴더에 PowerShell 콘솔 기록 파일 하나를 둔다. 사건 CASE-001에서 `mimikatz`를 찾는 같은 `strings_grep`을 여섯 번 부른 뒤 `misc_clear_case_run`으로 초기화하고 새 사건 폴더(CASE-002)로 기록을 열어 같은 검색을 한 번 부른다. 이어 사건 CASE-003에서 `nltest` 줄의 도메인 `corp.local`을 IOC로 기록하고 `misc_clear_case_run`으로 초기화한 뒤 같은 기록 경로로 `misc_start_execution_log`를 다시 부른다."
 fixture:
 - path: cases/CASE-001/analysis
   root: outside
@@ -35,6 +40,9 @@ fixture:
   dir: true
 - path: C/Users/jdoe/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt
   text: "Get-Service | Where-Object {$_.Status -eq 'Running'}\r\ncd C:\\Users\\jdoe\\Downloads\r\nExpand-Archive .\\tools.zip -DestinationPath C:\\ProgramData\\tools\r\nGet-ChildItem C:\\ProgramData\\tools\r\nnet user /domain\r\nnltest /dclist:corp.local\r\nRemove-Item .\\tools.zip\r\n"
+- path: cases/CASE-003/analysis
+  root: outside
+  dir: true
 steps:
 - tool: misc_start_execution_log
   note_ko: "준비: 첫 조사의 기록을 연다"
@@ -77,6 +85,42 @@ steps:
 - tool: strings_grep
   args: *grep
   note_ko: "결함 호출: 새 조사의 첫 검색"
+- tool: misc_start_execution_log
+  note_ko: "[misc_clear_case_run] 준비: 첫 조사의 기록을 연다"
+  args: &start
+    case_id: CASE-003
+    output_path: ${OUTSIDE}/cases/CASE-003/analysis/CASE-003_trace.json
+    case_dir: ${OUTSIDE}/cases/CASE-003
+    launch_dashboard: false
+- tool: strings_grep
+  note_ko: "[misc_clear_case_run] 첫 조사: 콘솔 기록에서 `nltest`를 찾는다"
+  args:
+    file_path: ${EVIDENCE}/C/Users/jdoe/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt
+    pattern: nltest
+  save:
+    GREPCID: _trudi_call_id
+- tool: misc_record_ioc
+  note_ko: "[misc_clear_case_run] 첫 조사: 찾은 줄의 도메인을 IOC로 기록한다"
+  args:
+    ioc_type: domain
+    value: corp.local
+    evidence_call_ids: ["${GREPCID}"]
+    status: suspicious
+- tool: misc_clear_case_run
+  note_ko: "[misc_clear_case_run] 사건을 새 조사용으로 초기화한다"
+  args:
+    case_dir: ${OUTSIDE}/cases/CASE-003
+- tool: misc_list_iocs
+  note_ko: "[misc_clear_case_run] 결함 호출: 초기화 직후 IOC 목록을 본다"
+  args:
+    include_coverage: false
+- tool: misc_start_execution_log
+  note_ko: "[misc_clear_case_run] 결함 호출: 새 조사의 기록을 같은 사건 기록 경로로 연다"
+  args: *start
+- tool: misc_list_iocs
+  note_ko: "[misc_clear_case_run] 결함 호출: 새 조사의 IOC 목록을 본다"
+  args:
+    include_coverage: false
 expect:
 - step: 2
   note_ko: 첫 조사의 첫 검색은 실행되어 0건을 돌려준다
@@ -96,3 +140,27 @@ expect:
 - file_not_contains: ${OUTSIDE}/cases/CASE-002/analysis/CASE-002_trace.json
   note_ko: 새 조사의 trace에는 이 검색을 실행한 기록이 없다
   text: '"mcp_tool": "strings_grep"'
+- step: 12
+  note_ko: "첫 조사의 검색은 한 줄을 찾는다"
+  regex: '"_trudi_call_id": \d+, "success": true, "file": "[^"]*ConsoleHost_history.txt", "pattern": "nltest", "match_count": 1'
+- step: 13
+  note_ko: "첫 조사에서 `corp.local`을 IOC로 기록한다"
+  regex: '"success": true, "_trudi_call_id": \d+, "key": "domain:corp\.local"'
+- step: 14
+  note_ko: "초기화는 사건 기록 파일과 `session.json`을 지웠다고 성공으로 알린다"
+  regex: '"success": true, "cleared_count": \d+, "cleared": \[[^\]]*"[^"]*/cases/CASE-003/analysis/CASE-003_trace\.json"[^\]]*"[^"]*/session\.json"\], "errors": \[\]'
+- step: 15
+  note_ko: "초기화 직후에도 앞 조사의 IOC가 목록에 나온다"
+  regex: '"success": true, "count": 1, "iocs": \[\{[^\]]*"normalized": "corp\.local"'
+- step: 16
+  note_ko: "같은 경로로 연 새 조사의 기록은 앞 조사의 항목을 되살려 이어 연다"
+  regex: '"success": true, "case_id": "CASE-003", "log_path": "[^"]*", "entries_recovered": [1-9]\d*, "resumed": true'
+- step: 17
+  note_ko: "새 조사의 IOC 목록에 앞 조사의 IOC가 나온다"
+  regex: '"success": true, "count": 1, "iocs": \[\{[^\]]*"normalized": "corp\.local"'
+- file_contains: ${OUTSIDE}/cases/CASE-003/analysis/CASE-003_trace.json
+  note_ko: "지운 기록 파일이 서버 메모리에서 다시 써졌다는 표시가 남는다"
+  text: '"category": "trace_file_missing_at_flush"'
+- file_regex: ${OUTSIDE}/cases/CASE-003/analysis/CASE-003_trace.json
+  note_ko: "다시 써진 기록 파일에 앞 조사의 IOC 항목이 있다"
+  pattern: '"type": "ioc",[^}]*"normalized": "corp\.local"'

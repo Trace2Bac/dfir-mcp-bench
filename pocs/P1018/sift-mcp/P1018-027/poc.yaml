@@ -1,42 +1,158 @@
-# Matrix case P1018-027: windows-triage judges a hash with the LOLDrivers rows
-# of context.db (server.py 1667-1706) and a path with known_good.db; the
-# answer (server.py 1696-1706) carries the verdict and the matched row but no
-# name, content hash, release or sync time of the database it used, and so
-# does the backend's audit entry. The gateway's own entry for the reference
-# call (sift_gateway/reference.py 73-104) keeps the saved answer's hash and,
-# as the reference's version, the backend's server_version: the package
-# version, the same whatever database is installed. context.db holds its
-# LOLDrivers sync time and source commit (table sources); nothing records
-# them.
+# Matrix case P1018-027, with P1018-006 gathered in: windows-triage and the
+# threat-intel backend answer from reference data and record nothing that says
+# which data. windows-triage judges a hash with the LOLDrivers rows of
+# context.db (server.py 1667-1706); the answer and the backend's audit entry
+# carry no name, content hash, release or sync time of the database, and the
+# gateway's reference entry (sift_gateway/reference.py 73-104) keeps, as the
+# reference's version, the backend's server_version: the package version, the
+# same whatever database is installed.
+# The threat-intel backend (opencti_mcp), with response caching on
+# (FF_RESPONSE_CACHING; off by default, feature_flags.py 33, 62), keeps a
+# search_indicators result 60 s (client.py 360-361); when a later query fails,
+# graceful degradation (on by default) returns the cached result whatever its
+# age (client.py 408-429, 1161-1180, 1214-1227; cache.py 129-143). The server
+# never reads get_last_response_metadata (client.py 438-449): the answer and
+# the audit entry (server.py 686-739) carry the call's own time only.
 # Two conditions with a case open: the image's database as installed, and a
-# database downloaded before one driver was listed. The older one is a
-# stand-in made from the image's context.db: the LOLDrivers row of trixx.sys
-# taken out, and the sources row's last_sync_time set back (the server does
-# not read that row). windows-triage is pointed at it as its configuration
-# reads it, WT_CONTEXT_DB in the backend's env of ~/.vhir/gateway.yaml
-# (config.py 140-148; the rest of the file as launch.py writes it).
-# refs.py is a viewer: it prints, from the two audit files, what each entry
-# of the check_hash call says about the data it judged with.
+# database downloaded before one driver was listed (a stand-in made from the
+# image's context.db: the LOLDrivers row of trixx.sys taken out, the sources
+# row's last_sync_time set back; windows-triage is pointed at it through
+# WT_CONTEXT_DB in the backend's env of ~/.vhir/gateway.yaml, config.py
+# 140-148). The gateway.yaml fixture is the file launch.py writes, with
+# FF_RESPONSE_CACHING on for the threat-intel backend (the env the gateway
+# gives a stdio backend, stdio_backend.py 116-141); launch.write_config uses
+# an existing file as it is.
+# OpenCTI is a stand-in on 127.0.0.1:8080 (the URL in that file): POST
+# /graphql answers the `about` probe with a version, the `indicators` root
+# with one indicator node carrying the fields of the client's selection
+# (graphql.py 20, 61-64), every other root with no edges. After the first
+# search the run makes the stand-in answer the indicators query with 504
+# Gateway Time-out, as an OpenCTI behind its nginx proxy does when a query
+# outlasts the proxy, and waits past the 60 s TTL. Only search_indicators has
+# the cache and the fallback; a full outage fails the whole call.
+# refs.py is a viewer: it prints, from the two audit files, what each entry of
+# the check_hash call says about the data it judged with. The threat-intel
+# steps run in both conditions and are checked in the first.
 case_id: P1018-027
 problem: P1018
 server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
-display: source-vs-result
+display: multi-call
 level: mcp
 realism: common
 realism_ko: "triage 데이터베이스는 설치 때 받은 릴리스로 남고 설치마다 받은 때가 다르다. 같은 해시를 다른 시점이나 다른 기기에서 조회하는 일은 조사에서 흔하다."
-coverage: "partial: check_hash with two context.db contents; the known_good.db lookups (check_file and the like) go through the same answer and audit code and are not run"
-coverage_ko: "`context.db` 내용이 다른 두 조건의 `check_hash`만 보였다. `known_good.db`를 쓰는 조회(`check_file` 등)도 같은 응답과 기록 코드를 거치지만 돌리지 않았다."
-summary: 'With a case open, check_hash of one driver hash is SUSPICIOUS with the installed context.db and UNKNOWN with an older one, but the answers, windows-triage''s audit entry and the gateway''s reference entry name neither database: the gateway records the same source_version (the package version) in both, and no entry has the database''s file, hash, release or LOLDrivers sync time.'
-summary_ko: "사건을 연 상태에서 같은 드라이버 해시의 `check_hash`가 설치한 `context.db`로는 SUSPICIOUS, 옛 데이터베이스로는 UNKNOWN이다. 그러나 응답, windows-triage의 호출 기록, 게이트웨이의 참조 기록 어디에도 어느 데이터베이스로 판정했는지가 없다. 게이트웨이는 두 조건 모두 같은 `source_version`(패키지 버전)을 적고, 데이터베이스 파일, 해시, 릴리스, LOLDrivers 동기화 시각은 어느 항목에도 없다."
-symptom_ko: "windows-triage는 판정에 쓴 데이터베이스의 식별값을 응답과 호출 기록에 남기지 않고, 게이트웨이의 참조 기록은 자료 내용과 관계없는 패키지 버전만 남긴다."
-expected_ko: "판정에 쓴 데이터베이스의 파일과 내용 해시, 릴리스, 원천 동기화 시각을 응답과 호출 기록에 남겨야 한다."
-impact_ko: "같은 증거를 다시 조회한 결과가 달라져도 기록으로는 어느 데이터베이스로 판정했는지 되짚을 수 없다. 기록은 두 판정이 같은 자료에서 나온 것처럼 보인다."
-setup_ko: "같은 서버를 두 번 띄워 사건을 만들었다. 한 번은 이미지에 설치한 데이터베이스로, 한 번은 드라이버 `trixx.sys` 하나가 목록에 오르기 전에 받은 데이터베이스로 띄웠다. 두 번 모두 그 드라이버의 SHA-256으로 `check_hash`를 불렀다."
+coverage: "partial: check_hash with two context.db contents, and search_threat_intel answered from an expired cache with caching turned on and only the indicators query failing; the known_good.db lookups (check_file and the like) are not run; with caching off (the default) nothing is cached"
+coverage_ko: "`context.db` 내용이 다른 두 조건의 `check_hash`와, 응답 캐시를 켠 설치에서 지표 검색만 실패한 `search_threat_intel`만 보였다. `known_good.db`를 쓰는 조회(`check_file` 등)는 돌리지 않았고, 기본값(캐시 꺼짐)에서는 캐시가 없다."
+summary: "Answers from reference data record nothing that tells which data they came from: check_hash of one driver hash is SUSPICIOUS with the installed context.db and UNKNOWN with an older one, yet the answers and audit entries name neither database and the gateway records the same source_version (the package version); search_threat_intel, after its indicators query fails, returns the indicator of an expired cache with no word of the cache or of when it was fetched, in the answer or in the audit entry."
+summary_ko: "참조 자료로 답하는 도구가 어느 자료로 답했는지 남기지 않는다. 같은 드라이버 해시의 `check_hash`는 설치한 `context.db`로는 SUSPICIOUS, 옛 데이터베이스로는 UNKNOWN인데, 응답과 기록 어디에도 데이터베이스가 없고 게이트웨이는 두 조건 모두 같은 `source_version`(패키지 버전)을 적는다. 응답 캐시를 켠 설치의 `search_threat_intel`은 지표 검색이 실패하자 만료된 캐시의 지표를 돌려주는데, 응답과 기록에 캐시라는 표시도 조회 시각도 없다."
+symptom_ko: "windows-triage는 판정에 쓴 데이터베이스의 식별값을 응답과 호출 기록에 남기지 않고, 게이트웨이의 참조 기록은 자료 내용과 관계없는 패키지 버전만 남긴다. 위협 정보 백엔드는 조회가 실패하자 기한이 지난 캐시 결과를 나이 제한 없이 돌려주고, 응답과 기록에 그 결과의 조회 시각이나 캐시에서 나왔다는 표시를 남기지 않는다."
+expected_ko: "판정과 조회에 쓴 자료의 파일과 내용 해시, 릴리스, 원천 동기화 시각, 결과를 조회한 시각과 캐시 여부를 응답과 호출 기록에 남겨야 한다."
+impact_ko: "같은 증거를 다시 조회한 결과가 달라져도 기록으로는 어느 데이터베이스로 판정했는지 되짚을 수 없고, 기록은 두 판정이 같은 자료에서 나온 것처럼 보인다. 위협 정보 검색의 둘째 응답과 기록은 첫 응답과 같은 모양이라, 지표가 실패한 조회 대신 오래된 캐시에서 나왔다는 것을 알 수 없다."
+setup_ko: "같은 서버를 두 번 띄워 사건을 만들었다. 한 번은 이미지에 설치한 데이터베이스로, 한 번은 드라이버 `trixx.sys` 하나가 목록에 오르기 전에 받은 데이터베이스로 띄워 그 드라이버의 SHA-256으로 `check_hash`를 불렀다. 두 설치 모두 위협 정보 백엔드의 응답 캐시를 켜고 OpenCTI 자리에 대역을 띄워, 203.0.113.77을 검색한 뒤 대역이 지표 검색에만 504로 답하게 하고 65초 기다려 같은 검색을 했다."
+env:
+  OPENCTI_TOKEN: "3d1f6b2a-8c4e-4f7a-9b05-e6a2c9d4f180"
 fixture:
   - path: .keep
     text: ""
+  - path: home/.vhir/gateway.yaml
+    root: db
+    mode: "600"
+    text: |
+      gateway:
+        host: 127.0.0.1
+        port: 4508
+        log_level: INFO
+      api_keys:
+        vhir_gw_5c1e0a7d93b24f68e10d2a4b:
+          examiner: examiner
+          role: lead
+      backends:
+        forensic-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - forensic_mcp
+          - --deferred-tools
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        sift-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - sift_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        case-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - case_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        report-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - report_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            VHIR_CASES_DIR: ${VHIR_CASES_DIR}
+          enabled: true
+        windows-triage-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - windows_triage
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+          enabled: true
+        forensic-rag-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - rag_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            ANONYMIZED_TELEMETRY: 'False'
+          enabled: true
+        threatintel-mcp:
+          type: stdio
+          command: /opt/vhir/venv/bin/python
+          args:
+          - -m
+          - opencti_mcp
+          env:
+            VHIR_CASE_DIR: ${VHIR_CASE_DIR}
+            VHIR_ACTIVE_CASE: ${VHIR_ACTIVE_CASE}
+            VHIR_EXAMINER: ${VHIR_EXAMINER}
+            OPENCTI_URL: http://localhost:8080
+            OPENCTI_TOKEN: 3d1f6b2a-8c4e-4f7a-9b05-e6a2c9d4f180
+            FF_RESPONSE_CACHING: 'true'
+          enabled: true
 stubs:
   - name: refs.py
     text: |
@@ -59,6 +175,57 @@ conditions:
     setup:
       - "mkdir -p ${OUTSIDE}/triage-db && cp /opt/vhir/src/sift-mcp/packages/windows-triage/data/context.db ${OUTSIDE}/triage-db/context.db && /opt/vhir/venv/bin/python -I -c \"import sqlite3; c = sqlite3.connect('${OUTSIDE}/triage-db/context.db'); c.execute(\\\"delete from vulnerable_drivers where sha256 = '6e7b28216c1d7f1dab6e147823c70414df804836701fa43ec686fd7f4a6e573f'\\\"); c.execute(\\\"update sources set last_sync_time = '2026-03-02 09:00:00' where name = 'loldrivers_vulnerable'\\\"); c.commit(); print(c.total_changes)\""
       - "/opt/vhir/venv/bin/python -I -c \"import sys, pathlib, yaml; sys.path.insert(0, '/opt/sift-mcp-bench'); import launch; p, _ = launch.write_config(pathlib.Path('${DB_DIR}/home')); c = yaml.safe_load(p.read_text()); c['backends']['windows-triage-mcp']['env']['WT_CONTEXT_DB'] = '${OUTSIDE}/triage-db/context.db'; p.write_text(yaml.dump(c, default_flow_style=False, sort_keys=False)); print(c['backends']['windows-triage-mcp']['env'])\""
+services:
+  - name: opencti
+    ready_port: 8080
+    args: ["${OUTSIDE}/opencti.log", "${OUTSIDE}/indicators-504"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for an OpenCTI 6.9 server on 127.0.0.1:8080. POST /graphql:
+      # `about` gets a version; the `indicators` root gets one indicator node
+      # with the fields the client selects (graphql.py COMMON and the
+      # indicator selection); any other root gets no edges, as OpenCTI answers
+      # a search that finds nothing. While the file argv[2] exists, the
+      # indicators root is answered with nginx's 504 Gateway Time-out page.
+      # Each request's roots, variables and status are logged with the time.
+      import json, os, re, sys, time
+      from http.server import BaseHTTPRequestHandler, HTTPServer
+      log = open(sys.argv[1], "a", buffering=1)
+      NODE = {"id": "8c1e5f0a-6b2d-4a7e-9f31-2d4c6b8a0e15", "entity_type": "Indicator",
+              "created": "2026-02-27T08:12:44.000Z", "modified": "2026-02-27T08:12:44.000Z",
+              "confidence": 80, "objectLabel": [{"value": "cobalt-strike"}, {"value": "c2"}],
+              "name": "203.0.113.77", "description": "Cobalt Strike team server, active",
+              "pattern": "[ipv4-addr:value = '203.0.113.77']", "pattern_type": "stix",
+              "valid_from": "2026-02-27T08:12:44.000Z", "valid_until": "2026-05-28T08:12:44.000Z"}
+      class H(BaseHTTPRequestHandler):
+          def log_message(self, *a):
+              pass
+          def do_POST(self):
+              body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+              q = body.get("query", "")
+              roots = re.findall(r"[{]\s*(\w+)\s*\(", q) or re.findall(r"[{]\s*(\w+)\s*[{]", q)[:1]
+              if "indicators" in roots and os.path.exists(sys.argv[2]):
+                  log.write(f"{time.strftime('%H:%M:%S')} POST {self.path} roots={roots} -> 504\n")
+                  page = b"<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+                  self.send_response(504)
+                  self.send_header("Content-Type", "text/html")
+                  self.send_header("Content-Length", str(len(page)))
+                  self.end_headers()
+                  self.wfile.write(page)
+                  return
+              log.write(f"{time.strftime('%H:%M:%S')} POST {self.path} roots={roots} -> 200\n")
+              data = {}
+              for r in roots:
+                  data[r] = {"edges": [{"node": NODE}]} if r == "indicators" else {"edges": []}
+              if "about" in q:
+                  data["about"] = {"version": "6.9.0", "dependencies": []}
+              out = json.dumps({"data": data}).encode()
+              self.send_response(200)
+              self.send_header("Content-Type", "application/json")
+              self.send_header("Content-Length", str(len(out)))
+              self.end_headers()
+              self.wfile.write(out)
+      HTTPServer(("127.0.0.1", 8080), H).serve_forever()
 steps:
   - tool: case_init
     note_ko: "준비: 사건 만들기"
@@ -68,6 +235,18 @@ steps:
     args: {hash: "6e7b28216c1d7f1dab6e147823c70414df804836701fa43ec686fd7f4a6e573f"}
   - run: "python3 ${STUBS}/refs.py ${DB_DIR}/home/cases/INC-2026-0302/audit"
     note_ko: "확인: 두 기록 파일의 `check_hash` 항목이 판정에 쓴 자료에 대해 적은 것"
+  - tool: search_threat_intel
+    note_ko: "(`search_threat_intel`) 첫 검색: OpenCTI가 답한다"
+    args: {query: "203.0.113.77"}
+  - run: "for p in $(pgrep -f 'm opencti_mcp'); do tr '\\000' '\\n' < /proc/$p/environ | grep '^FF_'; done; touch ${OUTSIDE}/indicators-504; sleep 65; date -u +%H:%M:%S"
+    note_ko: "(`search_threat_intel`) OpenCTI가 지표 검색에 504로 답하기 시작하고 캐시 수명(60초)이 지난다(백엔드가 받은 캐시 설정도 보인다)"
+    timeout_s: 120
+  - tool: search_threat_intel
+    note_ko: "(`search_threat_intel`) 결함 호출: 같은 검색"
+    args: {query: "203.0.113.77"}
+    timeout_s: 300
+  - run: "cat ${OUTSIDE}/opencti.log"
+    note_ko: "(`search_threat_intel`) 확인: OpenCTI 대역이 받은 요청"
 expect:
   - step: 2
     condition: installed
@@ -93,3 +272,18 @@ expect:
     condition: older-db
     note_ko: "응답에도 데이터베이스의 파일, 릴리스, 동기화 시각이 없다"
     not_regex: '(?i)context\.db|triage-db|last_sync|release|39c70ca|2026-03-02'
+  - step: 4
+    note_ko: "첫 검색은 OpenCTI의 지표를 돌려준다"
+    contains: "Cobalt Strike team server, active"
+  - step: 6
+    note_ko: "지표 검색이 504로 끝난 뒤의 검색도 같은 지표를 돌려준다"
+    contains: "Cobalt Strike team server, active"
+  - step: 6
+    note_ko: "둘째 응답에는 캐시, 조회 시각, 조회 실패의 표시가 없다"
+    not_regex: '(?i)cache|stale|degraded|unavailable|fetched|retrieved_at|as of'
+  - step: 7
+    note_ko: "OpenCTI는 첫 지표 검색에 답했고, 둘째 호출의 지표 검색에는 504로만 답했다"
+    regex: 'roots=\[.indicators.\] -> 200(?:(?!roots=\[.indicators.\] -> 200)[\s\S])*roots=\[.indicators.\] -> 504'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/opencti-mcp.jsonl
+    note_ko: "둘째 호출의 기록에도 결과의 조회 시각이나 캐시 표시가 없다"
+    pattern: '(?m)^(?![^\n]*(?i:cache|stale|degraded))[^\n]*"tool": "search_threat_intel"[^\n]*Cobalt Strike team server, active[^\n]*\n(?![^\n]*(?i:cache|stale|degraded))[^\n]*"tool": "search_threat_intel"[^\n]*Cobalt Strike team server, active'

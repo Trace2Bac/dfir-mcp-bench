@@ -1,13 +1,18 @@
-# Matrix case P3081-006: an audit entry has no status field (audit.py
-# 135-148), and output_hash is a hash of a summary, for an error the hash of
-# {"error": message} (helpers.py 416). A failed call is therefore recorded
-# exactly like a successful one, and the tools that read the record back
-# cannot tell them apart: audit_tool_coverage counts a tool as run when its
-# name is in the audit summary (review.py 210-222).
-# The evidence is a password-protected zip (ZipCrypto, the usual way malware
-# samples are shared, password "infected") built to APPNOTE 6.3 section 6.1;
+# Matrix case P3081-006, with P3081-021 gathered into it: an audit entry
+# has no field for the outcome and none for an error (audit.py 124-148), so a
+# failed call is recorded like a successful one, and the tools that read the
+# record back count it as run (review.py 210-222). Each scene has its own
+# case and evidence folder (${EVIDENCE}/c1, c2).
+# Scene 1 (P3081-006): output_hash of an error is the hash of {"error":
+# message} (helpers.py 416). The evidence is a password-protected zip
+# (ZipCrypto, password "infected", built to APPNOTE 6.3 section 6.1);
 # Python's zipfile refuses it without a password, so extract_archive returns
 # status error.
+# Scene 2 (P3081-021): when a Volatility plugin fails, run_volatility still
+# answers through tool_response (volatility.py 255-265, helpers.py 349-356).
+# The image's own Volatility 3 runs; the memory dump is a 1 MiB placeholder
+# on which Volatility finds no layer or kernel. A run step reads the case's
+# record and prints each tool_call entry's keys.
 case_id: P3081-006
 problem: P3081
 server: mulder
@@ -17,49 +22,95 @@ display: multi-call
 level: mcp
 realism: common
 realism_ko: "악성코드 표본은 암호(`infected`)를 건 zip으로 주고받는 것이 관례라, 증거 폴더에 암호 걸린 압축 파일이 있는 일은 흔하다."
-coverage: "partial: an extract_archive error is shown; every tool's error entry has the same shape"
-coverage_ko: "`extract_archive` 오류만 보인다. 모든 도구의 오류 항목이 같은 모양이다."
-summary: >-
-  extract_archive on a password-protected zip answers status error with an
-  error message, but its audit entry holds only the tool name, params,
-  output_hash, duration and timestamp, with no field for the outcome and no
-  error text (output_hash is the hash of {"error": message});
-  audit_tool_coverage, which reads that record, then lists extract_archive
-  under tools_run for the zip.
-summary_ko: "암호 걸린 zip에 `extract_archive`를 부르면 응답은 `status: error`와 오류 문구로 끝나는데, 기록 항목에는 도구 이름, 인자, `output_hash`, 걸린 시간, 시각만 있고 실패를 나타내는 칸도 오류 문구도 없다. `output_hash`는 `{\"error\": 오류 문구}`의 해시다. 그 결과 기록을 읽는 `audit_tool_coverage`가 이 호출을 그 zip의 `tools_run`에 넣는다."
-symptom_ko: "이 서버의 기록 항목에는 성공과 실패 칸이 없고 `output_hash`도 오류 문구 같은 요약의 해시라, 기록만으로는 실패한 호출을 성공한 호출과 구별할 수 없다."
-expected_ko: "기록 항목에 호출 결과(성공, 오류, 오류 종류)를 남겨야 한다."
-impact_ko: "기록만으로는 이 `extract_archive` 호출이 실패했는지, 왜 실패했는지 알 수 없다. 기록으로 수행 여부를 세는 `audit_tool_coverage`도 이 호출을 실행한 것으로 셌다."
-setup_ko: "악성 스크립트 표본(`invoice_8821.js`)을 암호 `infected`로 묶은 zip 하나를 증거 폴더에 넣었다."
+coverage: "partial: an extract_archive error and an unsupported-plugin failure of run_volatility are shown; every tool's error entry has the same shape, and a Volatility timeout or other plugin error takes the same path in the code"
+coverage_ko: "`extract_archive` 오류와 `run_volatility`의 요구 조건 실패만 보인다. 다른 도구의 오류 항목도 같은 모양이고, Volatility 시간 초과나 다른 플러그인 오류도 같은 경로를 탄다."
+summary: "Audit entries have no outcome or error field: extract_archive on a password-protected zip answers status error, and run_volatility on a dump Volatility cannot stack answers status success with the plugin's error (plugin_unsupported) inside preview; both entries hold only the tool name, params, output_hash, duration and timestamp, the same keys as the successful scan_evidence entry, and audit_tool_coverage lists both tools under tools_run for their evidence."
+summary_ko: "기록 항목에 결과 칸과 오류 칸이 없다. 암호 걸린 zip에 부른 `extract_archive`는 `status: error`로 끝나고, Volatility가 계층을 세우지 못하는 덤프에 부른 `run_volatility`는 플러그인 실패(`plugin_unsupported`)를 `preview` 안에만 둔 채 `status: success`로 끝난다. 두 기록 항목은 성공한 `scan_evidence` 항목과 같은 칸(도구 이름, 인자, `output_hash`, 걸린 시간, 시각)만 갖고, `audit_tool_coverage`는 두 도구를 각 증거의 `tools_run`에 싣는다."
+symptom_ko: "이 서버의 기록 항목에는 성공과 실패 칸도 오류 문구 칸도 없고 `output_hash`는 요약의 해시라, 기록만으로는 실패한 호출을 성공한 호출과 구별할 수 없다. `run_volatility`는 플러그인 실패도 성공 응답 함수로 감싼다."
+expected_ko: "기록 항목에 호출 결과(성공, 오류, 오류 종류)와 오류 문구를 남기고, 플러그인 실패는 오류로 기록해야 한다."
+impact_ko: "기록만으로는 `extract_archive`와 `run_volatility` 호출이 실패했는지, 왜 실패했는지 알 수 없다. 기록으로 수행 여부를 세는 `audit_tool_coverage`도 두 호출을 실행한 것으로 셌다."
+setup_ko: "장면마다 따로 사건과 증거 폴더를 둔다. 악성 스크립트 표본을 암호 `infected`로 묶은 zip 하나와, Volatility가 처리하지 못하는 워크스테이션 메모리 덤프(자리표시) 하나를 각각 증거로 둔다. Volatility는 이미지에 든 실제 프로그램이다."
 fixture:
-  - path: samples/invoice_8821.zip
+  - path: "c1/samples/invoice_8821.zip"
     base64: UEsDBBQAAQAIAMRyXl0R+InjiwAAAIYAAAAPAAAAaW52b2ljZV84ODIxLmpzpjTy5en1+XqjVbfaWEnVemXxL+Tz++ZbGOoap6rIjuY7kjgwAWGhzlkn0Evr4UiX24rNt7Bjc1SM31wLdXRAfvMpwsr67/33iWsEXyPuqrekIwIGOIouTHcfyEujBj0O+hmB0ORYn2TIkjFLWGaGDtGnANFCk9HtfV/FypP7axYTVY2wL/uo3CPkslBLAQIeAxQAAQAIAMRyXl0R+InjiwAAAIYAAAAPAAAAAAAAAAAAAACkgQAAAABpbnZvaWNlXzg4MjEuanNQSwUGAAAAAAEAAQA9AAAAuAAAAAAA
+  - path: "c2/ws0142-memory.raw"
+    size: 1048576
+  - path: audit_view.py
+    root: outside
+    text: |
+      # Prints, for each tool_call entry of the case record, its tool, whether
+      # it is the call whose response id is given, and its keys; then how many
+      # record lines carry any outcome or error text.
+      import json, sys
+      lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+      for l in lines:
+          e = json.loads(l)
+          if e.get("type") == "tool_call":
+              mark = " (response id)" if e.get("tool_call_id") == sys.argv[2] else ""
+              print("%s%s keys=%s" % (e.get("tool_name"), mark, ",".join(sorted(e))))
+      words = ("status", "error", "plugin_unsupported", "fail")
+      print("record_lines_with_outcome=%d" % sum(1 for l in lines if any(w in l for w in words)))
 steps:
   - tool: scan_evidence
-    note_ko: "준비: 사건 만들기"
+    note_ko: "[`extract_archive`] 준비: 사건 만들기"
     args:
-      evidence_path: ${EVIDENCE}
+      evidence_path: ${EVIDENCE}/c1
       case_id: ir-2026-130
   - tool: extract_archive
-    note_ko: "결함 호출: 암호 걸린 zip 풀기(실패)"
+    note_ko: "[`extract_archive`] 결함 호출: 암호 걸린 zip 풀기(실패)"
     args:
-      archive_path: ${EVIDENCE}/samples/invoice_8821.zip
+      archive_path: ${EVIDENCE}/c1/samples/invoice_8821.zip
   - tool: audit_tool_coverage
-    note_ko: "기록을 다시 읽는 감사 도구"
+    note_ko: "[`extract_archive`] 기록을 다시 읽는 감사 도구"
   - tool: read_evidence_file
-    note_ko: "기록 파일을 직접 읽는다"
+    note_ko: "[`extract_archive`] 기록 파일을 직접 읽는다"
     args:
       file_path: ${DB_DIR}/ir-2026-130.audit.jsonl
+  - tool: scan_evidence
+    note_ko: "[`run_volatility`] 준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}/c2
+      case_id: ir-2026-131
+  - tool: run_volatility
+    note_ko: "[`run_volatility`] 결함 호출: 처리하지 못하는 덤프에 pslist"
+    args:
+      plugin: pslist
+      memory_path: ${EVIDENCE}/c2/ws0142-memory.raw
+    timeout_s: 300
+    save:
+      TC: tool_call_id
+  - tool: audit_tool_coverage
+    note_ko: "[`run_volatility`] 기록을 다시 읽는 감사 도구"
+  - run: python3 ${OUTSIDE}/audit_view.py ${DB_DIR}/ir-2026-131.audit.jsonl ${TC}
+    note_ko: "[`run_volatility`] 대조: 사건의 호출 기록 파일에서 각 호출 항목의 칸과 실패 흔적을 본다"
 expect:
   - step: 2
-    note_ko: "압축 풀기는 암호 때문에 실패한다"
+    note_ko: "[`extract_archive`] 압축 풀기는 암호 때문에 실패한다"
     regex: '"status": "error",[\s\S]*password required for extraction'
   - step: 3
-    note_ko: "감사 도구는 그 zip에 `extract_archive`를 실행한 것으로 센다"
+    note_ko: "[`extract_archive`] 감사 도구는 그 zip에 `extract_archive`를 실행한 것으로 센다"
     regex: '"path": "[^"]*invoice_8821\.zip",\s*"artifact_type": "compressed_archive",\s*"tools_run": \[\s*"extract_archive"\s*\],\s*"tools_not_run": \[\]'
   - step: 3
-    note_ko: "빠진 도구가 없다고 답한다"
+    note_ko: "[`extract_archive`] 빠진 도구가 없다고 답한다"
     contains: '"total_gaps": 0,'
   - step: 4
-    note_ko: "실패한 `extract_archive` 항목에 결과 칸이 없다"
+    note_ko: "[`extract_archive`] 실패한 `extract_archive` 항목에 결과 칸이 없다"
     regex: 'extract_archive\\",\\"params\\":\{\\"archive_path\\":\\"[^\\]*invoice_8821\.zip\\",\\"extract_to\\":null\},\\"output_hash\\":\\"blake2b:[0-9a-f]{64}\\",\\"duration_ms\\":[0-9.e-]+,\\"timestamp\\":\\"[^\\]+\\"\}'
+  - step: 6
+    note_ko: "[`run_volatility`] 응답 최상위 `status`는 `success`다"
+    regex: '"tool_call_id": "tc_[0-9a-f]{8}",\s*"status": "success",\s*"source": "volatility.pslist"'
+  - step: 6
+    note_ko: "[`run_volatility`] 플러그인 오류는 `preview` 안에만 있다"
+    regex: '"preview": "[^\n]*\\"status\\": \\"error\\"'
+  - step: 6
+    note_ko: "[`run_volatility`] 서버 스스로 플러그인 실패(`plugin_unsupported`)로 분류했다"
+    contains: '\"error_type\": \"plugin_unsupported\"'
+  - step: 7
+    note_ko: "[`run_volatility`] 감사 도구는 그 덤프에 `run_volatility`를 실행한 것으로 센다"
+    regex: '"path": "[^"]*ws0142-memory\.raw",\s*"artifact_type": "memory_dump",\s*"tools_run": \[\s*"run_volatility"\s*\]'
+  - step: 8
+    note_ko: "[`run_volatility`] 기록에서 실패한 `run_volatility` 항목은 성공한 `scan_evidence` 항목과 같은 칸만 갖고 결과나 오류 칸이 없다"
+    regex: '(?m)^scan_evidence keys=(\S+)\n[\s\S]*^run_volatility \(response id\) keys=\1$'
+  - step: 8
+    note_ko: "[`run_volatility`] 기록 어디에도 실패 상태나 오류 문구가 없다"
+    regex: 'record_lines_with_outcome=0\n'

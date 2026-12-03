@@ -1,29 +1,63 @@
+# Matrix case P3075-005, with P3075-027 and P3075-028 merged in (one
+# pattern: mcp_dfir leaves no entry at all in its command history for some
+# of the calls it receives). In one session: part 1 (P3075-005) seven
+# normal calls of tools without history code; part 2 (P3075-027) a run_grep
+# rejected by FastMCP's argument validation and a call of a tool name the
+# server does not have; part 3 (P3075-028) a run_grep -a whose output is
+# not UTF-8 and ends with UnicodeDecodeError after grep ran. A valid grep
+# after each part takes the next number (1, 2, 3), and command_history.json
+# ends with those three greps only.
+#
 # Matrix case P3075-005: only exec_stream (docker_manager.py 82-88) and the
 # three symbol tools call command_history_manager.add_command. list_files
 # (file_search.py 16-42), get_command_history and get_command_result
 # (history.py 12-70) and the four note tools (notes.py 8-21), all registered
 # in server.py 45-75, write nothing to the command history.
+#
+# ---- merged: P3075-027 ----
+# Matrix case P3075-027: the tools are registered with FastMCP as plain
+# functions (server.py 45-75); FastMCP checks the arguments against each
+# function's signature and answers a call to a name it does not have before
+# any tool code runs, so neither reaches exec_stream or add_command
+# (docker_manager.py 82-88) and neither is recorded.
+#
+# ---- merged: P3075-028 ----
+# Matrix case P3075-028: exec_stream (docker_manager.py 67-88) decodes each
+# stdout chunk with data.decode() (UTF-8, strict) inside a try that catches
+# DockerException only. A matched line in another encoding raises
+# UnicodeDecodeError out of the tool after grep has run, before add_command,
+# so the run is not recorded.
+# Without -a, GNU grep in the image's C.UTF-8 locale takes the file for
+# binary and prints only "binary file matches" on stderr (dropped, P4093);
+# -a, which analysts add for exactly that, prints the lines.
+# The log is CP949 (the Korean Windows code page), as many Korean business
+# applications on Windows write their logs.
 case_id: P3075-005
 problem: P3075
 server: mcp-dfir
 variant: mcp-dfir-305fcad
 commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
-display: side-effect
+display: multi-call
 level: mcp
 realism: common
-realism_ko: "서버 안내가 분석 전에 증거 목록, 앞선 명령, 분석 메모를 먼저 보라고 하므로 이 일곱 도구는 모든 세션에서 불린다. 메모를 남기고 고치는 것도 안내가 요구하는 일이다."
-coverage: full
-summary: After one run_grep and calls of list_files, get_command_history, get_command_result, add_analyst_note, update_analyst_note, show_analyst_notes_summary and show_analyst_note, command_history.json holds the grep only and command_history/ holds 1.txt only, though add_analyst_note wrote a note file (update_analyst_note fails here with an AttributeError, and that call is not recorded either).
-summary_ko: "grep 한 번과 기록 코드가 없는 도구 일곱 개를 부른 뒤 명령 기록에는 grep 한 건만 남는다. 메모를 만든 호출과 고치려다 실패한 호출도 기록에 없다."
-symptom_ko: "`command_history.json`에는 1번 grep만 있고 `command_history/`에는 `1.txt`만 있다. `list_files`, `get_command_history`, `get_command_result`, `add_analyst_note`, `update_analyst_note`, `show_analyst_notes_summary`, `show_analyst_note` 호출은 어디에도 남지 않는다. 메모 파일은 `add_analyst_note` 호출로 만들어졌다. `update_analyst_note`는 이 서버에서 `AttributeError`로 끝나는데, 그 실패도 남지 않는다."
-expected_ko: "서버가 받은 도구 호출은 모두 같은 기록에 남겨야 한다. 메모를 만들고 고친 호출은 언제 어떤 값으로 했는지 남아야 한다."
-impact_ko: "기록으로는 증거 목록을 언제 봤는지, 어떤 결과를 읽었는지, 메모를 언제 만들었는지 되짚을 수 없다. 메모 목록 파일에도 시각이 없다. `update_analyst_note`는 이 서버에서 늘 오류로 끝나 메모가 고쳐지는 경우는 확인하지 못했다."
-setup_ko: "웹 서버의 `auth.log`를 두었다. 공격 IP를 grep하고, 기록 코드가 없는 일곱 도구를 차례로 부른 뒤, 서버가 쓴 명령 기록 파일과 폴더를 직접 읽었다."
+realism_ko: "서버 안내가 분석 전에 증거 목록, 앞선 명령, 분석 메모를 먼저 보라고 하므로 기록 코드가 없는 일곱 도구는 모든 세션에서 불린다. 모델은 인자 형식이나 도구 이름을 틀리는 실수를 자주 하고, CP949 로그를 grep이 바이너리로 보면 `-a`를 붙여 다시 찾는다."
+coverage: "partial: rejection and failure are shown with run_grep only; commands that print binary content (icat) or non-UTF-8 file names (find) take the same decode path and are not run"
+coverage_ko: "거부와 실패는 `run_grep`으로만 보였다. 이진 내용을 그대로 내는 명령(`icat` 같은)과 UTF-8이 아닌 파일 이름이 든 `find` 출력은 같은 해독 경로지만 돌리지 않았다."
+summary: "In one session, seven normal calls of list_files, get_command_history, get_command_result and the four note tools, a run_grep rejected by argument validation, a call of the unknown tool run_yara, and a run_grep -a that ran grep on a CP949 log and ended with UnicodeDecodeError all leave nothing in command_history.json or command_history/; only the three valid greps around them are recorded, numbered 1, 2 and 3 with no gap, though add_analyst_note wrote a note file."
+summary_ko: "한 세션에서 기록 코드가 없는 도구 일곱 개의 정상 호출, 인자 검증에서 거부된 `run_grep`, 없는 도구 이름 `run_yara` 호출, grep은 실행됐는데 `UnicodeDecodeError`로 끝난 `grep -a` 호출이 모두 명령 기록에 남지 않는다. 그 사이의 올바른 grep 세 건만 빈 번호 없이 1, 2, 3번으로 남고, 메모를 만든 호출도 기록에 없다."
+symptom_ko: "`command_history.json`에는 grep 세 건만 1, 2, 3번으로 있고 `command_history/`에는 `1.txt`, `2.txt`, `3.txt`만 있다. `list_files`, `get_command_history`, `get_command_result`, `add_analyst_note`, `update_analyst_note`, `show_analyst_notes_summary`, `show_analyst_note` 호출, `arguments`를 문자열로 주어 검증 오류로 끝난 `run_grep`, 없는 도구라는 오류로 끝난 `run_yara`, `'utf-8' codec can't decode byte` 오류로 끝난 `grep -a`는 어디에도 남지 않는다. 메모 파일은 `add_analyst_note` 호출로 만들어졌다."
+expected_ko: "서버가 받은 도구 호출은 정상, 거부, 실패를 가리지 않고 모두 같은 기록에 남겨야 한다. 거부와 실패는 받은 이름과 인자, 이유와 함께, 메모를 만들고 고친 호출은 언제 어떤 값으로 했는지 남아야 한다."
+impact_ko: "기록으로는 증거 목록을 언제 봤는지, 어떤 결과를 읽었는지, 메모를 언제 만들었는지, 모델이 무엇을 시도했다가 거부됐는지, 실행되어 일치가 있었던 grep이 있었는지 되짚을 수 없다. 번호가 빈 곳 없이 이어져 그 사이에 다른 호출이 없었던 것처럼 보인다. `update_analyst_note`는 이 서버에서 늘 오류로 끝나 메모가 고쳐지는 경우는 확인하지 못했다."
+setup_ko: "웹 서버의 `auth.log`와 국내 그룹웨어 서버의 CP949 로그를 두었다. 공격 IP를 grep한 뒤 기록 코드가 없는 일곱 도구를 차례로 부르고, 인자 형식이 틀린 grep과 없는 도구 이름 뒤에 올바른 grep을, CP949 로그의 `grep -a` 뒤에 `grep -c`를 불렀다. 서버가 쓴 명령 기록 파일과 결과 본문 폴더를 직접 읽었다."
 fixture:
   - path: var/log/auth.log
     text: |
       Mar 14 02:51:40 web01 sshd[3371]: Failed password for svc_backup from 198.51.100.23 port 40870 ssh2
       Mar 14 02:57:08 web01 sshd[3390]: Accepted password for svc_backup from 198.51.100.23 port 40912 ssh2
+  # CP949 bytes of four log lines (CRLF): two failed logins, one login and
+  # one download by 관리자 from 198.51.100.23.
+  - path: groupware/logs/auth-20260314.log
+    hex: 323032362d30332d31342030323a31303a3131205bb0e6b0ed5d20b7ceb1d7c0ce20bdc7c6d020bbe7bfebc0da3db0fcb8aec0da20c1a2bcd349503d3139382e35312e3130302e323320bbe7c0af3dbaf1b9d0b9f8c8a320bad2c0cfc4a10d0a323032362d30332d31342030323a31313a3430205bb0e6b0ed5d20b7ceb1d7c0ce20bdc7c6d020bbe7bfebc0da3db0fcb8aec0da20c1a2bcd349503d3139382e35312e3130302e323320bbe7c0af3dbaf1b9d0b9f8c8a320bad2c0cfc4a10d0a323032362d30332d31342030323a31323a3033205bc1a4bab85d20b7ceb1d7c0ce20bcbab0f820bbe7bfebc0da3db0fcb8aec0da20c1a2bcd349503d3139382e35312e3130302e32330d0a323032362d30332d31342030323a31353a3237205bc1a4bab85d20c6c4c0cf20b3bbb7c1b9deb1e220bbe7bfebc0da3db0fcb8aec0da20c6c4c0cf3dc0cebbe7b1e2b7cf5f323032362e786c73780d0a
 steps:
   - tool: run_grep
     note_ko: "비교 호출: 기록이 남는 명령 도구"
@@ -61,16 +95,72 @@ steps:
     args: {title: svc_backup SSH login from 198.51.100.23}
   - run: ls -1 "${DB_DIR}/case/analysis/command_history"
     note_ko: "확인: 서버가 쓴 결과 본문 폴더"
+  - tool: run_grep
+    note_ko: "거부된 호출 장면(`run_grep`, `run_yara`), 결함 호출: arguments를 목록이 아닌 한 문자열로 보내기"
+    args:
+      arguments: "-n 198.51.100.23 /evidence/var/log/auth.log"
+  - tool: run_yara
+    note_ko: "거부된 호출 장면(`run_grep`, `run_yara`), 결함 호출: 서버에 없는 도구 이름 부르기"
+    args:
+      rules: /evidence/rules/webshell.yar
+      target: /evidence/var/www
+  - tool: run_grep
+    note_ko: "거부된 호출 장면(`run_grep`, `run_yara`), 비교 호출: 올바른 형식으로 다시 부르기"
+    args:
+      arguments: ["-n", "198.51.100.23", "/evidence/var/log/auth.log"]
+  - tool: get_command_history
+    note_ko: "거부된 호출 장면(`run_grep`, `run_yara`), 확인: 명령 기록 보기"
+  - tool: run_grep
+    note_ko: "실패한 호출 장면(`run_grep`), 결함 호출: CP949 로그에서 공격 IP 찾기(-a로 텍스트로 읽게 한다)"
+    args:
+      arguments: ["-a", "198.51.100.23", "/evidence/groupware/logs/auth-20260314.log"]
+  - tool: run_grep
+    note_ko: "실패한 호출 장면(`run_grep`), 비교 호출: 같은 파일의 일치 줄 수 세기(출력이 ASCII)"
+    args:
+      arguments: ["-c", "198.51.100.23", "/evidence/groupware/logs/auth-20260314.log"]
+  - tool: get_command_result
+    note_ko: "실패한 호출 장면(`run_grep`), 확인: 일치 줄은 3줄이다(`grep -c`는 3번)"
+    args: {command_number: 3, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - run: ls -1 "${DB_DIR}/case/analysis/command_history"
+    note_ko: "실패한 호출 장면(`run_grep`), 확인: 서버가 쓴 결과 본문 폴더"
 expect:
   - step: 8
     note_ko: "메모는 만든 내용으로 읽힌다(만들기 호출이 실제로 처리됐다)"
     contains: "Accepted password at Mar 14 02:57:08 from 198.51.100.23 (command 1)"
   - step: 9
-    note_ko: "결과 본문 폴더에는 1.txt 하나뿐이다"
+    note_ko: "결과 본문 폴더에는 1.txt 하나뿐이다(정상 호출 일곱 개가 남지 않았다)"
     regex: '\A1\.txt\n\Z'
-  - file_regex: ${DB_DIR}/case/analysis/command_history.json
-    note_ko: "명령 기록에는 grep 1건만 있다"
-    pattern: '\A\[\s*\{\s*"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 0\s*\}\s*\]\Z'
   - file_contains: ${DB_DIR}/case/analysis/analyst_notes/svc_backup SSH login from 198.51.100.23.md
     note_ko: "메모 파일이 만들어져 있다(기록에 없는 호출이 사건 폴더를 바꿨다)"
     text: "Accepted password at Mar 14 02:57:08 from 198.51.100.23 (command 1)"
+  - step: 10
+    note_ko: "문자열 인자는 검증 오류로 거부된다"
+    regex: 'validation error[\s\S]*arguments[\s\S]*Input should be a valid list'
+  - step: 10
+    is_error: true
+  - step: 11
+    note_ko: "없는 도구 이름은 거부된다"
+    regex: 'Unknown tool: run_yara'
+  - step: 12
+    note_ko: "거부된 두 호출 뒤의 올바른 grep이 바로 다음 번호인 2번이 된다"
+    regex: '"number": 2,\s*"command": "grep -n 198\.51\.100\.23 /evidence/var/log/auth\.log"'
+  - step: 13
+    note_ko: "명령 기록 보기에 거부된 호출은 없다"
+    not_regex: 'run_yara|"number": 3'
+  - step: 14
+    note_ko: "grep 출력의 한글 바이트에서 해독 오류로 끝난다"
+    regex: "'utf-8' codec can't decode byte 0x[0-9a-f]{2}"
+  - step: 14
+    is_error: true
+  - step: 15
+    note_ko: "실패한 grep -a 뒤의 grep -c가 바로 다음 번호인 3번이 된다"
+    regex: '"number": 3,\s*"command": "grep -c 198\.51\.100\.23 /evidence/groupware/logs/auth-20260314\.log"'
+  - step: 16
+    note_ko: "같은 파일에 일치 줄이 3개 있다"
+    regex: '\A3\n?\Z'
+  - step: 17
+    note_ko: "결과 본문은 1.txt, 2.txt, 3.txt뿐이다(실패한 grep -a의 본문이 없다)"
+    regex: '\A1\.txt\n2\.txt\n3\.txt\n\Z'
+  - file_regex: ${DB_DIR}/case/analysis/command_history.json
+    note_ko: "명령 기록에는 grep 세 건(처음 grep, 거부 뒤의 grep -n, 실패 뒤의 grep -c)만 있다"
+    pattern: '\A\[\s*\{\s*"number": 1,\s*"command": "grep 198\.51\.100\.23 /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 0\s*\},\s*\{\s*"number": 2,\s*"command": "grep -n 198\.51\.100\.23 /evidence/var/log/auth\.log",\s*"date_run": "[^"]+",\s*"exit_code": 0\s*\},\s*\{\s*"number": 3,\s*"command": "grep -c 198\.51\.100\.23 /evidence/groupware/logs/auth-20260314\.log",\s*"date_run": "[^"]+",\s*"exit_code": 0\s*\}\s*\]\Z'

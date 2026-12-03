@@ -1,37 +1,124 @@
-# Matrix case P3075-092: forensic-mcp's add_todo takes description,
-# assignee, priority, related_findings and analyst_override (server.py
-# 525-536) and stores all of them in todos.json (case/manager.py 1898-1929),
-# but its audit entry is written with params={"description", "assignee"}
-# only (server.py 548-552). The gateway puts analyst_override on every
-# add_todo call (sift_gateway server.py 771-777, ANALYST_TOOLS).
+# Matrix case P3075-092, with P3075-097, P3075-093, P3075-089, P3075-096 and
+# P3075-109 gathered in: calls are recorded without the arguments that decide
+# what was run, on which data, and what was stored.
+# report-mcp's generate_report picks the case it reads from its case_id
+# argument (report_mcp/server.py 944), but its audit entry's params are
+# profile, finding_ids, start_date and end_date only (server.py 946-958), and
+# the entry goes to the active case with the active case's id; so with
+# INC-2026-0302 active a report built from INC-2026-0215 is recorded as
+# INC-2026-0302's.
+# forensic-mcp's update_todo changes status, adds a note, reassigns and
+# reprioritizes (server.py 566-590), but its entry has params={"todo_id"} only
+# (server.py 591-593). add_todo stores description, assignee, priority and
+# related_findings in todos.json (case/manager.py 1898-1929), but its entry
+# has params={"description", "assignee"} only (server.py 548-552).
+# sift-mcp's run_command writes params={"command", "purpose"} only (server.py
+# 409, 512, 539, 560); timeout decides whether the run is stopped (executor.py
+# 101-108), so the same command and purpose with timeout=1 and timeout=10 end
+# differently but leave entries with the same params, and preview_lines and
+# skip_enrichment are not recorded either.
+# case-mcp's record_action writes description, tool and command to
+# actions.jsonl (case_mcp/server.py 651-688), but its entry has
+# params={"description"} only (server.py 690-694).
+# check_tools logs its call with log_lookup (sift_mcp/server.py 159-167), the
+# only record of the call, and log_lookup keeps only scalar arguments
+# (sift_common/oplog.py 141-145): tool_names, a list, is always dropped, so a
+# check of two tools and a check of the whole catalog leave the same line.
+# launch.py gives the gateway ${DB_DIR}/home as HOME, so the file is
+# ${DB_DIR}/home/.vhir/logs/lookups.jsonl.
+# Case INC-2026-0215 is made first and INC-2026-0302 second, so the later one
+# is active; the other parts share that case_init (the same call). The todo of
+# update_todo is added before the one of add_todo, so that its id is
+# TODO-examiner-001 as add_todo gives the first todo of examiner "examiner"
+# (manager.py 1910-1911).
 case_id: P3075-092
 problem: P3201
 server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
-display: source-vs-result
+display: multi-call
 level: mcp
 realism: common
 realism_ko: "할 일을 우선순위와 관련 발견사항과 함께 넣는 것은 정의된 인자를 쓰는 흔한 호출이다. 게이트웨이는 `analyst_override`를 늘 넣는다."
-coverage: full
-summary: add_todo(description="Pull Amcache from wks01", priority="high", related_findings=["F-examiner-001"]) stores priority high and the related finding in todos.json, but its entry in audit/forensic-mcp.jsonl has params {"description", "assignee"} only.
-summary_ko: "`add_todo`에 `priority=\"high\"`와 `related_findings`를 주면 `todos.json`에는 둘 다 저장되지만, `audit/forensic-mcp.jsonl`의 그 항목 `params`에는 `description`과 `assignee`만 남는다."
-symptom_ko: "`add_todo`는 우선순위, 관련 발견사항, 게이트웨이가 넣은 `analyst_override`를 할 일 파일에 쓰면서 기록에는 `description`과 `assignee`만 적는다."
-expected_ko: "기록에는 할 일 파일을 바꾼 인자를 모두 적어야 한다."
-impact_ko: "기록만 보는 검토자는 이 할 일이 어떤 우선순위로, 어느 발견사항과 묶여 만들어졌는지 알 수 없다. 두 값은 `todos.json`에만 있어, 그 파일이 나중에 `update_todo`로 바뀌면 처음 값을 되짚을 곳이 없다."
-setup_ko: "사건을 만든 뒤 우선순위와 관련 발견사항을 붙여 할 일 하나를 넣었다."
+coverage: "partial: generate_report's case_id, update_todo's status and note, add_todo's priority and related_findings, run_command's timeout, preview_lines and skip_enrichment, record_action's tool and command, check_tools' tool_names; update_todo's assignee and priority and run_command's save_output and input_files are not given"
+coverage_ko: "`generate_report`의 `case_id`, `update_todo`의 `status`와 `note`, `add_todo`의 `priority`와 `related_findings`, `run_command`의 `timeout`, `preview_lines`, `skip_enrichment`, `record_action`의 `tool`과 `command`, `check_tools`의 `tool_names`만 보였다. `update_todo`의 `assignee`, `priority`와 `run_command`의 `save_output`, `input_files`는 주지 않았다."
+summary: "Six tools record their calls without the arguments that decide the run: generate_report's case_id (a report built from INC-2026-0215 is recorded under the active INC-2026-0302 with no word of 0215), update_todo's status and note, add_todo's priority and related_findings, run_command's timeout and preview settings (a run stopped at 1 s and one finished under 10 s have the same params), record_action's tool and command, and check_tools' tool_names (a check of two tools and of the whole catalog leave the same line)."
+summary_ko: "여섯 도구가 실행 조건, 읽을 범위, 저장할 내용을 정하는 인자를 빼고 호출을 기록한다. `generate_report`의 `case_id`(INC-2026-0215로 만든 보고서가 활성 사건 INC-2026-0302의 기록에 0215 없이 남는다), `update_todo`의 `status`와 `note`, `add_todo`의 `priority`와 `related_findings`, `run_command`의 `timeout`과 미리보기 설정(1초에 멈춘 실행과 10초 안에 끝난 실행의 `params`가 같다), `record_action`의 `tool`과 `command`, `check_tools`의 `tool_names`(두 도구 확인과 전체 확인이 같은 줄로 남는다)가 빠진다."
+symptom_ko: "각 도구는 받은 인자 가운데 일부만 기록의 `params`에 적는다. `generate_report` 항목은 활성 사건 번호를 달고 읽은 사건이 없으며, `update_todo`는 `todo_id`만, `add_todo`는 `description`과 `assignee`만, `run_command`는 `command`와 `purpose`만, `record_action`은 `description`만 적는다. `check_tools`의 유일한 기록인 `lookups.jsonl` 줄은 `\"args\": {}`다. 빠진 값은 할 일 파일, 작업 기록 파일, 보고서 같은 사건 자료에만 있다."
+expected_ko: "기록에는 실행 조건, 결과의 범위, 저장할 내용을 정하는 인자를 받은 그대로 적어야 한다. 목록 인자도 빼지 말고, 읽은 사건처럼 결과를 정한 대상은 기록 항목에 따로 적어야 한다."
+impact_ko: "기록만 보는 검토자는 어느 사건으로 보고서를 만들었는지, 할 일을 어떻게 바꿨는지, 어떤 시간 한도로 명령을 실행했는지, 어떤 도구와 명령으로 작업했다고 남겼는지, 어떤 도구를 확인했는지 알 수 없다. 기록의 `params`대로 다시 보내면 받은 것과 다른 요청이 되고, 서로 다른 호출이 기록에서 같아 보인다."
+setup_ko: "사건 INC-2026-0215와 INC-2026-0302를 차례로 만들어 나중 사건을 활성으로 두고, 0215로 상태 보고서를 만든다. 할 일을 넣어 완료로 바꾸며 메모를 달고, 우선순위와 관련 발견사항을 붙인 할 일을 하나 더 넣는다. 같은 명령을 짧은 시간 한도와 넉넉한 시간 한도로 한 번씩 실행하고, 도구와 명령을 붙여 작업을 기록하고, 도구 확인을 두 도구로 한 번, 인자 없이 한 번 부른다."
 fixture:
   - path: .keep
     text: ""
 steps:
   - tool: case_init
-    note_ko: "준비: 사건 만들기"
+    note_ko: "(`generate_report`) 준비: 사건 INC-2026-0215(wks02) 만들기"
+    args: {name: "wks02 phishing", case_id: "INC-2026-0215"}
+  - tool: case_init
+    note_ko: "(`generate_report`) 준비: 사건 INC-2026-0302(wks01) 만들기, 이 사건이 활성 사건이 된다"
     args: {name: "wks01 intrusion", case_id: "INC-2026-0302"}
+  - tool: generate_report
+    note_ko: "(`generate_report`) 결함 호출: INC-2026-0215의 상태 보고서 만들기"
+    args: {profile: status, case_id: "INC-2026-0215"}
   - tool: add_todo
-    note_ko: "결함 호출: 우선순위와 관련 발견사항을 붙여 할 일 넣기"
+    note_ko: "(`update_todo`) 준비: 할 일 넣기"
+    args: {description: "Pull Amcache from wks01", priority: high}
+  - tool: update_todo
+    note_ko: "(`update_todo`) 결함 호출: 할 일을 완료로 바꾸고 메모 달기"
+    args: {todo_id: "TODO-examiner-001", status: completed, note: "Amcache pulled; no entry for update.exe"}
+  - tool: add_todo
+    note_ko: "(`add_todo`) 결함 호출: 우선순위와 관련 발견사항을 붙여 할 일 넣기"
     args: {description: "Pull Amcache from wks01", priority: high, related_findings: ["F-examiner-001"]}
+  - tool: run_command
+    note_ko: "(`run_command`) 결함 호출: `timeout=1`"
+    args: {command: [sleep, "3"], purpose: "Wait for the mounted share to settle", timeout: 1}
+  - tool: run_command
+    note_ko: "(`run_command`) 결함 호출: `timeout=10`, `preview_lines=20`, `skip_enrichment=true`"
+    args: {command: [sleep, "3"], purpose: "Wait for the mounted share to settle", timeout: 10, preview_lines: 20, skip_enrichment: true}
+  - tool: record_action
+    note_ko: "(`record_action`) 결함 호출: 도구와 명령을 붙여 작업 기록하기"
+    args: {description: "Listed wks01 processes", tool: vol, command: "vol -f wks01.mem windows.pslist"}
+  - tool: list_available_tools
+    note_ko: "(`check_tools`) 대조: 단일 값 인자로 조회"
+    args: {category: "memory"}
+  - tool: check_tools
+    note_ko: "(`check_tools`) 결함 호출: 두 도구만 확인"
+    args: {tool_names: [fls, vol]}
+  - tool: check_tools
+    note_ko: "(`check_tools`) 대조: 인자 없이 전체 확인"
+    args: {}
+  - run: "grep -c '\"lookup\": \"check_tools\"' ${DB_DIR}/home/.vhir/logs/lookups.jsonl; grep -o '\"lookup\": \"check_tools\", .*' ${DB_DIR}/home/.vhir/logs/lookups.jsonl"
+    note_ko: "(`check_tools`) 확인: 기록 파일의 `check_tools` 줄"
 expect:
-  - step: 2
+  - step: 3
+    note_ko: "보고서는 INC-2026-0215의 자료로 만들어졌다"
+    contains: "wks02 phishing"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/report-mcp.jsonl
+    note_ko: "기록 항목은 활성 사건 번호를 달고, `params`에는 `case_id`가 없다"
+    pattern: '"tool": "generate_report", "audit_id": "[^"]+", "examiner": "examiner", "case_id": "INC-2026-0302", "source": "mcp_server", "params": \{"profile": "status", "finding_ids": null, "start_date": "", "end_date": ""\}'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/report-mcp.jsonl
+    note_ko: "보고서를 만든 사건 번호는 그 기록 어디에도 없다"
+    text: "INC-2026-0215"
+  - step: 4
+    note_ko: "할 일의 번호는 TODO-examiner-001이다"
+    regex: '"todo_id":\s*"TODO-examiner-001"'
+  - step: 5
+    note_ko: "할 일이 바뀌었다"
+    regex: '"status":\s*"updated"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/todos.json
+    note_ko: "할 일 파일에는 완료 상태가 저장됐다"
+    pattern: '"todo_id": "TODO-examiner-001",[^\]]*"status": "completed"'
+  - file_contains: ${DB_DIR}/home/cases/INC-2026-0302/todos.json
+    note_ko: "할 일 파일에는 메모가 저장됐다"
+    text: "Amcache pulled; no entry for update.exe"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "기록 항목의 `params`는 `todo_id` 하나뿐이다"
+    pattern: '"tool": "update_todo", [^\n]*"params": \{"todo_id": "TODO-examiner-001"\}, "result_summary"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "기록에는 메모가 없다"
+    text: "Amcache pulled; no entry for update.exe"
+  - step: 6
     note_ko: "할 일이 만들어졌다"
     regex: '"status":\s*"created"'
   - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/todos.json
@@ -46,3 +133,42 @@ expect:
   - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
     note_ko: "기록에는 관련 발견사항이 없다"
     text: "F-examiner-001"
+  - step: 7
+    note_ko: "첫 실행은 시간 한도로 멈춘다"
+    contains: "timed out after 1s"
+  - step: 8
+    note_ko: "둘째 실행은 끝난다"
+    regex: '"exit_code":\s*0'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "멈춘 실행의 기록 `params`는 `command`와 `purpose`뿐이다"
+    pattern: '"params": \{"command": \["sleep", "3"\], "purpose": "Wait for the mounted share to settle"\}, "result_summary": \{"error": "Command timed out after 1s'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "끝난 실행의 기록 `params`도 `command`와 `purpose`뿐이다"
+    pattern: '"params": \{"command": \["sleep", "3"\], "purpose": "Wait for the mounted share to settle"\}, "result_summary": \{"exit_code": 0'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "기록 어디에도 `preview_lines`가 없다"
+    text: "preview_lines"
+  - step: 9
+    note_ko: "작업이 기록됐다"
+    regex: '"status":\s*"recorded"'
+  - file_contains: ${DB_DIR}/home/cases/INC-2026-0302/actions.jsonl
+    note_ko: "작업 기록 파일에는 명령이 저장됐다"
+    text: '"tool": "vol", "command": "vol -f wks01.mem windows.pslist"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "호출 기록 항목의 `params`는 `description` 하나뿐이다"
+    pattern: '"tool": "record_action", [^\n]*"params": \{"description": "Listed wks01 processes"\}, "result_summary"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "호출 기록에는 명령이 없다"
+    text: "windows.pslist"
+  - step: 11
+    note_ko: "두 도구 확인의 응답은 `fls`와 `vol`만 담는다"
+    regex: '^(?![\s\S]*"hayabusa")[\s\S]*"fls"[\s\S]*"vol"'
+  - step: 12
+    note_ko: "인자 없는 확인의 응답은 다른 도구도 담는다"
+    regex: '"(hayabusa|plaso|bulk_extractor)"'
+  - step: 13
+    note_ko: "두 호출의 기록 줄은 인자가 빠진 같은 내용이다"
+    regex: '^2\n"lookup": "check_tools", "case": "INC-2026-0302", "args": \{\}\}\n"lookup": "check_tools", "case": "INC-2026-0302", "args": \{\}\}\n$'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "같은 방식으로 적는 `list_available_tools`의 단일 값 인자는 남는다"
+    pattern: '"lookup": "list_available_tools", "case": "INC-2026-0302", "args": \{"category": "memory"\}\}'

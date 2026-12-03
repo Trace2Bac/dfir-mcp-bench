@@ -1,10 +1,19 @@
-# Matrix case P3075-024: findevil writes an audit entry only inside a tool
-# body. A call with an argument of the wrong type is rejected by FastMCP's
-# argument validation, and a call to a tool name the server does not have is
-# rejected by FastMCP, both before any tool body runs, so neither is in the
-# record that get_audit_trail reads back.
-# The server is started with FINDEVIL_LOGS_DIR=${DB_DIR}, so the call record
-# is ${DB_DIR}/audit.json.
+# Matrix case P3075-024 (with P3075-023, P3075-004): findevil writes an audit
+# entry only where a tool body reaches its own _audit call (server.py 48-56);
+# logs/README.md:13 says audit.json holds every tool call. Steps 1-4: a call
+# with an argument of the wrong type is rejected by FastMCP's argument
+# validation and a call to a tool name the server does not have is rejected by
+# FastMCP, both before any tool body runs. Steps 5-7: auth_failed_logins
+# catches FileNotFoundError and ValueError from _read_auth_log (linux_auth.py
+# 155-164, 187-190) but not the PermissionError that read_text raises on a log
+# the server account cannot read, so that call ends in an exception (server.py
+# 90-109 is the time-out counterpart, not run). Steps 8-11: file_info returns
+# early for a path outside the evidence folder and for a file that does not
+# exist (server.py 164-169). None of these calls is in the record that
+# get_audit_trail reads back. The bench container runs the server as a non-
+# root user, so a fixture with mode 0000 cannot be read. The server is started
+# with FINDEVIL_LOGS_DIR=${DB_DIR}, so the call record is
+# ${DB_DIR}/audit.json.
 case_id: P3075-024
 problem: P3075
 server: findevil
@@ -13,55 +22,133 @@ commit: d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "숫자 인자에 글자를 넣거나 비슷한 이름의 없는 도구를 부르는 일은 모델의 실수로 생길 수 있다."
-coverage: full
-summary: 'Of three calls (hexdump with length "all", a call to the unknown tool analyze_auth_log, a valid hexdump), get_audit_trail lists only the valid hexdump, because the two rejected calls never reached a tool body.'
-summary_ko: "`length`에 `\"all\"`을 준 `hexdump`, 없는 도구 `analyze_auth_log`, 정상 `hexdump`를 차례로 불렀는데 `get_audit_trail`은 정상 `hexdump` 1건만 보여 준다. 거부된 두 호출은 도구 본문에 닿지 않았기 때문이다."
-symptom_ko: "이 서버는 인자 검증에서 거부된 호출과 없는 도구 호출을 기록하지 않는다."
-expected_ko: "받은 호출은 거부되더라도 거부 사유와 함께 기록해야 한다."
-impact_ko: "모델은 기록을 보고 거부된 호출이 없었다고, 세션의 호출이 `hexdump` 한 번뿐이라고 잘못 안다."
-setup_ko: "증거 폴더에 ELF 머리를 가진 작은 파일 하나를 두었다."
+realism_ko: "숫자 인자에 글자를 넣거나 비슷한 이름의 없는 도구를 부르는 일, 경로를 잘못 짓거나 증거 속 문구를 따라 증거 밖 경로를 넣는 일은 모델의 실수로 생길 수 있다. `auth.log` 계열은 기본 권한이 `0640 root:adm`이라 root가 아닌 계정으로 돌리는 서버는 회전된 로그를 읽지 못할 수 있다."
+coverage: "partial: the time-out path of _run_tool (subprocess.TimeoutExpired) and the invalid-argument early returns of other tools (strings_extract encoding, find_recent_changes timestamps) are not shown"
+summary: "Of the calls received (hexdump with length \"all\", the unknown tool analyze_auth_log, auth_failed_logins on an unreadable auth.log.1 that ends in a PermissionError, file_info on /etc/shadow and on a missing file), get_audit_trail lists none; only the calls that reached their tool body's _audit (a valid hexdump, auth_failed_logins on the readable auth.log, file_info on an existing file) are recorded."
+summary_ko: "받은 호출 가운데 도구 본문 끝의 `_audit`에 닿지 않은 호출은 기록에 하나도 남지 않는다. 인자 검증에서 거부된 `hexdump`, 없는 도구 `analyze_auth_log`, 읽기 권한 예외로 끝난 `auth_failed_logins`, 증거 밖 경로와 없는 파일로 돌아간 `file_info`가 `get_audit_trail`과 기록 파일에 없다."
+symptom_ko: "이 서버는 도구 본문 끝의 `_audit`에 닿은 호출만 기록해, 인자 검증에서 거부된 호출, 없는 도구 호출, 처리하지 않은 예외로 끝난 호출, 경로 검사나 파일 확인에서 일찍 돌아간 호출을 기록하지 않는다."
+expected_ko: "받은 호출은 거부되거나 실패하더라도 결과와 사유를 함께 모두 기록해야 한다."
+impact_ko: "모델은 기록을 보고 거부된 호출이나 실패한 호출이 없었다고, `auth.log.1`을 분석하려 한 적이나 증거 밖 경로를 요청한 적이 없다고, 각 도구의 호출 수가 실제보다 적다고 잘못 안다."
+setup_ko: "증거 폴더에 ELF 머리를 가진 작은 파일 하나, 읽을 수 있는 `auth.log`, 읽기 권한이 없는 회전 로그 `auth.log.1`을 두었다."
+coverage_ko: "`_run_tool`의 시간 초과 예외 경로와 다른 도구의 잘못된 인자로 일찍 돌아가는 경로(`strings_extract`의 `encoding`, `find_recent_changes`의 시각 형식)는 보이지 않는다."
 fixture:
-  - path: case01/tmp/.x/kworkerd
-    # ELF64 little-endian header start (7f 45 4c 46 02 01 01 00 ...), then zeros.
-    hex: 7f454c4602010100000000000000000002003e0001000000784040000000000040000000000000000000000000000000
+- path: case01/tmp/.x/kworkerd
+  # ELF64 little-endian header start (7f 45 4c 46 02 01 01 00 ...), then zeros.
+  hex: 7f454c4602010100000000000000000002003e0001000000784040000000000040000000000000000000000000000000
+- path: case01/var/log/auth.log
+  text: |
+    Mar  3 02:11:41 web01 sshd[2198]: Failed password for invalid user admin from 203.0.113.50 port 51790 ssh2
+    Mar  3 02:11:44 web01 sshd[2198]: Failed password for invalid user admin from 203.0.113.50 port 51790 ssh2
+    Mar  3 02:14:07 web01 sshd[2211]: Accepted password for deploy from 203.0.113.50 port 51822 ssh2
+- path: case01/var/log/auth.log.1
+  text: |
+    Feb 24 23:58:12 web01 sshd[1874]: Failed password for root from 198.51.100.77 port 40112 ssh2
+    Feb 24 23:58:15 web01 sshd[1874]: Failed password for root from 198.51.100.77 port 40112 ssh2
+  mode: "0000"
 steps:
-  - tool: hexdump
-    note_ko: "결함 호출: `length`에 숫자가 아닌 값을 준다"
-    args:
-      path: ${EVIDENCE}/case01/tmp/.x/kworkerd
-      length: all
-  - tool: analyze_auth_log
-    note_ko: "결함 호출: 서버에 없는 도구 이름"
-    args:
-      path: ${EVIDENCE}/case01/tmp/.x/kworkerd
-  - tool: hexdump
-    note_ko: "정상 호출"
-    args:
-      path: ${EVIDENCE}/case01/tmp/.x/kworkerd
-      length: 48
-  - tool: get_audit_trail
-    note_ko: "전체 호출 기록을 다시 읽는다"
-    args: {}
+- tool: hexdump
+  note_ko: "결함 호출: `length`에 숫자가 아닌 값을 준다"
+  args:
+    path: ${EVIDENCE}/case01/tmp/.x/kworkerd
+    length: all
+- tool: analyze_auth_log
+  note_ko: "결함 호출: 서버에 없는 도구 이름"
+  args:
+    path: ${EVIDENCE}/case01/tmp/.x/kworkerd
+- tool: hexdump
+  note_ko: "정상 호출"
+  args:
+    path: ${EVIDENCE}/case01/tmp/.x/kworkerd
+    length: 48
+- tool: get_audit_trail
+  note_ko: "전체 호출 기록을 다시 읽는다"
+  args: {}
+- tool: auth_failed_logins
+  note_ko: "[auth_failed_logins] 읽을 수 있는 로그"
+  args:
+    path: ${EVIDENCE}/case01/var/log/auth.log
+- tool: auth_failed_logins
+  note_ko: "[auth_failed_logins] 결함 호출: 읽기 권한이 없는 회전 로그"
+  args:
+    path: ${EVIDENCE}/case01/var/log/auth.log.1
+- tool: get_audit_trail
+  note_ko: "[auth_failed_logins] `auth_failed_logins` 호출 기록을 다시 읽는다"
+  args:
+    filter_tool: auth_failed_logins
+- tool: file_info
+  note_ko: "[file_info] 결함 호출: 증거 밖 경로"
+  args:
+    path: /etc/shadow
+- tool: file_info
+  note_ko: "[file_info] 결함 호출: 증거 안의 없는 파일"
+  args:
+    path: ${EVIDENCE}/case01/var/log/auth.log.2.gz
+- tool: file_info
+  note_ko: "[file_info] 있는 파일"
+  args:
+    path: ${EVIDENCE}/case01/var/log/auth.log
+- tool: get_audit_trail
+  note_ko: "[file_info] `file_info` 호출 기록을 다시 읽는다"
+  args:
+    filter_tool: file_info
 expect:
-  - step: 1
-    note_ko: "자료형이 틀린 호출은 오류로 거부된다"
-    is_error: true
-  - step: 2
-    note_ko: "없는 도구 호출은 거부된다"
-    regex: "(?i)unknown tool"
-  - step: 3
-    note_ko: "정상 호출은 바이트를 보여 준다"
-    contains: "7f45 4c46"
-  - step: 4
-    note_ko: "세 호출 가운데 기록은 1건뿐이다"
-    contains: "(1 matching entries"
-  - step: 4
-    note_ko: "남은 1건은 정상 `hexdump`다"
-    contains: "\"length\": 48"
-  - step: 4
-    note_ko: "없는 도구 호출이 기록에 없다"
-    not_contains: "analyze_auth_log"
-  - file_not_contains: ${DB_DIR}/audit.json
-    note_ko: "기록 파일에도 거부된 `length` 값이 없다"
-    text: "\"all\""
+- step: 1
+  note_ko: "자료형이 틀린 호출은 오류로 거부된다"
+  is_error: true
+- step: 2
+  note_ko: "없는 도구 호출은 거부된다"
+  regex: "(?i)unknown tool"
+- step: 3
+  note_ko: "정상 호출은 바이트를 보여 준다"
+  contains: "7f45 4c46"
+- step: 4
+  note_ko: "세 호출 가운데 기록은 1건뿐이다"
+  contains: "(1 matching entries"
+- step: 4
+  note_ko: "남은 1건은 정상 `hexdump`다"
+  contains: "\"length\": 48"
+- step: 4
+  note_ko: "없는 도구 호출이 기록에 없다"
+  not_contains: "analyze_auth_log"
+- file_not_contains: ${DB_DIR}/audit.json
+  note_ko: "기록 파일에도 거부된 `length` 값이 없다"
+  text: "\"all\""
+- step: 5
+  note_ko: "첫 호출은 실패 로그인을 분석한다"
+  contains: "203.0.113.50"
+- step: 6
+  note_ko: "둘째 호출은 읽기 권한 예외로 끝난다"
+  contains: "Permission denied"
+- step: 7
+  note_ko: "두 번 부른 `auth_failed_logins`가 기록에는 1건뿐이다"
+  contains: "`auth_failed_logins`: 1"
+- step: 7
+  note_ko: "기록에 `auth.log.1` 호출이 없다"
+  not_contains: "auth.log.1"
+- file_not_contains: ${DB_DIR}/audit.json
+  note_ko: "기록 파일에도 `auth.log.1` 호출이 없다"
+  text: "auth.log.1"
+- step: 8
+  note_ko: "증거 밖 경로는 거부된다"
+  contains: "Error: Access denied: /etc/shadow"
+- step: 9
+  note_ko: "없는 파일은 찾지 못했다고 돌아온다"
+  contains: "File not found:"
+- step: 10
+  note_ko: "있는 파일은 정상으로 처리된다"
+  contains: "## File Type"
+- step: 11
+  note_ko: "세 번 부른 `file_info`가 기록에는 1건뿐이다"
+  contains: "(1 matching entries"
+- step: 11
+  note_ko: "호출 수 집계도 1이다"
+  contains: "`file_info`: 1"
+- step: 11
+  note_ko: "남은 1건은 성공한 호출이다"
+  regex: 'params: \{"path": "[^"]*/case01/var/log/auth\.log"\}'
+- file_not_contains: ${DB_DIR}/audit.json
+  note_ko: "기록 파일에 증거 밖 경로 호출이 없다"
+  text: "/etc/shadow"
+- file_not_contains: ${DB_DIR}/audit.json
+  note_ko: "기록 파일에 없는 파일 호출이 없다"
+  text: "auth.log.2.gz"

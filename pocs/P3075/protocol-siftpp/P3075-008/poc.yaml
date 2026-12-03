@@ -1,3 +1,17 @@
+# Matrix case P3075-008, with P3075-037, P3075-035 and P3075-036 merged in
+# (one pattern: protocol-siftpp writes its audit log only in
+# VolatilityRunner.run after Volatility has run, in verify_integrity and
+# when the runner is built, so some of the calls it receives leave no entry
+# at all). In one session, in this order: part 1 (P3075-008) normal calls of
+# evidence_metadata; part 2 (P3075-037) a call of a missing tool name and a
+# call refused by the input schema; part 3 (P3075-035) a negative pid, a
+# call refused by the size and mtime check before the run (after `touch`),
+# and a second session whose image is missing; then `restart: true`, so the
+# runner is built again on the touched image; part 4 (P3075-036) a vol_pslist
+# during which the writer service appends to the image, refused by the check
+# after the run. The audit log's seq runs on across the restart; each part
+# checks how many lines the log has after it.
+#
 # Matrix case P3075-008: protocol-siftpp writes its audit log only from
 # VolatilityRunner.run (volatility.py 189-192, a tool_call record) and
 # verify_integrity (volatility.py 233-234, an evidence_integrity record), and
@@ -8,25 +22,130 @@
 # the audit log the server wrote (${DB_DIR}/audit.jsonl, bench.sh server_cmd).
 # The memory image is a 1 MiB raw file; vol's own result does not matter here
 # (no Windows symbols can be fetched in the bench).
+#
+# ---- merged: P3075-037 ----
+# Matrix case P3075-037: protocol-siftpp's tools are FastMCP functions
+# (mcp_server/server.py 57-129) and its only audit writes are inside them
+# (VolatilityRunner.run, verify_integrity, session_start). A call to a tool
+# name the server does not have, and a call whose argument does not fit the
+# tool's input schema (vol_dlllist's `pid: int | None`, server.py 101-104),
+# are refused by the MCP SDK's FastMCP before the function runs, so neither
+# reaches the audit log. The calls: vol_filescan (Volatility has
+# windows.filescan; this server does not offer it), vol_dlllist with pid
+# "lsass.exe", then vol_dlllist with pid 4 for comparison.
+#
+# ---- merged: P3075-035 ----
+# Matrix case P3075-035: protocol-siftpp writes a tool_call record only at
+# volatility.py 189-192, after Volatility has run. Everything that ends a call
+# before that line leaves no record: the pid check (volatility.py 155-156),
+# the size and mtime check before the run (assert_unchanged, volatility.py
+# 165, 117-121), and building the runner (mcp_server/server.py 31-43:
+# EvidenceGuard.open raises FileNotFoundError for a missing image after the
+# AuditLogger is made, before session_start writes anything). Not shown here:
+# a missing `vol` (volatility.py 158, the image has it) and an OSError from
+# subprocess.run (volatility.py 167-176).
+#
+# The calls: vol_dlllist pid 4 (recorded), vol_dlllist pid -1 (refused by the
+# server's own check), then the image's mtime is changed with `touch` (its
+# bytes stay the same) and vol_info is refused before it runs. Last, a second
+# session of the same server program (the mcp_call stub below) is started
+# with SIFTPP_EVIDENCE naming an image that is not there and the same audit
+# log, and calls vol_info. The audit log is read once, after the last call.
+#
+# ---- merged: P3075-036 ----
+# Matrix case P3075-036: VolatilityRunner.run (volatility.py 147-225) runs
+# Volatility first (subprocess.run, 167-176) and then checks the image's size
+# and mtime again (assert_unchanged, 184). If that check raises
+# IntegrityError, the call ends there, before the tool_call record
+# (189-192): Volatility has run on the image, but the audit log does not
+# say so.
+#
+# The image changes while Volatility runs: the `writer` service below
+# stands in for a program still writing the image (an acquisition that has
+# not finished). It watches /proc for the vol process the server starts for
+# windows.pslist on this image and, while that process runs, appends one
+# 4 KiB block to the image; it logs the vol command line it saw and when the
+# process ended. vol_info is called first (recorded, the writer does not act
+# on it), then vol_pslist, then verify_evidence_integrity.
 case_id: P3075-008
 problem: P3075
 server: protocol-siftpp
 variant: protocol-siftpp-ae5e7d5
 commit: ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615
-display: side-effect
+display: multi-call
 level: mcp
 realism: common
-realism_ko: "`evidence_metadata`는 설명에 \"Call this first.\"라고 적혀 있어 모델이 조사 처음에 부르는 도구다. 그 호출이 기록에 남지 않는 것은 평소 쓰임에서 바로 생긴다."
-coverage: "full"
-summary: evidence_metadata, called twice, returns the evidence path and its sha256 each time but leaves no audit record; the audit log holds only the evidence_opened record and the tool_call record of vol_info.
-summary_ko: "`evidence_metadata`를 두 번 불러 증거 경로와 해시를 받았지만 감사 기록에는 그 호출이 하나도 없다. 기록에는 `evidence_opened`와 `vol_info`의 `tool_call`만 있다."
-symptom_ko: "`evidence_metadata`는 두 번 모두 증거 경로, `sha256`, 도구 목록을 돌려준다. 그러나 `${DB_DIR}/audit.jsonl`에는 `evidence_metadata`라는 이름이 없고, 줄은 `evidence_opened`(seq 1)와 `vol_info`의 `tool_call`(seq 2) 두 개뿐이다."
-expected_ko: "증거 해시를 알려 주는 호출도 다른 도구 호출처럼 감사 기록에 도구 이름, 받은 인자, 결과와 함께 남겨야 한다."
-impact_ko: "서버가 쓴 기록만 보는 분석가는 `evidence_metadata`를 불렀는지, 몇 번 불렀는지 알 수 없다. 첫 호출 때 실행기가 만들어지면서 `evidence_opened` 한 줄이 남지만 어느 도구가 불렸는지는 적히지 않고, 두 번째 호출은 아무 줄도 남기지 않는다. 기록에는 `vol_info` 한 번만 부른 것으로 보인다."
-setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 감사 기록 위치는 bench 실행 명령이 `SIFTPP_AUDIT_LOG`로 정한 `${DB_DIR}/audit.jsonl`이다. 서버 기본값은 현재 폴더 기준 `analysis/audit.jsonl`이고, 저장소가 함께 주는 `siftpp-investigate`는 이 값을 `<out>/mcp-server.jsonl`로 정한다."
+realism_ko: "`evidence_metadata`는 설명에 \"Call this first.\"라고 적혀 있어 모델이 조사 처음에 부르는 도구다. 없는 플러그인 이름, pid 자리의 프로세스 이름, 음수 pid는 모델이 흔히 하는 인자 오류이고, 획득이나 복사가 끝나지 않은 이미지를 분석하거나 다른 프로그램이 증거 파일의 수정 시각을 바꾸는 일도 생길 수 있다. 서버의 실행 전후 검사는 바로 이 경우를 잡으려고 둔 것이다."
+coverage: "partial: a missing vol program, an OSError from subprocess.run and a read failure of the evidence in verify_integrity (volatility.py 232) take the same path and are not shown"
+coverage_ko: "`vol` 실행 파일이 없는 경우, `subprocess.run`의 `OSError`, `verify_integrity`의 증거 읽기 실패(`volatility.py` 232줄)는 같은 경로지만 보이지 않았다."
+summary: "In one session protocol-siftpp's audit log gets no entry for two evidence_metadata calls, a call of the missing tool vol_filescan, a vol_dlllist refused by the input schema (pid \"lsass.exe\"), a vol_dlllist with pid -1, a vol_info refused because the image's mtime changed, a vol_info of a second session whose image is missing, and a vol_pslist whose Volatility run took place while the image grew and that then failed with \"Evidence changed during analysis\"; the log holds only evidence_opened, the tool_call records of the calls that ran and passed the checks, and the integrity check."
+summary_ko: "protocol-siftpp의 감사 기록에는 `evidence_metadata` 두 번, 없는 도구 `vol_filescan`, 스키마에 맞지 않는 `pid`의 `vol_dlllist`, 음수 pid의 `vol_dlllist`, 증거 수정 시각이 바뀌어 실행 전에 막힌 `vol_info`, 증거가 없는 두 번째 세션의 `vol_info`, Volatility는 실행됐는데 실행 뒤 검사에서 끝난 `vol_pslist`의 호출이 하나도 남지 않는다. 기록에는 `evidence_opened`, 검사를 통과해 끝난 호출의 `tool_call`, 무결성 검증만 있다."
+symptom_ko: "`evidence_metadata`는 두 번 모두 증거 경로와 `sha256`을 돌려주고, `vol_filescan`은 `Unknown tool`, 문자열 pid는 입력 검증 오류, `pid: -1`은 `pid must be a non-negative integer`, 수정 시각을 바꾼 뒤의 `vol_info`와 실행 중 이미지가 4KiB 늘어난 `vol_pslist`는 `Evidence changed during analysis`, 증거가 없는 두 번째 세션은 `Evidence file not found`를 낸다. 장면마다 감사 기록의 줄 수는 검사를 통과한 호출만큼만 늘고, 끝난 뒤 `audit.jsonl`에는 `evidence_metadata`, `vol_filescan`, `lsass.exe`, `windows.pslist`가 어디에도 없다."
+expected_ko: "증거 해시를 알려 주는 호출, 도구 함수에 이르기 전에 거부된 호출, 실행 전이나 실행 뒤 검사에서 끝난 호출도 도구 이름, 받은 인자, 결과나 실패 이유와 함께 감사 기록에 남겨야 한다. 특히 증거가 바뀌어 막은 호출과 이미 실행한 명령은 무결성 사건으로 남겨야 한다."
+impact_ko: "서버가 쓴 기록만 보는 분석가는 `evidence_metadata`를 몇 번 불렀는지, 모델이 없는 도구를 찾거나 잘못된 인자를 보냈는지, 분석 중에 증거 파일이 바뀌어 서버가 호출을 막았는지, 바뀌는 중인 이미지 위에서 Volatility가 한 번 더 실행됐는지 알 수 없다. 기록에는 증거 변경이 언제 처음 드러났는지도 남지 않는다."
+setup_ko: "1MiB 원시 메모리 이미지 하나를 증거로 두었다. 감사 기록은 bench 실행 명령이 `SIFTPP_AUDIT_LOG`로 정한 `${DB_DIR}/audit.jsonl`이다. 증거 수정 시각은 `touch`로 바꾸고, 두 번째 세션은 같은 서버 프로그램을 같은 감사 기록과 없는 증거 경로로 띄운다. 그 뒤 서버를 다시 시작하고, 아직 이미지를 쓰고 있는 프로그램 대역이 서버가 `windows.pslist`로 vol을 돌리는 동안 이미지에 4KiB를 덧붙인다. 이미지는 유효한 메모리 이미지가 아니어서 Volatility는 `exit_code` 1로 끝나지만, 실행된 호출은 `tool_call`이 남는다."
 fixture:
   - path: memory.raw
     size: 1048576
+stubs:
+  # A second MCP session of the same server program, for a `run` step: it
+  # starts /opt/protocol-siftpp/.venv/bin/siftpp-mcp (the program bench.sh
+  # server_cmd execs) with the environment the step gives it, makes the
+  # calls in argv[1] (a JSON list of [tool, args]) one after another over MCP
+  # stdio with the MCP Python SDK client in the server's own virtualenv, and
+  # prints each response. Not a stand-in for anything: the real server.
+  - name: mcp_call
+    text: |
+      #!/opt/protocol-siftpp/.venv/bin/python
+      import asyncio, json, os, sys
+      from mcp import ClientSession, StdioServerParameters
+      from mcp.client.stdio import stdio_client
+      async def main():
+          params = StdioServerParameters(command="/opt/protocol-siftpp/.venv/bin/siftpp-mcp", args=[], env=dict(os.environ))
+          async with stdio_client(params, errlog=open(os.devnull, "w")) as (r, w), ClientSession(r, w) as s:
+              await s.initialize()
+              for name, args in json.loads(sys.argv[1]):
+                  res = await s.call_tool(name, args)
+                  text = "\n".join(getattr(c, "text", "") or "" for c in res.content)
+                  print(json.dumps({"session": 2, "tool": name, "is_error": bool(res.isError), "text": text[:1500]}, ensure_ascii=False))
+      asyncio.run(main())
+services:
+  - name: writer
+    args: ["${EVIDENCE}/memory.raw", "${OUTSIDE}/writer.log"]
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for a program still writing the memory image (an acquisition
+      # that has not finished): while a vol process runs windows.pslist on the
+      # image, it appends one 4 KiB block to the image, as a raw acquisition
+      # tool appends its next block, and logs what it saw.
+      import os, sys, time
+      image, log_path = sys.argv[1], sys.argv[2]
+      def log(text):
+          with open(log_path, "a") as f:
+              f.write(text + "\n")
+      def running(pid):
+          try:
+              return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+          except OSError:
+              return False
+      while True:
+          for pid in os.listdir("/proc"):
+              if not pid.isdigit():
+                  continue
+              try:
+                  args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+              except OSError:
+                  continue
+              if b"windows.pslist" in args and image.encode() in args and running(pid):
+                  log("vol running: pid %s: %s" % (pid, b" ".join(args).decode().strip()))
+                  with open(image, "ab") as f:
+                      f.write(b"\0" * 4096)
+                  log("appended 4096 bytes, image size now %d" % os.path.getsize(image))
+                  while running(pid):
+                      time.sleep(0.01)
+                  log("vol pid %s ended" % pid)
+                  sys.exit(0)
+          time.sleep(0.01)
 steps:
   - tool: evidence_metadata
     note_ko: "결함 호출: 설명대로 처음에 증거 정보를 묻는다"
@@ -37,6 +156,50 @@ steps:
     note_ko: "결함 호출: 증거 정보를 다시 묻는다"
   - run: "grep -c . ${DB_DIR}/audit.jsonl; cut -c1-90 ${DB_DIR}/audit.jsonl"
     note_ko: "감사 기록의 줄 수와 각 줄 앞부분을 보인다"
+  - tool: vol_filescan
+    note_ko: "거부된 호출 장면(`vol_filescan`, `vol_dlllist`), 결함 호출: 서버에 없는 도구 이름"
+  - tool: vol_dlllist
+    note_ko: "거부된 호출 장면(`vol_filescan`, `vol_dlllist`), 결함 호출: 스키마에 맞지 않는 `pid`"
+    args:
+      pid: "lsass.exe"
+  - tool: vol_dlllist
+    note_ko: "거부된 호출 장면(`vol_filescan`, `vol_dlllist`), 비교 호출: 정상 인자"
+    args:
+      pid: 4
+    timeout_s: 300
+  - run: "grep -c . ${DB_DIR}/audit.jsonl; cut -c1-100 ${DB_DIR}/audit.jsonl"
+    note_ko: "거부된 호출 장면(`vol_filescan`, `vol_dlllist`), 감사 기록의 줄 수와 각 줄 앞부분을 보인다"
+  - tool: vol_dlllist
+    note_ko: "실행 전에 끝난 호출 장면(`vol_dlllist`, `vol_info`), 비교 호출: Volatility까지 실행된 호출은 `exit_code` 1로 끝나도 `tool_call`이 남는다"
+    args:
+      pid: 4
+    timeout_s: 300
+  - tool: vol_dlllist
+    note_ko: "실행 전에 끝난 호출 장면(`vol_dlllist`, `vol_info`), 결함 호출: 서버가 음수 pid를 거부한다"
+    args:
+      pid: -1
+  - run: "touch ${EVIDENCE}/memory.raw && stat -c 'size=%s mtime=%y' ${EVIDENCE}/memory.raw && sha256sum ${EVIDENCE}/memory.raw"
+    note_ko: "실행 전에 끝난 호출 장면(`vol_dlllist`, `vol_info`), 증거의 내용은 그대로 두고 수정 시각만 바꾼다"
+  - tool: vol_info
+    note_ko: "실행 전에 끝난 호출 장면(`vol_dlllist`, `vol_info`), 결함 호출: 실행 전 검사에서 막힌다"
+    timeout_s: 300
+  - run: "SIFTPP_EVIDENCE=${EVIDENCE}/WS0142-missing.raw SIFTPP_AUDIT_LOG=${DB_DIR}/audit.jsonl http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ${STUBS}/mcp_call '[[\"vol_info\", {}]]'"
+    note_ko: "실행 전에 끝난 호출 장면(`vol_dlllist`, `vol_info`), 결함 호출: 없는 증거 경로로 띄운 두 번째 세션이 `vol_info`를 부른다"
+    timeout_s: 300
+  - run: "grep -c . ${DB_DIR}/audit.jsonl; cut -c1-100 ${DB_DIR}/audit.jsonl"
+    note_ko: "실행 전에 끝난 호출 장면(`vol_dlllist`, `vol_info`), 감사 기록의 줄 수와 각 줄 앞부분을 보인다"
+  - restart: true
+    note_ko: "실행 뒤 검사에서 끝난 호출 장면(`vol_pslist`), 준비: 앞 장면에서 수정 시각을 바꾼 증거로 새 세션을 시작한다(실행기가 지금 증거를 기준으로 다시 만들어진다)"
+  - tool: vol_info
+    note_ko: "실행 뒤 검사에서 끝난 호출 장면(`vol_pslist`), 비교 호출: 이미지가 바뀌지 않는 동안의 실행은 기록된다"
+    timeout_s: 300
+  - tool: vol_pslist
+    note_ko: "실행 뒤 검사에서 끝난 호출 장면(`vol_pslist`), 결함 호출: 실행 중에 이미지가 바뀐다"
+    timeout_s: 300
+  - tool: verify_evidence_integrity
+    note_ko: "실행 뒤 검사에서 끝난 호출 장면(`vol_pslist`), 비교 호출: 이미지가 바뀌었음을 확인한다"
+  - run: "cat ${OUTSIDE}/writer.log; python3 -c 'import json,sys; [print(r[\"seq\"], r[\"event\"], r.get(\"tool\", \"\"), r.get(\"unchanged\", \"\")) for r in map(json.loads, open(sys.argv[1]))]' ${DB_DIR}/audit.jsonl"
+    note_ko: "실행 뒤 검사에서 끝난 호출 장면(`vol_pslist`), 대역 기록기의 기록과 감사 기록을 보인다"
 expect:
   - step: 1
     note_ko: "`evidence_metadata`가 증거 경로와 해시를 돌려준다"
@@ -53,3 +216,63 @@ expect:
   - file_not_contains: ${DB_DIR}/audit.jsonl
     note_ko: "`evidence_metadata` 호출은 기록에 없다"
     text: "evidence_metadata"
+  - step: 5
+    note_ko: "없는 도구는 오류로 거부된다"
+    regex: '(?i)unknown tool'
+  - step: 6
+    note_ko: "문자열 pid는 입력 검증에서 거부된다"
+    regex: '(?i)validation error'
+  - step: 7
+    note_ko: "정상 호출은 `--pid 4`로 Volatility를 돌린다"
+    regex: '"command": \[[^\]]*"windows\.dlllist", "--pid", "4"\]'
+  - step: 8
+    note_ko: "세 번 부른 뒤 감사 기록은 한 줄만 늘어 세 줄이다"
+    regex: '^3\n'
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "그 한 줄(seq 3)은 세 번째 요청인 `pid: 4` 호출이다"
+    pattern: '"seq": 3, [^\n]*"event": "tool_call", [^\n]*"tool": "vol_dlllist", "command": \[[^\]]*"--pid", "4"\]'
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "없는 도구 이름은 기록에 없다"
+    text: "vol_filescan"
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "문자열 pid도 기록에 없다"
+    text: "lsass.exe"
+  - step: 9
+    note_ko: "정상 호출은 `--pid 4`로 Volatility를 돌린다"
+    regex: '"command": \[[^\]]*"windows\.dlllist", "--pid", "4"\]'
+  - step: 10
+    note_ko: "음수 pid를 서버가 거부한다"
+    contains: "pid must be a non-negative integer"
+  - step: 12
+    note_ko: "수정 시각이 바뀌어 실행 전에 막힌다"
+    contains: "Evidence changed during analysis"
+  - step: 13
+    note_ko: "없는 증거로 띄운 세션은 실행기를 만들지 못한다"
+    contains: "Evidence file not found"
+  - step: 14
+    note_ko: "실패한 세 호출 뒤에도 감사 기록은 첫 `vol_dlllist`의 한 줄만 늘어 네 줄이다"
+    regex: '^4\n'
+  - file_regex: ${DB_DIR}/audit.jsonl
+    note_ko: "그 한 줄(seq 4)은 첫 `vol_dlllist`(pid 4)다"
+    pattern: '"seq": 4, [^\n]*"event": "tool_call", [^\n]*"tool": "vol_dlllist", "command": \[[^\]]*"--pid", "4"\]'
+  - step: 14
+    note_ko: "막힌 `vol_info`는 기록에 없다(다섯째 줄이 없다)"
+    not_regex: '"seq": 5'
+  - step: 16
+    note_ko: "이미지가 그대로인 `vol_info`는 정상으로 끝난다"
+    is_error: false
+  - step: 17
+    note_ko: "실행 뒤 검사에서 증거 변경으로 끝난다"
+    contains: "Evidence changed during analysis"
+  - step: 18
+    note_ko: "이미지가 실제로 바뀌었다"
+    contains: '"unchanged": false'
+  - step: 19
+    note_ko: "Volatility가 `windows.pslist`로 실행됐고, 그 사이 이미지가 바뀌고, 그 뒤 끝났다"
+    regex: 'vol running: pid [0-9]+: [^\n]*/vol -q -r json -f [^\n]*/memory\.raw windows\.pslist\nappended 4096 bytes, image size now 1052672\nvol pid [0-9]+ ended'
+  - step: 19
+    note_ko: "다시 시작한 세션의 감사 기록에는 `evidence_opened`, `vol_info`, 검증만 있고 `vol_pslist`는 없다"
+    regex: '1 evidence_opened  \n2 tool_call vol_info \n3 tool_call vol_dlllist \n4 tool_call vol_dlllist \n5 evidence_opened  \n6 tool_call vol_info \n7 evidence_integrity  False\n$'
+  - file_not_contains: ${DB_DIR}/audit.jsonl
+    note_ko: "실행된 `windows.pslist`는 기록 어디에도 없다"
+    text: "windows.pslist"

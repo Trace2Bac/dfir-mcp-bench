@@ -1,8 +1,47 @@
+# Matrix case P1015-006, with P1015-012 gathered into it (one shape: the
+# EZ Tools runner picks the .NET runtime through the SIFT wrapper or PATH's
+# dotnet, but extract_shimcache runs AppCompatCacheParser, and the shared
+# hive replay runs rla, as the fixed /usr/bin/dotnet). Both cases use the
+# same calls (summarize_evtx, then extract_shimcache); the checks of both are
+# kept on those calls.
+#
+# --- P1015-006 (representative) ---
 # Matrix case P1015-006: EZToolsRunner runs an EZ tool through its SIFT
 # wrapper in /usr/local/bin when there is one, else as `dotnet <dll>` from PATH
 # (runners/eztools.py 60-63, 161-163, 244-250), but extract_shimcache runs
 # AppCompatCacheParser as /usr/bin/dotnet (server.py 6655-6658), and its
 # recorded command line says "dotnet AppCompatCacheParser.dll" (6797-6800).
+# The SYSTEM hives are minimal regf 1.5 hives written for this PoC
+# (savvyA's mkhive.py: base block with checksum, one hbin, nk/lh/vk/sk cells):
+# ControlSet001\Control\Session Manager\AppCompatCache with an AppCompatCache
+# value in the Windows 10 format (header 0x34, "10ts" entries), Environment
+# PROCESSOR_ARCHITECTURE AMD64, ComputerName and Select. The image's rla
+# ("Hive ... is not dirty") and AppCompatCacheParser 2026.10.1 read them
+# ("Found 4 cache entries for Windows10C_11 in ControlSet001"; checked by
+# running both in this image).
+# The analysis host's second .NET runtime is the stub dotnet early on PATH, as
+# a dotnet-install into a user folder put on PATH leaves it. It appends its
+# arguments to ${OUTSIDE}/path-dotnet.log and runs the image's .NET
+# (/usr/local/share/dotnet/dotnet), so every program's own output is real.
+# The image's EZ Tools wrappers (/usr/local/bin/EvtxECmd and the like,
+# servers/savvydfir-mcp/Dockerfile) are `exec dotnet <dll>`, so they take
+# PATH's dotnet; /usr/bin/dotnet is a link to the image's .NET.
+# Security.evtx is the WS-0142 log of pocs/P4116/savvydfir-mcp/P4116-031.
+# In this image extract_shimcache never reaches its success path: rla 2026.10.1
+# writes its console log (<time>_rla_2026.10.1_ConsoleLog.txt) into --out and
+# the cleaned hive into a nested folder, and replay_hive_with_rla takes the
+# first file of --out as the cleaned hive (tools/_hive_replay.py 136-137), so
+# AppCompatCacheParser is given the console log, exits 0 without a CSV, and the
+# call ends as artifact_absent (server.py 6674-6702). The same hive given to
+# AppCompatCacheParser directly yields its 4 entries.
+#
+# --- P1015-012 (rla) ---
+# Matrix case P1015-012: EZToolsRunner runs an EZ tool through its SIFT
+# wrapper in /usr/local/bin when there is one, else as `dotnet <dll>` from PATH
+# (runners/eztools.py 161-163, 250), but the shared rla hive replay
+# (tools/_hive_replay.py 111-119, used by extract_shimcache and by the disk.py
+# registry tools, disk.py 1525-1527) runs /usr/bin/dotnet rla.dll, and
+# extract_shimcache records it as "dotnet rla.exe" (server.py 6797-6800).
 # The SYSTEM hives are minimal regf 1.5 hives written for this PoC
 # (savvyA's mkhive.py: base block with checksum, one hbin, nk/lh/vk/sk cells):
 # ControlSet001\Control\Session Manager\AppCompatCache with an AppCompatCache
@@ -35,14 +74,14 @@ display: multi-call
 level: mcp
 realism: possible
 realism_ko: "dotnet-install 스크립트로 사용자 폴더에 .NET을 깔고 PATH 앞에 두는 분석 호스트에서는 PATH의 `dotnet`과 `/usr/bin/dotnet`이 갈린다. 이미지의 EZ 도구 wrapper도 PATH의 `dotnet`을 쓴다."
-coverage: "partial: the success-path command line (\"dotnet AppCompatCacheParser.dll\") is not reached; extract_shimcache stops at artifact_absent in this image (rla console log taken as the hive)"
-coverage_ko: "이 이미지에서는 `extract_shimcache`가 rla 콘솔 로그를 하이브로 잘못 골라 `artifact_absent`로 끝나므로, 성공 경로의 기록 `dotnet AppCompatCacheParser.dll`은 보이지 못했다. AppCompatCacheParser가 PATH의 `dotnet`을 지나지 않는 것과 기록에 실행기 경로가 없는 것만 보였다. PATH의 `dotnet`을 지나는 쪽은 bench 이미지가 만든 `/usr/local/bin/EvtxECmd` 래퍼(`exec dotnet <dll>`)이고, 실제 SIFT Workstation의 래퍼가 `dotnet`을 PATH에서 찾는지는 확인하지 않았다. 서버 코드에서 래퍼나 PATH의 `dotnet`과 고정 경로 `/usr/bin/dotnet`이 갈리는 것은 대역과 관계없이 코드로 확인된다."
-summary: "On a host whose PATH dotnet differs from /usr/bin/dotnet, summarize_evtx's EvtxECmd (through the EZ Tools wrapper) goes through PATH's dotnet, while extract_shimcache's AppCompatCacheParser, which ran (\"AppCompatCacheParser exited 0\"), never went through it: it is run as the fixed /usr/bin/dotnet; the records name only /usr/local/bin/EvtxECmd and the shimcache operation, with no runtime path."
-summary_ko: "PATH의 `dotnet`과 `/usr/bin/dotnet`이 다른 호스트에서, EvtxECmd는 `/usr/local/bin`의 래퍼를 거쳐 PATH의 `dotnet`으로, AppCompatCacheParser는 고정 경로 `/usr/bin/dotnet`으로 실행됐다. 호출 기록에는 EvtxECmd가 래퍼 경로 `/usr/local/bin/EvtxECmd -d ...`로, ShimCache가 `disk.extract_shimcache(...)`로만 남아 어느 .NET 실행기를 썼는지 없다."
-symptom_ko: "PATH 앞 `dotnet`의 호출 기록에는 EvtxECmd.dll 실행만 있고 AppCompatCacheParser는 없다. 그런데 `extract_shimcache` 응답은 \"AppCompatCacheParser exited 0\"이라고 적어 그 도구가 실행됐음을 보인다. AppCompatCacheParser를 `/usr/bin/dotnet`으로 고정해 부르기 때문이다. `audit.jsonl`에는 EvtxECmd가 `/usr/local/bin/EvtxECmd -d ...`로, ShimCache가 `disk.extract_shimcache(...)`로만 남아 어느 .NET 실행기를 썼는지 없다. 이 이미지에서는 rla 콘솔 로그를 하이브로 잘못 골라 ShimCache 결과는 `artifact_absent`였다."
-expected_ko: "EZ 도구는 모두 같은 방법으로 .NET 실행기를 골라야 하고, 실제로 실행한 실행기와 도구의 절대 경로를 기록에 남겨야 한다."
-impact_ko: "같은 사건의 EZ 도구가 서로 다른 경로의 .NET 실행기로 실행됐고 기록에는 실행기 경로가 없다. 실행기 버전 차이로 결과가 달라지는 경우는 이 PoC에서 보이지 않았다(대역이 같은 실행기를 실행한다)."
-setup_ko: "PATH 앞에 둘째 .NET 실행기(`dotnet`)가 있는 호스트를 만들었다. Security 로그를 `summarize_evtx`로, SYSTEM 하이브를 `extract_shimcache`로 분석했다."
+coverage: "partial: the success-path command lines (\"dotnet AppCompatCacheParser.dll\", \"dotnet rla.exe\") are not reached; extract_shimcache stops at artifact_absent in this image (rla console log taken as the hive)"
+coverage_ko: "이 이미지에서는 `extract_shimcache`가 rla 콘솔 로그를 하이브로 잘못 골라 `artifact_absent`로 끝나므로, 성공 경로의 기록 `dotnet AppCompatCacheParser.dll`과 `dotnet rla.exe`는 보이지 못했다. AppCompatCacheParser와 rla가 PATH의 `dotnet`을 지나지 않는 것과 기록에 실행기 경로가 없는 것만 보였다. PATH의 `dotnet`을 지나는 쪽은 bench 이미지가 만든 `/usr/local/bin/EvtxECmd` 래퍼(`exec dotnet <dll>`)이고, 실제 SIFT Workstation의 래퍼가 `dotnet`을 PATH에서 찾는지는 확인하지 않았다. 서버 코드에서 래퍼나 PATH의 `dotnet`과 고정 경로 `/usr/bin/dotnet`이 갈리는 것은 대역과 관계없이 코드로 확인된다."
+summary: "On a host whose PATH dotnet differs from /usr/bin/dotnet, summarize_evtx's EvtxECmd (through the EZ Tools wrapper) goes through PATH's dotnet, while extract_shimcache's rla hive replay and AppCompatCacheParser, which both ran (rla's console log is in the response, \"AppCompatCacheParser exited 0\"), never went through it: they are run as the fixed /usr/bin/dotnet; the records name only /usr/local/bin/EvtxECmd and the shimcache operation, with no runtime path."
+summary_ko: "PATH의 `dotnet`과 `/usr/bin/dotnet`이 다른 호스트에서, EvtxECmd는 `/usr/local/bin`의 래퍼를 거쳐 PATH의 `dotnet`으로, `extract_shimcache`의 하이브 재생 rla와 AppCompatCacheParser는 고정 경로 `/usr/bin/dotnet`으로 실행됐다. 호출 기록에는 EvtxECmd가 래퍼 경로로, ShimCache가 `disk.extract_shimcache(...)`로만 남아 어느 .NET 실행기를 썼는지 없다."
+symptom_ko: "PATH 앞 `dotnet`의 호출 기록에는 EvtxECmd.dll 실행만 있고 rla와 AppCompatCacheParser는 없다. 그런데 `extract_shimcache` 응답의 `checked_paths`에는 rla가 쓴 `..._rla_2026.10.1_ConsoleLog.txt`가 있고 응답은 \"AppCompatCacheParser exited 0\"이라고 적어 두 도구가 실행됐음을 보인다. 하이브 재생 helper(`_hive_replay.py`)와 `extract_shimcache`가 두 도구를 `/usr/bin/dotnet`으로 고정해 부르기 때문이다. `audit.jsonl`에는 EvtxECmd가 `/usr/local/bin/EvtxECmd -d ...`로, ShimCache가 `disk.extract_shimcache(...)`로만 남아 어느 .NET 실행기를 썼는지 없다. 이 이미지에서는 rla 콘솔 로그를 하이브로 잘못 골라 ShimCache 결과는 `artifact_absent`였다."
+expected_ko: "EZ 도구와 rla는 모두 같은 방법으로 .NET 실행기를 골라야 하고, 실제로 실행한 실행기와 도구의 절대 경로를 기록에 남겨야 한다."
+impact_ko: "같은 사건의 EZ 도구가 서로 다른 경로의 .NET 실행기로 실행됐고 기록에는 실행기 경로가 없다. 레지스트리 도구 여러 개가 함께 쓰는 하이브 재생도 다른 EZ 도구와 다른 실행기로 돈다. 실행기 버전 차이로 결과가 달라지는 경우는 이 PoC에서 보이지 않았다(대역이 같은 실행기를 실행한다)."
+setup_ko: "PATH 앞에 둘째 .NET 실행기(`dotnet`)가 있는 호스트를 만들었다. Security 로그를 `summarize_evtx`로, SYSTEM 하이브를 rla 재생을 거치는 `extract_shimcache`로 분석했다."
 env:
   FASTMCP_CHECK_FOR_UPDATES: "off"
   PATH: ${STUBS}:${PATH}
@@ -1143,4 +1182,16 @@ expect:
     pattern: '"command_line": "/usr/local/bin/EvtxECmd -d '
   - file_regex: ${DB_DIR}/analysis/audit.jsonl
     note_ko: "기록의 ShimCache 행에는 실행기 경로가 없다"
+    pattern: '(?m)^(?=[^\n]*"tool": "disk\.extract_shimcache")(?![^\n]*/usr/bin/dotnet)[^\n]*"command_line": "disk\.extract_shimcache\('
+  - step: 3
+    note_ko: "rla는 실행됐다(응답에 rla의 콘솔 로그가 있다)"
+    regex: '/tmp/savvydfir_rla_out_[^"]*_rla_[0-9.]+_ConsoleLog\.txt'
+  - file_contains: ${OUTSIDE}/path-dotnet.log
+    note_ko: "EvtxECmd는 wrapper를 지나 PATH의 `dotnet`으로 실행됐다"
+    text: "/opt/zimmermantools/EvtxeCmd/EvtxECmd.dll"
+  - file_not_contains: ${OUTSIDE}/path-dotnet.log
+    note_ko: "rla는 PATH의 `dotnet`을 지나지 않았다"
+    text: "rla.dll"
+  - file_regex: ${DB_DIR}/analysis/audit.jsonl
+    note_ko: "기록의 ShimCache 행에는 rla를 실행한 실행기 경로가 없다"
     pattern: '(?m)^(?=[^\n]*"tool": "disk\.extract_shimcache")(?![^\n]*/usr/bin/dotnet)[^\n]*"command_line": "disk\.extract_shimcache\('

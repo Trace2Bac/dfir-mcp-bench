@@ -1,10 +1,26 @@
-# Matrix case P3075-029: get_tool_guide (core.py 1393-1429) and wait
-# (jobs.py 494-599) have no log_tool_call at all, so a call of either never
-# reaches ${DB_DIR}/<case_id>.audit.jsonl, while list_cases (case.py 283-344),
-# another read-only reference tool, is logged. wait(seconds=1) sleeps the
-# minimum of 10 seconds (jobs.py 516).
-# The audit log is read back with read_evidence_file, whose allowed roots
+# Matrix case P3075-029, with P3075-031, P3075-032 and P3081-030 gathered
+# into it: calls the server received leave no entry at all in the audit log.
+# Each scene has its own case and evidence folder (${EVIDENCE}/c1 to c4).
+# The audit logs are read back with read_evidence_file, whose allowed roots
 # include cfg.db_dir (artifacts.py 57-65).
+# Scene 1 (P3075-029): get_tool_guide (core.py 1393-1428) and wait (jobs.py
+# 494-599) have no log_tool_call, while list_cases is logged.
+# wait(seconds=1) sleeps the minimum of 10 seconds.
+# Scene 2 (P3075-031): mulder logs inside each tool body, and the MCP SDK
+# checks arguments against the input schema before the body runs (app.py
+# 82-98 only wraps the body); run_volatility_batch without its required
+# memory_path is refused and never logged, while the same tool with a
+# missing file reaches the body and is logged.
+# Scene 3 (P3075-032): tool_response, error_response and windowed_response
+# write the audit entry only when a case is loaded (helpers.py 292, 347,
+# 410), and extract_archive does the same (case.py 682, 776), although its
+# success message says to run scan_evidence on the extracted folder (case.py
+# 767-772). The server is restarted before this scene so that no case is
+# open, as at the start of a session.
+# Scene 4 (P3081-030): a background job that raises is kept in the in-memory
+# job and the server log only (server/jobs.py 274-280); list_directory
+# raises NotADirectoryError when given a file. The PoC waits a fixed 10
+# seconds for the two jobs.
 case_id: P3075-029
 problem: P3075
 server: mulder
@@ -14,60 +30,189 @@ display: multi-call
 level: mcp
 realism: common
 realism_ko: "`get_tool_guide`는 다음 도구를 고를 때, `wait`는 배경 작업을 기다릴 때 조사 흐름에서 늘 부르는 도구라 호출 조건이 따로 없다."
-coverage: full
-summary: >-
-  After list_cases, get_tool_guide("memory") and wait(seconds=1) in an open
-  case, the audit log read back holds the list_cases call but no entry for
-  get_tool_guide or wait.
-summary_ko: "사건을 연 뒤 `list_cases`, `get_tool_guide(\"memory\")`, `wait(seconds=1)`을 부르고 기록 파일을 다시 읽으면 `list_cases` 항목은 있지만 `get_tool_guide`와 `wait` 항목은 없다."
-symptom_ko: "이 서버의 `get_tool_guide`와 `wait`에는 기록 코드가 없어 호출이 기록에 남지 않는다."
-expected_ko: "다른 도구처럼 호출마다 기록 항목을 남겨야 한다."
-impact_ko: "기록 파일에는 `get_tool_guide` 호출과 10초를 기다린 `wait` 호출이 없어, 기록만으로는 조사 중에 이 두 호출이 있었는지 알 수 없다."
-setup_ko: "SSH 로그 한 개가 든 증거 폴더로 사건(`ir-2026-113`)을 만들었다."
+coverage: "partial: in the SDK scene a missing required argument is shown (a wrongly typed argument is refused by the same check); in the batch scene an exception raised by list_directory is shown"
+coverage_ko: "SDK 장면은 필수 인자가 빠진 경우만 보인다(형식이 틀린 인자도 같은 검사에서 거부된다). 배치 장면은 `list_directory`가 낸 예외만 보인다."
+summary: "Some received calls leave no audit entry at all: get_tool_guide and wait are missing from the log while list_cases is there; run_volatility_batch without memory_path, refused by the SDK, is missing while the same tool given a missing file is logged; extract_archive called before any case is open is missing from the log of the case made from its output, which starts at scan_evidence; a start_extraction_batch job that raised on a file has no entry while the batch's other job and the submission do."
+summary_ko: "서버가 받은 호출 가운데 일부가 기록에 항목을 하나도 남기지 않는다. `get_tool_guide`와 `wait` 호출은 기록에 없고 `list_cases`는 있다. SDK가 거부한 `memory_path` 없는 `run_volatility_batch` 호출은 기록에 없고, 같은 도구에 없는 파일을 준 호출은 있다. 사건을 열기 전에 부른 `extract_archive`는 그 응답의 안내대로 만든 사건의 기록에 없고 기록은 `scan_evidence`부터 시작한다. `start_extraction_batch`에서 파일 경로로 예외가 난 작업은 항목이 없고, 같은 배치의 다른 작업과 제출 항목은 있다."
+symptom_ko: "이 서버는 기록 코드가 없는 도구, SDK 인자 검사에서 거부된 호출, 사건이 열리기 전의 호출, 예외로 끝난 배경 작업을 기록에 남기지 않는다."
+expected_ko: "서버에 들어온 호출은 도구, 인자 검사 결과, 사건 문맥, 실패 여부와 관계없이 인자와 결과를 기록에 남겨야 한다."
+impact_ko: "기록만으로는 조사 중에 `get_tool_guide`와 10초를 기다린 `wait` 호출이 있었는지, 거부된 메모리 분석 시도가 있었는지, 사건 증거가 어느 압축 파일(`host01-triage.zip`)에서 나왔는지, 배치의 작업 하나가 실패했다는 것과 그 인자를 알 수 없다."
+setup_ko: "장면마다 따로 사건과 증거 폴더를 둔다. SSH 로그 한 개, 메모리 덤프 자리 파일 한 개, 리눅스 서버 수집본 zip 한 개, 메모 파일 `a.txt`와 폴더 `sub/`를 각각 증거로 둔다. 수집본 zip 장면 앞에서는 서버를 다시 띄워 열린 사건이 없게 한다."
 fixture:
-  - path: logs/auth.log
+  - path: "c1/logs/auth.log"
     text: |
       Mar  3 09:14:22 web01 sshd[2211]: Failed password for invalid user admin from 198.51.100.23 port 51422 ssh2
       Mar  3 09:15:02 web01 sshd[2240]: Accepted password for deploy from 198.51.100.23 port 51460 ssh2
+  # Only the name and size reach the server in this PoC.
+  - path: "c2/ws0142-memory.raw"
+    size: 1048576
+  - path: "c3/host01-triage.zip"
+    base64: |
+      UEsDBBQAAAAAAJQZdF3VsTrSiAEAAIgBAAAXAAAAaG9zdDAxL3Zhci9sb2cvYXV0aC5sb2dOb3Yg
+      MjAgMDI6NTg6MTEgaG9zdDAxIHNzaGRbMTg4Ml06IEFjY2VwdGVkIHB1YmxpY2tleSBmb3IgYmFj
+      a3VwIGZyb20gMTk4LjUxLjEwMC40MCBwb3J0IDQwMTIyIHNzaDI6IEVEMjU1MTkgU0hBMjU2OnEy
+      QjF4QzBtVjlrVG5VbzJsOHlRZDNyUDdmNHNXbTFIY1o2YUplMGJMdEUKTm92IDIwIDAzOjAxOjQ3
+      IGhvc3QwMSBzdWRvOiAgIGJhY2t1cCA6IFRUWT1wdHMvMCA7IFBXRD0vaG9tZS9iYWNrdXAgOyBV
+      U0VSPXJvb3QgOyBDT01NQU5EPS91c3IvYmluL3RhciBjemYgL3RtcC8uY2FjaGUvZGIudGd6IC92
+      YXIvbGliL215c3FsCk5vdiAyMCAwMzoxMjowNSBob3N0MDEgc3NoZFsxODgyXTogcGFtX3VuaXgo
+      c3NoZDpzZXNzaW9uKTogc2Vzc2lvbiBjbG9zZWQgZm9yIHVzZXIgYmFja3VwClBLAwQUAAAAAACU
+      GXRdz5s5uHAAAABwAAAAIAAAAGhvc3QwMS9ob21lL2JhY2t1cC8uYmFzaF9oaXN0b3J5c3VkbyB0
+      YXIgY3pmIC90bXAvLmNhY2hlL2RiLnRneiAvdmFyL2xpYi9teXNxbApjdXJsIC1UIC90bXAvLmNh
+      Y2hlL2RiLnRneiBodHRwOi8vMjAzLjAuMTEzLjk6ODA4MC91cApoaXN0b3J5IC1jClBLAQIUABQA
+      AAAAAJQZdF3VsTrSiAEAAIgBAAAXAAAAAAAAAAAAAACggQAAAABob3N0MDEvdmFyL2xvZy9hdXRo
+      LmxvZ1BLAQIUABQAAAAAAJQZdF3Pmzm4cAAAAHAAAAAgAAAAAAAAAAAAAACAgb0BAABob3N0MDEv
+      aG9tZS9iYWNrdXAvLmJhc2hfaGlzdG9yeVBLBQYAAAAAAgACAJMAAABrAgAAAAA=
+  - path: "c4/a.txt"
+    text: "contractor laptop returned 2026-11-19, imaged by J. Park\n"
+  - path: "c4/sub/notes.txt"
+    text: "chain of custody form #4471\n"
 steps:
   - tool: scan_evidence
-    note_ko: "준비: 사건 만들기"
+    note_ko: "[`get_tool_guide`, `wait`] 준비: 사건 만들기"
     args:
-      evidence_path: ${EVIDENCE}
+      evidence_path: ${EVIDENCE}/c1
       case_id: ir-2026-113
   - tool: list_cases
-    note_ko: "비교 호출: 기록되는 참고용 도구"
+    note_ko: "[`get_tool_guide`, `wait`] 비교 호출: 기록되는 참고용 도구"
   - tool: get_tool_guide
-    note_ko: "결함 호출: 메모리 도구 안내"
+    note_ko: "[`get_tool_guide`, `wait`] 결함 호출: 메모리 도구 안내"
     args:
       category: memory
   - tool: wait
-    note_ko: "결함 호출: 기다리기(최소 10초)"
+    note_ko: "[`get_tool_guide`, `wait`] 결함 호출: 기다리기(최소 10초)"
     args:
       seconds: 1
   - tool: read_evidence_file
-    note_ko: "기록을 다시 읽는다"
+    note_ko: "[`get_tool_guide`, `wait`] 기록을 다시 읽는다"
     args:
       file_path: ${DB_DIR}/ir-2026-113.audit.jsonl
+  - tool: scan_evidence
+    note_ko: "[`run_volatility_batch` 거부] 준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}/c2
+      case_id: ir-2026-114
+  - tool: run_volatility_batch
+    note_ko: "[`run_volatility_batch` 거부] 비교 호출: 없는 메모리 파일(도구 본문의 오류)"
+    args:
+      plugins: [pslist, netscan]
+      memory_path: ${EVIDENCE}/c2/ws0142-memory.mem
+  - tool: run_volatility_batch
+    note_ko: "[`run_volatility_batch` 거부] 결함 호출: 필수 인자 `memory_path`를 빠뜨림"
+    args:
+      plugins: [pslist, cmdline]
+  - tool: read_evidence_file
+    note_ko: "[`run_volatility_batch` 거부] 기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-114.audit.jsonl
+  - restart: true
+    note_ko: "[`extract_archive`] 서버를 다시 띄워 열린 사건이 없는 상태로 돌린다. 이 장면은 사건을 만들기 전의 호출이기 때문이다"
+  - tool: extract_archive
+    note_ko: "[`extract_archive`] 결함 호출: 사건을 열기 전에 수집본 압축 풀기"
+    args:
+      archive_path: ${EVIDENCE}/c3/host01-triage.zip
+      extract_to: ${DB_DIR}/extracted/host01-triage
+  - tool: scan_evidence
+    note_ko: "[`extract_archive`] 응답 안내대로 압축을 푼 폴더로 사건 만들기"
+    args:
+      evidence_path: ${DB_DIR}/extracted/host01-triage
+      case_id: ir-2026-115
+  - tool: read_evidence_file
+    note_ko: "[`extract_archive`] 기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-115.audit.jsonl
+  - tool: scan_evidence
+    note_ko: "[`start_extraction_batch` 작업 실패] 준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}/c4
+      case_id: ir-2026-132
+  - tool: start_extraction_batch
+    note_ko: "[`start_extraction_batch` 작업 실패] 결함 호출: 파일 경로와 폴더 경로에 대한 `list_directory` 작업 제출"
+    args:
+      tasks:
+        - tool: list_directory
+          args:
+            path: ${EVIDENCE}/c4/a.txt
+        - tool: list_directory
+          args:
+            path: ${EVIDENCE}/c4/sub
+  - tool: wait
+    note_ko: "[`start_extraction_batch` 작업 실패] 배치 ID를 넘길 수 없어 정해진 시간(10초) 기다린다"
+    args:
+      seconds: 10
+  - tool: read_evidence_file
+    note_ko: "[`start_extraction_batch` 작업 실패] 기록을 다시 읽는다"
+    args:
+      file_path: ${DB_DIR}/ir-2026-132.audit.jsonl
 expect:
   - step: 3
-    note_ko: "`get_tool_guide`는 정상으로 답한다"
+    note_ko: "[`get_tool_guide`, `wait`] `get_tool_guide`는 정상으로 답한다"
     contains: '"category": "memory"'
   - step: 4
-    note_ko: "`wait`는 10초를 기다리고 끝난다"
+    note_ko: "[`get_tool_guide`, `wait`] `wait`는 10초를 기다리고 끝난다"
     contains: '"waited_seconds": 10'
   - step: 5
-    note_ko: "기록에 `list_cases` 호출은 있다"
+    note_ko: "[`get_tool_guide`, `wait`] 기록에 `list_cases` 호출은 있다"
     contains: '\"tool_name\":\"list_cases\"'
   - step: 5
-    note_ko: "기록에 `get_tool_guide` 호출이 없다"
+    note_ko: "[`get_tool_guide`, `wait`] 기록에 `get_tool_guide` 호출이 없다"
     not_contains: 'get_tool_guide'
   - step: 5
-    note_ko: "기록에 `wait` 호출이 없다"
+    note_ko: "[`get_tool_guide`, `wait`] 기록에 `wait` 호출이 없다"
     not_contains: '\"tool_name\":\"wait\"'
   - file_not_contains: ${DB_DIR}/ir-2026-113.audit.jsonl
-    note_ko: "마지막 호출 뒤에도 기록 파일에 `get_tool_guide` 항목이 없다"
+    note_ko: "[`get_tool_guide`, `wait`] 마지막 호출 뒤에도 기록 파일에 `get_tool_guide` 항목이 없다"
     text: '"tool_name":"get_tool_guide"'
   - file_not_contains: ${DB_DIR}/ir-2026-113.audit.jsonl
-    note_ko: "마지막 호출 뒤에도 기록 파일에 `wait` 항목이 없다"
+    note_ko: "[`get_tool_guide`, `wait`] 마지막 호출 뒤에도 기록 파일에 `wait` 항목이 없다"
     text: '"tool_name":"wait"'
+  - step: 7
+    note_ko: "[`run_volatility_batch` 거부] 없는 파일은 도구 본문이 오류로 답한다"
+    contains: "File not found"
+  - step: 8
+    note_ko: "[`run_volatility_batch` 거부] 필수 인자가 빠진 호출은 SDK가 오류로 거부한다"
+    is_error: true
+  - step: 8
+    note_ko: "[`run_volatility_batch` 거부] 거부 사유는 `memory_path` 누락이다"
+    contains: "memory_path"
+  - step: 9
+    note_ko: "[`run_volatility_batch` 거부] 기록에 없는 파일에 대한 호출은 남아 있다"
+    regex: 'run_volatility_batch\\",\\"params\\":\{\\"plugins\\":\[\\"pslist\\",\\"netscan\\"\]'
+  - step: 9
+    note_ko: "[`run_volatility_batch` 거부] 기록에 `memory_path` 없는 호출(`cmdline`)이 없다"
+    not_contains: '\"cmdline\"'
+  - file_not_contains: ${DB_DIR}/ir-2026-114.audit.jsonl
+    note_ko: "[`run_volatility_batch` 거부] 마지막 호출 뒤에도 기록 파일에 그 호출이 없다"
+    text: '"plugins":["pslist","cmdline"]'
+  - step: 11
+    note_ko: "[`extract_archive`] 압축 풀기는 성공하고 응답에 `tool_call_id`가 있다"
+    regex: '"tool_call_id": "tc_[0-9a-f]{8}",\s*"status": "success"'
+  - step: 11
+    note_ko: "[`extract_archive`] 응답이 압축을 푼 폴더로 `scan_evidence`를 부르라고 안내한다"
+    contains: "Use scan_evidence on the extracted directory to create a case"
+  - step: 12
+    note_ko: "[`extract_archive`] 사건의 증거 폴더는 압축을 푼 폴더다"
+    regex: '"evidence_path": "[^"]*/extracted/host01-triage"'
+  - step: 13
+    note_ko: "[`extract_archive`] 기록은 `scan_evidence`로 시작한다"
+    regex: '"content": "\{\\"type\\":\\"tool_call\\",\\"tool_call_id\\":\\"tc_[0-9a-f]{8}\\",\\"tool_name\\":\\"scan_evidence\\"'
+  - step: 13
+    note_ko: "[`extract_archive`] 기록에 `extract_archive` 호출이 없다"
+    not_contains: 'extract_archive'
+  - file_not_contains: ${DB_DIR}/ir-2026-115.audit.jsonl
+    note_ko: "[`extract_archive`] 마지막 호출 뒤에도 기록 파일에 압축 파일 이름이 없다"
+    text: 'host01-triage.zip'
+  - step: 15
+    note_ko: "[`start_extraction_batch` 작업 실패] 두 작업이 모두 제출된다"
+    regex: '"status": "submitted",[\s\S]*"total_tasks": 2,'
+  - step: 17
+    note_ko: "[`start_extraction_batch` 작업 실패] 제출 항목에 두 작업이 있다"
+    contains: '\"tool_name\":\"start_extraction_batch\",\"params\":{\"tasks\":[\"list_directory\",\"list_directory\"]}'
+  - step: 17
+    note_ko: "[`start_extraction_batch` 작업 실패] 폴더 경로 작업은 기록에 남아 있다"
+    regex: 'list_directory\\",\\"params\\":\{\\"path\\":\\"[^\\]*/sub\\"'
+  - step: 17
+    note_ko: "[`start_extraction_batch` 작업 실패] 파일 경로 작업의 항목은 기록에 없다"
+    not_contains: 'a.txt'
+  - file_not_contains: ${DB_DIR}/ir-2026-132.audit.jsonl
+    note_ko: "[`start_extraction_batch` 작업 실패] 마지막 호출 뒤에도 기록 파일에 파일 경로 작업이 없다"
+    text: '/a.txt"'

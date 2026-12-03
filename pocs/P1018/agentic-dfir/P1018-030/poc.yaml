@@ -1,3 +1,11 @@
+# Matrix case P1018-030, with P1018-001 merged in (one pattern: agentic-dfir
+# answers with reference rules it applied, but records nothing that
+# identifies their content, so a rule changed in place gives answers that
+# cannot be told apart by what was checked).
+# Part 1 (P1018-030): sift_yara_scan_file before and after the YARA rule file
+# is rewritten in place. Part 2 (P1018-001): match_sigma_rules before and
+# after one Sigma rule of the pack is revised, pack.yml unchanged.
+#
 # Matrix case P1018-030: sift_yara_scan_file (dfir_mcp/src/dfir_mcp/
 # sift_adapters/yara.py 83-116) hands the rule file to yara and answers
 # matches plus metadata {tool, rules_path, target_path, target_sha256,
@@ -7,6 +15,26 @@
 # repository does): the rule Rclone_Mega_Exfil changes from "all of them"
 # to "any of them" over a different string set. Both answers match the
 # same rule and carry the same metadata apart from the time taken.
+#
+# ---- merged: P1018-001 ----
+# Matrix case P1018-001: match_sigma_rules loads every rule file of the pack
+# in DFIR_SIGMA_DIR on each call (_v07_sigma.py:57-70 at a17e90b) but its
+# result names the rules only by pack.yml's `version`, the rule count and the
+# file names of the rules that matched (_v07_sigma.py:234-255). No list of the
+# rules loaded and no hash of their content are returned, so two packs with
+# the same version and the same number of rules give results that cannot be
+# told apart by what was checked.
+# DFIR_SIGMA_DIR points at a pack outside the evidence. The kerberoasting
+# rule first matches RC4 (0x17) TGS requests only, as in agentic-dfir's own
+# dfir_sigma pack at a17e90b; between two calls (a run step) the same rule
+# file is revised to match DES (0x1, 0x3) as well; pack.yml still says v2,
+# the rule count is still 2. (The PoC alone used two conditions; merged, the
+# revision is a run step in the same session, since the pack is loaded on
+# each call.)
+# Both packs follow agentic-dfir's own dfir_sigma layout (pack.yml with
+# version and rules_dir; rules with title, id, logsource, detection, level,
+# tags, shortened: description and references left out). The events are Security 4769 records
+# as JSON lines, with the field names the pack's rules use.
 case_id: P1018-030
 problem: P1018
 server: agentic-dfir
@@ -15,14 +43,16 @@ commit: a17e90b8a3c5ab5431f0da9f354f315082257f99
 display: multi-call
 level: mcp
 realism: common
-realism_ko: "YARA 룰 저장소는 같은 경로에서 자주 갱신되고, 조사 중에 갱신된 룰로 같은 파일을 다시 검사하는 일은 흔하다."
-coverage: full
-summary: The same exfil.bat is scanned before and after rules/exfil.yar is rewritten in place; both answers match Rclone_Mega_Exfil with the same rules_path and target_sha256, and nothing identifies which rule content decided the match.
-summary_ko: "`rules/exfil.yar`를 같은 경로에서 고쳐 쓰기 전과 뒤에 같은 `exfil.bat`을 검사한다. 두 응답 모두 `Rclone_Mega_Exfil` 일치와 같은 `rules_path`, `target_sha256`을 싣고, 어느 룰 내용으로 판정했는지 가를 값은 없다."
-symptom_ko: "이 서버의 YARA 검사는 대상 파일은 해시로 남기지만 룰 파일은 경로만 남겨, 검사에 쓴 룰 내용을 식별할 값을 응답에 싣지 않는다."
-expected_ko: "검사에 쓴 룰 파일의 내용 해시(또는 버전)를 응답에 실어야 한다."
-impact_ko: "룰이 바뀐 뒤의 판정과 앞 판정을 응답으로 구별할 수 없어, 어느 룰로 판정했는지 되짚을 수 없다."
-setup_ko: "rclone으로 자료를 mega에 올리는 배치 파일과 팀 룰 파일 `rules/exfil.yar`를 두고, 두 검사 사이에 룰 파일을 같은 경로에서 고쳐 쓴다."
+realism_ko: "YARA 룰 저장소는 같은 경로에서 자주 갱신되고, 조사 중에 갱신된 룰로 같은 파일을 다시 검사하는 일은 흔하다. Sigma 룰 파일만 고치고 `pack.yml`의 버전을 그대로 두는 일도 있을 수 있다."
+coverage: "full"
+summary: "The same exfil.bat is scanned by sift_yara_scan_file before and after rules/exfil.yar is rewritten in place, and the same 4769 events are checked by match_sigma_rules before and after one rule of the Sigma pack is revised (pack.yml still v2); the YARA answers carry the same rule name, rules_path and target_sha256, the Sigma answers the same pack_version and rule_count with one and then two matches, and nothing identifies which rule content decided either result."
+summary_ko: "`rules/exfil.yar`를 같은 경로에서 고쳐 쓰기 전과 뒤에 `sift_yara_scan_file`로 같은 `exfil.bat`을 검사하고, Sigma 룰 묶음의 한 룰만 고치기 전과 뒤에(`pack.yml`은 그대로 v2) `match_sigma_rules`로 같은 4769 이벤트를 검사한다. YARA 응답은 같은 룰 이름과 `rules_path`, `target_sha256`을, Sigma 응답은 같은 `pack_version`과 `rule_count`에 1건과 2건을 싣는다. 어느 응답에도 어떤 룰 내용으로 판정했는지 가를 값은 없다."
+symptom_ko: "`sift_yara_scan_file`은 대상 파일은 해시로 남기지만 룰 파일은 경로만 남긴다. `match_sigma_rules`는 호출마다 룰 파일을 다시 모으면서도 결과에는 `pack.yml`의 버전과 룰 개수, 일치한 룰 파일 이름만 싣는다. 두 도구 모두 검사에 쓴 룰 내용을 식별할 값을 응답에 싣지 않는다."
+expected_ko: "검사에 쓴 룰 파일 목록과 각 파일의 내용 해시(또는 버전)를 응답에 실어야 한다."
+impact_ko: "룰이 바뀐 뒤의 판정과 앞 판정을 응답으로 구별할 수 없어, 어느 룰로 판정했는지 되짚을 수 없다. Sigma 쪽에서는 같은 v2 룰로 검사한 결과라고 잘못 알아 1건과 2건의 차이를 증거의 차이로 볼 수 있다."
+setup_ko: "rclone으로 자료를 mega에 올리는 배치 파일과 팀 YARA 룰 파일 `rules/exfil.yar`를 두고, 두 검사 사이에 룰 파일을 같은 경로에서 고쳐 쓴다. 증거 밖에는 agentic-dfir 룰 묶음 형식의 Sigma 룰 2개짜리 묶음(`pack.yml` v2)과 4769 이벤트 3건을 두고, 두 검사 사이에 Kerberoasting 룰이 RC4에 더해 DES까지 잡도록 `detection`만 고친다."
+env:
+  DFIR_SIGMA_DIR: ${OUTSIDE}/dfir_sigma
 fixture:
   - path: case/exfil.bat
     text: "rclone copy C:\\Users\\jdoe\\Documents mega:backup --transfers 8\r\n"
@@ -35,6 +65,55 @@ fixture:
         condition:
           all of them
       }
+  - path: dfir_sigma/rules/credential_access_kerberoasting.yml
+    root: outside
+    text: |
+      title: Kerberoasting — RC4 TGS Request for Service Account
+      id: dfir-cred-001
+      status: experimental
+      author: Agentic-DFIR
+      logsource:
+        product: windows
+        service: security
+      detection:
+        selection:
+          EventID: 4769
+          TicketEncryptionType: "0x17"
+        condition: selection
+      level: high
+      tags:
+        - attack.credential_access
+        - attack.t1558.003
+  - path: dfir_sigma/pack.yml
+    root: outside
+    text: |
+      version: v2
+      name: dfir-detection-pack
+      rules_dir: rules
+  - path: dfir_sigma/rules/credential_access_asrep_roasting.yml
+    root: outside
+    text: |
+      title: AS-REP Roasting — Pre-Auth Disabled Account
+      id: dfir-cred-002
+      status: experimental
+      author: Agentic-DFIR
+      logsource:
+        product: windows
+        service: security
+      detection:
+        selection:
+          EventID: 4768
+          PreAuthType: "0"
+        condition: selection
+      level: high
+      tags:
+        - attack.credential_access
+        - attack.t1558.004
+  - path: logs/dc01-security-4769.jsonl
+    text: |
+      {"TimeCreated": "2026-03-03T04:31:12Z", "Computer": "DC01.corp.example", "EventID": 4769, "TargetUserName": "alice@CORP.EXAMPLE", "ServiceName": "svc_sql", "TicketEncryptionType": "0x17", "IpAddress": "::ffff:10.0.5.21"}
+      {"TimeCreated": "2026-03-03T04:31:40Z", "Computer": "DC01.corp.example", "EventID": 4769, "TargetUserName": "alice@CORP.EXAMPLE", "ServiceName": "svc_backup", "TicketEncryptionType": "0x3", "IpAddress": "::ffff:10.0.5.21"}
+      {"TimeCreated": "2026-03-03T04:32:05Z", "Computer": "DC01.corp.example", "EventID": 4769, "TargetUserName": "WS-A$@CORP.EXAMPLE", "ServiceName": "DC01$", "TicketEncryptionType": "0x12", "IpAddress": "::ffff:10.0.5.21"}
 steps:
   - tool: sift_yara_scan_file
     note_ko: "결함 호출: 지금 룰로 검사한다"
@@ -58,6 +137,39 @@ steps:
     args:
       rules_path: ${EVIDENCE}/rules/exfil.yar
       target_path: ${EVIDENCE}/case/exfil.bat
+  - tool: match_sigma_rules
+    note_ko: "`match_sigma_rules` 장면, 결함 호출: 같은 이벤트를 Sigma 룰 묶음으로 검사한다"
+    args:
+      event_log_path: logs/dc01-security-4769.jsonl
+  - run: |
+      cat > ${OUTSIDE}/dfir_sigma/rules/credential_access_kerberoasting.yml <<'R'
+      title: Kerberoasting — RC4 TGS Request for Service Account
+      id: dfir-cred-001
+      status: experimental
+      author: Agentic-DFIR
+      logsource:
+        product: windows
+        service: security
+      detection:
+        selection:
+          - EventID: 4769
+            TicketEncryptionType: "0x17"
+          - EventID: 4769
+            TicketEncryptionType: "0x1"
+          - EventID: 4769
+            TicketEncryptionType: "0x3"
+        condition: selection
+      level: high
+      tags:
+        - attack.credential_access
+        - attack.t1558.003
+      R
+      cat ${OUTSIDE}/dfir_sigma/pack.yml
+    note_ko: "`match_sigma_rules` 장면, Kerberoasting 룰의 `detection`만 같은 파일에서 고친다(`pack.yml`은 그대로)"
+  - tool: match_sigma_rules
+    note_ko: "`match_sigma_rules` 장면, 결함 호출: 고친 룰 묶음으로 같은 이벤트를 다시 검사한다"
+    args:
+      event_log_path: logs/dc01-security-4769.jsonl
 expect:
   - step: 1
     note_ko: "앞 검사는 룰과 일치한다"
@@ -74,3 +186,15 @@ expect:
   - step: 1
     note_ko: "대상 파일은 해시로 남긴다(룰만 빠진다)"
     regex: '"target_sha256":\s*"[0-9a-f]{64}"'
+  - step: 4
+    note_ko: "고치기 전 룰로는 v2, 룰 2개, 1건이다"
+    regex: '"pack_version": "v2",\s*"rule_count": 2,\s*"event_count": 3,\s*"match_count": 1,'
+  - step: 6
+    note_ko: "고친 뒤에도 v2, 룰 2개로 표시되는데 2건이다"
+    regex: '"pack_version": "v2",\s*"rule_count": 2,\s*"event_count": 3,\s*"match_count": 2,'
+  - step: 6
+    note_ko: "늘어난 1건도 같은 룰 파일 이름으로 나온다"
+    regex: '"rule_file": "credential_access_kerberoasting\.yml"[\s\S]*"rule_file": "credential_access_kerberoasting\.yml"'
+  - step: 6
+    note_ko: "검사에 쓴 룰 목록이나 룰 내용 해시가 없다"
+    not_regex: "(?i)sha256|sha1|md5|hash|rules_loaded|rule_files"

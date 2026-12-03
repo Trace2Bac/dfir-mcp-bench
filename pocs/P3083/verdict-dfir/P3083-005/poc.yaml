@@ -1,13 +1,18 @@
-# Matrix case P3083-005: every recording tool builds a fresh AuditLog per
-# call (audit_append.py 52-63, memory_remember.py 67, memory_recall.py 61,
-# pool_handoff.py 39-46, expert_miss_capture.py 107-108). AuditLog's
-# _load_tail (audit_log.py 126-166) reads only the last line's seq and hash
-# and the line count; it does not replay the chain. Here three records are
-# appended, then (between calls) the second record's payload is edited in
-# place, still as a canonical JSON line: the logon type 3 from 10.1.4.22
-# becomes type 10 from 185.220.101.47. audit_append then appends seq 3 on
-# top without a word, and pool_handoff appends seq 4; audit_verify on the
-# same file reports the break at seq 2.
+# Matrix case P3083-005 (with P3083-011): verdict-dfir's recording and sealing
+# tools read the hash-chained audit.jsonl again without verifying the chain.
+# Steps 1-7: every recording tool builds a fresh AuditLog per call
+# (audit_append.py 52-63, pool_handoff.py 39-46), and AuditLog._load_tail
+# (audit_log.py 126-166) reads only the last line's seq and hash and the line
+# count. Three records are appended, the second record's payload is edited in
+# place between calls (logon type 3 from 10.1.4.22 becomes type 10 from
+# 185.220.101.47), and audit_append and pool_handoff then append seq 3 and 4
+# without a word; audit_verify reports the break at seq 2. Steps 8-14:
+# manifest_finalize (manifest_finalize.py 152-180, 242-243) builds the
+# manifest with build_manifest (manifest.py 198-231, 379-384), which reads the
+# records and never calls AuditLog.verify; on another case's log edited the
+# same way, audit_verify reports the break at seq 2, yet manifest_finalize
+# returns a signed manifest (ed25519), while its description says the most
+# common cause of an error is an audit log that has been tampered with.
 case_id: P3083-005
 problem: P3083
 server: verdict-dfir
@@ -16,14 +21,18 @@ commit: acada5c6b91545639d5a470ba0d92c0e29e73063
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "기록 파일은 사건 폴더의 보통 파일이라 사람이나 다른 프로그램이 고칠 수 있다. 고친 기록 뒤에 서버가 계속 이어 쓰면 언제부터 기록이 틀렸는지 가리기 더 어려워진다."
-coverage: full
-summary: "After the second record of a three-record audit.jsonl is edited in place (logon type 3 from 10.1.4.22 changed to type 10 from 185.220.101.47), audit_append and pool_handoff keep appending (seq 3 and 4) without any warning; audit_verify on the same file reports the prev_hash break at seq 2."
-summary_ko: "기록 도구는 호출마다 기록 파일의 마지막 줄만 읽고 체인을 검증하지 않는다. 앞 항목을 고친 기록 뒤에도 새 항목을 아무 경고 없이 이어 쓴다."
-symptom_ko: "기록 세 건 가운데 둘째 줄의 로그온 정보를 고친 뒤 `audit_append`는 `seq: 3`, `pool_handoff`는 seq 4로 성공한다. 같은 파일을 `audit_verify`로 검사하면 seq 2에서 `prev_hash`가 끊겼다고 나온다."
-expected_ko: "기록을 다시 열어 이어 쓰기 전에 체인을 검증하거나 기록 밖에 둔 마지막 해시와 대조하고, 맞지 않으면 쓰기를 거부하고 알려야 한다."
-impact_ko: "고친 기록 위에 새 항목이 경고 없이 계속 쌓인다. 이어 쓰기 응답에는 체인이 끊겼다는 표시가 없어, `audit_verify`를 따로 부르기 전에는 기록이 바뀐 것을 알 수 없다(모델이나 분석가가 기록을 온전하다고 여기는지는 실행으로 확인하지 않은 추론이다)."
-setup_ko: "사건 기록 파일에 도구 호출 결과, 로그온 발견사항, 승인 세 건을 남긴 뒤, 호출 사이에 둘째 줄의 로그온 형식과 출발지 IP를 바꿨다."
+realism_ko: "기록 파일은 사건 폴더의 보통 파일이라 사람이나 다른 프로그램이 고칠 수 있다. 설명은 `manifest_finalize` 전에 `audit_verify`를 권할 뿐 필수로 하지 않아 모델이 바로 봉인하는 일은 있을 수 있다."
+coverage: "full"
+summary: "After the second record of an audit.jsonl is edited in place (audit_verify: prev_hash break at seq 2), audit_append and pool_handoff keep appending (seq 3 and 4) without any warning, and manifest_finalize on another log edited the same way answers success with an ed25519 signature over the broken chain (audit_log_record_count 3, fallback_reason null)."
+summary_ko: "기록 도구와 봉인 도구는 기록 파일을 다시 열 때 체인을 검증하지 않는다. 앞 항목을 고친 기록 뒤에 `audit_append`와 `pool_handoff`가 경고 없이 이어 쓰고, `manifest_finalize`는 체인이 끊긴 기록을 성공으로 서명해 봉인한다."
+symptom_ko: "기록 세 건 가운데 둘째 줄의 로그온 정보를 고친 뒤 `audit_append`는 `seq: 3`, `pool_handoff`는 seq 4로 성공한다. 같은 방식으로 고친 다른 사건의 기록을 `audit_verify`로 검사하면 seq 2에서 `prev_hash`가 끊겼다고 나오는데, 같은 파일로 `manifest_finalize`를 부르면 `signer_effective: ed25519`, `audit_log_record_count: 3`인 성공 응답이 나온다."
+expected_ko: "기록을 다시 열어 이어 쓰거나 봉인하기 전에 체인을 검증하거나 기록 밖에 둔 마지막 해시와 대조하고, 맞지 않으면 쓰기와 봉인을 거부하고 끊긴 위치를 알려야 한다."
+impact_ko: "고친 기록 위에 새 항목이 경고 없이 쌓이고, 끊긴 기록이 서명된 manifest로 봉인된다. 이어 쓰기 응답과 봉인 응답에는 체인이 끊겼다는 표시가 없어 `audit_verify`를 따로 부르기 전에는 기록이 바뀐 것을 알 수 없다."
+setup_ko: "두 사건의 기록 파일에 도구 호출 결과, 로그온 내용, 발견사항 승인 세 건을 남긴 뒤, 호출 사이에 각 파일 둘째 줄의 로그온 형식과 출발지 IP를 바꿨다."
+fixture:
+- path: findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+  root: db
+  dir: true
 steps:
 - tool: audit_append
   note_ko: "준비: 도구 호출 결과 기록"
@@ -70,6 +79,46 @@ steps:
   note_ko: "비교 호출: 같은 기록 파일의 체인 검증"
   args:
     path: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
+- list_tools: true
+  note_ko: "[manifest_finalize] manifest_finalize 설명 확인"
+- tool: audit_append
+  note_ko: "[manifest_finalize] 준비: 도구 호출 결과 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: tool_call_output
+    payload:
+      tool: evtx_query
+      tool_call_id: tc-0003
+      output_hash: 3f9a1c0e5b7d2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d
+- tool: audit_append
+  note_ko: "[manifest_finalize] 준비: 로그온 내용 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: agent_message
+    payload:
+      text: 4624 logon type 3 for CORP\jsmith from 10.1.4.22 at 2026-03-14T02:11:09Z
+- tool: audit_append
+  note_ko: "[manifest_finalize] 준비: 발견사항 승인 기록"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: finding_approved
+    payload:
+      finding_id: f-A-logon
+      tool_call_id: tc-0003
+- run: sed -i 's/logon type 3 for CORP\\\\jsmith from 10.1.4.22/logon type 10 for CORP\\\\jsmith from 185.220.101.47/' ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl && sed -n 2p ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+  note_ko: "[manifest_finalize] 준비: 호출 사이에 둘째 기록의 내용을 고침"
+- tool: audit_verify
+  note_ko: "[manifest_finalize] 비교 호출: 고친 기록의 체인 검증"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+- tool: manifest_finalize
+  note_ko: "[manifest_finalize] 결함 호출: 고친 기록을 봉인"
+  args:
+    case_id: 4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+    run_id: 01JDR4S7K2M8Q9V3X5Y6Z7A8B9
+    started_at: "2026-11-29T09:00:00Z"
+    audit_log_path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    output_path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/run.manifest.json
 expect:
 - step: 4
   note_ko: "둘째 기록이 type 10, 185.220.101.47로 바뀌었다"
@@ -86,3 +135,15 @@ expect:
 - file_regex: ${DB_DIR}/cases/CASE-2026-0412/audit.jsonl
   pattern: '"seq":3,[^\n]*\n\{"kind":"acp_handoff",[^\n]*"seq":4,'
   note_ko: "파일에 seq 3과 seq 4가 고친 기록 뒤에 쌓였다"
+- step: 8
+  note_ko: "설명은 변조된 기록을 흔한 오류 원인으로 든다"
+  regex: 'On error: most common cause is the audit_log_path doesn.t exist or has been tampered with'
+- step: 13
+  note_ko: "같은 기록은 seq 2에서 체인이 끊겨 있다"
+  regex: '"error":"seq 2: prev_hash break[^"]*","ok":false'
+- step: 14
+  note_ko: "끊긴 기록을 ed25519로 서명해 성공으로 답한다"
+  regex: '"audit_log_record_count":3,"fallback_reason":null,.*"manifest_path":"[^"]+/run\.manifest\.json",.*"signer_effective":"ed25519"'
+- file_contains: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/run.manifest.json
+  text: '"kind": "ed25519"'
+  note_ko: "manifest 파일이 서명과 함께 써졌다"

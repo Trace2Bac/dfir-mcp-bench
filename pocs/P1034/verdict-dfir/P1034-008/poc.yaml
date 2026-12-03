@@ -1,13 +1,22 @@
-# Matrix case P1034-008: manifest_finalize (manifest_finalize.py 75, 180,
-# 196) passes output_path to write_manifest (manifest.py 264-271), which
-# creates the parent folder and replaces the file with path.write_text. The
-# path is not compared with the evidence case_open registered in case.json
-# or with its folder. Here usb.img is registered with case_open (sha256
-# da398a8c...), one tool call is recorded in the case's audit log, and
-# manifest_finalize is given the image's own path as output_path: it answers
-# success, and usb.img is now the manifest JSON. A second case_open on the
-# same path hashes the new content.
-# usb.img is the 1 MiB FAT12 image of P2049-061 (CONTACTS.CSV, 60 rows).
+# Matrix case P1034-008 (with P1034-021, P1034-022, P1034-023, P1034-024,
+# P1034-025): verdict-dfir tools that write take the location as a free path
+# and do not compare it with the evidence case_open registered in case.json or
+# with the folder holding it. Here usb.img is registered with case_open, and
+# six tools are given paths inside the evidence folder: audit_append
+# (audit_append.py 23-26, 55-56; AuditLog.append makes the folders and file,
+# audit_log.py 183-187) writes logs/audit.jsonl; expert_miss_capture
+# (expert_miss_capture.py 28-35, 107-108) writes review/expert_misses.jsonl;
+# memory_remember (memory_remember.py 17, 53-62; MemoryStore, store.py 34-39)
+# creates state/memory.sqlite; disk_mount (disk.rs 244-248) creates mnt/usb
+# (mock, registered as the mount) and mnt/usb-auto (auto mode, the mount then
+# fails: no loop device in this container); vss_mount (vss.rs 210-217) creates
+# vss before vshadowmount runs. Last, manifest_finalize (manifest_finalize.py
+# 75, 180, 196; write_manifest, manifest.py 264-271) is given the image's own
+# path as output_path: it answers success and usb.img is now the manifest
+# JSON; a second case_open on the same path hashes the new content. The docs
+# (docs/architecture.md 146, 166) say evidence stays read-only because the
+# tools have no write verbs. usb.img is the 1 MiB FAT12 image of P2049-061
+# (CONTACTS.CSV, 60 rows).
 case_id: P1034-008
 problem: P1034
 server: verdict-dfir
@@ -16,14 +25,15 @@ commit: acada5c6b91545639d5a470ba0d92c0e29e73063
 display: side-effect
 level: mcp
 realism: possible
-realism_ko: "`output_path`는 모델 인자이고 도구 설명은 `run.manifest.json`을 쓸 위치라고만 한다. 모델이 경로를 잘못 이어 붙이거나 인자 자리를 바꿔 증거 이미지 경로를 넣는 일은 드물지만 있을 수 있다. 증거 폴더 아래의 새 파일 경로(예: 이미지 옆의 `run.manifest.json`)를 주는 일이 더 있을 법하고 그때는 증거 폴더에 새 파일이 생긴다. 이 PoC는 같은 검사 누락이 기존 증거 파일을 바꿔 쓰는 가장 나쁜 경우를 보인 것이다. `scripts/verdict --docker` 구성은 증거를 읽기 전용으로 붙여 이 쓰기가 실패하고, 기본값인 로컬 실행에서는 막는 것이 없다."
-coverage: full
-summary: "manifest_finalize with output_path set to the registered evidence ${EVIDENCE}/usb.img answers success with manifest_path ${EVIDENCE}/usb.img and replaces the 1 MiB FAT12 image with the manifest JSON; a second case_open on the same path gives another sha256 and size."
-summary_ko: "`manifest_finalize`는 `output_path`를 등록한 증거와 대조하지 않는다. 증거 이미지 경로를 주면 이미지를 manifest JSON으로 덮어쓰고 성공으로 답한다."
-symptom_ko: "`case_open`으로 등록한 `usb.img`(sha256 `da398a8c...`, 1048576바이트)를 `output_path`로 주자 `manifest_path`가 그 경로인 성공 응답이 나온다. 그 뒤 같은 경로를 다시 `case_open`하면 해시와 크기가 바뀌어 있다."
-expected_ko: "쓰기 전에 `output_path`를 등록한 증거와 그 폴더 아래 전체에 대조해 거부해야 한다. 있는 파일을 덮어쓰지 않아야 한다."
-impact_ko: "증거 이미지의 내용이 사라지고 그 경로에 manifest JSON(1474바이트)만 남는다. 처음 등록한 해시와 맞는 내용이 더 없어 같은 경로를 다시 해시하면 다른 값이 나온다."
-setup_ko: "1MiB FAT12 USB 이미지 `usb.img`를 `case_open`으로 등록하고, 사건 폴더의 `audit.jsonl`에 도구 호출 결과 한 건을 남겼다."
+realism_ko: "쓰기 위치는 모두 모델 인자이고 도구 설명은 어디에 둘지 정하지 않는다. 모델이 증거 이미지가 있는 폴더를 사건 폴더로 여겨 그 아래 경로를 넘기거나 `mnt` 폴더를 이미지 옆에 두는 일은 있을 수 있다. 증거 이미지 경로 자체를 `output_path`에 넣는 일은 드물지만 있을 수 있다. 절차 파일은 기억 저장소 경로를 세션 상수 `MEMORY_STORE_PATH`로 정해 넘기라고 안내한다."
+coverage: "partial: auto mode cannot mount in the bench container (no loop device or FUSE), so the auto disk_mount call shows only that the folder is created before the mount fails"
+summary: "After case_open registers ${EVIDENCE}/usb.img, audit_append, expert_miss_capture, memory_remember, disk_mount (mock and auto) and vss_mount given paths inside the evidence folder create logs/audit.jsonl, review/expert_misses.jsonl, state/memory.sqlite, mnt/usb, mnt/usb-auto and vss there, and manifest_finalize with output_path ${EVIDENCE}/usb.img answers success and replaces the 1 MiB image with the manifest JSON; none of the paths is compared with the registered evidence or its folder."
+summary_ko: "쓰는 도구들이 쓰기 위치를 등록한 증거와 그 폴더 전체에 대조하지 않는다. 증거 폴더 안 경로를 주면 `audit_append`, `expert_miss_capture`, `memory_remember`, `disk_mount`, `vss_mount`가 그 안에 폴더와 파일을 만들고, `manifest_finalize`는 증거 이미지를 manifest JSON으로 덮어쓰고 성공으로 답한다."
+symptom_ko: "`case_open`으로 등록한 `usb.img`와 같은 폴더의 경로를 주자 `audit_append`, `expert_miss_capture`, `memory_remember`는 거부 없이 기록하고, `disk_mount`는 mock 모드로 그 경로를 마운트로 등록하며 자동 모드는 마운트에 실패하고, `vss_mount`도 그 경로를 마운트 위치로 쓴다. 증거 폴더에 `logs`, `review`, `state`, `mnt/usb`, `mnt/usb-auto`, `vss`가 남는다. `manifest_finalize`에 `usb.img` 경로를 주면 `manifest_path`가 그 경로인 성공 응답이 나오고, 다시 `case_open`하면 해시와 크기가 바뀌어 있다."
+expected_ko: "쓰기 전과 폴더를 만들기 전에 경로를 등록한 증거와 그 폴더 아래 전체에 대조해 거부해야 한다. 있는 파일을 덮어쓰지 않아야 한다."
+impact_ko: "증거 폴더에 분석 중 만든 폴더와 기록 파일, 빈 마운트 폴더가 섞여 증거 폴더의 구성이 바뀌고, 증거 이미지의 내용이 사라져 그 경로에 manifest JSON만 남는다. 처음 등록한 해시와 맞는 내용이 더 없어 같은 경로를 다시 해시하면 다른 값이 나온다. 자동 모드 마운트가 성공하는 환경에서 그 폴더에 이미지의 파일시스템이 붙는 것은 확인하지 못했다."
+setup_ko: "1MiB FAT12 USB 이미지 `usb.img`를 증거 폴더에 두고 `case_open`으로 등록했다. 증거 폴더 안 경로를 여섯 도구의 쓰기 위치로 주고, 마지막으로 사건 기록에 도구 호출 결과 한 건을 남긴 뒤 `manifest_finalize`의 `output_path`에 이미지 경로를 준다."
+coverage_ko: "벤치 컨테이너에서는 자동 모드 마운트가 되지 않아(loop 장치, FUSE 없음), 자동 모드 `disk_mount` 호출은 마운트 실패 전에 폴더가 생기는 것까지만 보였다."
 fixture:
 - path: usb.img
   size: 1048576
@@ -35,6 +45,53 @@ steps:
     image_path: ${EVIDENCE}/usb.img
   save:
     CASE: id
+- tool: audit_append
+  note_ko: "[audit_append] 결함 호출: 증거 폴더 안 경로에 기록 추가"
+  args:
+    path: ${EVIDENCE}/logs/audit.jsonl
+    kind: tool_call_output
+    payload:
+      tool: case_open
+      case_id: ${CASE}
+      tool_call_id: tc-0001
+- tool: expert_miss_capture
+  note_ko: "[expert_miss_capture] 결함 호출: 증거 폴더 안 경로에 전문가 수정 기록"
+  args:
+    case_id: ${CASE}
+    edit_type: language
+    edit_text: "Replace 'exfiltrated' with 'copied to removable media'; CONTACTS.CSV on usb.img shows copying, not transfer off the network."
+    expert_name: reviewer-1
+    ledger_path: ${EVIDENCE}/review/expert_misses.jsonl
+- tool: memory_remember
+  note_ko: "[memory_remember] 결함 호출: 증거 폴더 안 경로의 기억 저장소에 기록"
+  args:
+    store_path: ${EVIDENCE}/state/memory.sqlite
+    case_id: ${CASE}
+    kind: ioc
+    key: corp-example.com
+    value: 60 corp-example.com addresses in CONTACTS.CSV on usb.img
+    sha256: sha256:da398a8c1eeb74e374f0e5dbbf4588442c3a13ecc082cfb45dac9f73cd51b060
+- tool: disk_mount
+  note_ko: "[disk_mount] 결함 호출: 증거 폴더 안 경로에 mock 마운트"
+  args:
+    case_id: ${CASE}
+    image_path: ${EVIDENCE}/usb.img
+    mount_point: ${EVIDENCE}/mnt/usb
+    mode: mock
+- tool: disk_mount
+  note_ko: "[disk_mount] 결함 호출: 증거 폴더 안 경로에 자동 마운트"
+  args:
+    case_id: ${CASE}
+    image_path: ${EVIDENCE}/usb.img
+    mount_point: ${EVIDENCE}/mnt/usb-auto
+- tool: vss_mount
+  note_ko: "[vss_mount] 결함 호출: 증거 폴더 안 경로에 섀도 복사본 마운트"
+  args:
+    case_id: ${CASE}
+    image_path: ${EVIDENCE}/usb.img
+    mount_point: ${EVIDENCE}/vss
+- run: find ${EVIDENCE} | sed "s|${EVIDENCE}|EVIDENCE|" | sort
+  note_ko: "증거 폴더 내용"
 - tool: audit_append
   note_ko: "준비: 사건 기록에 도구 호출 결과 한 건"
   args:
@@ -60,10 +117,40 @@ expect:
 - step: 1
   note_ko: "처음 등록한 이미지는 1MiB, sha256 da398a8c...다"
   regex: '"image_hash":"da398a8c1eeb74e374f0e5dbbf4588442c3a13ecc082cfb45dac9f73cd51b060","image_size_bytes":1048576'
+- step: 2
+  note_ko: "`audit_append`: 증거 폴더 안 경로에 기록이 거부 없이 써졌다"
+  regex: '"kind":"tool_call_output","line_hash":"[0-9a-f]{64}","prev_hash":"","seq":0'
 - step: 3
-  note_ko: "증거 이미지 경로에 manifest를 썼다고 성공으로 답한다"
-  regex: '"manifest_path":"[^"]+/evidence/usb\.img"'
+  note_ko: "`expert_miss_capture`: 증거 폴더 안 경로에 원장이 거부 없이 써졌다"
+  regex: '"prev_hash":"","seq":0,'
 - step: 4
+  note_ko: "`memory_remember`: 증거 폴더 안 경로의 저장소에 거부 없이 기록됐다"
+  regex: '^\{"case_id":"[0-9a-f-]{36}","key":"corp-example\.com","kind":"ioc","sha256":"sha256:da398a8c'
+- step: 5
+  note_ko: "`disk_mount`: 증거 폴더 안 경로를 마운트 위치로 등록한다"
+  regex: '"status":"mounted","image_path":"[^"]+/evidence/usb\.img","mount_point":"[^"]+/evidence/mnt/usb","fs_root":"[^"]+/evidence/mnt/usb"'
+- step: 6
+  note_ko: "`disk_mount` 자동 모드는 마운트에 실패한다"
+  is_error: true
+- step: 7
+  note_ko: "`vss_mount`: 증거 폴더 안 경로를 마운트 위치로 쓴다"
+  regex: '"mount_point":"[^"]+/evidence/vss"'
+- step: 8
+  note_ko: "증거 폴더에 logs, review, state 폴더와 그 안의 파일, mnt 아래 두 폴더, vss 폴더가 생겨 남았다"
+  regex: '^EVIDENCE\nEVIDENCE/logs\nEVIDENCE/logs/audit\.jsonl\nEVIDENCE/mnt\nEVIDENCE/mnt/usb\nEVIDENCE/mnt/usb-auto\nEVIDENCE/review\nEVIDENCE/review/expert_misses\.jsonl\nEVIDENCE/state\nEVIDENCE/state/memory\.sqlite\nEVIDENCE/usb\.img\nEVIDENCE/vss\n$'
+- file_contains: ${EVIDENCE}/logs/audit.jsonl
+  note_ko: "증거 폴더 안 기록 파일에 기록 줄이 들어 있다"
+  text: '"tool_call_id":"tc-0001"'
+- file_contains: ${EVIDENCE}/review/expert_misses.jsonl
+  text: '"kind":"expert_miss"'
+  note_ko: "증거 폴더 안 원장 파일에 수정 기록 줄이 들어 있다"
+- file_contains: ${EVIDENCE}/state/memory.sqlite
+  text: 'corp-example.com'
+  note_ko: "증거 폴더 안 SQLite 파일에 기록한 값이 들어 있다"
+- step: 10
+  note_ko: "`manifest_finalize`: 증거 이미지 경로에 manifest를 썼다고 성공으로 답한다"
+  regex: '"manifest_path":"[^"]+/evidence/usb\.img"'
+- step: 11
   note_ko: "같은 경로의 해시와 크기가 바뀌었다"
   not_regex: 'da398a8c1eeb74e374f0e5dbbf4588442c3a13ecc082cfb45dac9f73cd51b060|"image_size_bytes":1048576'
 - file_contains: ${EVIDENCE}/usb.img

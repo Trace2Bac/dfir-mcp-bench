@@ -1,35 +1,43 @@
-# Matrix case P3191-022: the PostToolUse hook the repository ships for
-# Claude Code (claude-code/shared/hooks/forensic-audit.sh, deployed to
-# ~/.vhir/hooks/ by `vhir setup client`; settings.json registers it for
-# the "Skill" matcher too) records a skill load as one line in
-# ~/.vhir/logs/lookups.jsonl (18-54), with ts from
-# strftime("%Y-%m-%dT%H:%M:%SZ"), whole seconds (36), and no other time or
-# id. The servers' audit entries for the same case carry microseconds.
+# Matrix case P3191-022, with P3191-025 gathered in:
+# ~/.vhir/logs/lookups.jsonl is written to the second with no order value.
+# The PostToolUse hook the repository ships for Claude Code
+# (claude-code/shared/hooks/forensic-audit.sh, deployed to ~/.vhir/hooks/ by
+# `vhir setup client`; settings.json registers it for the "Skill" matcher too)
+# records a skill load as one line in ~/.vhir/logs/lookups.jsonl (18-54), with
+# ts from strftime("%Y-%m-%dT%H:%M:%SZ"), whole seconds (36), and no other
+# time or id. The server's log_lookup writes the lookups that have no case
+# audit entry (sift-mcp's list_available_tools and check_tools, forensic-mcp's
+# get_procedure) to the same file in the same form (sift_common/oplog.py
+# 146-152). The servers' audit entries for the same case carry microseconds.
 # The hook is copied from the image's source tree into ~/.vhir/hooks as the
 # installer copies it and run with Claude Code's PostToolUse input for the
-# Skill tool on stdin (session_id, transcript_path, cwd, permission_mode,
-# hook_event_name, tool_name Skill, tool_input {skill}, tool_response,
-# tool_use_id, as Claude Code's hooks reference documents them; the hook
-# reads only tool_name and tool_input.skill), HOME the
-# examiner's (the gateway's HOME under launch.py). Two skills are loaded
-# one after the other, as a session's first turn loads vhir-welcome and
-# then the playbooks.
+# Skill tool on stdin (as Claude Code's hooks reference documents it; the hook
+# reads only tool_name and tool_input.skill), HOME the examiner's (the
+# gateway's HOME under launch.py). Two skills are loaded one after the other,
+# as a session's first turn loads vhir-welcome and then the playbooks; then
+# the three lookups are called, with run steps printing the wall clock to the
+# nanosecond around them. Lookups sharing one second are not checked, as a run
+# can cross a second boundary.
+# launch.py gives the gateway ${DB_DIR}/home as HOME, so the file is
+# ${DB_DIR}/home/.vhir/logs/lookups.jsonl. The second part shares the first
+# part's case_init (the same call).
 case_id: P3191-022
 problem: P3191
 server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
-display: time-size
+display: multi-call
 level: mcp
 realism: common
 realism_ko: "설치가 저장소의 skill(`vhir-welcome`, `vhir-playbooks` 등)을 `~/.claude/skills`에 두고, Claude Code 세션은 조사 절차를 따를 때 이를 불러 쓴다. skill을 부를 때마다 이 줄이 쓰인다."
-coverage: "full"
-summary: 'The hook''s lookups.jsonl lines for two skill loads carry ts in whole seconds, while the case_init and run_command entries the servers write for the same case carry microseconds with the offset.'
-summary_ko: "hook이 `lookups.jsonl`에 쓴 skill 두 번의 기록은 `ts`를 초까지만 적는다. 같은 사건에서 서버가 쓴 `case_init`, `run_command` 기록은 마이크로초와 시간대까지 적는다."
-symptom_ko: "hook은 skill 기록의 `ts`를 초 단위로만 적고, 다른 시각이나 밀리초를 담은 ID를 남기지 않는다."
-expected_ko: "skill 기록도 밀리초 이상의 정밀도로 시각을 적어야 한다."
-impact_ko: "skill 줄은 `ts`가 초 단위이고 다른 시각이나 ID 칸이 없어, 같은 초 안의 서버 기록과는 `ts`로 앞뒤를 가릴 수 없다. 같은 파일 안의 skill 줄끼리는 덧붙인 줄 순서가 남는다. 이 파일은 사건 밖의 내부 조회 기록이다."
-setup_ko: "사건을 만들고 MCP로 명령 하나를 실행한 뒤, skill 두 개를 잇달아 부른 PostToolUse hook을 돌렸다."
+coverage: "partial: two skill lines of the hook and the lines of list_available_tools, check_tools and get_procedure; lines sharing one second are not checked, as a run can cross a second boundary"
+coverage_ko: "hook이 쓴 skill 줄 둘과 `list_available_tools`, `check_tools`, `get_procedure`의 조회 줄만 보였다. 같은 초에 남은 줄이 같은 시각을 갖는 것은 실행이 초 경계를 넘을 수 있어 확인 항목으로 두지 않았다."
+summary: "~/.vhir/logs/lookups.jsonl is written to the second with no order value: the hook's two skill lines and the server's lookup lines (list_available_tools, get_procedure) each carry one ts of %Y-%m-%dT%H:%M:%SZ and no sequence number or ID, while the servers' audit entries in the same case carry microseconds and a time zone."
+summary_ko: "`~/.vhir/logs/lookups.jsonl`은 초 단위 시각만 적고 순서를 가르는 값이 없다. hook이 쓴 skill 줄 둘과 서버가 쓴 조회 줄(`list_available_tools`, `get_procedure`)은 `%Y-%m-%dT%H:%M:%SZ` 형식의 `ts` 하나만 있고 순서 번호나 ID가 없다. 같은 사건에서 서버가 쓴 기록은 마이크로초와 시간대까지 적는다."
+symptom_ko: "hook과 서버의 `log_lookup`은 같은 파일에 시각을 초까지만 적고, 쓴 순서를 가르는 번호나 밀리초를 담은 ID를 남기지 않는다."
+expected_ko: "이 파일의 줄에는 시각을 초보다 작은 단위로 적거나, 쓴 순서를 가르는 번호나 ID를 함께 적어야 한다."
+impact_ko: "기록을 검토하는 분석가는 같은 초에 남은 skill 줄과 조회 줄의 앞뒤를 파일의 줄 순서로만 짐작하고, 서버 기록과 시각으로 맞춰 볼 수 없다."
+setup_ko: "사건을 만들고 MCP로 명령 하나를 실행한 뒤, skill 두 개를 잇달아 부른 PostToolUse hook을 돌렸다. 이어 도구 목록, 도구 확인, 절차 조회를 차례로 불렀다."
 setup:
   - "mkdir -p ${DB_DIR}/home/.vhir/hooks && cp -p /opt/vhir/src/sift-mcp/claude-code/shared/hooks/forensic-audit.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-route.py /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-routes.tsv ${DB_DIR}/home/.vhir/hooks/"
 fixture:
@@ -43,6 +51,8 @@ fixture:
     fill: true
     text: |
       {"session_id": "e3b71f20-6a4c-4d59-b8e2-1f0c9a7d5b46", "transcript_path": "${DB_DIR}/home/.claude/projects/-cases-INC-2026-0302/e3b71f20-6a4c-4d59-b8e2-1f0c9a7d5b46.jsonl", "cwd": "${DB_DIR}/home/cases/INC-2026-0302", "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "Skill", "tool_input": {"skill": "vhir-playbooks"}, "tool_response": {"success": true, "commandName": "vhir-playbooks"}, "tool_use_id": "toolu_01Sk2Lw3Mx4Ny5Oz6Pa7Qb8S"}
+  - path: .keep
+    text: ""
 steps:
   - tool: case_init
     note_ko: "준비: 사건 만들기"
@@ -52,6 +62,19 @@ steps:
     args: {command: [uname, "-a"], purpose: "Record the SIFT host kernel"}
   - run: "cd ${DB_DIR}/home/cases/INC-2026-0302 && export HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${DB_DIR}/home/cases/INC-2026-0302 && ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh < ${OUTSIDE}/skill_1.json && ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh < ${OUTSIDE}/skill_2.json && cat ${DB_DIR}/home/.vhir/logs/lookups.jsonl"
     note_ko: "결함 단계: skill 두 개를 잇달아 부른 PostToolUse hook"
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%NZ"
+    note_ko: "(`log_lookup` 조회 기록) 참고: 조회 직전의 시각"
+  - tool: list_available_tools
+    note_ko: "(`log_lookup` 조회 기록) 조회 1: 도구 목록"
+    args: {}
+  - tool: check_tools
+    note_ko: "(`log_lookup` 조회 기록) 조회 2: 도구 확인"
+    args: {tool_names: [fls, vol]}
+  - tool: get_procedure
+    note_ko: "(`log_lookup` 조회 기록) 조회 3: 절차 목록"
+    args: {}
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%NZ"
+    note_ko: "(`log_lookup` 조회 기록) 참고: 조회 직후의 시각"
 expect:
   - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
     note_ko: "첫 skill 기록은 `ts`를 초까지만 적는다"
@@ -62,3 +85,9 @@ expect:
   - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
     note_ko: "같은 사건의 서버 기록은 `ts`를 마이크로초와 시간대까지 적는다"
     pattern: '(?m)^\{"ts": "\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00", "mcp": "sift-mcp", "tool": "run_command"'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "도구 목록 조회 줄은 초 단위 시각 하나와 이름, 사건, 인자만 남기고 순서 번호나 ID가 없다"
+    pattern: '(?m)^\{"ts": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", "source": "sift-mcp", "lookup": "list_available_tools", "case": "INC-2026-0302", "args": \{"category": ""\}\}$'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "절차 조회 줄도 같은 형식이다"
+    pattern: '(?m)^\{"ts": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", "source": "forensic-mcp", "lookup": "get_procedure", "case": "INC-2026-0302", "args": \{"name": "", "file": ""\}\}$'

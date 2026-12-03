@@ -1,34 +1,42 @@
-# Matrix case P3081-043: windows-triage's call_tool checks check_file's path
-# against max_path_length (4096, windows_triage/config.py 50; server.py
-# 733-744) and on a ValidationError answers {"error": "validation_error",
-# "message": <why>} (server.py 905-917). _wrap_response writes the audit
-# entry with result_summary={"error": result["error"]} when the result has
-# an error (server.py 432-452), so the message is not in
-# audit/windows-triage-mcp.jsonl.
-# The answer is not an MCP error, so the gateway also keeps it as a
-# reference response (check_* is a reference tool, sift_gateway
-# reference.py 23-27, 60-101): extractions/<id>/response.json holds the
-# whole answer, message included. The last step reads that folder to show
-# where the message does survive. The 4283-character path is a file in a
-# deeply nested restored archive copy (an extraction tree that repeats a
-# folder name).
+# Matrix case P3081-043, with P3081-044 and P3081-045 gathered in: the
+# low-level backends record a failed call's error kind and drop its message.
+# windows-triage, the threat-intel backend (opencti_mcp) and forensic-rag each
+# answer a failed call with {"error": <kind>, "message": <why>}, and each
+# one's _wrap_response writes the audit entry with result_summary={"error":
+# result["error"]} when the result has an error (windows_triage/server.py
+# 432-452, 905-917; opencti_mcp/server.py 686-704, 851-858; rag_mcp/server.py
+# 84-103, 223-234), so the message is not in the backend's audit file.
+# check_file's path is checked against max_path_length (4096,
+# windows_triage/config.py 50); the 4283-character path is a file in a deeply
+# nested restored archive copy. The answer is not an MCP error, so the gateway
+# also keeps it as a reference response (check_* is a reference tool,
+# sift_gateway reference.py 23-27, 60-101): extractions/<id>/response.json
+# holds the whole answer, message included, and a step reads that folder to
+# show where the message does survive.
+# get_entity takes an OpenCTI UUID; given an actor name it fails validation
+# (validate_uuid, opencti_mcp/server.py 914-916) or, before that, fails as not
+# configured; either way the answer carries a message. OpenCTI is the
+# placeholder address launch.py writes, and the container has no network.
+# search_knowledge raises ValueError("query is required") for an empty query
+# (rag_mcp/server.py 268-291).
+# The later parts share the first part's case_init (the same call).
 case_id: P3081-043
 problem: P3081
 server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
-display: source-vs-result
+display: multi-call
 level: mcp
 realism: possible
 realism_ko: "압축을 풀며 같은 폴더 이름이 거듭된 깊은 경로를 모델이 그대로 넘기는 실수는 있으나, 4096자를 넘는 경로는 실제 증거에서 드문 입력이다. 같은 결함은 `check_registry`의 `hive`(20자 한도)에 하이브와 키를 함께 넘기는 것 같은 더 흔한 검증 실패에서도 생기는 것이 코드로 확인되나 이 PoC는 실행하지 않았다."
-coverage: "partial: a validation failure of check_file only; for a check_* tool the gateway's reference response file keeps the message, so the reason is lost only from windows-triage's own entry"
-coverage_ko: "`check_file`의 검증 실패만 보였다. `check_*` 도구는 게이트웨이의 참조 응답 파일에 `message`가 남으므로, 이유가 빠지는 곳은 windows-triage 자신의 기록 항목뿐이다."
-summary: 'check_file with a 4283-character path is answered with "path exceeds maximum length of 4096 characters", but windows-triage''s audit entry for it has result_summary {"error": "validation_error"} only; the message survives only in the gateway''s saved reference response under extractions/.'
-summary_ko: "4283자 경로로 `check_file`을 부르면 응답에는 \"path exceeds maximum length of 4096 characters\"가 오지만, windows-triage 기록 항목의 결과 칸은 `{\"error\": \"validation_error\"}`뿐이다. 이유 문구는 게이트웨이가 `extractions/`에 저장한 참조 응답 파일에만 남는다."
-symptom_ko: "windows-triage는 오류 결과를 기록할 때 분류 값만 적고 응답에 담은 `message`를 버린다."
-expected_ko: "기록의 결과 칸에 오류 분류와 함께 `message`도 적어야 한다."
-impact_ko: "windows-triage 기록 항목에는 오류 분류 `validation_error`와 인자 전체가 남아 실패한 사실과 종류는 알 수 있지만, 어느 인자가 어떤 한도를 넘었는지는 없다. 그 문구는 게이트웨이 기록의 참조 항목이 가리키는 응답 파일에서 찾을 수 있다."
-setup_ko: "사건을 만든 뒤 압축 복원본 안의 깊은 경로(4283자)로 기준 데이터를 조회했다."
+coverage: "partial: one validation failure of each backend (check_file, get_entity, search_knowledge); wait_seconds of a rate limit, an internal error's exception text and analyze_filename, which has no reference response file, are not shown"
+coverage_ko: "세 백엔드의 검증 실패 하나씩(`check_file`, `get_entity`, `search_knowledge`)만 보였다. 요청 제한의 `wait_seconds`, 내부 오류의 예외 문구, 참조 응답 파일이 없는 `analyze_filename`은 보이지 않았다."
+summary: "windows-triage, the threat-intel backend and forensic-rag answer a failed call with an error kind and a message, but each one's audit entry keeps only the kind: check_file with a 4283-character path, get_entity with an actor name and search_knowledge with an empty query are recorded as {\"error\": \"validation_error\"} and the like, with no message."
+summary_ko: "windows-triage, 위협 정보 백엔드, forensic-rag는 실패한 호출에 오류 분류와 이유 문구를 함께 답하지만, 각 백엔드 기록 항목의 결과 칸에는 분류 값만 남는다. 4283자 경로의 `check_file`, 행위자 이름을 준 `get_entity`, 빈 검색어의 `search_knowledge`가 그렇다."
+symptom_ko: "세 백엔드는 오류 결과를 기록할 때 `error` 칸의 분류 값만 적고 응답에 담은 `message`를 버린다. `check_file`의 이유 문구는 게이트웨이가 `extractions/`에 저장한 참조 응답 파일에만 남는다."
+expected_ko: "실패한 호출의 기록에는 오류 분류와 함께 응답에 담은 이유 문구(요청 제한이면 대기 시간도)를 남겨야 한다."
+impact_ko: "기록만 보는 검토자는 호출이 왜 실패했는지 알 수 없다. 어느 인자가 어떤 한도를 넘었는지, 입력이 어떤 형식이어야 했는지, 검색어가 왜 거부됐는지가 응답을 받은 모델에게만 남는다."
+setup_ko: "사건을 만든 뒤 압축 복원본 안의 깊은 경로(4283자)로 기준 데이터를 조회하고, OpenCTI에 닿지 않는 기본 설정에서 UUID 대신 행위자 이름으로 개체를 조회하고, 빈 검색어로 지식 검색을 불렀다."
 fixture:
   - path: .keep
     text: ""
@@ -44,6 +52,12 @@ steps:
     args:
       command: [grep, "-rl", "path exceeds maximum length", "${DB_DIR}/home/cases/INC-2026-0302/extractions"]
       purpose: "Find the saved reference responses"
+  - tool: get_entity
+    note_ko: "(`get_entity`) 결함 호출: UUID 대신 이름으로 개체 조회"
+    args: {entity_id: "APT28"}
+  - tool: search_knowledge
+    note_ko: "(`search_knowledge`) 결함 호출: 빈 검색어"
+    args: {query: ""}
 expect:
   - step: 2
     note_ko: "응답에는 검증 실패의 이유가 있다"
@@ -57,3 +71,21 @@ expect:
   - step: 3
     note_ko: "이유 문구는 게이트웨이가 저장한 참조 응답 파일에만 있다"
     regex: 'extractions/[^"]*/response\.json'
+  - step: 4
+    note_ko: "응답에는 오류 분류와 이유 문구가 있다"
+    regex: '"error":\s*"[a-z_]+",\s*"message":\s*"[^"]{10,}'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/opencti-mcp.jsonl
+    note_ko: "기록 항목의 결과 칸은 오류 분류뿐이다"
+    pattern: '"tool": "get_entity", [^\n]*"params": \{"entity_id": "APT28"\}, "result_summary": \{"error": "[a-z_]+"\}'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/opencti-mcp.jsonl
+    note_ko: "기록에는 이유 문구(`message`)가 없다"
+    text: '"message"'
+  - step: 5
+    note_ko: "응답에는 이유 문구가 있다"
+    regex: '"error":\s*"validation_error",\s*"message":\s*"query is required"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-rag-mcp.jsonl
+    note_ko: "기록 항목의 결과 칸은 오류 분류뿐이다"
+    pattern: '"tool": "search_knowledge", [^\n]*"params": \{"query": ""\}, "result_summary": \{"error": "validation_error"\}'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-rag-mcp.jsonl
+    note_ko: "기록에는 이유 문구가 없다"
+    text: "query is required"

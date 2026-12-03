@@ -1,33 +1,87 @@
-# Matrix case P3191-023: AuditWriter.log writes elapsed_ms only when it is
-# given (sift_common audit.py 191-205), and its only timestamp, ts, is taken
-# when the entry is written, after the work. run_command passes elapsed_ms
-# (sift_mcp/server.py 421), as do windows-triage's own entries
-# (windows_triage/server.py 432-452); case-mcp's evidence_register (which
-# hashes the file, case_mcp/server.py 507-511) and backup_case (which copies
-# the case, server.py 900-908), sift-mcp's get_tool_help (server.py
-# 152-154) and the gateway's reference entry for a check_* lookup
-# (sift_gateway reference.py 81-101) pass none. Their entries have a ts and
-# no start time or duration.
+# Matrix case P3191-023, with P3191-024 and P3191-030 gathered in: records of
+# a call keep one time and no start time or duration.
+# AuditWriter.log writes elapsed_ms only when it is given (sift_common
+# audit.py 191-205), and its only timestamp, ts, is taken when the entry is
+# written, after the work. run_command passes elapsed_ms (sift_mcp/server.py
+# 421), as do windows-triage's own entries (windows_triage/server.py 432-452);
+# case-mcp's evidence_register (which hashes the file, case_mcp/server.py
+# 507-511) and backup_case (which copies the case, server.py 900-908),
+# sift-mcp's get_tool_help (server.py 152-154) and the gateway's reference
+# entry for a check_* lookup (sift_gateway reference.py 81-101) pass none.
+# The PostToolUse hook the repository ships for Claude Code
+# (claude-code/shared/hooks/forensic-audit.sh, deployed to ~/.vhir/hooks/ by
+# `vhir setup client`) runs after the Bash command has ended and writes one
+# entry with one time, ts, taken then (148); the entry (157-188) has no start
+# time and no duration, and the ULID in its audit_id (118-122) is made after
+# the command too. Claude Code's transcript, which the hook is given
+# (transcript_path), holds the tool_use with its own timestamp, and the hook
+# does not read it. The hook is copied from the image's source tree and run
+# with Claude Code's PostToolUse input on stdin; the command itself is run
+# first, as the Bash tool runs it, and its start is written to the transcript
+# as Claude Code writes an assistant tool_use line.
+# log_lookup writes one line in ~/.vhir/logs/lookups.jsonl for
+# list_available_tools, check_tools and get_procedure with one ts and no other
+# time (sift_common/oplog.py 146-152), called before the lookup runs
+# (sift_mcp/server.py 114, 165; forensic_mcp/server.py 159, 165).
+# The later parts share the first part's case_init (the same call).
 case_id: P3191-023
 problem: P3191
 server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
-display: time-size
+display: multi-call
 level: mcp
 realism: common
 realism_ko: "증거 등록, 사건 백업, 도구 도움말 조회, 기준 데이터 조회는 조사마다 하는 흔한 호출이다."
-coverage: "partial: four of the tools that pass no elapsed_ms; how long each one took is not measured"
-coverage_ko: "`elapsed_ms`를 넘기지 않는 도구 가운데 넷만 보였다. 각 호출이 실제로 걸린 시간은 재지 않았다."
-summary: 'Entries for evidence_register, backup_case, get_tool_help and the gateway''s check_file reference entry have a ts and no elapsed_ms, while run_command''s entry and windows-triage''s own check_file entry in the same case carry elapsed_ms.'
-summary_ko: "`evidence_register`, `backup_case`, `get_tool_help` 항목은 작업이 끝난 뒤의 `ts` 하나만 있고 걸린 시간이 없다. 같은 사건의 `run_command` 항목에는 `elapsed_ms`가 있다. 게이트웨이의 `check_file` 참조 항목에도 `elapsed_ms`가 없지만, 같은 호출을 적은 windows-triage 항목(`backend_audit_id`로 이어짐)에는 있다."
-symptom_ko: "공통 기록기는 호출한 쪽이 넘길 때만 걸린 시간을 적는다. 증거 해시 계산, 사건 복사, 도움말 조회, 참조 응답 저장은 넘기지 않아 시작 시각이나 걸린 시간이 남지 않는다."
-expected_ko: "모든 기록 항목에 시작 시각과 걸린 시간을 적어야 한다. 기록기가 호출 전후를 직접 재면 빠지지 않는다."
-impact_ko: "기록에 시작 시각과 걸린 시간이 없어, 증거 해시 계산이나 백업이 언제 시작해 얼마나 걸렸는지 기록만으로는 알 수 없다. 이 실행의 증거는 6바이트라 걸린 시간의 차이는 재지 않았고, 큰 증거에서 순서가 달라 보인다는 것은 추론이다."
-setup_ko: "사건을 만들고 수집 파일 하나를 증거로 등록한 뒤, 사건을 백업하고 도구 도움말과 기준 데이터를 조회하고 명령 하나를 실행했다."
+coverage: "partial: four of the tools that pass no elapsed_ms, a successful Bash call through the hook, and three lookups; how long each one took is not measured, and the failed and denied entries the hook writes are not run"
+coverage_ko: "`elapsed_ms`를 넘기지 않는 도구 넷, hook을 거친 성공한 Bash 호출 하나, 조회 셋만 보였다. 각 호출이 실제로 걸린 시간은 재지 않았고, hook이 쓰는 실패와 거부 기록은 돌리지 않았다."
+summary: "Records keep one time per call and no start time or duration: the entries of evidence_register, backup_case, get_tool_help and the gateway's check_file reference have only a ts taken after the work; the hook's entry for a 3-second Bash command has only a ts taken when it ended; the lookup lines have one ts and no end time; run_command's and windows-triage's own entries in the same case have elapsed_ms."
+summary_ko: "호출 기록에 시각 하나만 남고 시작 시각이나 걸린 시간이 없다. `evidence_register`, `backup_case`, `get_tool_help`, 게이트웨이의 `check_file` 참조 항목은 작업이 끝난 뒤의 `ts` 하나뿐이고, hook이 3초 걸린 Bash 명령에 쓴 기록도 명령이 끝난 뒤의 `ts` 하나뿐이며, 조회 기록 줄도 `ts` 하나뿐이다. 같은 사건의 `run_command`와 windows-triage 항목에는 `elapsed_ms`가 있다."
+symptom_ko: "공통 기록기는 호출한 쪽이 넘길 때만 걸린 시간을 적어, 증거 해시 계산, 사건 복사, 도움말 조회, 참조 응답 저장의 항목에는 시작 시각이나 걸린 시간이 없다. hook은 명령이 끝난 뒤에 불려 그때의 시각만 `ts`로 적고, transcript에 명령을 보낸 시각이 있어도 읽지 않는다. 조회 기록은 조회를 시작하기 직전의 시각 하나만 적는다."
+expected_ko: "호출 기록에는 시작과 끝(또는 시작과 걸린 시간)을 함께 적어야 한다."
+impact_ko: "기록만으로는 증거 해시 계산, 사건 백업, 셸에서 실행한 명령, 조회가 언제 시작해 얼마나 걸렸는지 알 수 없다. 서버가 직접 실행한 같은 명령에는 걸린 시간이 남아, 같은 사건의 기록 사이에서도 시간 정보가 고르지 않다."
+setup_ko: "사건을 만들고 수집 파일 하나를 증거로 등록한 뒤, 사건을 백업하고 도구 도움말과 기준 데이터를 조회했다. 이어 MCP로 `sleep 3`을 실행하고 셸에서 같은 3초짜리 명령과 그 PostToolUse hook을 돌렸다. 마지막으로 도구 목록, 도구 확인, 절차 조회를 이어서 불렀다."
 fixture:
   - path: collected/wks01_hostname.txt
     text: "WKS01\n"
+  - path: bash_sleep.json
+    root: outside
+    fill: true
+    text: |
+      {"session_id": "a41c6e2f-7b90-4d3e-8f15-6c2b9d0e7a13", "transcript_path": "${DB_DIR}/home/.claude/projects/-cases-INC-2026-0302/a41c6e2f-7b90-4d3e-8f15-6c2b9d0e7a13.jsonl", "cwd": "${DB_DIR}/home/cases/INC-2026-0302", "permission_mode": "default", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "sleep 3 && echo done", "description": "Wait for the mount to settle"}, "tool_response": {"stdout": "done", "stderr": "", "interrupted": false, "isImage": false}, "tool_use_id": "toolu_01Ve8sJk3Lq5Wn2Rb7Xc9Tz4"}
+  # Writes the assistant tool_use line of the transcript with the time the
+  # command is sent (Claude Code's transcript line shape).
+  - path: tool_use_line.py
+    root: outside
+    text: |
+      import datetime, json, sys
+      path, cwd = sys.argv[1], sys.argv[2]
+      now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+      line = {"parentUuid": "6f0e1d2c-3b4a-4958-8776-655443322110", "isSidechain": False, "userType": "external",
+              "cwd": cwd, "sessionId": "a41c6e2f-7b90-4d3e-8f15-6c2b9d0e7a13", "version": "2.1.0",
+              "type": "assistant", "uuid": "0a1b2c3d-4e5f-4061-8273-948596a7b8c9", "timestamp": now,
+              "message": {"id": "msg_01Hk2Jm3Nn4Pp5Qq6Rr7Ss8T", "type": "message", "role": "assistant",
+                          "model": "claude-opus-4-6", "content": [{"type": "tool_use", "id": "toolu_01Ve8sJk3Lq5Wn2Rb7Xc9Tz4",
+                          "name": "Bash", "input": {"command": "sleep 3 && echo done", "description": "Wait for the mount to settle"}}],
+                          "stop_reason": "tool_use"}}
+      with open(path, "a") as f:
+          f.write(json.dumps(line) + "\n")
+      print("tool_use sent", now)
+  # Prints how many seconds after the tool_use the hook's ts is.
+  - path: gap.py
+    root: outside
+    text: |
+      import datetime, json, sys
+      t = json.loads(open(sys.argv[1]).readline())["timestamp"]
+      e = [json.loads(x) for x in open(sys.argv[2]) if "sleep 3" in x][0]
+      a = datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+      b = datetime.datetime.fromisoformat(e["ts"].replace("Z", "+00:00"))
+      print("tool_use", t, "hook ts", e["ts"], "ts_after_start_s=%.1f" % (b - a).total_seconds())
+      print("keys", " ".join(e))
+  - path: .keep
+    text: ""
+setup:
+  - "mkdir -p ${DB_DIR}/home/.vhir/hooks ${DB_DIR}/home/.claude/projects/-cases-INC-2026-0302 && cp -p /opt/vhir/src/sift-mcp/claude-code/shared/hooks/forensic-audit.sh /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-route.py /opt/vhir/src/sift-mcp/claude-code/shared/hooks/mcp-routes.tsv ${DB_DIR}/home/.vhir/hooks/"
 steps:
   - tool: case_init
     note_ko: "준비: 사건 만들기"
@@ -49,6 +103,24 @@ steps:
   - tool: check_file
     note_ko: "결함 호출: 기준 데이터 조회(게이트웨이 참조 항목)"
     args: {path: "C:\\Windows\\System32\\svchost.exe"}
+  - tool: run_command
+    note_ko: "(`forensic-audit.sh` Bash 기록) 대조: MCP로 3초 걸리는 명령 실행(서버가 기록한다)"
+    args: {command: [sleep, "3"], purpose: "Wait for the mount to settle"}
+  - run: "T=${DB_DIR}/home/.claude/projects/-cases-INC-2026-0302/a41c6e2f-7b90-4d3e-8f15-6c2b9d0e7a13.jsonl && python3 -I ${OUTSIDE}/tool_use_line.py $T ${DB_DIR}/home/cases/INC-2026-0302 && cd ${DB_DIR}/home/cases/INC-2026-0302 && sleep 3 && echo done && HOME=${DB_DIR}/home CLAUDE_PROJECT_DIR=${DB_DIR}/home/cases/INC-2026-0302 ${DB_DIR}/home/.vhir/hooks/forensic-audit.sh < ${OUTSIDE}/bash_sleep.json && python3 -I ${OUTSIDE}/gap.py $T audit/claude-code.jsonl"
+    note_ko: "(`forensic-audit.sh` Bash 기록) 결함 단계: 셸에서 3초 걸린 명령과 그 뒤의 PostToolUse hook"
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%NZ"
+    note_ko: "(`log_lookup` 조회 기록) 참고: 조회 직전의 시각"
+  - tool: list_available_tools
+    note_ko: "(`log_lookup` 조회 기록) 조회 1: 도구 목록"
+    args: {}
+  - tool: check_tools
+    note_ko: "(`log_lookup` 조회 기록) 조회 2: 도구 확인"
+    args: {tool_names: [fls, vol]}
+  - tool: get_procedure
+    note_ko: "(`log_lookup` 조회 기록) 조회 3: 절차 목록"
+    args: {}
+  - run: "date -u +%Y-%m-%dT%H:%M:%S.%NZ"
+    note_ko: "(`log_lookup` 조회 기록) 참고: 조회 직후의 시각"
 expect:
   - step: 3
     note_ko: "증거가 등록됐다"
@@ -74,3 +146,21 @@ expect:
   - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/windows-triage-mcp.jsonl
     note_ko: "windows-triage 자신의 `check_file` 항목에는 `elapsed_ms`가 있다"
     pattern: '"tool": "check_file", [^\n]*"elapsed_ms": [0-9.]+'
+  - step: 8
+    note_ko: "hook 기록의 `ts`는 명령을 보낸 때보다 2초 넘게 뒤, 3초짜리 명령이 끝난 뒤의 시각이다(초 아래를 버려 실제보다 이르게 적힌다)"
+    regex: 'ts_after_start_s=[2-9]\.\d\n'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/claude-code.jsonl
+    note_ko: "hook 기록의 칸은 `ts` 하나의 시각뿐이고 시작 시각이나 걸린 시간 칸이 없다"
+    pattern: '(?m)^\{"ts": "[^"]+", "source": "claude-code-hook", "tool_use_id": "toolu_01Ve8sJk3Lq5Wn2Rb7Xc9Tz4", "audit_id": "hook-[^"]+", "command": "sleep 3 && echo done", "output_hash": "[0-9a-f]{64}", "output_excerpt": "[^"]*", "output_bytes": \d+, "cwd": "[^"]*", "session_id": "[^"]*"\}$'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "같은 사건의 서버 기록은 같은 3초짜리 명령의 걸린 시간을 적는다"
+    pattern: '"tool": "run_command", [^\n]*"command": \["sleep", "3"\][^\n]*"elapsed_ms": 3\d{3}\.\d'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "도구 목록 조회 줄에는 시각이 `ts` 하나뿐이고 끝난 시각이나 걸린 시간 칸이 없다"
+    pattern: '(?m)^\{"ts": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", "source": "sift-mcp", "lookup": "list_available_tools", "case": "INC-2026-0302", "args": \{"category": ""\}\}$'
+  - file_regex: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "절차 조회 줄도 시각이 `ts` 하나뿐이다"
+    pattern: '(?m)^\{"ts": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", "source": "forensic-mcp", "lookup": "get_procedure", "case": "INC-2026-0302", "args": \{"name": "", "file": ""\}\}$'
+  - file_not_contains: ${DB_DIR}/home/.vhir/logs/lookups.jsonl
+    note_ko: "어느 줄에도 걸린 시간이 없다"
+    text: "elapsed"

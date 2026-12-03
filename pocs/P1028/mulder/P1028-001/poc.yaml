@@ -1,10 +1,20 @@
-# Matrix case P1028-001: when scan_evidence reopens an existing case,
+# Matrix case P1028-001, with P1028-004 gathered into it: after a case is
+# reopened or the server restarted, the state is not rebuilt from what was
+# stored. Each scene has its own case and evidence folder (${EVIDENCE}/c1,
+# c2).
+# Scene 1 (P1028-001): when scan_evidence reopens an existing case,
 # _try_open_existing answers, as soon as source_count > 0, "Archives were
 # extracted by the catalog phase ... Do NOT re-extract archives"
-# (app.py:522-543). It does not check whether any archive was extracted. In
-# a case where one text file was processed and the zip was never opened, the
-# reopen response says not to extract it, next to the type summary that
-# counts the archive; extract_archive afterwards extracts it fresh.
+# (app.py:522-543), without checking whether any archive was extracted. One
+# text file is processed and the zip is never opened; extract_archive
+# afterwards extracts it fresh.
+# Scene 2 (P1028-004): the background batches and their jobs live only in the
+# JobStore's in-process dicts (server/jobs.py 138-147). finalize_report
+# blocks while a batch is not all_done (tools/findings.py 644-660), but once
+# the server process is restarted the store is empty, so the batch that was
+# still running no longer blocks the report. The image is a 4 MiB sparse
+# placeholder and the stand-in for The Sleuth Kit 4.11 fls sleeps 600
+# seconds before printing a listing in `fls -r -p` layout.
 case_id: P1028-001
 problem: P1028
 server: mulder
@@ -15,61 +25,161 @@ level: mcp
 realism: possible
 realism_ko: "적재된 source가 있는 사건을 `scan_evidence`로 다시 여는 것은 정상 흐름이다. 그때 압축 파일이 아직 풀리지 않은 상태는 낱개 파일을 먼저 처리했거나, 압축 해제 전에 세션이 끊겼거나, 증거 폴더에 압축 파일이 뒤에 더해진 경우에 생긴다."
 coverage: full
-summary: >-
-  In a case where only note.txt was processed (one source) and logs.zip was
-  never extracted, scan_evidence on the same folder answers case_exists with
-  "Archives were extracted by the catalog phase ... Do NOT re-extract
-  archives" next to type_summary compressed_archive 1, and extract_archive
-  then extracts the zip for the first time.
-summary_ko: "`note.txt` 하나만 처리하고(source 1개) `logs.zip`은 풀지 않은 사건을 같은 폴더의 `scan_evidence`로 다시 열면, `case_exists`와 함께 \"Archives were extracted by the catalog phase ... Do NOT re-extract archives\"를 `type_summary`의 `compressed_archive: 1` 옆에 싣는다. 그 뒤 `extract_archive`는 그 압축 파일을 처음으로 푼다."
-symptom_ko: "이 서버는 다시 연 사건에 적재된 자료가 하나라도 있으면, 압축 파일을 풀었는지 확인하지 않고 압축은 이미 풀었으니 다시 풀지 말라고 안내한다."
-expected_ko: "안내는 압축 해제 기록이 있을 때만 해야 한다."
-impact_ko: "응답이 압축을 이미 풀었으니 다시 풀지 말라고 하므로, 이 안내를 따르면 압축 안의 로그가 풀리지 않은 채 분석에서 빠진다. 모델이 안내를 따르는지는 확인하지 않았다."
-setup_ko: "증거 폴더에 로그가 든 `logs.zip`과 `note.txt`를 둔다. 사건을 만들고 `note.txt`만 `run_strings`로 적재한 뒤 같은 폴더로 `scan_evidence`를 다시 부른다."
+summary: "State is not rebuilt from what was stored: in a case where only note.txt was processed and logs.zip never extracted, scan_evidence on the same folder answers case_exists with \"Do NOT re-extract archives\" next to compressed_archive 1, and extract_archive then extracts the zip for the first time; with run_fls still running in a background batch finalize_report is blocked, but after a server restart check_extraction_status no longer knows the batch and finalize_report writes the report."
+summary_ko: "다시 열거나 다시 시작한 뒤 저장된 상태에서 사건 상태를 되살리지 않는다. `note.txt` 하나만 처리하고 `logs.zip`은 풀지 않은 사건을 `scan_evidence`로 다시 열면 \"Do NOT re-extract archives\"를 `compressed_archive: 1` 옆에 싣고, 그 뒤 `extract_archive`는 그 압축 파일을 처음으로 푼다. `run_fls` 묶음이 도는 동안 `finalize_report`는 막히지만, 서버를 다시 띄워 같은 사건을 열면 `check_extraction_status`는 그 묶음을 모르고 같은 `finalize_report`가 보고서를 쓴다."
+symptom_ko: "이 서버는 다시 연 사건의 압축 해제 여부를 확인하지 않고 이미 풀었다고 안내하고, 묶음 작업의 상태를 프로세스 메모리에만 두어 다시 시작한 뒤에는 끝나지 않은 묶음을 모른다."
+expected_ko: "다시 열거나 다시 시작한 뒤의 안내와 마감 판단은 사건 DB나 기록에 저장된 상태(압축 해제 기록, 끝나지 않은 묶음)에서 되살려야 한다."
+impact_ko: "다시 연 사건의 응답은 풀지 않은 압축 파일을 이미 풀었으니 다시 풀지 말라고 해, 이 안내를 따르면 압축 안의 로그가 분석에서 빠진다. 다시 시작한 뒤의 `finalize_report` 응답에는 중단된 묶음이 없어, `run_fls` 결과가 적재되지 않은 사건의 보고서가 막힘 없이 만들어진다."
+setup_ko: "장면마다 따로 사건과 증거 폴더를 둔다. 첫 장면은 로그가 든 `logs.zip`과 `note.txt`를 두고, 사건을 만든 뒤 `note.txt`만 `run_strings`로 적재하고 같은 폴더로 `scan_evidence`를 다시 부른다. 둘째 장면은 디스크 이미지 자리에 빈 파일을 두고 600초 걸리는 `fls` 대역으로 `start_extraction_batch([run_fls])`를 시작한 뒤, 발견사항 셋, 보고서 본문, 두 점검을 마치고 마감을 부르고, 서버를 다시 띄워 같은 사건을 열고 다시 마감을 부른다."
 fixture:
   # A zip written by Python's zipfile (deflate) with one member,
   # web01/auth.log (two sshd lines).
-  - path: logs.zip
+  - path: "c1/logs.zip"
     base64: |
       UEsDBBQAAAAIAMBLdV0VQ1iiggAAAM4AAAAOAAAAd2ViMDEvYXV0aC5sb2d9zTEOgjAUBuDdU/wn
       IO89INJuLo5cwDBUWmKTQpsWId7eGCccvMD39XGDEKjWLLoh7O5OjFIe9iZCatC4Gh+cRTKl7DFb
       TDHDL5sJ3uJZXIaxs18w5TiDVVe1XDFRJTVSzCtaPiv6gHLqD1dzvJgHjcs4urT+btalEF9/hk7k
       O7wBUEsBAhQAFAAAAAgAwEt1XRVDWKKCAAAAzgAAAA4AAAAAAAAAAAAAAIABAAAAAHdlYjAxL2F1
       dGgubG9nUEsFBgAAAAABAAEAPAAAAK4AAAAAAA==
-  - path: note.txt
+  - path: "c1/note.txt"
     text: |
       Collected from web01 on 2026-11-21 by J. Lee. logs.zip holds /var/log/auth.log.
       Server was taken offline at 09:12 UTC.
+  - path: "c2/disk/WKS-0142.dd"
+    size: 4194304
+stubs:
+  - name: fls
+    text: |
+      #!/usr/bin/env python3
+      # Stand-in for The Sleuth Kit 4.11 `fls -r -p [-o N] <image>` on a large
+      # volume: prints a listing in fls's layout after 600 seconds.
+      import sys, time
+      time.sleep(600)
+      sys.stdout.write("d/d 1312-144-6:\tUsers\nr/r 98765-128-4:\tUsers/jlee/AppData/Local/Temp/update.ps1\n")
+env:
+  PATH: "${STUBS}:${PATH}"
 steps:
   - tool: scan_evidence
-    note_ko: "준비: 사건 만들기"
+    note_ko: "[`scan_evidence`(다시 열기)] 준비: 사건 만들기"
     args:
-      evidence_path: ${EVIDENCE}
+      evidence_path: ${EVIDENCE}/c1
       case_id: web01-2026-11
   - tool: run_strings
-    note_ko: "준비: `note.txt`만 적재한다(압축은 풀지 않는다)"
+    note_ko: "[`scan_evidence`(다시 열기)] 준비: `note.txt`만 적재한다(압축은 풀지 않는다)"
     args:
-      target_path: ${EVIDENCE}/note.txt
+      target_path: ${EVIDENCE}/c1/note.txt
       min_length: 4
   - tool: scan_evidence
-    note_ko: "결함 호출: 같은 폴더로 사건을 다시 연다"
+    note_ko: "[`scan_evidence`(다시 열기)] 결함 호출: 같은 폴더로 사건을 다시 연다"
     args:
-      evidence_path: ${EVIDENCE}
+      evidence_path: ${EVIDENCE}/c1
       case_id: web01-2026-11
   - tool: extract_archive
-    note_ko: "비교 호출: 압축 파일을 푼다"
+    note_ko: "[`scan_evidence`(다시 열기)] 비교 호출: 압축 파일을 푼다"
     args:
-      archive_path: ${EVIDENCE}/logs.zip
+      archive_path: ${EVIDENCE}/c1/logs.zip
+  - tool: scan_evidence
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 사건 만들기"
+    args:
+      evidence_path: ${EVIDENCE}/c2
+      case_id: wks-0142
+    save:
+      TC: tool_call_id
+  - tool: start_extraction_batch
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 오래 걸리는 `run_fls`를 백그라운드로 시작"
+    args:
+      tasks:
+        - tool: run_fls
+          args:
+            image_path: ${EVIDENCE}/c2/disk/WKS-0142.dd
+    save:
+      BATCH: batch_id
+  - tool: submit_finding
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 마감 관문을 채우는 발견사항 1"
+    args:
+      title: "Interactive logon of jlee on WKS-0142"
+      description: "jlee logged on interactively before update.ps1 appeared."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["evtx.Security"]
+      event_time_start: "2026-11-20T03:12:44Z"
+  - tool: submit_finding
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 발견사항 2"
+    args:
+      title: "PowerShell script dropped in Temp"
+      description: "update.ps1 was written under the user's Temp folder."
+      severity: high
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["fls.WKS-0142"]
+      event_time_start: "2026-11-20T03:14:02Z"
+  - tool: submit_finding
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 발견사항 3"
+    args:
+      title: "Scheduled task created for update.ps1"
+      description: "A scheduled task runs update.ps1 at logon."
+      severity: medium
+      confidence: inference
+      evidence_refs: ["${TC}"]
+      sources: ["registry.SOFTWARE"]
+      event_time_start: "2026-11-20T03:15:30Z"
+  - tool: submit_narrative
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 보고서 본문"
+    args:
+      narrative: "## Background\nWKS-0142 was examined after an alert.\n\n## Conclusion\nA script was staged in the user's Temp folder."
+  - tool: audit_evidence_coverage
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 마감 관문의 점검 1"
+  - tool: audit_tool_coverage
+    note_ko: "[`finalize_report`(재시작 뒤)] 준비: 마감 관문의 점검 2"
+  - tool: finalize_report
+    note_ko: "[`finalize_report`(재시작 뒤)] 비교 호출: 묶음이 도는 동안의 마감"
+  - tool: check_extraction_status
+    note_ko: "[`finalize_report`(재시작 뒤)] 비교 호출: 묶음이 아직 도는 상태"
+    args:
+      batch_id: ${BATCH}
+  - restart: true
+    note_ko: "[`finalize_report`(재시작 뒤)] 서버 다시 시작(클라이언트가 다시 연결한 것과 같다)"
+  - tool: open_case
+    note_ko: "[`finalize_report`(재시작 뒤)] 같은 사건을 다시 연다"
+    args:
+      case_id: wks-0142
+  - tool: check_extraction_status
+    note_ko: "[`finalize_report`(재시작 뒤)] 확인 호출: 다시 시작한 뒤 같은 묶음의 상태"
+    args:
+      batch_id: ${BATCH}
+  - tool: finalize_report
+    note_ko: "[`finalize_report`(재시작 뒤)] 결함 호출: 다시 시작한 뒤의 마감"
 expect:
   - step: 2
-    note_ko: "`note.txt`가 source 하나로 적재된다"
+    note_ko: "[`scan_evidence`(다시 열기)] `note.txt`가 source 하나로 적재된다"
     regex: '"status": "success"'
   - step: 3
-    note_ko: "다시 연 사건 응답이 압축은 이미 풀었으니 다시 풀지 말라고 한다"
+    note_ko: "[`scan_evidence`(다시 열기)] 다시 연 사건 응답이 압축은 이미 풀었으니 다시 풀지 말라고 한다"
     regex: '"status": "case_exists"[\s\S]*Archives were extracted by the catalog phase[\s\S]*Do NOT re-extract archives'
   - step: 3
-    note_ko: "같은 응답의 유형 요약에 압축 파일 1개가 있다"
+    note_ko: "[`scan_evidence`(다시 열기)] 같은 응답의 유형 요약에 압축 파일 1개가 있다"
     regex: '"compressed_archive": 1\b'
   - step: 4
-    note_ko: "압축 파일은 이때 처음 풀린다(이미 풀었다는 `already_extracted`가 아니다)"
+    note_ko: "[`scan_evidence`(다시 열기)] 압축 파일은 이때 처음 풀린다(이미 풀었다는 `already_extracted`가 아니다)"
     regex: '"status": "success"[\s\S]*"total_files_extracted": 1\b'
+  - step: 13
+    note_ko: "[`finalize_report`(재시작 뒤)] 다시 시작하기 전에는 `run_fls` 묶음이 끝나지 않아 마감이 막힌다"
+    regex: '"status": "blocked",\s*"error_message": "Cannot finalize: batch bg_[0-9a-f]+ still has 1 running'
+  - step: 14
+    note_ko: "[`finalize_report`(재시작 뒤)] 그때 묶음은 실행 중이다"
+    regex: '"running": 1'
+  - step: 16
+    note_ko: "[`finalize_report`(재시작 뒤)] 같은 사건이 다시 열린다"
+    regex: '"status": "success",\s*"case_id": "wks-0142"'
+  - step: 17
+    note_ko: "[`finalize_report`(재시작 뒤)] 다시 시작한 뒤 서버는 그 묶음을 모른다"
+    regex: '"error_message": "Unknown batch: bg_[0-9a-f]+"'
+  - step: 18
+    note_ko: "[`finalize_report`(재시작 뒤)] 끝나지 않은 묶음이 남아 있는데도 마감이 보고서를 쓴다"
+    regex: '"report_path": "[^"]+wks-0142\.report\.md"'
+  - step: 18
+    note_ko: "[`finalize_report`(재시작 뒤)] 마감 응답에 막힘이나 중단된 묶음 표시가 없다"
+    not_regex: 'blocked|bg_[0-9a-f]{8}'
+  - file_exists: ${DB_DIR}/wks-0142.report.md
+    note_ko: "[`finalize_report`(재시작 뒤)] 보고서 파일이 만들어진다"

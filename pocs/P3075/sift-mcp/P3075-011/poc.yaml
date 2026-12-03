@@ -1,31 +1,49 @@
-# Matrix case P3075-011: case-mcp, forensic-mcp and report-mcp are FastMCP
-# servers that write their audit entry in each tool's body (AuditWriter.log),
-# and several tools have no such call: case-mcp's case_status, evidence_list,
-# evidence_verify and audit_summary (case_mcp/server.py 440-477, 524-549,
-# 637-646), forensic-mcp's get_findings and list_todos (forensic_mcp/
-# server.py 394-443, 557-564), report-mcp's list_reports (report_mcp/
-# server.py 1184-1209), among others. Nothing else records a call (the
-# gateway audits only HTTP backends, sift_gateway server.py 818-836), so
-# these calls leave no entry in the case's audit/. add_todo and
-# generate_report, which do log, are called first so that each backend's
-# audit file exists.
+# Matrix case P3075-011, with P3075-048, P3075-049 and P3075-050 gathered in:
+# calls the server answers leave no entry in the case's audit/.
+# case-mcp, forensic-mcp and report-mcp are FastMCP servers that write their
+# audit entry in each tool's body (AuditWriter.log), and several tools have no
+# such call: case-mcp's case_status, evidence_list, evidence_verify and
+# audit_summary (case_mcp/server.py 440-477, 524-549, 637-646), forensic-mcp's
+# get_findings and list_todos (forensic_mcp/server.py 394-443, 557-564),
+# report-mcp's list_reports (report_mcp/server.py 1184-1209), among others.
+# The gateway audits only HTTP backends (sift_gateway server.py 818-836), so
+# these calls leave no entry.
+# The same backends write the entry after the work, so a call refused or
+# failed before that point leaves none: case_init returns {"error": ...} for a
+# case_id that fails its pattern (case_mcp/server.py 300-308), generate_report
+# returns {"error": "Unknown profile ..."} (report_mcp/server.py 935-943), and
+# record_finding checks the title's length with _validate_str_length outside
+# any try (forensic_mcp/server.py 268-279), so the ValueError ends the call as
+# FastMCP's isError text.
+# The gateway's MCP endpoint is the MCP SDK's low-level Server (sift_gateway
+# mcp_endpoint.py 240-256), which checks a call's arguments against the tool's
+# inputSchema before its call_tool handler runs; a call that fails is answered
+# with "Input validation error" and never reaches Gateway.call_tool or a
+# backend. Gateway.call_tool raises KeyError for a tool name not in its map
+# before anything is recorded (server.py 750-751), and the endpoint turns it
+# into an "unknown tool" error with no entry (mcp_endpoint.py 269-273);
+# idx_case_summary is the tool case_init's next_steps names, and this install
+# has no OpenSearch backend.
+# add_todo, generate_report, run_command, search_knowledge and check_file are
+# called with valid arguments so that each backend's audit file exists; the
+# later parts share the first part's case_init (the same call).
 case_id: P3075-011
 problem: P3075
 server: sift-mcp
 variant: sift-mcp-5ef6081
 commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
-display: side-effect
+display: multi-call
 level: mcp
 realism: common
 realism_ko: "`case_status`, `evidence_verify`, `get_findings`는 조사 중 자주 부르는 조회 도구라 특별한 조건 없이 생긴다."
-coverage: "partial: six of the read tools without an audit call (case_status, evidence_list, evidence_verify, list_todos, get_findings, list_reports) and audit_summary are called; the others (case_list, get_timeline, get_actions, get_case_metadata, list_profiles, ...) are not"
-coverage_ko: "기록 코드가 없는 도구 가운데 `case_status`, `evidence_list`, `evidence_verify`, `list_todos`, `get_findings`, `list_reports`와 `audit_summary`만 불렀다. 나머지(`case_list`, `get_timeline`, `get_actions`, `get_case_metadata`, `list_profiles` 등)는 부르지 않았다."
-summary: After case_init, add_todo and generate_report, the calls case_status, evidence_list, evidence_verify, list_todos, get_findings and list_reports all succeed, but audit_summary's by_tool lists only the three earlier tools and none of the six is in audit/case-mcp.jsonl, audit/forensic-mcp.jsonl or audit/report-mcp.jsonl.
-summary_ko: "`case_status`, `evidence_list`, `evidence_verify`, `list_todos`, `get_findings`, `list_reports`는 모두 성공하지만, `audit_summary`의 도구별 건수와 각 백엔드 기록 파일 어디에도 이 호출들이 없다. 같은 백엔드의 `case_init`, `add_todo`, `generate_report`는 기록된다."
-symptom_ko: "도구 본문에서 기록을 쓰는 백엔드에서 기록 코드가 없는 조회 도구는 호출이 기록에 전혀 남지 않는다. 게이트웨이도 stdio 백엔드 호출은 따로 기록하지 않는다."
-expected_ko: "모든 도구 호출은 성공이든 실패든 사건 기록에 남아야 한다. 도구마다 기록 코드를 넣는 대신 공통 처리기에서 기록해야 빠지지 않는다."
-impact_ko: "기록만 보는 검토자는 모델이 증거 검증 결과나 발견사항 목록을 언제 받아 보고 판단했는지 알 수 없고, 기록 요약도 실제 호출보다 적게 센다."
-setup_ko: "사건을 만들고 할 일 하나와 상태 보고서 하나를 만든 뒤, 조회 도구 여섯 개와 기록 요약을 차례로 불렀다."
+coverage: "partial: six read tools without an audit call and audit_summary; an early {\"error\"} return (case_init, generate_report) and an exception outside try (record_finding); the gateway's input validation for run_command and search_knowledge; an unknown tool name at the gateway. Other read tools, an exception caught by a tool's except branch, the low-level backends' own validation without the gateway, and a backend that is not loaded, a transport error or the 300-second timeout are not shown"
+coverage_ko: "기록 코드가 없는 조회 도구 여섯 개와 `audit_summary`, 먼저 `{\"error\"}`를 돌려주는 거부(`case_init`, `generate_report`)와 `try` 밖 예외(`record_finding`), 게이트웨이 입력 검증에 걸린 `run_command`와 `search_knowledge`, 게이트웨이의 없는 도구 이름만 보였다. 나머지 조회 도구, `except`가 `{\"error\"}`로 바꾸는 예외, 게이트웨이 없이 low-level 백엔드가 직접 거부하는 경우, 적재되지 않은 백엔드, 전송 예외, 300초 시간 초과는 보이지 않았다."
+summary: "Calls the server answers are missing from every audit file of the case: six successful read tools (case_status, evidence_list, evidence_verify, list_todos, get_findings, list_reports), three calls each backend refuses (a malformed case_id, an unknown report profile, a finding title over 500 characters), two calls the gateway's schema check refuses (run_command with a string command, search_knowledge with a numeric query) and idx_case_summary, an unknown tool at the gateway; the same backends' successful calls are recorded."
+summary_ko: "서버가 답한 호출이 사건의 어느 기록 파일에도 남지 않는다. 성공한 조회 도구 여섯 개(`case_status`, `evidence_list`, `evidence_verify`, `list_todos`, `get_findings`, `list_reports`), 백엔드가 거부한 `case_init`, `generate_report`, `record_finding`, 게이트웨이의 입력 검증에 걸린 `run_command`, `search_knowledge`, 게이트웨이가 모르는 도구로 끝낸 `idx_case_summary`가 그렇다. 같은 백엔드의 성공한 호출은 기록된다."
+symptom_ko: "도구 본문에서 기록을 쓰는 백엔드는 기록 코드가 없는 조회 도구, 그리고 기록 전에 `{\"error\"}`를 돌려주거나 `try` 밖 예외로 끝난 호출을 기록하지 않는다. 게이트웨이는 stdio 백엔드 호출을 따로 기록하지 않고, MCP SDK의 입력 검증에 걸린 호출과 없는 도구 이름의 호출을 오류로 돌려주면서 기록하지 않는다."
+expected_ko: "모든 도구 호출은 성공이든 거부나 실패든 받은 인자와 결과나 거부 이유와 함께 사건 기록에 남아야 한다. 도구마다 기록 코드를 넣는 대신 게이트웨이나 공통 처리기에서 기록해야 빠지지 않는다."
+impact_ko: "기록만 보는 검토자는 모델이 증거 검증 결과나 발견사항 목록을 언제 받아 보고 판단했는지, 잘못된 사건 번호나 형식으로 호출했다가 거부된 일, 안내대로 범위 요약을 시도했다가 실패한 일을 알 수 없다. 기록 요약도 실제 호출보다 적게 세고, 거부된 발견사항의 내용은 사건 어디에도 남지 않는다."
+setup_ko: "사건을 만들고 할 일 하나와 상태 보고서 하나를 만든 뒤 조회 도구 여섯 개와 기록 요약을 부른다. 이어 세 백엔드에 검사에 걸리는 인자를 하나씩 주고, `run_command`와 `search_knowledge`를 정상 인자로 한 번씩 부른 뒤 스키마에 맞지 않는 인자를 준다. 마지막으로 기준 데이터 조회 하나로 게이트웨이 기록 파일이 생기게 한 뒤 `case_init`이 안내한 `idx_case_summary`를 부른다."
 fixture:
   - path: .keep
     text: ""
@@ -59,6 +77,43 @@ steps:
     args: {}
   - tool: audit_summary
     note_ko: "확인: 기록 요약"
+    args: {}
+  - tool: case_init
+    note_ko: "(백엔드가 거부한 호출) 결함 호출: 형식에 맞지 않는 사건 번호"
+    args: {name: "wks02 phishing", case_id: "-bad"}
+  - tool: generate_report
+    note_ko: "(백엔드가 거부한 호출) 결함 호출: 없는 보고서 프로필"
+    args: {profile: bogus}
+  - tool: record_finding
+    note_ko: "(백엔드가 거부한 호출) 결함 호출: 제목이 한도(500자)를 넘는 발견사항"
+    args:
+      finding:
+        title: "WinUpdSvc service installed on wks01 from svc.exe under ProgramData by account svc_backup at 2026-03-01 14:32:07 UTC, followed by outbound TLS to 203.0.113.77 port 443 every 300 seconds, a scheduled task named UpdCheck created at 14:33:12 UTC running the same binary with -silent, Security 4697 and System 7045 events for the install, a Prefetch file SVC.EXE-6A1F2B3C.pf showing 14 runs, an Amcache entry with SHA1 4f9c2e8b1a7d6e5f4c3b2a1908f7e6d5c4b3a291, and a Run key value WinUpd under HKLM pointing at the same binary, together showing persistence by service, task and Run key"
+        observation: "Service WinUpdSvc, scheduled task UpdCheck and Run key WinUpd all start svc.exe under ProgramData."
+        interpretation: "Three persistence mechanisms for one binary."
+        confidence: MEDIUM
+        confidence_justification: "Service, task and Run key agree; the binary has not been examined."
+        type: finding
+        audit_ids: []
+        event_timestamp: "2026-03-01T14:32:07Z"
+        challenged: {outcome: not_challenged, reason: "No skeptic agent is configured in this session."}
+  - tool: run_command
+    note_ko: "(입력 검증 오류) 비교 호출: 정상 인자로 `run_command`"
+    args: {command: [ls, "-l", "/opt"], purpose: "List installed tool folders"}
+  - tool: search_knowledge
+    note_ko: "(입력 검증 오류) 비교 호출: 정상 인자로 `search_knowledge`"
+    args: {query: "prefetch evidence of execution"}
+  - tool: run_command
+    note_ko: "(입력 검증 오류) 결함 호출: `command`를 문자열로"
+    args: {command: "ls -l /tmp", purpose: "List scratch files"}
+  - tool: search_knowledge
+    note_ko: "(입력 검증 오류) 결함 호출: `query`를 숫자로"
+    args: {query: 4624}
+  - tool: check_file
+    note_ko: "(`idx_case_summary`) 준비: 기준 데이터 조회(게이트웨이 기록이 생긴다)"
+    args: {path: "C:\\Windows\\System32\\svchost.exe"}
+  - tool: idx_case_summary
+    note_ko: "(`idx_case_summary`) 결함 호출: 안내된 도구 부르기"
     args: {}
 expect:
   - step: 4
@@ -106,3 +161,75 @@ expect:
   - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
     note_ko: "같은 백엔드의 `add_todo`는 기록됐다"
     pattern: '"tool": "add_todo"'
+  - step: 11
+    note_ko: "형식에 맞지 않는 사건 번호는 거부된다"
+    contains: "case_id must be alphanumeric with hyphens/underscores"
+  - step: 12
+    note_ko: "없는 프로필은 거부된다"
+    contains: "Unknown profile: bogus"
+  - step: 13
+    note_ko: "제목이 긴 발견사항은 오류로 끝난다"
+    is_error: true
+  - step: 13
+    note_ko: "오류는 제목 길이 한도를 말한다"
+    contains: "title exceeds maximum length of 500 characters"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "case-mcp 기록에는 성공한 `case_init`이 있다"
+    pattern: '"tool": "case_init", [^\n]*"params": \{"name": "wks01 intrusion"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "거부된 `case_init`(wks02 phishing, -bad)은 기록에 없다"
+    text: "wks02 phishing"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/report-mcp.jsonl
+    note_ko: "report-mcp 기록에는 성공한 `generate_report`가 있다"
+    pattern: '"tool": "generate_report", [^\n]*"profile": "status"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/report-mcp.jsonl
+    note_ko: "거부된 `generate_report`(bogus)는 기록에 없다"
+    text: "bogus"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "forensic-mcp 기록에는 성공한 `add_todo`가 있다"
+    pattern: '"tool": "add_todo"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-mcp.jsonl
+    note_ko: "실패한 `record_finding`은 기록에 없다"
+    text: '"tool": "record_finding"'
+  - step: 16
+    note_ko: "문자열 `command`는 입력 검증 오류로 거부된다"
+    is_error: true
+  - step: 16
+    note_ko: "오류는 SDK의 입력 검증 오류다"
+    contains: "Input validation error"
+  - step: 17
+    note_ko: "숫자 `query`도 입력 검증 오류로 거부된다"
+    is_error: true
+  - step: 17
+    note_ko: "오류는 SDK의 입력 검증 오류다"
+    contains: "Input validation error"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "정상 `run_command`는 기록됐다"
+    pattern: '"tool": "run_command", [^\n]*"params": \{"command": \["ls", "-l", "/opt"\]'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-mcp.jsonl
+    note_ko: "거부된 `run_command`는 기록에 없다"
+    text: "List scratch files"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-rag-mcp.jsonl
+    note_ko: "정상 `search_knowledge`는 기록됐다"
+    pattern: '"tool": "search_knowledge", [^\n]*"query": "prefetch evidence of execution"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/forensic-rag-mcp.jsonl
+    note_ko: "거부된 `search_knowledge`는 기록에 없다"
+    text: '"query": 4624'
+  - step: 1
+    note_ko: "`case_init`이 `idx_case_summary`를 안내한다"
+    contains: "Run idx_case_summary for scope overview"
+  - step: 19
+    note_ko: "그런 도구는 없다는 오류다"
+    is_error: true
+  - step: 19
+    note_ko: "오류 문구"
+    contains: "unknown tool idx_case_summary"
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-gateway.jsonl
+    note_ko: "게이트웨이 기록에는 앞의 `check_file` 호출이 있다"
+    pattern: '"tool": "check_file", [^\n]*"source": "gateway_proxy"'
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/sift-gateway.jsonl
+    note_ko: "게이트웨이 기록에 `idx_case_summary` 호출이 없다"
+    text: "idx_case_summary"
+  - file_not_contains: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "case-mcp 기록에도 없다"
+    text: "idx_case_summary"

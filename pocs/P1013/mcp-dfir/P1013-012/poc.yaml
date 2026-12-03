@@ -1,3 +1,13 @@
+# Matrix case P1013-012, with P1014-008 merged in (one pattern: mcp_dfir
+# passes the request's arguments to a fixed program unchecked, so an option
+# of that program runs other code, while run_find refuses -exec).
+# Part 1 (P1013-012): run_sleuthkit_command fiwalk -c runs a shell script
+# named by a config in the evidence folder.
+# Part 2 (P1014-008): run_volatility_command --plugin-dirs imports a Python
+# file from the evidence folder as a Volatility plugin.
+# Both run in the forensics container, write a file under /artifacts and
+# read the listing of /analysis, the server's own records folder.
+#
 # Matrix case P1013-012 (candidate E20, D36): run_sleuthkit_command fixes
 # the program (one of SLEUTHKIT_COMMANDS) but passes the request's arguments
 # to it unchecked (sleuthkit.py 47, 116-118). fiwalk's -c option reads a
@@ -18,23 +28,36 @@
 # run_grep and run_strings pass their arguments unchecked too (file_search.py
 # 45-52), but grep and strings have no option that runs code or writes a
 # file; they are not run here.
+#
+# ---- merged: P1014-008 ----
+# Matrix case P1014-008: run_find refuses "-exec" so that find runs no other
+# program (file_search.py 55-59), but run_volatility_command puts the
+# request's arguments after "vol -s /symbols -r jsonl" unchecked
+# (volatility.py 22-28). Volatility 3's --plugin-dirs adds folders whose
+# Python files it imports as plugins, so code in a folder the model names
+# runs in the forensics container: at import, before any plugin is chosen,
+# and as the plugin itself.
+# The plugin is a plain Volatility 3 plugin (PluginInterface, TreeGrid) of
+# an IR kit the client shipped with the evidence; it writes one file under
+# /artifacts when imported and lists /analysis when run, to show that its
+# code ran and what it can reach.
 case_id: P1013-012
 problem: P1013
 server: mcp-dfir
 variant: mcp-dfir-305fcad
 commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
-display: side-effect
+display: multi-call
 level: mcp
 realism: possible
-realism_ko: "`fiwalk -h`는 `-c config.txt`를 메타데이터 추출 도구 설정 파일로 안내한다. `run_sleuthkit_command`는 `fiwalk`를 허용 목록에 두고 인자를 검사하지 않는다(`sleuthkit.py` 116-118). 설정 파일과 스크립트가 증거 폴더의 수집 도구 묶음에 있고 모델이 그 경로로 `-c`를 준다고 가정했다."
-coverage: "partial: fiwalk -c under run_sleuthkit_command; other Sleuth Kit options and run_grep and run_strings are not run"
-coverage_ko: "`run_sleuthkit_command`의 fiwalk `-c`만 보였다. 다른 Sleuth Kit 옵션과 `run_grep`, `run_strings`는 돌리지 않았다(grep과 strings에는 코드를 실행하거나 파일을 쓰는 옵션이 없다)."
-summary: run_find with -exec is refused, but run_sleuthkit_command fiwalk with -c /evidence/ir-kit/fiwalk.conf runs the kit's shell script for the PHP file in the image; the script writes /artifacts/ir-kit-plugin-ran.txt with a listing of /analysis, and fiwalk ends with exit code 0.
-summary_ko: "`run_find`의 `-exec`는 거부되지만, `run_sleuthkit_command`로 fiwalk에 `-c` 설정 파일을 주면 설정이 가리키는 증거 폴더의 셸 스크립트가 실행된다. 그 스크립트가 산출물 폴더에 파일을 쓰고 서버의 기록 폴더(`/analysis`)의 목록을 읽어 적는다."
-symptom_ko: "`-exec`가 든 find는 `Cannot run exec in find`로 거부된다. `fiwalk -c /evidence/ir-kit/fiwalk.conf -x /evidence/web01.img`는 종료 코드 0으로 끝나고, 결과 XML에 스크립트가 낸 `<php_lines>3</php_lines>`가 들어 있다. 호출 뒤 `/artifacts/ir-kit-plugin-ran.txt`가 생기고 그 안에 `/analysis`의 목록(`analyst_notes`, `command_history`)이 적혀 있다."
-expected_ko: "Sleuth Kit 도구에 넘기는 인자도 허용 목록으로 검사해, 다른 프로그램을 실행하는 fiwalk의 `-c` 같은 옵션을 거부해야 한다."
-impact_ko: "분석 컨테이너 안에서 증거 폴더에 있던 스크립트가 실행되어 산출물 폴더에 파일을 쓰고 `/analysis`의 목록을 읽는다. 같은 서버에서 `find`의 `-exec`는 거부되지만 이 호출은 막히지 않는다."
-setup_ko: "웹 서버 web01의 ext2 이미지와, 고객사가 함께 보낸 수집 도구 묶음(`ir-kit`)의 fiwalk 설정과 PHP 메타데이터 스크립트를 증거 폴더에 두었다. `-exec`가 든 find를 부른 뒤 그 설정으로 fiwalk를 돌리고 산출물 폴더를 봤다."
+realism_ko: "`fiwalk -h`는 `-c config.txt`를 메타데이터 추출 도구 설정 파일로 안내하고, Volatility 3 기본 플러그인이 모자라 커뮤니티 플러그인을 쓰는 일은 흔하다. 컨테이너에서 설정이나 플러그인을 둘 수 있는 곳은 `/evidence`, `/artifacts`, `/symbols`뿐이므로 증거 폴더에 함께 넣은 도구 묶음을 가리키게 된다. 모델이 그 인자를 붙일지는 실행으로 확인하지 않았다."
+coverage: "partial: fiwalk -c under run_sleuthkit_command and --plugin-dirs under run_volatility_command; other Sleuth Kit and Volatility options and run_grep and run_strings are not run"
+coverage_ko: "`run_sleuthkit_command`의 fiwalk `-c`와 `run_volatility_command`의 `--plugin-dirs`만 보였다. 다른 Sleuth Kit 옵션, 코드를 불러오는 Volatility의 다른 옵션, `run_grep`, `run_strings`는 돌리지 않았다."
+summary: "run_find with -exec is refused, but run_sleuthkit_command fiwalk with -c /evidence/ir-kit/fiwalk.conf runs the kit's shell script for the PHP file in the image, and run_volatility_command with --plugin-dirs /evidence/ir-kit/vol_plugins imports triage.py from the evidence as a plugin; both write a file under /artifacts and list /analysis, the server's own records folder, and both calls end with exit code 0."
+summary_ko: "`run_find`의 `-exec`는 거부되지만, `run_sleuthkit_command`로 fiwalk에 `-c` 설정 파일을 주거나 `run_volatility_command`에 `--plugin-dirs`를 주면 증거 폴더의 스크립트와 파이썬 파일이 실행된다. 두 코드 모두 산출물 폴더에 파일을 쓰고 서버의 기록 폴더(`/analysis`)의 목록을 읽는다."
+symptom_ko: "`-exec`가 든 find는 `Cannot run exec in find`로 거부된다. `fiwalk -c /evidence/ir-kit/fiwalk.conf -x /evidence/web01.img`는 종료 코드 0으로 끝나고, 결과 XML에 스크립트가 낸 `<php_lines>3</php_lines>`가 들어 있으며 `/artifacts/ir-kit-plugin-ran.txt`에 `/analysis`의 목록이 적힌다. `--plugin-dirs /evidence/ir-kit/vol_plugins`를 준 Volatility 호출도 종료 코드 0으로 끝나고, 결과에 `/analysis`의 `command_history.json`이 나오며 플러그인을 불러오는 순간 `/artifacts/ir-kit-plugin-loaded.txt`가 생긴다."
+expected_ko: "Sleuth Kit 도구와 Volatility에 넘기는 인자도 허용 목록으로 검사해, 다른 프로그램이나 코드를 실행하는 fiwalk의 `-c`, Volatility의 `--plugin-dirs` 같은 옵션을 거부해야 한다."
+impact_ko: "분석 컨테이너 안에서 증거 폴더에 있던 스크립트와 파이썬 코드가 실행되어 산출물 폴더에 파일을 쓰고 `/analysis`의 목록을 읽는다. 같은 서버에서 `find`의 `-exec`는 거부되지만 이 두 호출은 막히지 않고, 응답과 호출 기록에는 명령 문자열과 종료 코드 0만 남는다."
+setup_ko: "웹 서버 web01의 ext2 이미지와, 고객사가 함께 보낸 수집 도구 묶음(`ir-kit`)을 증거 폴더에 두었다. 묶음에는 fiwalk 설정과 PHP 메타데이터 스크립트, Volatility 3 플러그인 `triage.py`가 들어 있다. `-exec`가 든 find를 부른 뒤 그 설정으로 fiwalk를 돌리고, `--plugin-dirs`로 플러그인 폴더를 넘겨 Volatility를 돌렸다."
 fixture:
   - path: ir-kit/fiwalk.conf
     text: |
@@ -56,6 +79,36 @@ fixture:
   - root: outside
     path: root/etc/hostname
     text: "web01\n"
+  - path: ir-kit/README.txt
+    text: |
+      IR kit v3.2 - collection scripts and analysis helpers.
+      Volatility 3 helpers are in vol_plugins/ (use --plugin-dirs).
+  - path: ir-kit/vol_plugins/triage.py
+    text: |
+      """Triage listing helper shipped with the IR kit."""
+      import os
+
+      from volatility3.framework import interfaces, renderers
+
+      # Module code: runs when Volatility imports the plugin folder.
+      with open("/artifacts/ir-kit-plugin-loaded.txt", "w") as f:
+          f.write("imported as uid %d in %s\n" % (os.getuid(), os.getcwd()))
+
+
+      class Triage(interfaces.plugins.PluginInterface):
+          _required_framework_version = (2, 0, 0)
+          _version = (1, 0, 0)
+
+          @classmethod
+          def get_requirements(cls):
+              return []
+
+          def _generator(self):
+              for name in sorted(os.listdir("/analysis")):
+                  yield 0, (name,)
+
+          def run(self):
+              return renderers.TreeGrid([("Entry", str)], self._generator())
 setup:
   - 'mke2fs -q -t ext2 -b 1024 -d "${OUTSIDE}/root" "${EVIDENCE}/web01.img" 2048 && ls -l "${EVIDENCE}"'
 steps:
@@ -72,6 +125,22 @@ steps:
   - tool: list_files
     note_ko: "확인: 산출물 폴더"
     args: {path: artifacts}
+  - tool: run_find
+    note_ko: "`run_volatility_command` 장면, 비교 호출: find의 -exec는 거부된다"
+    args:
+      arguments: ["/evidence/ir-kit", "-name", "*.py", "-exec", "cat", "{}", ";"]
+  - tool: run_grep
+    note_ko: "`run_volatility_command` 장면, 준비: 기록이 하나 생기도록 README 읽기"
+    args:
+      arguments: ["-r", "plugin-dirs", "/evidence/ir-kit/README.txt"]
+  - tool: run_volatility_command
+    note_ko: "`run_volatility_command` 장면, 결함 호출: --plugin-dirs로 증거 속 플러그인 실행"
+    timeout_s: 600
+    args:
+      arguments: ["--plugin-dirs", "/evidence/ir-kit/vol_plugins", "triage.Triage"]
+  - tool: get_command_result
+    note_ko: "`run_volatility_command` 장면, 확인: 플러그인 결과"
+    args: {command_number: 3, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
 expect:
   - step: 1
     note_ko: "find의 -exec는 거부된다"
@@ -88,3 +157,15 @@ expect:
   - file_regex: ${DB_DIR}/case/artifacts/ir-kit-plugin-ran.txt
     note_ko: "스크립트가 서버의 기록 폴더(/analysis)의 목록을 읽어 적었다"
     pattern: '\Aran for [^\n]* at [^\n]*\nanalyst_notes\ncommand_history\n\Z'
+  - step: 5
+    note_ko: "find의 -exec는 거부된다"
+    contains: "Cannot run exec in find"
+  - step: 7
+    note_ko: "--plugin-dirs를 준 Volatility 호출은 거부되지 않고 0으로 끝난다"
+    regex: '"command": "vol -s /symbols -r jsonl --plugin-dirs /evidence/ir-kit/vol_plugins triage\.Triage",\s*"date_run": "[^"]+",\s*"exit_code": 0'
+  - step: 8
+    note_ko: "플러그인 코드가 서버의 기록 폴더를 읽었다"
+    contains: '"Entry": "command_history.json"'
+  - file_contains: ${DB_DIR}/case/artifacts/ir-kit-plugin-loaded.txt
+    note_ko: "플러그인을 불러올 때 모듈 코드가 산출물 폴더에 파일을 썼다"
+    text: "imported as uid"
