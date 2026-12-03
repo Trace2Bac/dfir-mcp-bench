@@ -1101,7 +1101,13 @@ def _model_run(
         env = prep["env"]
         pre = _pre_steps(poc, spec, prep, tmp)
         argv = shlex.split(prep["command"])
-        config = {"mcpServers": {server: {"command": argv[0], "args": argv[1:]}}}
+        # Claude Code, like the SDK, passes a stdio server only a few variables; give it the
+        # container's environment as the scripted calls do (_session), without the model's
+        # own credentials and settings, which the server under test must not see.
+        server_env = {
+            k: v for k, v in {**os.environ, **prep["extra"]}.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))
+        }
+        config = {"mcpServers": {server: {"command": argv[0], "args": argv[1:], "env": server_env}}}
         Path(tmp, "mcp.json").write_text(json.dumps(config, indent=2) + "\n")
         prompt = _fill(_model_prompt(server, str(spec["question"])), env)
         cmd = [
