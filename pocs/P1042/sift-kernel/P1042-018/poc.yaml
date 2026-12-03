@@ -1,0 +1,107 @@
+# New case P1042-018 (handed over from ch2/ch4, Kyun handoff section 3,
+# original handoff 4.17): hash_and_lookup runs `hashdeep -r -csha256 <path>`
+# (src/server.ts 203) with the executor's default limits, since the per-tool
+# options (server.ts 1943-1954) give it none: 45 s (process-executor.ts 65),
+# 500,000 lines, 50 MB (84-85). When the limit kills hashdeep, the executor
+# returns the output read so far as ok with exitCode -1
+# (process-executor.ts 236-244), the server counts exitCode -1 with any output
+# as success (server.ts 1963), parseHashDeep builds the entries from the lines
+# it got and sets rawTruncated false (parsers/hash.ts 82-90), and the server's
+# parse wrapper keeps only the entries (server.ts 139-146), so the response
+# carries the partial list with no count, range or note, and the ledger
+# records success (server.ts 2035-2055).
+# The hash list is the SHA-256 of evidence files (the README of the matrix
+# decides a baseline by what it is the hash of; trudi hash.directory,
+# mcp-forensic-toolkit hash_directory and MyIRTeam inventory_evidence_path are
+# P1042 cases of the same kind).
+# Here the folder is a collected copy of a Windows C volume: 400 driver files
+# and two large files (pagefile.sys 48 GiB, hiberfil.sys 26 GiB, written
+# sparse so that they cost no disk; hashing them still reads every byte, as
+# for real ones). The small USB E01 made in setup (mkfs.fat, mcopy,
+# ewfacquire, as in pocs/P1032/sift-kernel/P1032-016) is only there for the
+# capability chain hash_and_lookup requires (mount_evidence, verify_integrity,
+# list_directory -> filesystem_accessible, domain/capability-graph.ts 14-21,
+# 78). hashdeep is the image's real program; nothing is stubbed.
+case_id: P1042-018
+problem: P1042
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "`hash_and_lookup`은 `path`를 재귀로 해시하므로 수집한 볼륨 사본이나 마운트한 볼륨을 넘기면 `pagefile.sys`, `hiberfil.sys`, 큰 이미지처럼 수 GB에서 수십 GB인 파일이 함께 들어간다. 이런 폴더는 어느 호스트에서도 45초 안에 해시를 끝내기 어렵다. 이 PoC의 큰 파일은 디스크를 쓰지 않는 sparse 파일이지만 해시는 모든 바이트를 읽는다."
+coverage: "partial: shown with the 45 s timeout on a folder with two large files; the 500,000-line and 50 MB limits go through the same executor branch and were not run (code)"
+coverage_ko: "45초 시간 제한에 걸린 경우만 보였다. 500,000줄과 50 MB 출력 상한도 같은 실행기 분기(`exitCode` -1)를 지나지만 돌리지 않았다(코드로만 확인)."
+summary: "hash_and_lookup on a collected C volume folder is killed by the executor's 45 s default limit while hashdeep is still hashing pagefile.sys and hiberfil.sys; the server answers with the hashes of the files finished so far as a normal result, with no count, range or note that the list is partial, and the ledger records the call as a success."
+summary_ko: "수집한 C 볼륨 폴더에 `hash_and_lookup`을 부르면 hashdeep가 `pagefile.sys`, `hiberfil.sys`를 해시하는 도중 45초 기본 제한에 끊기는데, 서버는 그때까지 끝난 파일의 해시만 담은 목록을 정상 결과로 돌려주고 일부라는 표시를 하지 않으며 원장에는 성공으로 남긴다."
+symptom_ko: "`hash_and_lookup` 호출은 약 45초 만에 끝나고, `result.data`에는 `Windows/System32/drivers` 아래 파일의 SHA-256만 있다. 폴더에 있는 `pagefile.sys`와 `hiberfil.sys`는 목록에 없고, 응답에는 해시한 파일 수, 대상 파일 수, 시간 제한, 잘림에 관한 칸이나 문구가 없다. `export_audit_log`에는 이 호출이 `success` `true`로 남는다."
+expected_ko: "실행이 시간이나 출력 상한에서 끊기면 해시 목록이 일부라는 것과 끝내지 못한 범위(해시하지 못한 파일)를 응답에 싣거나 호출을 실패로 돌려줘야 한다."
+impact_ko: "응답의 해시 목록이 폴더 전체의 기준값처럼 전달되고, 목록에 없는 `pagefile.sys`와 `hiberfil.sys`는 해시되지 않았다는 사실 없이 빠진다. 이 목록으로 나중에 대조하면 두 파일의 변경을 알아챌 수 없다."
+setup_ko: "워크스테이션 WKS07에서 수집한 C 볼륨 사본 폴더(드라이버 파일 400개, 48 GiB `pagefile.sys`, 26 GiB `hiberfil.sys`)를 두고, 도구가 요구하는 선행 조건을 위해 작은 USB 이미지(E01)를 연결하고 검증한 뒤 그 폴더에 `hash_and_lookup`을 부른다."
+fixture:
+  - path: WKS07_C/Windows/System32/drivers/drv{i}.sys
+    repeat: 400
+    text: |
+      MZ driver image body {i} collected from WKS07 C:\Windows\System32\drivers
+  - path: WKS07_C/pagefile.sys
+    # sparse: 48 GiB
+    size: 51539607552
+  - path: WKS07_C/hiberfil.sys
+    # sparse: 26 GiB
+    size: 27917287424
+  - path: src/notes.txt
+    root: outside
+    text: |
+      USB stick seized with WKS07
+setup:
+  - mkfs.fat -C -n EVIDUSB ${OUTSIDE}/usb03.raw 4096 && mcopy -i ${OUTSIDE}/usb03.raw ${OUTSIDE}/src/notes.txt ::/
+  - ewfacquire -u -q -t ${EVIDENCE}/usb03 -f encase6 -c deflate:best -C N018 -D usbstick -E 1 -e examiner -N none -m removable -M physical ${OUTSIDE}/usb03.raw && ls -l ${EVIDENCE}
+steps:
+  - run: "echo files_total=$(find ${EVIDENCE}/WKS07_C -type f | wc -l); echo drivers=$(find ${EVIDENCE}/WKS07_C/Windows -type f | wc -l); ls -l ${EVIDENCE}/WKS07_C/pagefile.sys ${EVIDENCE}/WKS07_C/hiberfil.sys"
+    note_ko: "해시할 폴더: 파일 402개(드라이버 400개, `pagefile.sys`, `hiberfil.sys`)"
+  - tool: mount_evidence
+    note_ko: "선행 조건: USB 이미지(E01) 연결"
+    args:
+      image_path: ${EVIDENCE}/usb03.E01
+  - tool: verify_integrity
+    note_ko: "선행 조건: 무결성 확인"
+  - tool: filesystem
+    note_ko: "선행 조건: 파일 시스템 접근(`filesystem_accessible`)"
+    args:
+      operation: list_directory
+      path: /
+  - tool: persistence
+    note_ko: "결함 호출: 수집한 C 볼륨 폴더 해시"
+    args:
+      operation: hash_and_lookup
+      path: ${EVIDENCE}/WKS07_C
+    timeout_s: 300
+  - tool: export_audit_log
+    note_ko: "원장에 그 호출이 어떻게 남았는지 본다"
+    args:
+      format: csv
+expect:
+  - step: 1
+    note_ko: "폴더에는 파일 402개가 있고 `pagefile.sys`(48 GiB), `hiberfil.sys`(26 GiB)가 들어 있다"
+    regex: 'files_total=402\ndrivers=400\n[\s\S]*27917287424 [^\n]*hiberfil\.sys\n[\s\S]*51539607552 [^\n]*pagefile\.sys'
+  - step: 4
+    note_ko: "선행 조건을 갖췄다(파일 시스템 목록이 나온다)"
+    contains: '"name":"notes.txt'
+  - step: 5
+    note_ko: "호출은 실행기의 45초 기본 제한까지 걸렸다"
+    min_seconds: 44
+  - step: 5
+    note_ko: "결과에는 드라이버 파일의 SHA-256이 실려 있다"
+    regex: '"algorithm":"sha256","path":"[^"]*/WKS07_C/Windows/System32/drivers/drv\d+\.sys"'
+  - step: 5
+    note_ko: "폴더에 있는 `pagefile.sys`와 `hiberfil.sys`는 결과에 없다"
+    not_regex: 'pagefile\.sys|hiberfil\.sys'
+  - step: 5
+    note_ko: "응답에는 목록이 일부라는 표시, 시간 제한, 오류 알림이 없다"
+    not_regex: '(?i)"error"|truncat|partial|timed? ?out|time ?limit|killed|incomplete|exit ?code'
+  - step: 5
+    is_error: false
+  - step: 6
+    note_ko: "원장에는 그 호출이 성공으로 남았다"
+    regex: ',hash_and_lookup,[^,]+,true,'

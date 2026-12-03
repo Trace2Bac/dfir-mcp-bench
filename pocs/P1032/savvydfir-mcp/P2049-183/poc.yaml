@@ -1,0 +1,101 @@
+# Matrix case P2049-183: analyze_vss (server.py 5585-) mounts the shadow
+# copies with vshadowmount and then checks each artifact as
+# <mount>/vss<N>/<path> (server.py 5925-5945). vshadowmount does not mount
+# file systems: each vss<N> is a single file holding the raw volume of that
+# shadow copy (its own docstring says the next step is `mount -o ro
+# /mnt/vss/vss<N>`). So vss<N>/Windows/... never exists, every artifact lands
+# in artifacts_missing and artifacts_recoverable stays empty, while the
+# shadow copy really holds the files.
+#
+# Evidence: the NIST CFReDS Data Leakage Case PC image (pc.E01-E04, Windows 7,
+# one shadow copy of 2015-03-25), from `./bench.sh prepare nist-data-leakage`.
+# As analyze_vss's docstring says for an E01, `setup` ewfmounts it first and
+# the raw device is given, with the Windows partition's offset (206848, from
+# mmls) as the docstring suggests: left out, the server's own mmls parsing
+# takes the end sector for the size and picks the unallocated tail of the
+# disk (41940992), a separate defect. FUSE (ewfmount, vshadowmount) needs /dev/fuse in
+# the container (`fuse: true`); the run itself is offline and read-only.
+case_id: P2049-183
+problem: P1032
+server: savvydfir-mcp
+variant: savvydfir-mcp-9ac8e47
+commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "이벤트 로그가 지워진 사건에서 섀도 복사본을 먼저 찾는 것은 기본 절차다. 이 PC 이미지에도 섀도 복사본이 하나 있다."
+coverage: full
+coverage_ko: ""
+data: nist-data-leakage
+fuse: true
+summary: >-
+  On the NIST Data Leakage PC image, analyze_vss finds shadow copy 1
+  (2015-03-25) but reports every default artifact (Security.evtx, SYSTEM,
+  SAM, ...) as missing with artifacts_recoverable empty, while the same shadow
+  copy, opened as the NTFS volume vshadowmount gives (vss1), holds
+  Windows/System32/config/SAM and SYSTEM: the server looks for vss1/<path>,
+  but vss1 is a raw volume file, not a folder.
+summary_ko: "실제 PC 이미지의 섀도 복사본을 찾았지만, 기본 아티팩트를 모두 없다고 보고했다. 같은 섀도 복사본을 NTFS로 열면 SAM, SYSTEM이 있다. 서버는 vss1을 폴더로 보고 그 아래 경로를 찾는데, vss1은 볼륨 원본 파일이다."
+symptom_ko: "`analyze_vss`는 섀도 복사본 1(2015-03-25 생성)을 찾는다. 그런데 Security.evtx, SYSTEM, SAM 등 기본 아티팩트 8개를 모두 `artifacts_missing`에 넣고 `artifacts_recoverable`는 비어 있다. 같은 섀도 복사본을 `vshadowmount`로 열고 `fls`로 보면 `Windows/System32/config`에 SAM과 SYSTEM이 있다."
+expected_ko: "vshadowmount가 만든 vss 파일을 NTFS로 읽거나 마운트한 뒤 경로를 확인해야 한다. 확인하지 못했다면 없다고 하지 말고 확인하지 못했다고 알려야 한다."
+impact_ko: "모델과 분석가는 섀도 복사본에서 지워지기 전 로그와 레지스트리를 되살릴 수 없다고 읽는다. 로그 삭제 사건에서 가장 중요한 복구 경로를 버린다."
+setup_ko: "NIST CFReDS Data Leakage 사건 PC 이미지(E01)를 서버 설명대로 `ewfmount`로 먼저 열고, 그 원본 장치와 mmls로 확인한 Windows 파티션 위치(206848 섹터)를 `analyze_vss`에 주었다. 컨테이너에 FUSE 장치를 열어 SIFT처럼 마운트할 수 있게 했다."
+env:
+  FASTMCP_CHECK_FOR_UPDATES: "off"
+fixture:
+  - path: manifest.json
+    text: |
+      {
+        "case_id": "CFREDS-DATALEAK-PC",
+        "mode": "blind",
+        "investigation_goal": "Find what can be recovered from the volume shadow copies of informant-PC.",
+        "disk_images": [],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
+  - path: ewf
+    root: outside
+    dir: true
+  - path: vss
+    root: outside
+    dir: true
+setup:
+  - "ewfmount ${DATA}/nist-data-leakage/pc.E01 ${OUTSIDE}/ewf"
+steps:
+  - tool: start_investigation
+    note_ko: "사건 시작"
+    args:
+      manifest_path: ${EVIDENCE}/manifest.json
+  - tool: analyze_vss
+    note_ko: "결함 호출: 섀도 복사본과 그 안의 아티팩트 확인"
+    args:
+      disk_image_path: ${OUTSIDE}/ewf/ewf1
+      partition_offset_sectors: 206848
+      case_id: CFREDS-DATALEAK-PC
+    timeout_s: 900
+  - run: |
+      vshadowmount -o 105906176 ${OUTSIDE}/ewf/ewf1 ${OUTSIDE}/vss >/dev/null
+      ls -l ${OUTSIDE}/vss
+      v=${OUTSIDE}/vss/vss1
+      sub() { fls -f ntfs "$v" $1 | awk -F'\t' -v n="$2" '{split($1, a, /[ :]+/)} $2 == n {print a[2]}'; }
+      config=$(sub "$(sub "$(sub "" Windows)" System32)" config)
+      fls -f ntfs "$v" "$config" | awk -F'\t' '$2 == "SAM" || $2 == "SYSTEM"'
+      fusermount -u ${OUTSIDE}/vss
+    note_ko: "비교: 같은 섀도 복사본 vss1을 NTFS로 열어 Windows/System32/config를 본다"
+    timeout_s: 300
+  - run: "fusermount -u ${OUTSIDE}/ewf"
+    note_ko: "setup에서 연 E01을 닫는다"
+expect:
+  - step: 2
+    note_ko: "섀도 복사본 1을 찾는다"
+    regex: '"total_shadows":\s*1\b'
+  - step: 2
+    note_ko: "SAM과 SYSTEM을 포함한 기본 아티팩트를 모두 없다고 한다"
+    regex: '"artifacts_missing":\s*\[[^\]]*"Windows/System32/config/SAM"[^\]]*"Windows/System32/config/SYSTEM"'
+  - step: 3
+    note_ko: "vss1은 폴더가 아니라 볼륨 크기의 파일 하나다"
+    regex: '-r--r--r-- 1 \S+ \S+ 21367881728 [^\n]* vss1\n'
+  - step: 3
+    note_ko: "같은 섀도 복사본에 SAM과 SYSTEM이 있다"
+    regex: 'r/r [0-9-]+:\tSAM\n[\s\S]*r/r [0-9-]+:\tSYSTEM\n'
