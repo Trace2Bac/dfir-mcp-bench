@@ -138,6 +138,7 @@ class Relay:
         self.session: str | None = None
         self.protocol: str | None = None
         self.ready = threading.Event()
+        self.initializing = False  # set once an initialize request has been seen
         self.out = threading.Lock()
 
     def write(self, message: object) -> None:
@@ -160,9 +161,16 @@ class Relay:
         except ValueError:
             return
         is_init = isinstance(message, dict) and message.get("method") == "initialize"
+        rid = message.get("id") if isinstance(message, dict) and "method" in message else None
+        if not is_init and not self.initializing:
+            # A request before initialize (Claude Code 2.1.316 first sends a `server/discover`
+            # version probe) gets "method not found", as a server without that method answers;
+            # the client then initializes. Waiting for initialize here would stall it for good.
+            if rid is not None:
+                self.write({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
+            return
         if not is_init:
             self.ready.wait()
-        rid = message.get("id") if isinstance(message, dict) and "method" in message else None
         try:
             with self.client.stream("POST", self.url, content=line.encode(), headers=self.headers()) as r:
                 if is_init:
@@ -214,6 +222,14 @@ class Relay:
         self.client.close()
 
 
+def _method(line: str) -> str:
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return ""
+    return str(message.get("method", "")) if isinstance(message, dict) else ""
+
+
 def main() -> None:
     state = Path(sys.argv[1]).resolve()
     backend = (sys.argv[2] if len(sys.argv) > 2 else "") or os.environ.get("SIFT_MCP_BACKEND", "")
@@ -231,10 +247,13 @@ def main() -> None:
         for line in sys.stdin:
             if not line.strip():
                 continue
+            first_init = not relay.initializing and '"initialize"' in line and _method(line) == "initialize"
+            if first_init:
+                relay.initializing = True
             t = threading.Thread(target=relay.send, args=(line,), daemon=True)
             t.start()
             threads.append(t)
-            if len(threads) == 1:
+            if first_init:
                 t.join()  # initialize first, so later requests carry its session
     except KeyboardInterrupt:
         pass
