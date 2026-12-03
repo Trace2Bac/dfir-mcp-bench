@@ -15,7 +15,7 @@ from .case import load_case
 from .check import check_experiment
 from .investigate import answer_section, import_from_experiment, investigate_args, write_briefing
 from .model import Model, ModelConfig
-from .poc import model_key, poc_models, run_poc, summarize_pocs
+from .poc import model_key, poc_models, rejudge_poc, run_poc, summarize_pocs
 from .review import review_case
 from .run import RunOptions, run_case
 from .scan_claims import check_experiment as scan_claims
@@ -63,6 +63,9 @@ def _parser() -> argparse.ArgumentParser:
     poc.add_argument("--out", type=Path, required=True, help="folder for transcript.json and result.json")
     poc.add_argument("--no-model", action="store_true", help="skip the model block (keeps the last model result)")
     poc.add_argument("--models", help="comma-separated models for the model block instead of model.models")
+    rejudge = sub.add_parser("poc-rejudge", help="judge a PoC's kept model answers again with its current model block")
+    rejudge.add_argument("poc", type=Path, help="path to pocs/<problem>/<server>/<case-id>/poc.yaml")
+    rejudge.add_argument("--out", type=Path, required=True, help="the run folder holding result.json and model/")
     poc_models_ = sub.add_parser(
         "poc-models", help="print the model block's models, one per line (local ones as local)"
     )
@@ -187,6 +190,12 @@ def main() -> None:
             line += f", tool_failed {m['tool_failed']}" if m["tool_failed"] else ""
             line += f", failed {m['failed']}" if m["failed"] else ""
             print(line + (f" ({m['error']})" if m.get("error") else ""))
+    elif args.command == "poc-rejudge":
+        r = rejudge_poc(str(args.poc), str(args.out))
+        for key, m in (r.get("model_result") or {}).get("by_model", {}).items():
+            print(
+                f"{r['case_id']} {key}: misled {m['misled']}, correct {m['correct']}, no_answer {m['no_answer']}, not_reached {m['not_reached']}, tool_failed {m['tool_failed']}"
+            )
     elif args.command == "poc-models":
         poc = yaml.safe_load(args.poc.read_text())
         override = [m for m in (args.models or "").split(",") if m.strip()] or None

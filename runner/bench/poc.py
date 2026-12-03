@@ -78,6 +78,7 @@ LOCAL = "local"
 _LOCAL_DEFAULT = "qwen3.5:9b"
 # Ollama on the Docker host (Docker Desktop resolves the name; bench.sh adds it on Linux).
 _OLLAMA_DEFAULT = "http://host.docker.internal:11434"
+_RESOURCE_TOOLS = "ListMcpResourcesTool,ReadMcpResourceTool"
 # Tool results are cut here in model.json; the full text stays in model/<model>/run-<n>.jsonl.
 _MODEL_RESULT_CHARS = 4000
 # What runs a model: Claude Code for Claude models, the loop in _local_run for local ones.
@@ -945,6 +946,26 @@ def _model_condition(poc: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any
     return next(c for c in conditions if c.get("name", "default") == name)
 
 
+def _pre_steps(poc: dict[str, Any], spec: dict[str, Any], prep: dict[str, Any], tmp: str) -> list[dict[str, Any]]:
+    """The PoC steps named in model.pre_steps (1-based), run before the model on the same folders.
+
+    They run in a server process of their own that ends before the model starts, so
+    only state the server keeps on disk (its data folder, the evidence) carries over,
+    as when an analyst resumes an investigation. Returns call, is_error per step.
+    """
+    numbers = spec.get("pre_steps") or []
+    if not numbers:
+        return []
+    steps = [poc["steps"][i - 1] for i in numbers]
+    nt = os.name == "nt"
+    with open(Path(tmp, "pre_steps.log"), "w", **({"encoding": "utf-8"} if nt else {})) as errlog:
+        record = asyncio.run(_session(prep["command"], steps, prep["env"], errlog, prep["extra"] if nt else None))
+    return [
+        {"call": c.get("call", ""), "is_error": bool((c.get("response") or {}).get("is_error"))}
+        for c in record.get("steps", [])
+    ]
+
+
 def _max_turns(spec: dict[str, Any], local: bool) -> int:
     return int(spec.get("max_turns", 40 if local else 20))
 
@@ -965,22 +986,58 @@ def _reached(spec: dict[str, Any], calls: list[dict[str, Any]]) -> bool | None:
     )
 
 
+def _call_rule(rule: dict[str, Any], calls: list[dict[str, Any]]) -> bool:
+    """model.expect_calls: whether a call matches (`tool`, `args_regex` on its arguments as JSON);
+    with `none: true`, whether no call does."""
+    hit = any(
+        re.search(rule.get("tool", ".*"), str(c.get("tool", "")))
+        and re.search(rule.get("args_regex", ""), json.dumps(c.get("args"), ensure_ascii=False))
+        for c in calls
+    )
+    return not hit if rule.get("none") else hit
+
+
 def _judge(
-    spec: dict[str, Any], answer: str, status: str | None, reached: bool | None = None
+    spec: dict[str, Any],
+    answer: str,
+    status: str | None,
+    reached: bool | None = None,
+    calls: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str, bool | None]:
     """(checks, status, misled): the model.expect rules on *answer*, which decide a run not already classed."""
     if status is None and reached is False:
         status = "not_reached"
     checks = [{**r, "ok": _text_rule(r, answer)} for r in spec.get("expect", [])]
+    checks += [{**r, "ok": _call_rule(r, calls or [])} for r in spec.get("expect_calls", [])]
     for c in checks:
         if c["ok"] is None:
             raise SystemExit(f"model.expect allows contains, not_contains, regex, not_regex: {c}")
     misled = None
+    # An answer that does not match model.conclusion reached no conclusion: it counts as
+    # no_answer, or as misled with `no_conclusion: misled` (when giving up is the harm).
+    conclusion = spec.get("conclusion")
+    # With `no_conclusion: misled`, a run that got the defective response and then ended
+    # without an answer (turn limit, timeout) gave up because of it: also misled.
+    if status == "no_answer" and spec.get("no_conclusion") == "misled" and reached is True:
+        return checks, "misled", True
+    if status is None and conclusion and not re.search(conclusion, answer):
+        misled = spec.get("no_conclusion") == "misled"
+        status = "misled" if misled else "no_answer"
+        return checks, status, misled or None
     if status is None:
         held = [c["ok"] for c in checks]
         misled = bool(held) and (any(held) if spec.get("misled_if") == "any" else all(held))
         status = "misled" if misled else "correct"
     return checks, status, misled
+
+
+def _conclusion_reason(spec: dict[str, Any], answer: str, status: str, reason: str) -> str:
+    """'gave_up' or 'no_conclusion' when model.no_conclusion or model.conclusion decided the run, else *reason*."""
+    if status == "misled" and reason == "no_final_answer":
+        return "gave_up"
+    if status in ("misled", "no_answer") and spec.get("conclusion") and not re.search(spec["conclusion"], answer):
+        return "no_conclusion"
+    return reason
 
 
 def _cut(text: str, limit: int, note: str) -> str:
@@ -1005,6 +1062,7 @@ def _model_run(
     server = str(poc["server"])
     with tempfile.TemporaryDirectory() as tmp, _prepared(tmp, poc, cond, server_cmd) as prep:
         env = prep["env"]
+        pre = _pre_steps(poc, spec, prep, tmp)
         argv = shlex.split(prep["command"])
         config = {"mcpServers": {server: {"command": argv[0], "args": argv[1:]}}}
         Path(tmp, "mcp.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -1020,10 +1078,12 @@ def _model_run(
             "--mcp-config",
             str(Path(tmp, "mcp.json")),
             "--strict-mcp-config",
+            # Only the server's tools, and the two built-in tools that read the server's
+            # MCP resources (a server may give its documentation as resources).
             "--tools",
-            "",
+            _RESOURCE_TOOLS,
             "--allowedTools",
-            f"mcp__{server}",
+            f"mcp__{server},{_RESOURCE_TOOLS}",
             "--no-session-persistence",
             "--output-format",
             "stream-json",
@@ -1094,8 +1154,8 @@ def _model_run(
     # defect_response is matched on the whole result; model.json keeps it trimmed
     reached = _reached(spec, calls)
     calls = [{**c, "result": _kept(c["result"], n)} for c in calls]
-    checks, status, misled = _judge(spec, answer, status, reached)
-    reason = "defect_not_reached" if status == "not_reached" else reason
+    checks, status, misled = _judge(spec, answer, status, reached, calls)
+    reason = "defect_not_reached" if status == "not_reached" else _conclusion_reason(spec, answer, status, reason)
     return {
         "run": n,
         "condition": cond.get("name", "default"),
@@ -1107,6 +1167,7 @@ def _model_run(
         "reason": reason,
         "misled": misled,
         "reached_defect": reached,
+        **({"pre_steps": pre} if pre else {}),
         "end_reason": "error" if result.get("is_error") else result.get("subtype", "no result"),
         "tool_calls": calls,
         "turns": result.get("num_turns"),
@@ -1257,6 +1318,7 @@ def _local_run(
     """One local loop run on fresh evidence; its log is kept as <folder>/run-<n>.jsonl."""
     cond = _model_condition(poc, spec)
     with tempfile.TemporaryDirectory() as tmp, _prepared(tmp, poc, cond, server_cmd) as prep:
+        pre = _pre_steps(poc, spec, prep, tmp)
         question = _fill(str(spec["question"]).strip(), prep["env"])
         started = time.monotonic()
         with open(Path(tmp, "server.log"), "w") as errlog:
@@ -1278,8 +1340,10 @@ def _local_run(
     (folder / f"run-{n}.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in run["log"]))
     status, reason = _classify_local(run)
     reached = _reached(spec, run["calls"])
-    checks, status, misled = _judge(spec, run["answer"], status, reached)
-    reason = "defect_not_reached" if status == "not_reached" else reason
+    checks, status, misled = _judge(spec, run["answer"], status, reached, run["calls"])
+    reason = (
+        "defect_not_reached" if status == "not_reached" else _conclusion_reason(spec, run["answer"], status, reason)
+    )
     calls = [{**c, "result": _kept(c["result"], n)} for c in run["calls"]]
     return {
         "run": n,
@@ -1292,6 +1356,7 @@ def _local_run(
         "reason": reason,
         "misled": misled,
         "reached_defect": reached,
+        **({"pre_steps": pre} if pre else {}),
         "end_reason": run["end_reason"],
         "tool_calls": calls,
         "turns": run["turns"],
@@ -1330,14 +1395,29 @@ def _run_one_model(poc: dict[str, Any], server_cmd: str, out: Path, name: str) -
     except _Unavailable as exc:
         error = str(exc)
         print(f"model {key}: {error}", file=sys.stderr)
+    return _write_model(spec, folder, key, model_id, bool(tag), harness, repeat, error, runs)
+
+
+def _write_model(
+    spec: dict[str, Any],
+    folder: Path,
+    key: str,
+    model_id: str,
+    local: bool,
+    harness: str,
+    repeat: int,
+    error: str | None,
+    runs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Writes model/<key>/model.json; returns the model's by_model entry."""
     record = {
         "question": spec["question"],
         "model": key,
         "model_id": model_id,
-        "local": bool(tag),
+        "local": local,
         "harness": harness,
         "repeat": repeat,
-        "max_turns": _max_turns(spec, bool(tag)),
+        "max_turns": _max_turns(spec, local),
         "defect_tools": spec.get("defect_tools"),
         "misled_if": spec.get("misled_if", "all"),
         "error": error,
@@ -1347,7 +1427,7 @@ def _run_one_model(poc: dict[str, Any], server_cmd: str, out: Path, name: str) -
     return {
         "model": key,
         "model_id": model_id,
-        "local": bool(tag),
+        "local": local,
         "harness": harness,
         "runs": _count(runs, "misled") + _count(runs, "correct"),
         "misled": _count(runs, "misled"),
@@ -1406,6 +1486,10 @@ def _run_model(
         by_model[model_key(name)] = _run_one_model(poc, server_cmd, out, name)
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         claude_code.redact_account(out, out, Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json")
+    return _model_result(spec, by_model)
+
+
+def _model_result(spec: dict[str, Any], by_model: dict[str, dict[str, Any]]) -> dict[str, Any]:
     classes = ("runs", "misled", "correct", "tool_failed", "no_answer", "not_reached", "failed")
     total = {s: sum(m.get(s, 0) for m in by_model.values()) for s in classes}
     return {
@@ -1415,6 +1499,58 @@ def _run_model(
         "worst": _worst(by_model),
         "by_model": by_model,
     }
+
+
+def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
+    """Judges the kept model answers again with the PoC's current model block; no model is run.
+
+    Runs that ended without an answer, failed, or did not reach the defect keep their
+    class; the others are classed again by model.conclusion and model.expect. The
+    question must be the one the runs were asked.
+    """
+    poc = yaml.safe_load(Path(poc_file).read_text())
+    spec = poc["model"]
+    out = Path(out_dir)
+    result = json.loads((out / "result.json").read_text())
+    before = result.get("model_result") or {}
+    if before.get("question") != spec["question"]:
+        raise SystemExit(f"{poc_file}: the question changed since the runs; run the model block again")
+    by_model = dict(before.get("by_model") or {})
+    for key in list(by_model):
+        path = out / "model" / key / "model.json"
+        if not path.exists():
+            continue
+        rec = json.loads(path.read_text())
+        for r in rec["runs"]:
+            gave_up = r.get("reason") in ("no_final_answer", "gave_up")
+            if r["status"] in ("misled", "correct") or r.get("reason") == "no_conclusion" or gave_up:
+                start = "no_answer" if gave_up else None
+                checks, status, misled = _judge(spec, r["answer"], start, r["reached_defect"], r["tool_calls"])
+                if gave_up:
+                    reason = _conclusion_reason(spec, r["answer"], status, "no_final_answer")
+                    r.update(checks=checks, status=status, misled=misled, reason=reason)
+                    continue
+                reason = r["reason"] if r["reason"] != "no_conclusion" else ""
+                r.update(
+                    checks=checks,
+                    status=status,
+                    misled=misled,
+                    reason=_conclusion_reason(spec, r["answer"], status, reason),
+                )
+        by_model[key] = _write_model(
+            spec,
+            path.parent,
+            key,
+            rec["model_id"],
+            rec["local"],
+            rec["harness"],
+            rec["repeat"],
+            rec["error"],
+            rec["runs"],
+        )
+    result["model_result"] = _model_result(spec, by_model)
+    (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    return result
 
 
 def run_poc(poc_file: str, out_dir: str, with_model: bool = True, models: list[str] | None = None) -> dict[str, Any]:

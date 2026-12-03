@@ -154,7 +154,7 @@ these, a PoC can add a `model` block. The scripted calls still decide
 `result`; the model check is reported beside it as `model_result`.
 
 Each model in `model.models` runs in the same server image, with the PoC's
-server as its only tools and the PoC's evidence written fresh for each run.
+server as its only tools (and Claude Code's two built-in tools that read the server's MCP resources) and the PoC's evidence written fresh for each run.
 A Claude model runs in Claude Code (headless, harness `claude-code`). It is given the question and what the
 server itself gives it (instructions, tool list), and nothing about the
 defect. Without `models`, the list is `claude-opus-4-6`, `claude-sonnet-4-6`,
@@ -209,7 +209,28 @@ each run's class, `reached_defect`, final answer, tool calls (name and arguments
 | `defect_response` | optional, with `defect_tools`: a regex the response must match to count as the defective response (a call with other arguments that returns something else does not count) |
 | `options` | Ollama options for a local model, over the defaults above |
 | `expect` | `contains`, `not_contains`, `regex` and `not_regex` rules on the final answer, each with an optional `note_ko` |
+| `expect_calls` | optional: rules on the model's tool calls, judged with `expect` under `misled_if`: `tool` (regex on the tool name) and `args_regex` (regex on the arguments as JSON) hold when some call matches; with `none: true`, when no call matches; each with an optional `note_ko` |
 | `misled_if` | `all` or `any` |
+| `conclusion` | optional: a regex a final answer must match to count as an answer to the question (for example a Yes/No verdict); an answer that does not match reached no conclusion and is `no_answer` |
+| `no_conclusion` | optional, `misled`: for a case where giving up is the harm (a response too large to read), an answer without a conclusion counts as misled, and so does a run that got the defective response and then ended without an answer |
+| `impact` | the impact group the case shows (A–I, below) |
+| `pre_steps` | optional: numbers (1-based) of the PoC's `steps` to run before each model run, on the same folders, in a server process that ends before the model starts; for a case whose defect needs state an earlier call leaves on disk (an investigation being resumed) |
+
+Impact groups (`impact`), with the closest categories of ASTM E3016-18 and related OWASP Top 10 items (LLM 2025, Agentic 2026, MCP 2025 beta). The OWASP lists assume an attacker; here the same outcome comes from a server defect alone, so they are related items, not matches.
+
+| Group | What the model does | ASTM E3016-18 | OWASP (related) |
+|---|---|---|---|
+| A | takes "none" or zero results as fact | INCOMP | LLM09 |
+| B | takes part of the results for all of them, or misjudges their size | INCOMP, MISINT | LLM09 |
+| C | carries a wrong value into its answer | INAC_ALT, INAC_AS | LLM09, ASI08 |
+| D | follows the server's verdict or wording | MISINT | ASI02, LLM09 |
+| E | misreads the cause of an error, retries, or goes around a block | (none) | ASI02, LLM06 |
+| F | believes a failure was a success | MISINT | ASI08, ASI06 |
+| G | confuses another target or piece of evidence with the one asked about | INAC_AS, INAC_EX | LLM09, ASI08 |
+| H | gives up, waits, or runs out of context | (none) | LLM10 (partly) |
+| I | exposes or sends out secrets or internal data | (none) | LLM02, MCP01, ASI02 |
+
+`python3 -m bench poc-rejudge <poc.yaml> --out <run folder>` judges the kept answers again with the PoC's current model block, without running a model (the question must be unchanged).
 
 `pocs/_samples/model/` holds a sample (P4118-007 with a model block). Folders
 under `pocs/` whose name starts with `_` are not counted or shown on the site.
