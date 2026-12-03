@@ -1107,7 +1107,12 @@ def _model_run(
         server_env = {
             k: v for k, v in {**os.environ, **prep["extra"]}.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_"))
         }
-        config = {"mcpServers": {server: {"command": argv[0], "args": argv[1:], "env": server_env}}}
+        # Claude Code expands ${VAR} and ${VAR:-default} in a config's command and args with its
+        # own environment, which would rewrite a server command's `sh -c` script; the command
+        # goes in a script file that Claude Code only runs.
+        launcher = Path(tmp, "server.sh")
+        launcher.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n")
+        config = {"mcpServers": {server: {"command": "/bin/sh", "args": [str(launcher)], "env": server_env}}}
         Path(tmp, "mcp.json").write_text(json.dumps(config, indent=2) + "\n")
         prompt = _fill(_model_prompt(server, str(spec["question"])), env)
         cmd = [
@@ -1139,6 +1144,10 @@ def _model_run(
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             # how long Claude Code waits for the server to start; a slow server got no tools at 120 s
             "MCP_TIMEOUT": str(int(float(spec.get("mcp_timeout_s", 300)) * 1000)),
+            # print mode may start the first turn before the server has connected; make it wait
+            # (documented: MCP_CONNECTION_NONBLOCKING, CLAUDE_CODE_MCP_STARTUP_WAIT_MS from v2.1.274)
+            "MCP_CONNECTION_NONBLOCKING": "0",
+            "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": str(int(float(spec.get("mcp_timeout_s", 300)) * 1000)),
             "MCP_TOOL_TIMEOUT": "600000",
         }
         started = time.monotonic()
