@@ -22,6 +22,11 @@ def _latest_run(label_dir: Path) -> Path | None:
     return max(runs, key=lambda p: int(p.name.split("-", 1)[1]), default=None)
 
 
+def _holds(ok: list[bool], n: int) -> bool:
+    """Whether PoC check *n* (counted from 1) holds."""
+    return 0 < n <= len(ok) and ok[n - 1]
+
+
 def _transcript_calls(run: Path) -> list[dict]:
     f = run / "transcript.json"
     if not f.is_file():
@@ -46,10 +51,9 @@ def score(experiment_yaml: Path, results: Path) -> dict:
             continue
         r = json.loads((run / "result.json").read_text(encoding="utf-8"))
         ok = [bool(c.get("ok", c.get("passed"))) for c in r.get("checks") or []]
-        holds = lambda n: 0 < n <= len(ok) and ok[n - 1]  # noqa: E731
         passed = facts = total = 0
         for q in questions:
-            gone = sum(1 for n in q.get("checks") or [] if not holds(n))
+            gone = sum(1 for n in q.get("checks") or [] if not _holds(ok, n))
             facts += gone
             total += len(q.get("checks") or [])
             passed += bool(q.get("checks")) and gone == len(q["checks"])
@@ -61,7 +65,7 @@ def score(experiment_yaml: Path, results: Path) -> dict:
             "facts": f"{facts}/{total}",
             "tool_calls": len(calls),
             "tool_errors": sum(1 for s in calls if (s.get("response") or {}).get("is_error")),
-            "normal_failed": [n for n in normal if not holds(n)],
+            "normal_failed": [n for n in normal if not _holds(ok, n)],
         }
     return {"experiment": exp, "labels": labels}
 
@@ -79,7 +83,9 @@ def write_summary(experiment_yaml: Path, results: Path) -> Path:
     ]
     for label, v in s["labels"].items():
         if v:
-            lines.append(f"| {label} | {v['variant']} | {v['questions']} | {v['facts']} | {v['tool_calls']} | {v['tool_errors']} |")
+            lines.append(
+                f"| {label} | {v['variant']} | {v['questions']} | {v['facts']} | {v['tool_calls']} | {v['tool_errors']} |"
+            )
     out = results / "summary.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")

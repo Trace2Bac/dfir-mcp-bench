@@ -1675,7 +1675,9 @@ def run_poc(poc_file: str, out_dir: str, with_model: bool = True, models: list[s
                 if data is not None:
                     (out / rel).parent.mkdir(parents=True, exist_ok=True)
                     (out / rel).write_bytes(data)
-                result["kept_files"][key if len(kept) == 1 else f"{name}: {key}"] = None if data is None else rel.as_posix()
+                result["kept_files"][key if len(kept) == 1 else f"{name}: {key}"] = (
+                    None if data is None else rel.as_posix()
+                )
     (out / "transcript.json").write_text(json.dumps({"attempts": attempts}, ensure_ascii=False, indent=2) + "\n")
     (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return result

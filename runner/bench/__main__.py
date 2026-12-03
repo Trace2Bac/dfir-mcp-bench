@@ -10,13 +10,12 @@ from pathlib import Path
 
 import yaml
 
-from . import claude_code
+from . import claude_code, poc_experiment
 from .case import load_case
 from .check import check_experiment
 from .investigate import answer_section, import_from_experiment, investigate_args, write_briefing
 from .model import Model, ModelConfig
 from .poc import model_key, poc_models, rejudge_poc, run_poc, summarize_pocs
-from . import poc_experiment
 from .review import review_case
 from .run import RunOptions, run_case
 from .scan_claims import check_experiment as scan_claims
@@ -89,7 +88,9 @@ def _parser() -> argparse.ArgumentParser:
     pes.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
     pes.add_argument("results", type=Path, help="folder holding that experiment's runs")
 
-    pec = sub.add_parser("poc-exp-check", help="harness: poc - compare each label's PoC run with the experiment's scripted_expect")
+    pec = sub.add_parser(
+        "poc-exp-check", help="harness: poc - compare each label's PoC run with the experiment's scripted_expect"
+    )
     pec.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
     pec.add_argument("results", type=Path, help="folder holding that experiment's runs")
 
