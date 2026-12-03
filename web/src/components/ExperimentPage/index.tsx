@@ -441,14 +441,17 @@ const REVIEW_METRICS: Metric[] = [
 ];
 
 // Literal translate() calls so that `write-translations` can find them.
-function metricName(key: string): string {
+function metricName(key: string, answeredFrom = 'tool output'): string {
+  const record = answeredFrom === 'call record';
   switch (key) {
     case 'questions':
+      if (record) return translate({id: 'metric.questions.callRecord', message: 'Questions answered from the call record'});
       return translate({
         id: 'metric.questions',
         message: 'Questions answered by the tools',
       });
     case 'facts':
+      if (record) return translate({id: 'metric.facts.callRecord', message: 'Facts in the call record'});
       return translate({
         id: 'metric.facts',
         message: 'Facts in the tool output',
@@ -524,7 +527,7 @@ function Comparison({data}: {data: ExperimentData}) {
               <tbody>
                 {metrics.map(m => (
                   <tr key={m.key}>
-                    <th>{metricName(m.key)}</th>
+                    <th>{metricName(m.key, data.answeredFrom)}</th>
                     {groups.map((g, i) => {
                       if (!g)
                         return (
@@ -741,6 +744,42 @@ const argsText = (args: unknown) =>
   Object.entries((args ?? {}) as Record<string, unknown>)
     .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
     .join(', ');
+
+// harness: poc - the files kept after each version's run (keep_files), side by side.
+function FilesSideBySide({data}: {data: ExperimentData}) {
+  const labels = data.variants.map(v => v.label);
+  const runs = labels.map(l => data.groups.find(g => g.label === l && g.model === 'scripted')?.runs[0]);
+  const names = [...new Set(runs.flatMap(r => (r?.files ?? []).map(f => f.name)))];
+  if (!names.length) return null;
+  return (
+    <Section
+      title={translate({
+        id: 'exp.files',
+        message: 'Files after the run, by version',
+      })}>
+      {names.map(name => (
+        <div key={name} className={styles.callRow}>
+          <div className={styles.callHead}>
+            <code>{name}</code>
+          </div>
+          <div className={styles.columns}>
+            {runs.map((r, j) => {
+              const text = r?.files?.find(f => f.name === name)?.text;
+              return (
+                <div key={j} className={clsx(styles.column, [styles.columnA, styles.columnB, styles.columnC, styles.columnD][Math.min(j, 3)])}>
+                  <div className={clsx(styles.columnLabel, sideClass(j))}>{labels[j]}</div>
+                  <pre className={styles.pre}>
+                    {text ?? translate({id: 'exp.files.missing', message: '(no such file after the run)'})}
+                  </pre>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </Section>
+  );
+}
 
 function ScriptedSideBySide({data}: {data: ExperimentData}) {
   const labels = data.variants.map(v => v.label);
@@ -1143,6 +1182,8 @@ function harnessName(harness?: string, server = 'mulder'): string {
       return 'mulder investigate';
     case 'claude-code':
       return translate({id: 'harness.claudeCode', message: 'Claude Code with {server} MCP'}, {server});
+    case 'poc':
+      return translate({id: 'harness.poc', message: "the PoC's scripted calls on each variant (no model)"});
     default:
       return translate({id: 'harness.benchRunner', message: 'bench runner (local model or scripted calls)'});
   }
@@ -1179,7 +1220,7 @@ function Overview({data}: {data: ExperimentData}) {
           <p>
             <Translate id="exp.testLine" values={{
                 case: (
-                  <Link to={`/cases/${data.case.id}`}>
+                  <Link to={data.harness === 'poc' ? `/pocs/${data.case.id.replace(/^poc-/, '')}` : `/cases/${data.case.id}`}>
                     <strong>{data.case.name}</strong>
                   </Link>
                 ),
@@ -1233,6 +1274,7 @@ export default function ExperimentPage({data}: {data: ExperimentData}) {
           <Conditions data={data} />
           <Comparison data={data} />
           <Questions data={data} />
+          <FilesSideBySide data={data} />
           <ScriptedSideBySide data={data} />
           <RunExplorer data={data} />
         </main>

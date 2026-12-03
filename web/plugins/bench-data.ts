@@ -51,6 +51,8 @@ export type Run = {
   answers: Record<string, string>;
   events: Event[];
   review: Review | null; // human review (review.yaml), null when not reviewed
+  // harness: poc - the files the experiment keeps after the run (keep_files), such as a call record.
+  files?: {name: string; text: string | null}[];
 };
 export type Group = {label: string; model: string; runs: Run[]};
 export type CaseInfo = {id: string; name: string; title: string; purpose: string; dataset?: string; answersSource?: string};
@@ -64,6 +66,8 @@ export type ExperimentData = {
   change: string;
   links: string[];
   harness?: string;
+  // What the scripted questions are answered from: 'tool output' (the default) or 'call record'.
+  answeredFrom: string;
   models: string[];
   conclusion: string;
   // How the answers are judged, written before the runs.
@@ -315,10 +319,158 @@ function experimentModels(exp: any, groups: Group[]): string[] {
   return [...new Set([...named, ...used])];
 }
 
+// An experiment with `harness: poc` runs a matrix PoC (`poc: <case-id>`) in
+// place of a case; its page shows the PoC's summary where a case's would go.
+function pocAsCase(root: string, id: string): any {
+  const pocs = path.join(root, 'pocs');
+  for (const problem of fs.readdirSync(pocs)) {
+    if (problem.startsWith('_') || !fs.statSync(path.join(pocs, problem)).isDirectory()) continue;
+    for (const server of fs.readdirSync(path.join(pocs, problem))) {
+      const file = path.join(pocs, problem, server, id, 'poc.yaml');
+      if (!fs.existsSync(file)) continue;
+      const poc = YAML.parse(fs.readFileSync(file, 'utf8'));
+      return {name: `PoC ${id}`, title: `PoC ${id}`, purpose: poc.summary, purpose_ko: poc.summary_ko, questions: []};
+    }
+  }
+  return {name: `PoC ${id}`, title: `PoC ${id}`, questions: []};
+}
+
+// harness: poc - each label's latest PoC run (results/<label>/poc/run-<n>/) is
+// shown as a scripted run. The experiment's `questions` are the questions: one
+// passes when every defect check it lists fails (the defect's scene is gone),
+// and those checks are its facts. Without `questions`, each defect check is one.
+// The normal checks are judged by bench.sh, not shown. The PoC's steps become
+// tool calls.
+function readPocRuns(root: string, id: string, exp: any, locale: string): {questions: Question[]; groups: Group[]} {
+  const defectList: number[] = exp.defect_checks ?? [];
+  const ko = locale !== 'en';
+  const asked: {id: string; text: string; checks: number[]}[] = (exp.questions ?? []).map((q: any) => ({
+    id: String(q.id),
+    text: localized(q, 'text', locale),
+    checks: (q.checks ?? []).map(Number),
+  }));
+  const groups: Group[] = [];
+  let questions: Question[] = asked.map(q => ({id: q.id, text: q.text, expect: {}}));
+  for (const [label, variant] of Object.entries<string>(exp.variants ?? {})) {
+    const dir = path.join(root, 'experiments', id, 'results', label, 'poc');
+    const runs = fs.existsSync(dir)
+      ? fs
+          .readdirSync(dir)
+          .filter(d => /^run-\d+$/.test(d) && fs.existsSync(path.join(dir, d, 'result.json')))
+          .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)))
+      : [];
+    if (!runs.length) continue;
+    const runDir = path.join(dir, runs[runs.length - 1]);
+    const result = readJson(path.join(runDir, 'result.json'));
+    const checks: any[] = result.checks ?? [];
+    const holds = (n: number) => Boolean(checks[n - 1]?.ok ?? checks[n - 1]?.passed);
+    const noteOf = (n: number) => {
+      const c = checks[n - 1] ?? {};
+      return String((ko && c.note_ko) || c.note || c.note_ko || c.contains || c.regex || `check ${n}`);
+    };
+    const qs = asked.length ? asked : defectList.map(n => ({id: `C${n}`, text: noteOf(n), checks: [n]}));
+    if (!questions.length) questions = qs.map(q => ({id: q.id, text: q.text, expect: {}}));
+    const scored = qs.map(q => {
+      const gone = q.checks.filter(n => !holds(n)).length;
+      return {
+        id: q.id,
+        passed: q.checks.length > 0 && gone === q.checks.length,
+        missing: q.checks.filter(n => holds(n)).map(noteOf),
+        any_matched: [],
+        forbidden_found: [],
+        required_tools_not_called: [],
+        facts_found: gone,
+        facts_total: q.checks.length,
+      };
+    });
+    const passedN = scored.filter(q => q.passed).length;
+    const factsFound = scored.reduce((a, q) => a + q.facts_found, 0);
+    const factsTotal = scored.reduce((a, q) => a + q.facts_total, 0);
+    const transcript = fs.existsSync(path.join(runDir, 'transcript.json')) ? readJson(path.join(runDir, 'transcript.json')) : {};
+    const attempt = transcript.attempts?.[transcript.attempts.length - 1];
+    const steps: any[] = attempt?.runs?.[attempt.runs.length - 1]?.steps ?? [];
+    let t = 0;
+    const events: Event[] = steps.map(s => {
+      t += Number(s.seconds ?? 0);
+      const tool = s.call ?? (s.restart ? 'restart' : s.run !== undefined ? 'run' : 'step');
+      const text = String(s.response?.text ?? '');
+      return {
+        t: Math.round(t * 1000) / 1000,
+        kind: 'tool_call',
+        tool,
+        args: s.args ?? (s.run !== undefined ? {command: s.run} : {}),
+        is_error: Boolean(s.response?.is_error),
+        result: text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n[cut on the site: ${text.length} characters in results/]` : text,
+      };
+    });
+    const calls = events.filter(e => e.tool !== 'restart');
+    const info = {
+      case: `poc ${exp.poc}`,
+      label,
+      variant,
+      model: null,
+      started: result.ran_at,
+      run_id: Number(runs[runs.length - 1].slice(4)),
+      end_reason: 'scripted',
+      turns: 0,
+      seconds: Math.round(t * 10) / 10,
+      tool_calls: calls.length,
+      tool_errors: calls.filter(e => e.is_error).length,
+      wrong_claims: 0,
+      tools_called: [...new Set(calls.map(e => String(e.tool)))].sort(),
+      score: `${passedN}/${scored.length}`,
+      facts: `${factsFound}/${factsTotal}`,
+      poc_result: result.result,
+      image_id: result.image,
+    };
+    groups.push({
+      label,
+      model: 'scripted',
+      runs: [
+        {
+          run: info.run_id,
+          path: path.relative(root, runDir),
+          info,
+          score: {passed: passedN, total: scored.length, facts_found: factsFound, facts_total: factsTotal, questions: scored},
+          answer: calls.map(e => `## ${e.tool}\n\n${e.result}`).join('\n\n'),
+          answers: {},
+          events,
+          review: null,
+          files: Object.entries<string | null>(result.kept_files ?? {}).map(([name, rel]) => {
+            const f = rel ? path.join(runDir, rel) : '';
+            const text = f && fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
+            return {
+              name,
+              text: text && text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}
+[cut on the site: ${text.length} characters in results/]` : text,
+            };
+          }),
+        },
+      ],
+    });
+  }
+  return {questions, groups};
+}
+
+// The sources a scripted experiment's questions can be answered from; the page
+// names its questions and facts metrics after it.
+const ANSWERED_FROM = ['tool output', 'call record'];
+function answeredFrom(exp: any, id: string): string {
+  const v = exp.answered_from ?? 'tool output';
+  if (!ANSWERED_FROM.includes(v)) {
+    throw new Error(`experiments/${id}: answered_from must be one of ${ANSWERED_FROM.join(', ')}, not ${v}`);
+  }
+  return v;
+}
+
 function readExperiment(root: string, id: string, locale: string): ExperimentData {
   const exp = YAML.parse(fs.readFileSync(path.join(root, 'experiments', id, 'experiment.yaml'), 'utf8'));
-  const spec = YAML.parse(fs.readFileSync(path.join(root, 'cases', exp.case, 'case.yaml'), 'utf8'));
+  const spec =
+    exp.harness === 'poc'
+      ? pocAsCase(root, String(exp.poc ?? ''))
+      : YAML.parse(fs.readFileSync(path.join(root, 'cases', exp.case, 'case.yaml'), 'utf8'));
   const variants = Object.entries<string>(exp.variants ?? {}).map(([label, name]) => readVariant(root, label, name, locale));
+  const poc = exp.harness === 'poc' ? readPocRuns(root, id, exp, locale) : null;
   const groups: Group[] = [];
   const caseResults = path.join(root, 'experiments', id, 'results');
   for (const v of variants) {
@@ -347,13 +499,14 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
     change: localized(exp, 'change', locale),
     links: exp.links ?? [],
     harness: exp.harness,
+    answeredFrom: answeredFrom(exp, id),
     conclusion: localized(exp, 'conclusion', locale),
     criteria: localized(exp, 'criteria', locale),
-    models: experimentModels(exp, groups),
+    models: experimentModels(exp, poc ? poc.groups : groups),
     case: {
-      id: exp.case,
-      name: localized(spec, 'name', locale) || localized(spec, 'title', locale) || exp.case,
-      title: localized(spec, 'title', locale) || exp.case,
+      id: exp.case ?? `poc-${exp.poc}`,
+      name: localized(spec, 'name', locale) || localized(spec, 'title', locale) || exp.case || '',
+      title: localized(spec, 'title', locale) || exp.case || '',
       purpose: localized(spec, 'purpose', locale),
       dataset: spec.dataset,
       answersSource: spec.answers_source,
@@ -361,7 +514,7 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
     tools: exp.harness_options?.tools ?? spec.tools ?? [],
     toolsLimited: Boolean(exp.harness_options?.tools),
     instruction: String(exp.harness_options?.instruction ?? ''),
-    questions: readQuestions(spec, locale, readDataset(root, spec)),
+    questions: poc ? poc.questions : readQuestions(spec, locale, readDataset(root, spec)),
     variants,
     labelGroups: (exp.label_groups ?? []).map((lg: any) => {
       const names = (locale !== 'en' && lg[`labels_${locale}`]) || lg.labels || {};
@@ -370,7 +523,7 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
         labels: Object.keys(lg.labels ?? {}).map(l => ({label: l, name: String(names[l] ?? l)})),
       };
     }),
-    groups,
+    groups: poc ? poc.groups : groups,
   };
 }
 

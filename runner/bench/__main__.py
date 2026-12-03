@@ -16,6 +16,7 @@ from .check import check_experiment
 from .investigate import answer_section, import_from_experiment, investigate_args, write_briefing
 from .model import Model, ModelConfig
 from .poc import model_key, poc_models, rejudge_poc, run_poc, summarize_pocs
+from . import poc_experiment
 from .review import review_case
 from .run import RunOptions, run_case
 from .scan_claims import check_experiment as scan_claims
@@ -83,6 +84,14 @@ def _parser() -> argparse.ArgumentParser:
     review.add_argument("results", type=Path, help="path to experiments/<id>/results")
     review.add_argument("--reviewer", default=_env("REVIEWER", ""), help="name recorded in review.yaml")
     review.add_argument("--model", help="only runs of this model folder")
+
+    pes = sub.add_parser("poc-exp-summary", help="harness: poc - write summary.md from each label's latest PoC run")
+    pes.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
+    pes.add_argument("results", type=Path, help="folder holding that experiment's runs")
+
+    pec = sub.add_parser("poc-exp-check", help="harness: poc - compare each label's PoC run with the experiment's scripted_expect")
+    pec.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
+    pec.add_argument("results", type=Path, help="folder holding that experiment's runs")
 
     check = sub.add_parser("check", help="compare scripted results with the experiment's scripted_expect")
     check.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
@@ -209,6 +218,15 @@ def main() -> None:
         print(text, end="")
     elif args.command == "review":
         review_case(args.case, args.results, args.reviewer, args.model)
+    elif args.command == "poc-exp-summary":
+        print(poc_experiment.write_summary(args.experiment, args.results))
+    elif args.command == "poc-exp-check":
+        problems = poc_experiment.check(args.experiment, args.results)
+        for line in problems:
+            print(f"{args.experiment}: {line}")
+        if problems:
+            raise SystemExit(1)
+        print(f"{args.experiment}: ok")
     elif args.command == "check":
         _check(args)
     elif args.command == "investigate-args":

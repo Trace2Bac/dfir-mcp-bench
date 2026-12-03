@@ -30,10 +30,37 @@ next to it holds the reviewer's verdicts.
 | `harness_options` | for `mulder-investigate`: `models` per role, `effort`, how it authenticated, and `answer_section` (ask the report for a "Case Questions" section with `Case Q<n>:` lines, which `review` shows per question); for `claude-code`: `model`, `effort`, `answer_section`, `instruction`, one line added to the end of the prompt for every label, and `tools`, the only server tools the agent may use (the others are removed from its tool list) |
 | `variants` | label to server variant (`servers/<server>/variants/<name>.env`) |
 | `scripted_expect` | scripted scores per label; the check fails when a scripted run reaches a different score |
+| `answered_from` | optional: what the scripted questions are answered from, `tool output` (the default) or `call record`; the site names the questions and facts scores after it ("Questions answered by the tools" or "Questions answered from the call record") |
 | `criteria` | how the answers are judged, written before the runs, so that the rules cannot be fitted to the results |
 | `label_groups` | optional: groups of labels for the site's tables, each with a `name` and `labels` (label: short name), plus `name_ko` and `labels_ko` |
 | `conclusion` | what the results show, and their limits |
 | `title_ko`, `change_ko`, `criteria_ko`, `conclusion_ko` | optional Korean text for the site's Korean pages; the plain fields are English and the default |
+
+### harness: poc
+
+An experiment can run a matrix PoC (`pocs/<problem>/<server>/<case-id>/poc.yaml`)
+in place of a case: the same PoC on each label's variant, with no model, to
+test a change against the defect the PoC shows. It is written like a scripted
+experiment (EXP-001), with these fields in place of `case`. Numbering:
+`EXP-1nnn` for a chapter 1 problem, `EXP-3nnn` for a chapter 3 problem.
+
+| Field | Meaning |
+|---|---|
+| `harness` | `poc` |
+| `poc` | the PoC's case ID, for example `P3075-065` |
+| `questions` | what the test answers, as a case's questions: `id`, `text` (and `text_ko`) and `checks`, the PoC checks (its `expect` entries, counted from 1) that show the defect. A question passes when all of them fail, that is when the defect's scene is gone; those checks are its facts |
+| `normal_checks` | PoC checks of what the tools should still do; `./bench.sh check` fails when one of them fails on any label. They are not scored or shown |
+| `variants`, `scripted_expect` | as for a scripted case: label to variant, and the questions and facts each label must reach |
+| `keep_files` | optional: paths, separated by spaces as for a PoC's `data`, of files to keep after each run, with `${DB_DIR}` and the like as in the PoC, for example `${DB_DIR}/audit.json` for a server's call record. Each run keeps them under `files/` in its run folder, and the site shows them side by side by version |
+
+`./bench.sh run EXP-nnnn` keeps each run under `results/<label>/poc/run-<n>/`
+(result.json, transcript.json and the kept files, as for any PoC run) and writes
+`results/summary.md` in the scripted form. `./bench.sh check` reruns the PoC
+on each variant. The site shows the experiment as a scripted one: its
+questions, the facts behind them, the kept files and the PoC's steps as the
+tool calls, side by side by version. The PoC runner is copied into the server
+image, so build the variants again (`./bench.sh build <variant>`) after
+changing `runner/`.
 
 In `change`, `criteria` and `conclusion`, a blank line starts a new paragraph
 and lines that start with `- ` form a list, so write them as literal blocks

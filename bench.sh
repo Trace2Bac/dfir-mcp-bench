@@ -8,7 +8,9 @@
 #   ./bench.sh prepare <dataset>                      download or generate evidence
 #   ./bench.sh build   <variant>                      build a server variant image
 #   ./bench.sh run     <experiment> [label...] [--repeat N] [--scripted]   (EXP-nnn)
-#                                                     run every label (or the ones named), N times each
+#                                                     run every label (or the ones named), N times each;
+#                                                     with harness: poc, the PoC named by poc: runs on each
+#                                                     label's variant (no model) and is judged by its checks
 #   ./bench.sh summary <experiment>                   compare labels and models over all runs
 #   ./bench.sh review  <experiment> [model]           review unreviewed model runs, question by question
 #   ./bench.sh scan-claims <experiment> <tool[,tool...]> <target...>
@@ -29,7 +31,8 @@
 #                                                     record a `mulder investigate` run (harness
 #                                                     mulder-investigate) as run-<n> of that label
 #                                                     (the next free number when n is not given)
-#   ./bench.sh check   [experiment...]                scripted runs must match scripted_expect
+#   ./bench.sh check   [experiment...]                scripted runs must match scripted_expect, and a
+#                                                     harness: poc experiment's PoC runs must match expect
 #                                                     (every experiment that has one if none given)
 #   ./bench.sh poc     <case-id|poc.yaml> [--no-model] [--models a,b]
 #                                                     run one PoC (pocs/<problem>/<server>/<case-id>/poc.yaml):
@@ -384,6 +387,10 @@ results_dir() {
 summarize() {
     local dir; dir=$(results_dir "$1")
     [ -d "$dir" ] || { echo "no results for $1" >&2; exit 1; }
+    if [ "$(yaml_field "$(experiment_file "$1")" harness)" = poc ]; then
+        in_tools env PYTHONPATH=runner python3 -m bench poc-exp-summary "$(experiment_file "$1")" "$dir"
+        return
+    fi
     # shellcheck disable=SC2046
     in_tools env PYTHONPATH=runner python3 -m bench summary "$dir" \
         --labels $(experiment_variants "$(experiment_file "$1")" | cut -d' ' -f1)
@@ -405,10 +412,14 @@ poc_file() {
 # also runs for each model, signed in as for `investigate`; a local model is
 # reached at BENCH_OLLAMA_URL, by default Ollama on the Docker host.
 run_poc() {
-    local f=$1 no_model=${2:-} models=${3:-} v commit dir image names
-    v=$(yaml_field "$f" variant); commit=$(yaml_field "$f" commit)
+    # An experiment with harness: poc passes a variant and a results folder
+    # (4th and 5th arguments) in place of the PoC's own variant and runs/<commit>/,
+    # and the files to keep after the run (6th, one path a line).
+    local f=$1 no_model=${2:-} models=${3:-} v=${4:-} dir=${5:-} keep=${6:-} commit image names
+    [ -n "$v" ] || v=$(yaml_field "$f" variant)
+    commit=$(yaml_field "$f" commit)
     [ -n "$v" ] || { echo "$f names no variant" >&2; return 1; }
-    dir="$(dirname "$f")/runs/${commit:0:7}"
+    [ -n "$dir" ] || dir="$(dirname "$f")/runs/${commit:0:7}"
     mkdir -p "$dir"
     build "$v" -q >/dev/null
     image=$(variant_image "$v")
@@ -493,10 +504,13 @@ run_poc() {
     *[!0-9kmgKMG]* | [kmgKMG]*) echo "$f: tmpfs must be a size such as 64k or 1m" >&2; return 1 ;;
     *) extra_args+=(--tmpfs "/full:rw,size=$tmpfs,mode=1777") ;;
     esac
+    local keep_args=()
+    [ -n "$keep" ] && keep_args=(-e BENCH_KEEP_FILES="$keep")
     docker run --rm --entrypoint "" --user "$user" -e HOME=/tmp ${net_args[@]+"${net_args[@]}"} \
         ${extra_args[@]+"${extra_args[@]}"} \
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \
         -e BENCH_SERVER_CMD="$(server_cmd "$v")" ${model_args[@]+"${model_args[@]}"} \
+        ${keep_args[@]+"${keep_args[@]}"} \
         -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \
         "$image" python3 -m bench poc "/$f" --out /out ${no_model:+"$no_model"} ${models:+--models "$models"}
 }
@@ -521,6 +535,47 @@ build() {
      docker build "$@" -f "servers/$(variant_server "$v")/Dockerfile" \
         --build-arg BASE_IMAGE="$BASE_IMAGE" --build-arg REF="$REF" --build-arg PATCHES="$PATCHES" ${TARGET:+--target "$TARGET"} \
         -t "$(variant_image "$v")" .)
+}
+
+# An experiment with `harness: poc` runs one matrix PoC (`poc: <case-id>`) on
+# each label's variant, with no model, and keeps each run under
+# <results>/<label>/poc/run-<n>/. The PoC's checks are then judged with the
+# experiment's defect_checks and normal_checks (results/summary.md).
+run_poc_experiment() {
+    local e=$1 yaml=$2; shift 2
+    local f pairs out label v i n d keep labels=() repeat=1
+    f=$(poc_file "$(yaml_field "$yaml" poc)")
+    # keep_files: paths, separated by spaces, of files to keep after each run.
+    keep=$(yaml_field "$yaml" keep_files | tr -s ' ' '\n')
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --repeat) repeat=${2:?--repeat needs a number}; shift ;;
+        --repeat=*) repeat=${1#--repeat=} ;;
+        --scripted) ;;
+        -*) echo "$yaml: option $1 does not apply to harness poc" >&2; return 1 ;;
+        *) labels+=("$1") ;;
+        esac
+        shift
+    done
+    pairs=$(experiment_variants "$yaml")
+    [ -n "$pairs" ] || { echo "$yaml lists no variants" >&2; return 1; }
+    if [ ${#labels[@]} -eq 0 ]; then
+        while read -r label _; do labels+=("$label"); done <<< "$pairs"
+    fi
+    out=$(results_dir "$e")
+    for label in "${labels[@]}"; do
+        v=$(awk -v l="$label" '$1 == l {print $2}' <<< "$pairs")
+        [ -n "$v" ] || { echo "$yaml: no variant for label $label" >&2; return 1; }
+        for ((i = 0; i < repeat; i++)); do
+            n=1
+            while [ -e "$out/$label/poc/run-$n" ]; do n=$((n + 1)); done
+            d="$out/$label/poc/run-$n"
+            mkdir -p "$d"
+            echo "$e $label ($v) poc/run-$n"
+            run_poc "$f" --no-model "" "$v" "$d" "$keep" || echo "$e: run-$n of $label failed" >&2
+        done
+    done
+    in_tools env PYTHONPATH=runner python3 -m bench poc-exp-summary "$yaml" "$out"
 }
 
 cmd=${1:-}; shift || true
@@ -556,6 +611,10 @@ build)
 run)
     e=$(experiment_id "${1:?experiment}"); shift
     yaml=$(experiment_file "$e")
+    if [ "$(yaml_field "$yaml" harness)" = poc ]; then
+        run_poc_experiment "$e" "$yaml" "$@"
+        exit
+    fi
     c=$(yaml_field "$yaml" case)
     [ -f "cases/$c/case.yaml" ] || { echo "$yaml: no such case: $c (see cases/)" >&2; exit 1; }
     harness=$(yaml_field "$yaml" harness)
@@ -757,7 +816,7 @@ login)
 check)
     if [ $# -eq 0 ]; then
         for f in experiments/*/experiment.yaml; do
-            grep -q '^scripted_expect:' "$f" && set -- "$@" "$(basename "$(dirname "$f")")"
+            grep -qE '^scripted_expect:|^harness: *poc' "$f" && set -- "$@" "$(basename "$(dirname "$f")")"
         done
     fi
     failed=0
@@ -765,7 +824,11 @@ check)
     for e in "$@"; do
         e=$(experiment_id "$e")
         BENCH_CHECK_DIR=.check "$0" run "$e" --scripted >/dev/null 2>&1 || true
-        in_tools env PYTHONPATH=runner python3 -m bench check "$(experiment_file "$e")" ".check/$e" || failed=1
+        if [ "$(yaml_field "$(experiment_file "$e")" harness)" = poc ]; then
+            in_tools env PYTHONPATH=runner python3 -m bench poc-exp-check "$(experiment_file "$e")" ".check/$e" || failed=1
+        else
+            in_tools env PYTHONPATH=runner python3 -m bench check "$(experiment_file "$e")" ".check/$e" || failed=1
+        fi
     done
     exit "$failed"
     ;;

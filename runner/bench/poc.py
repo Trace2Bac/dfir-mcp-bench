@@ -781,6 +781,12 @@ def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -
             key = next((r[k] for k in _FILE_TEXT_RULES if k in r), None)
             if key and key not in texts:
                 texts[key] = _read_after(Path(_fill(key, env)))
+        # Files an experiment keeps (BENCH_KEEP_FILES, one path a line, ${DB_DIR}
+        # and the like filled in), such as the server's call record.
+        kept: dict[str, bytes | None] = {}
+        for key in filter(None, (k.strip() for k in os.environ.get("BENCH_KEEP_FILES", "").splitlines())):
+            path = Path(_fill(key, env))
+            kept[key] = path.read_bytes() if path.is_file() else None
         log = Path(tmp, "server.log").read_text(errors="replace", **({"encoding": "utf-8"} if nt else {}))
     run = {
         "condition": cond.get("name", "default"),
@@ -792,6 +798,8 @@ def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -
         "server_log": log[-4000:],
         **prep["backing"],
     }
+    if kept:
+        run["_kept"] = kept
     if texts:
         # The whole text is checked (_check); the transcript keeps the start of it.
         run["_file_texts"] = texts
@@ -1621,6 +1629,7 @@ def run_poc(poc_file: str, out_dir: str, with_model: bool = True, models: list[s
     for n in range(repeat):
         runs = {c.get("name", "default"): _run_condition(poc, c, server_cmd) for c in conditions}
         checks = [_check(r, runs) for r in poc.get("expect", [])]
+        kept = {name: r.pop("_kept", {}) for name, r in runs.items()}
         for r in runs.values():
             r.pop("_file_texts", None)
         attempts.append(
@@ -1657,6 +1666,16 @@ def run_poc(poc_file: str, out_dir: str, with_model: bool = True, models: list[s
     elif before and poc.get("model"):
         # --no-model keeps the model result of the run before.
         result["model_result"] = before
+    if any(kept.values()):
+        # The last attempt's kept files, under files/ (files/<condition>/ with more than one condition).
+        result["kept_files"] = {}
+        for name, files in kept.items():
+            for key, data in files.items():
+                rel = Path("files", *([name] if len(kept) > 1 else []), Path(key).name)
+                if data is not None:
+                    (out / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (out / rel).write_bytes(data)
+                result["kept_files"][key if len(kept) == 1 else f"{name}: {key}"] = None if data is None else rel.as_posix()
     (out / "transcript.json").write_text(json.dumps({"attempts": attempts}, ensure_ascii=False, indent=2) + "\n")
     (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return result
