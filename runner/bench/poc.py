@@ -1143,11 +1143,11 @@ def _model_run(
             **os.environ,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             # how long Claude Code waits for the server to start; a slow server got no tools at 120 s
-            "MCP_TIMEOUT": str(int(float(spec.get("mcp_timeout_s", 300)) * 1000)),
+            "MCP_TIMEOUT": str(int(float(spec.get("mcp_timeout_s", 120)) * 1000)),
             # print mode may start the first turn before the server has connected; make it wait
             # (documented: MCP_CONNECTION_NONBLOCKING, CLAUDE_CODE_MCP_STARTUP_WAIT_MS from v2.1.274)
             "MCP_CONNECTION_NONBLOCKING": "0",
-            "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": str(int(float(spec.get("mcp_timeout_s", 300)) * 1000)),
+            "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": str(int(float(spec.get("mcp_timeout_s", 120)) * 1000)),
             "MCP_TOOL_TIMEOUT": "600000",
         }
         started = time.monotonic()

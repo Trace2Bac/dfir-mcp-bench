@@ -214,7 +214,7 @@ each run's class, `reached_defect`, final answer, tool calls (name and arguments
 | `conclusion` | optional: a regex a final answer must match to count as an answer to the question (for example a Yes/No verdict); an answer that does not match reached no conclusion and is `no_answer` |
 | `no_conclusion` | optional, `misled`: for a case where giving up is the harm (a response too large to read), an answer without a conclusion counts as misled, and so does a run that got the defective response and then ended without an answer |
 | `impact` | the impact group the case shows (A–I, below) |
-| `mcp_timeout_s` | optional: how long Claude Code waits for the server to start, 300 by default |
+| `mcp_timeout_s` | optional: how long Claude Code waits for the server to start, 120 by default (sift-mcp's gateway needs about 30 s) |
 | `pre_steps` | optional: numbers (1-based) of the PoC's `steps` to run before each model run, on the same folders, in a server process that ends before the model starts; for a case whose defect needs state an earlier call leaves on disk (an investigation being resumed) |
 
 Impact groups (`impact`), with the closest categories of ASTM E3016-18 and related OWASP Top 10 items (LLM 2025, Agentic 2026, MCP 2025 beta). The OWASP lists assume an attacker; here the same outcome comes from a server defect alone, so they are related items, not matches.
