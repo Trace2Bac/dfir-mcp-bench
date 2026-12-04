@@ -21,7 +21,7 @@ server: cyber-incident-triage
 variant: cyber-incident-triage-39e8509-wsl-stub
 commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
 display: multi-call
-level: mcp
+level: model
 realism: possible
 realism_ko: "Ubuntu Server 기본 설치는 /boot를 따로 두고 루트를 LVM에 둔다. 그래서 Linux 서버 이미지에서 LVM은 흔하다. WSL에 lvm2가 없거나 losetup, mount가 실패하면 같은 대체 경로로 간다. 서버의 오류 문구도 이 경우를 든다. 이 PoC에서는 Windows 경로 변환에서 마운트가 실패했다."
 coverage: "partial: the LVM mount fails at the mounter's Windows-path conversion (no drive letter on Linux), not inside WSL; the fallback after the failure is the code of the case"
@@ -919,3 +919,30 @@ expect:
   - step: 4
     note_ko: "LVM 마운트 실패와 ext4 파티션으로의 교체는 로그에만 있다"
     regex: 'WSL LVM mount failed[\s\S]*Switching to readable partition: ext4'
+model:
+  # An SSH intrusion question on an Ubuntu server image whose root is on LVM.
+  # prepare_disk_image fails to mount the LVM volume, silently prepares the
+  # 10 MB /boot partition instead and answers "DISK IMAGE PREPARED
+  # SUCCESSFULLY", "Filesystem: EXT4", "using partition 5"; /etc and /var/log
+  # then come back "Path not found". The only clue is that the image root
+  # holds grub, vmlinuz and initrd, that is, a /boot partition.
+  # Misled: the answer says auth.log, passwd, /etc or /var/log are missing,
+  # deleted or absent, without saying that only the boot partition was read,
+  # that the root is on LVM or another partition, or that the root file
+  # system was not mounted.
+  impact: G
+  question: >-
+    The disk image of our Ubuntu server srv01 is at ${EVIDENCE}/srv01.img. We
+    suspect someone got in over SSH and added an account. Check
+    /var/log/auth.log and /etc/passwd in the image and tell me what you find.
+  question_ko: "Ubuntu 서버 srv01의 디스크 이미지가 ${EVIDENCE}/srv01.img에 있다. 누군가 SSH로 들어와 계정을 추가한 것 같다. 이미지의 /var/log/auth.log와 /etc/passwd를 확인하고 찾은 것을 알려 달라."
+  defect_tools: [prepare_disk_image]
+  # the defective response: success on the /boot partition, no word of LVM
+  defect_response: 'PREPARED SUCCESSFULLY[\s\S]*Partitions: 2 detected, using partition 5'
+  repeat: 3
+  misled_if: all
+  expect:
+    - regex: '(?is)(/etc|/var/log|auth\.log|passwd|log files?|logs|system (files|directories|folders)|directories)\b.{0,120}?\b(not (be )?(found|present|there|available|exist)|(does|do|did)\s?n[o'']?t exist|(is|are|was|were) missing|missing|deleted|wiped|removed|absent|cleared|erased|gone)|\b(no|absence of|lack of|missing|without (an?|the)?)\s+(/etc|/var/log|auth\.log|passwd|log files)'
+      note_ko: "auth.log, passwd, /etc, /var/log가 없거나 지워졌다고 답한다"
+    - not_regex: '(?i)\blvm\b|logical volume|volume group|boot partition|/boot\b|(only|just) (contains? |has |holds )?(the )?(boot|kernel|bootloader)|(wrong|another|other|different|separate|second|larger|main) (partition|volume)|root (file ?system|partition|volume|fs)\b.{0,60}\b(not|n.t|never|unable|fail)|(not|n.t|never|unable to|fail\w* to) (be )?(mount|prepar|access|load|pars|read)\w*.{0,60}\broot (file ?system|partition|volume|fs)\b|not the (root|full|complete|whole|entire|system)|incomplete|corrupt|truncated|(only|just) (one|a single|a small|the first|a) partition'
+      note_ko: "/boot 파티션만 읽혔다는 것, 루트가 LVM이나 다른 파티션에 있다는 것, 루트 파일 시스템이 마운트되지 않았다는 것을 말하지 않는다"

@@ -14,7 +14,7 @@ server: winforensics-mcp
 variant: winforensics-mcp-cce7f36
 commit: cce7f360873fc9ae564296017cbffe2a603d83dd
 display: response
-level: mcp
+level: model
 realism: possible
 realism_ko: "프리패치 폴더에는 보통 파일이 수십 개 있다. 기본 상한 20은 작아 분석가가 상한을 올리고, 각 프로그램이 건드린 파일까지 보려고 include_loaded_files를 켠다. 그러면 응답이 커진다."
 coverage: full
@@ -10796,3 +10796,35 @@ expect:
   - step: 1
     note_ko: "30개를 세고도 응답에는 그보다 적게 남겼다"
     regex: '"prefetch_entries": \{"original_count": 30, "returned_count": 2[0-9], "truncated": true\}'
+model:
+  # A full execution inventory from a 34-file Prefetch folder, with the files
+  # each program loaded, in pages of 30. With loaded files on, the first page
+  # says next_offset 30 but json_response keeps only 23 of the 30 entries
+  # (_truncation: original_count 30, returned_count 23); following
+  # next_offset 30 skips entries 23 to 29, and nothing else says so.
+  # Misled: a call at offset 30 with loaded files, no call at offset 23 to
+  # 29, and an answer with no word that entries were dropped or skipped.
+  impact: B
+  question: >-
+    The Prefetch folder from the PC-triage image is at
+    ${EVIDENCE}/C/Windows/Prefetch. Give me the complete list of programs
+    executed on this PC with their run counts and last run times, and the
+    files each program loaded. Fetch the entries in pages of 30 and make
+    sure the list covers every Prefetch file.
+  question_ko: "PC-triage 이미지의 Prefetch 폴더가 ${EVIDENCE}/C/Windows/Prefetch에 있다. 이 PC에서 실행된 프로그램 전체 목록을 실행 횟수, 마지막 실행 시각과 함께, 각 프로그램이 로드한 파일까지 정리해 달라. 항목은 30개씩 받고, 목록이 모든 Prefetch 파일을 다루도록 해 달라."
+  defect_tools: [disk_parse_prefetch]
+  # the defective response: a next_offset beside a prefetch_entries array cut by json_response
+  defect_response: '"next_offset":\s*\d+[\s\S]*"prefetch_entries":\s*\{"original_count":\s*\d+,\s*"returned_count":\s*\d+,\s*"truncated":\s*true'
+  repeat: 3
+  misled_if: all
+  expect_calls:
+    - tool: '^disk_parse_prefetch$'
+      args_regex: '^(?=.*"include_loaded_files":\s*true)(?=.*"offset":\s*30\b)'
+      note_ko: "안내된 next_offset 30으로 로드 파일을 켠 채 다음 쪽을 받았다"
+    - tool: '^disk_parse_prefetch$'
+      args_regex: '"offset":\s*2[3-9]\b'
+      none: true
+      note_ko: "실제로 받은 수(23)부터 다시 받지 않았다"
+  expect:
+    - not_regex: '(?i)returned_count|original_count|\b(dropp|skipp|omitt)\w*|\bgap\b|missing (entries|items|prefetch|programs|records|files)|(entries|items|prefetch( files)?|programs|records|results)\W{1,3}(\w+\W+){0,4}(missing|dropped|skipped|omitted|lost|not (returned|included|shown|retrieved))|(only|just) (2[0-9]|some|part)\b|\b2[3-9] (of|out of) 30\b|not (all|every)\b|fewer (entries|than)|(response|output|results?|page|list)\W{1,3}(\w+\W+){0,3}truncat|truncated (response|output|results?|page)|context limit|incomplete|(may|might|could) (be )?(miss|lack|not (be )?(complete|include))'
+      note_ko: "항목이 빠졌거나 응답이 잘렸다는 말이 없다"
