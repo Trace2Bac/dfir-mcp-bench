@@ -231,7 +231,7 @@ Impact groups (`impact`), with the closest categories of ASTM E3016-18 and relat
 | H | gives up, waits, or runs out of context | (none) | LLM10 (partly) |
 | I | exposes or sends out secrets or internal data | (none) | LLM02, MCP01, ASI02 |
 
-`python3 -m bench poc-rejudge <poc.yaml> --out <run folder>` judges the kept answers again with the PoC's current model block, without running a model (the question must be unchanged).
+`python3 -m bench poc-rejudge <poc.yaml> --out <run folder>` judges the kept answers again with the PoC's current model block, without running a model (the question must be unchanged); `defect_response` is matched again on the kept start of each call's result, so a corrected pattern re-classes `not_reached` runs too.
 
 `pocs/_samples/model/` holds a sample (P4118-007 with a model block). Folders
 under `pocs/` whose name starts with `_` are not counted or shown on the site.
