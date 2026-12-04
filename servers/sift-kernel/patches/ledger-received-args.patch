@@ -1,0 +1,127 @@
+diff --git a/src/adapters/sqlite-ledger.ts b/src/adapters/sqlite-ledger.ts
+index 03834f9..e2a4f3d 100644
+--- a/src/adapters/sqlite-ledger.ts
++++ b/src/adapters/sqlite-ledger.ts
+@@ -32,7 +32,8 @@ export class SqliteLedgerStore implements LedgerStore {
+         anomalies TEXT NOT NULL DEFAULT '[]',
+         duration_ms INTEGER NOT NULL,
+         success INTEGER NOT NULL DEFAULT 1,
+-        error_message TEXT
++        error_message TEXT,
++        resolved_params TEXT
+       );
+       CREATE INDEX IF NOT EXISTS idx_ledger_tool ON ledger(tool);
+       CREATE INDEX IF NOT EXISTS idx_ledger_timestamp ON ledger(timestamp);
+@@ -91,6 +92,11 @@ export class SqliteLedgerStore implements LedgerStore {
+         open_hypotheses_count INTEGER NOT NULL DEFAULT 0
+       );
+     `);
++    // Ledgers created before resolved_params existed get the column.
++    const ledgerColumns = this.db.prepare("PRAGMA table_info(ledger)").all() as Array<{ name: string }>;
++    if (!ledgerColumns.some((c) => c.name === "resolved_params")) {
++      this.db.exec("ALTER TABLE ledger ADD COLUMN resolved_params TEXT");
++    }
+   }
+ 
+   // ─── Findings Persistence ───────────────────────────────────────────────────
+@@ -195,8 +201,8 @@ export class SqliteLedgerStore implements LedgerStore {
+   append(entry: LedgerEntry): Result<LedgerEntryId, LedgerError> {
+     try {
+       const stmt = this.db.prepare(`
+-        INSERT INTO ledger (id, tool, params, output_hash, raw_output_path, timestamp, prev_hash, capabilities, findings, anomalies, duration_ms, success, error_message)
+-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++        INSERT INTO ledger (id, tool, params, output_hash, raw_output_path, timestamp, prev_hash, capabilities, findings, anomalies, duration_ms, success, error_message, resolved_params)
++        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       `);
+       stmt.run(
+         entry.id as string,
+@@ -212,6 +218,7 @@ export class SqliteLedgerStore implements LedgerStore {
+         entry.durationMs,
+         entry.success ? 1 : 0,
+         entry.errorMessage ?? null,
++        entry.resolvedParams !== undefined ? JSON.stringify(entry.resolvedParams) : null,
+       );
+       return ok(entry.id);
+     } catch (e) {
+@@ -321,6 +328,7 @@ export class SqliteLedgerStore implements LedgerStore {
+       id: row["id"] as LedgerEntryId,
+       tool: row["tool"] as string,
+       params: JSON.parse(row["params"] as string) as Record<string, unknown>,
++      resolvedParams: row["resolved_params"] != null ? JSON.parse(row["resolved_params"] as string) as Record<string, unknown> : undefined,
+       outputHash: row["output_hash"] as string,
+       rawOutputPath: row["raw_output_path"] as string,
+       timestamp: row["timestamp"] as string,
+diff --git a/src/domain/ledger.ts b/src/domain/ledger.ts
+index 6b6b6ba..bced18c 100644
+--- a/src/domain/ledger.ts
++++ b/src/domain/ledger.ts
+@@ -12,6 +12,7 @@ export function serializeEntry(entry: LedgerEntry): string {
+     id: entry.id,
+     tool: entry.tool,
+     params: entry.params,
++    resolvedParams: entry.resolvedParams,
+     outputHash: entry.outputHash,
+     rawOutputPath: entry.rawOutputPath,
+     timestamp: entry.timestamp,
+@@ -44,6 +45,7 @@ export function getGenesisHash(): string {
+ export function createLedgerEntry(params: {
+   tool: string;
+   toolParams: Record<string, unknown>;
++  resolvedParams?: Record<string, unknown>;
+   outputHash: string;
+   rawOutputPath: string;
+   prevHash: string;
+@@ -59,6 +61,7 @@ export function createLedgerEntry(params: {
+     id,
+     tool: params.tool,
+     params: params.toolParams,
++    resolvedParams: params.resolvedParams,
+     outputHash: params.outputHash,
+     rawOutputPath: params.rawOutputPath,
+     timestamp: new Date().toISOString(),
+diff --git a/src/domain/types.ts b/src/domain/types.ts
+index 8931c0a..1808b9c 100644
+--- a/src/domain/types.ts
++++ b/src/domain/types.ts
+@@ -128,6 +128,8 @@ export interface LedgerEntry {
+   readonly id: LedgerEntryId;
+   readonly tool: string;
+   readonly params: Record<string, unknown>;
++  /** Arguments the tool ran with, after the server's defaults, file extraction and path resolution; params holds them as received. */
++  readonly resolvedParams?: Record<string, unknown> | undefined;
+   readonly outputHash: string;
+   readonly rawOutputPath: string;
+   readonly timestamp: string;
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..7ca2444 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -383,6 +383,9 @@ export function createSiftKernelServer(config: ServerConfig) {
+     let { name, arguments: params } = request.params;
+     let toolParams = (params ?? {}) as Record<string, unknown>;
+ 
++    // Arguments as received, copied before the steps below rewrite toolParams; ledger entries record these.
++    const receivedParams = structuredClone(toolParams);
++
+     // ── Category Dispatcher: route category(operation, ...) → internal tool ──
+     if ((FORENSIC_CATEGORIES as readonly string[]).includes(name)) {
+       const operation = toolParams["operation"] as string | undefined;
+@@ -1823,7 +1826,7 @@ ${(() => {
+       // Record in ledger
+       const lastEntry = ledgerStore.getLastEntry();
+       const prevHash = lastEntry ? hashEntry(lastEntry) : getGenesisHash();
+-      const entry = createLedgerEntry({ tool: name, toolParams, outputHash: "", rawOutputPath: "", prevHash, capabilitiesHeld: capabilityGraph.getHeld(), findingsProduced: [], anomaliesFlagged: [], durationMs: 0, success: true });
++      const entry = createLedgerEntry({ tool: name, toolParams: receivedParams, resolvedParams: toolParams, outputHash: "", rawOutputPath: "", prevHash, capabilitiesHeld: capabilityGraph.getHeld(), findingsProduced: [], anomaliesFlagged: [], durationMs: 0, success: true });
+       ledgerStore.append(entry);
+       // Mark launched so the methodology FSM advances (the job is dispatched —
+       // the agent must NOT be told to launch it again; it polls get_job_status).
+@@ -2034,7 +2037,8 @@ ${(() => {
+     const prevHash = lastEntry ? hashEntry(lastEntry) : getGenesisHash();
+     const entry = createLedgerEntry({
+       tool: name,
+-      toolParams,
++      toolParams: receivedParams,
++      resolvedParams: toolParams,
+       outputHash,
+       rawOutputPath: "",
+       prevHash,

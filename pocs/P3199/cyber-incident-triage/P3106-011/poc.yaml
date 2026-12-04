@@ -11,6 +11,10 @@
 # (ProgramId, FileId, LowerCaseLongPath, Name, Publisher, Version, LinkDate,
 # Size, ...) and the other Root\Inventory* keys empty; the image's
 # AmcacheParser 2026.10.1 reads them as "new format" and writes its CSVs.
+# Server-log check added 2026-12-04: the matrix case names the server log and
+# the response, and P3199 is about the call record, so the PoC also checks the
+# Executing line in the server log (copied to ${OUTSIDE}/mcp_server.log by the
+# recorder service below). The response check is kept.
 case_id: P3106-011
 problem: P3199
 server: cyber-incident-triage
@@ -21,12 +25,24 @@ level: mcp
 realism: common
 realism_ko: 수집 폴더 이름(`HR LT14`, `Triage Output`)이나 사용자 폴더에 공백이 있는 일은 흔하다.
 coverage: full
-summary: analyze_amcache on '.../HR LT14/Triage Output/Amcache.hve' succeeds, and its Command line reads '... -f .../HR LT14/Triage Output/Amcache.hve --csv ... -i --mp' with no quoting, so the record does not show which words were one argument.
-summary_ko: 공백이 든 경로의 `Amcache.hve`를 분석하면 응답의 `Command` 줄이 따옴표 없이 이어져, 어디까지가 한 인자인지 알 수 없다.
-symptom_ko: "분석은 성공한다. 응답의 `Command:`는 `.../AmcacheParser.exe -f /.../evidence/HR LT14/Triage Output/Amcache.hve --csv /.../AmcacheParser_amcache -i --mp`이다. `Command` 줄만으로는 `-f`의 값이 어디까지인지 가릴 수 없다. 같은 응답의 `Path` 줄과 `Output Directory` 줄에는 두 값이 따로 있다."
+summary: analyze_amcache on '.../HR LT14/Triage Output/Amcache.hve' succeeds, and the server log's Executing line and the response's Command line both read '... -f .../HR LT14/Triage Output/Amcache.hve --csv ... -i --mp' with no quoting, so the record does not show which words were one argument.
+summary_ko: 공백이 든 경로의 `Amcache.hve`를 분석하면 서버 로그의 `Executing:` 줄과 응답의 `Command` 줄이 따옴표 없이 이어져, 어디까지가 한 인자인지 알 수 없다.
+symptom_ko: "분석은 성공한다. 서버 로그의 `Executing:` 줄과 응답의 `Command:`는 모두 `.../AmcacheParser.exe -f /.../evidence/HR LT14/Triage Output/Amcache.hve --csv /.../AmcacheParser_amcache -i --mp`이다. 이 두 줄만으로는 `-f`의 값이 어디까지인지 가릴 수 없다. 같은 응답의 `Path` 줄과 `Output Directory` 줄에는 두 값이 따로 있다."
 expected_ko: 실제 실행한 인자를 경계가 남는 꼴(`shlex.join`이나 인자 목록)로 기록하고 응답에 실어야 한다.
 impact_ko: "모델이나 분석가가 이 명령을 그대로 다시 실행하면 다른 인자로 실행되어 같은 결과를 재현하지 못한다."
 setup_ko: 트리아지 수집본 폴더 `HR LT14/Triage Output`에 있는 `Amcache.hve`를 분석했다. 하이브는 정상이다.
+services:
+- name: copy-server-log
+  text: |
+    #!/bin/sh
+    # Recorder: the server log is named mcp_server_<start time>.log; this copies it to one known name.
+    # When stopped (the runner sends SIGTERM after the last call) it copies the files
+    # below to fixed paths for the file checks. It writes nothing the server reads.
+    copy() {
+      cat ${DB_DIR}/forensic_output/logs/mcp_server_*.log > ${OUTSIDE}/mcp_server.log 2>/dev/null
+    }
+    trap 'copy; exit 0' TERM
+    while :; do sleep 0.2; done
 fixture:
 - path: HR LT14/Triage Output/Amcache.hve
   base64: |
@@ -259,3 +275,6 @@ expect:
 - step: 1
   note_ko: Command 줄은 공백 경로를 따옴표 없이 잇는다
   regex: 'Command\*\*: /opt/cyber-incident-triage/Tools/kape_binaries/Modules/bin/AmcacheParser\.exe -f /\S+/evidence/HR LT14/Triage Output/Amcache\.hve --csv /opt/cyber-incident-triage/forensic_output/cases/local_analysis/amcache/AmcacheParser_amcache -i --mp\n'
+- file_regex: ${OUTSIDE}/mcp_server.log
+  pattern: 'Executing: /opt/cyber-incident-triage/Tools/kape_binaries/Modules/bin/AmcacheParser\.exe -f /\S+/evidence/HR LT14/Triage Output/Amcache\.hve --csv /opt/cyber-incident-triage/forensic_output/cases/local_analysis/amcache/AmcacheParser_amcache -i --mp\n'
+  note_ko: 서버 로그의 Executing 줄이 공백 경로를 따옴표 없이 잇는다

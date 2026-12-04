@@ -1,0 +1,101 @@
+# EXP-3014: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Record every tool call mcp-dfir receives in its command history"
+title_ko: "mcp-dfir가 받은 도구 호출을 모두 명령 기록에 남기기"
+server: mcp-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch record-every-call for matrix problem P3075 (case
+  P3075-005).
+
+  - Before: only container commands and successful symbol downloads add an
+    entry to the command history (command_history.json, each entry's result
+    in command_history/<number>.txt). Seven tools have no history code,
+    FastMCP rejects a call before any tool code runs, and run_grep's decode
+    error ends the call after grep ran but before the entry is added.
+  - So none of those calls is in the record, and the numbers of the entries
+    that are run on with no gap, as if nothing had happened in between.
+  - After: a call that adds no entry of its own gets one, with the tool name,
+    the arguments as received, exit code 0 or 1, and the response or the
+    error as its result file.
+change_ko: |
+  매트릭스 문제 P3075(사례 P3075-005)에 대한 우리 patch record-every-call을 검증한 테스트입니다.
+
+  - 수정 전: 컨테이너에서 실행한 명령과 성공한 기호 내려받기만 명령 기록(command_history.json, 항목마다 결과 본문 command_history/<번호>.txt)에 항목을 남깁니다. 도구 일곱 개에는 기록 코드가 없고, FastMCP는 도구 코드가 실행되기 전에 호출을 거부하며, run_grep의 해독 오류는 grep을 실행한 뒤 항목을 남기기 전에 호출을 끝냅니다.
+  - 그래서 그 호출들이 호출 기록에 하나도 없고, 남은 항목의 번호가 빈 곳 없이 이어져 그 사이에 아무 일도 없었던 것처럼 보였습니다.
+  - 수정 후: 스스로 항목을 남기지 않은 호출에 도구 이름, 받은 그대로의 인자, exit code 0 또는 1, 응답이나 오류 문구를 결과 파일로 둔 항목을 남깁니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3075-005
+  - https://github.com/Androsh7/mcp_dfir/blob/305fcadb784f4f3e80cc8f8287b0ea57a007f8a5/mcp_dfir/docker_manager.py#L82-L88
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3075-005
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record
+# (command_history.json) and three result files. Number 3 is the grep -c
+# before the patch and the first get_command_history call after it; after
+# it, number 13 is the run_grep -a that ended with the decode error and
+# number 14 the grep -c.
+keep_files: ${DB_DIR}/case/analysis/command_history.json ${DB_DIR}/case/analysis/command_history/3.txt ${DB_DIR}/case/analysis/command_history/13.txt ${DB_DIR}/case/analysis/command_history/14.txt
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC reads command_history.json,
+# the result folder and get_command_history, which reads the same list back,
+# so the scores name the call record, not the tool output.
+# The checks of Q2 and Q3 look at numbers and at the result folder, which
+# change once any earlier call is recorded; that the rejected calls and the
+# run_grep -a have their own entries is shown by the kept
+# command_history.json (numbers 9, 10 and 13).
+answered_from: call record
+questions:
+  - id: Q1
+    text: Can the call record tell that list_files, get_command_history, get_command_result and the four note tools were called?
+    text_ko: 호출 기록으로 list_files, get_command_history, get_command_result와 메모 도구 네 개를 불렀는지 알 수 있나요?
+    checks: [2, 14]
+  - id: Q2
+    text: Can the call record tell that a run_grep rejected by argument validation and a call of the unknown tool run_yara were made?
+    text_ko: 호출 기록으로 인자 검증에서 거부된 run_grep와 없는 도구 run_yara 호출이 있었는지 알 수 있나요?
+    checks: [7, 8]
+  - id: Q3
+    text: Can the call record tell that a run_grep -a ran grep and ended with a decode error?
+    text_ko: 호출 기록으로 grep을 실행하고 해독 오류로 끝난 run_grep -a 호출이 있었는지 알 수 있나요?
+    checks: [11, 13]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. Check 12 (get_command_result number 3 is
+# the grep -c count) is in neither list: the PoC asks for number 3, which is
+# the grep -c before the patch and the first get_command_history call after
+# it, where the grep -c is number 14 (kept above).
+normal_checks: [1, 3, 4, 5, 6, 9, 10]
+
+# Server versions, by label (servers/mcp-dfir/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mcp-dfir-305fcad # the analysed commit
+  after: mcp-dfir-305fcad-record-calls # plus record-every-call
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/6 }
+  after: { questions: 3/3, facts: 6/6 }
+
+conclusion: |
+  After the patch, every call the server receives is in its command history.
+
+  - Before: the seven calls of tools with no history code, the two rejected
+    calls and the run_grep that ended with a decode error leave nothing; the
+    record holds three greps numbered 1, 2 and 3 (0 of 3 questions, 0 of 6
+    facts).
+  - After: each of those calls has an entry with its tool name, its
+    arguments and exit code 0 or 1, and a result file with the response or
+    the error (3 of 3, 6 of 6). Calls that already added an entry (the
+    greps) add no second one.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 서버가 받은 호출이 모두 명령 기록에 남습니다.
+
+  - 수정 전: 기록 코드가 없는 도구 일곱 개의 호출, 거부된 호출 두 개, 해독 오류로 끝난 run_grep이 아무것도 남기지 않고, 기록에는 grep 세 건이 1, 2, 3번으로만 있습니다(질문 0/3, 사실 0/6).
+  - 수정 후: 그 호출마다 도구 이름, 인자, exit code 0 또는 1이 적힌 항목과 응답이나 오류 문구가 담긴 결과 파일이 남습니다(3/3, 6/6). 이미 항목을 남긴 호출(grep)에는 둘째 항목을 더하지 않습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

@@ -1,0 +1,195 @@
+# Changes to mcp-dfir that the experiments test, one entry each: what it
+# changes and why. Shown on the site's patch pages next to the diff. Same
+# format as servers/mulder/patches.yaml.
+
+record-every-call.patch:
+  title: "Every tool call leaves an entry in the command history"
+  title_ko: "도구 호출마다 명령 기록에 항목이 남음"
+  summary: |
+    mcp-dfir keeps its record in the command history: command_history.json
+    lists entries by number, and command_history/<number>.txt holds each
+    entry's result. get_command_history and get_command_result read them
+    back, and the server's instructions tell the model to review them first.
+
+    - Before: an entry is added only after a container command
+      (exec_stream) or a successful symbol download or search. The seven
+      tools with no history code (list_files, get_command_history,
+      get_command_result and the four note tools), a call FastMCP rejects
+      before any tool code runs (bad arguments, an unknown tool name), a
+      check that refuses the call (run_find's -exec, the path checks of
+      unzip_file and untar_file), a failed download, and an error after the
+      command ran (run_grep's decode error) leave nothing. The numbers of the
+      entries left run on with no gap.
+    - After: FastMCP.call_tool, which every tool call goes through, is
+      overridden. A call that added no entry of its own gets one, numbered
+      like any other: the command is mcp_dfir:call:<tool>(<arguments as
+      received, JSON>), the exit code is 0 for a normal response and 1 for
+      an error, and the result file holds the response text or the error.
+      A call that ends in an error always gets that entry, even after
+      entries of its own. The tools' responses do not change.
+  summary_ko: |
+    mcp-dfir의 기록은 명령 기록입니다. command_history.json에 번호를 붙인 항목이 있고, command_history/<번호>.txt에 항목마다 결과 본문이 있습니다. get_command_history와 get_command_result가 이를 다시 보여 주고, 서버 안내는 모델에게 이를 먼저 보라고 합니다.
+
+    - 수정 전: 컨테이너 명령(exec_stream)이나 성공한 기호 내려받기와 검색 뒤에만 항목이 생깁니다. 기록 코드가 없는 도구 일곱 개(list_files, get_command_history, get_command_result, 메모 도구 넷), 도구 코드가 실행되기 전에 FastMCP가 거부한 호출(잘못된 인자, 없는 도구 이름), 검사에서 거부된 호출(run_find의 -exec, unzip_file과 untar_file의 경로 검사), 실패한 내려받기, 명령을 실행한 뒤의 오류(run_grep의 해독 오류)는 아무것도 남기지 않습니다. 남은 항목의 번호는 빈 곳 없이 이어집니다.
+    - 수정 후: 모든 도구 호출이 지나는 FastMCP.call_tool을 덮어씁니다. 스스로 항목을 남기지 않은 호출에 다른 항목과 같은 방식으로 번호를 붙인 항목을 하나 남깁니다. command는 mcp_dfir:call:<도구>(<받은 그대로의 인자, JSON>), exit code는 정상 응답이면 0, 오류면 1이고, 결과 파일에는 응답 글이나 오류 문구가 들어갑니다. 오류로 끝난 호출은 스스로 남긴 항목이 있어도 이 항목을 남깁니다. 도구의 응답은 바뀌지 않습니다.
+  changes:
+    - "server.py: RecordedFastMCP overrides call_tool and adds an entry for each call that added none, and for each call that ended in an error"
+    - "The entry's command names the tool and the arguments as received; exit code 0 or 1; the response or the error is its result file"
+  changes_ko:
+    - "server.py: RecordedFastMCP가 call_tool을 덮어써, 항목을 남기지 않은 호출과 오류로 끝난 호출에 항목을 남김"
+    - "항목의 command에 도구 이름과 받은 그대로의 인자를 적고, exit code는 0 또는 1, 응답이나 오류 문구를 결과 파일로 둠"
+  known_issues: |
+    Numbers now count calls, not only commands: a command's number is
+    larger than before, and a number taken from an earlier run of the same
+    steps can name another entry (the PoC of case P3075-005 asks for number 3,
+    which becomes a get_command_history call). Each call is told its own
+    number only when its tool returns an entry (the command tools).
+
+    The exit code of a call entry is 0 for a normal response and 1 for an
+    error; it is not a process's exit code, and a normal response can still
+    describe a failure.
+
+    A call whose tool added its own entry keeps that entry only: its command
+    is the command run, not the tool's arguments (a run_grep with an extra
+    argument records only the grep).
+
+    The read tools (get_command_history, get_command_result and the note
+    readers) add entries too, and their result files repeat what they
+    returned.
+
+    Whether a call added an entry is told by the length of the list before
+    and after it. The tools are synchronous functions, so no other call runs
+    in between; an async tool would need a per-call mark.
+
+    date_run has no time zone, as before (P3191).
+  known_issues_ko: |
+    번호가 명령만이 아니라 호출을 셉니다. 명령의 번호가 전보다 커지고, 같은 단계를 앞서 실행해서 얻은 번호가 다른 항목을 가리킬 수 있습니다(사례 P3075-005의 PoC는 3번을 묻는데, 수정 후 3번은 get_command_history 호출입니다). 호출이 자기 번호를 응답으로 받는 것은 도구가 항목을 돌려줄 때(명령 도구)뿐입니다.
+
+    호출 항목의 exit code는 정상 응답이면 0, 오류면 1입니다. 프로세스의 exit code가 아니고, 정상 응답이 실패를 설명할 수도 있습니다.
+
+    도구가 스스로 항목을 남긴 호출은 그 항목만 남습니다. 그 command는 실행한 명령이지 도구의 인자가 아닙니다(여분 인자를 준 run_grep은 grep만 남습니다).
+
+    읽기 도구(get_command_history, get_command_result, 메모 읽기)도 항목을 남기고, 그 결과 파일에는 돌려준 내용이 다시 들어갑니다.
+
+    호출이 항목을 남겼는지는 호출 앞뒤의 목록 길이로 봅니다. 도구가 모두 동기 함수라 그 사이에 다른 호출이 실행되지 않습니다. 비동기 도구가 생기면 호출마다 표시가 필요합니다.
+
+    date_run에는 전처럼 시간대가 없습니다(P3191).
+
+history-number-lock.patch:
+  title: "Server processes on one case folder never give the same command history number"
+  title_ko: "같은 사건 폴더의 서버 프로세스들이 같은 명령 기록 번호를 주지 않음"
+  summary: |
+    A command history entry is found by its number: get_command_result
+    takes the number, looks it up in the list and reads the result from
+    command_history/<number>.txt.
+
+    - Before: CommandHistoryManager read command_history.json once, when
+      the process started, numbered a new entry len(list) + 1 from its own
+      list in memory, and wrote that list over command_history.json. Two
+      server processes on one case folder (two Claude sessions on the same
+      --case-dir) both gave number 1; the second wrote its result over 1.txt
+      and its list over the first's entry, and get_command_result(1) in the
+      first process returned the other's result under its own command.
+    - After: adding an entry, reading the history and reading a result each
+      hold one lock that every server process on the case folder shares
+      (analysis/command_history.lock) and read command_history.json back
+      from disk first. A new entry gets the largest number on disk plus one,
+      so no two processes give the same number, and the list file keeps
+      every process's entries. Numbers stay integers, so get_command_result
+      and the history format do not change.
+  summary_ko: |
+    명령 기록 항목은 번호로 찾습니다. get_command_result는 번호를 받아 목록에서 찾고, 결과 본문은 command_history/<번호>.txt에서 읽습니다.
+
+    - 수정 전: CommandHistoryManager가 프로세스를 시작할 때 command_history.json을 한 번만 읽고, 새 항목의 번호를 메모리의 자기 목록으로 len(목록) + 1로 정하고, 그 목록으로 command_history.json을 덮어썼습니다. 같은 사건 폴더의 서버 프로세스 둘(같은 --case-dir을 쓰는 Claude 세션 둘)이 모두 1번을 주었고, 두 번째 프로세스가 1.txt를 자기 결과로, 목록을 자기 항목으로 덮어써, 첫 프로세스의 get_command_result(1)이 자기 명령 자리에 다른 프로세스의 결과를 돌려주었습니다.
+    - 수정 후: 항목을 더할 때, 기록을 읽을 때, 결과를 읽을 때 사건 폴더의 모든 서버 프로세스가 함께 쓰는 잠금(analysis/command_history.lock)을 잡고 먼저 디스크의 command_history.json을 다시 읽습니다. 새 항목은 디스크에 있는 가장 큰 번호에 1을 더한 번호를 받아 두 프로세스가 같은 번호를 주지 않고, 목록 파일에 모든 프로세스의 항목이 남습니다. 번호는 정수 그대로라 get_command_result와 기록 형식은 바뀌지 않습니다.
+  changes:
+    - "data_manager.py: CommandHistoryManager.locked() takes an exclusive lock on analysis/command_history.lock (fcntl.flock, msvcrt.locking on Windows) and reloads the list from command_history.json"
+    - "add_command gives the largest number on disk plus one under that lock; get_command and the new get_command_list read under it"
+    - "tools/history.py: get_command_history returns get_command_list(), the list read back from disk"
+  changes_ko:
+    - "data_manager.py: CommandHistoryManager.locked()가 analysis/command_history.lock에 배타 잠금(fcntl.flock, Windows에서는 msvcrt.locking)을 잡고 command_history.json에서 목록을 다시 읽음"
+    - "add_command는 그 잠금 아래에서 디스크의 가장 큰 번호에 1을 더한 번호를 줌. get_command와 새 get_command_list도 그 잠금 아래에서 읽음"
+    - "tools/history.py: get_command_history가 디스크에서 다시 읽은 목록(get_command_list())을 돌려줌"
+  known_issues: |
+    A process's history now lists the entries other processes on the case
+    folder added, as the list file does. A number taken from another
+    process's response reads that process's result.
+
+    The case folder gets a lock file, analysis/command_history.lock (empty).
+    The lock is advisory: an older mcp-dfir on the same case folder does not
+    take it and can still write over the list.
+
+    Only the Linux path ran in the bench; the Windows lock (msvcrt.locking)
+    was not run.
+
+    With record-every-call (P3075), which tells whether a call added an entry
+    by the length of the list before and after it, the list read back from
+    disk also grows by other processes' entries; the two together need a
+    per-call mark of the entries the call added.
+  known_issues_ko: |
+    한 프로세스의 기록에 같은 사건 폴더의 다른 프로세스가 더한 항목도 나옵니다(목록 파일과 같습니다). 다른 프로세스의 응답에서 얻은 번호로는 그 프로세스의 결과를 읽습니다.
+
+    사건 폴더에 빈 잠금 파일 analysis/command_history.lock이 생깁니다. 잠금은 권고 잠금이라, 같은 사건 폴더에서 수정 전 mcp-dfir이 돌면 잠금을 잡지 않고 목록을 덮어쓸 수 있습니다.
+
+    bench에서는 Linux 경로만 실행했습니다. Windows 잠금(msvcrt.locking)은 실행하지 않았습니다.
+
+    record-every-call(P3075)은 호출 앞뒤의 목록 길이로 그 호출이 항목을 남겼는지 보는데, 디스크에서 다시 읽은 목록은 다른 프로세스의 항목으로도 길어집니다. 두 patch를 함께 쓰려면 호출이 남긴 항목을 호출마다 표시해야 합니다.
+
+call-id-per-call.patch:
+  title: "The command history entries of one tool call carry one call ID"
+  title_ko: "도구 호출 하나가 남긴 명령 기록 항목에 같은 호출 ID가 적힘"
+  summary: |
+    An entry of the command history holds number, command, date_run and
+    exit_code; each is numbered on its own by CommandHistoryManager.
+
+    - Before: a tool call that adds more than one entry left nothing that
+      ties them together. download_windows_symbol adds one entry for the
+      PDB download (_download_windows_pdb) and one for the pdbconv
+      conversion (exec_stream), numbered 1 and 2, and the history shows them
+      as two unrelated commands.
+    - After: FastMCP.call_tool, which every tool call goes through, is
+      overridden to give the call one ID (uuid4, 32 hex digits) in a
+      context variable for the length of the call. Every CommandRecord made
+      during the call takes it as call_id, and the entry and the summary the
+      tool returns carry it. The two entries of one download_windows_symbol
+      call carry the same call_id, and two calls carry different ones.
+  summary_ko: |
+    명령 기록 항목에는 number, command, date_run, exit_code가 있고, CommandHistoryManager가 항목마다 따로 번호를 매깁니다.
+
+    - 수정 전: 항목을 둘 이상 남기는 도구 호출에서 그 항목들을 묶는 값이 없었습니다. download_windows_symbol은 PDB 받기(_download_windows_pdb)와 pdbconv 변환(exec_stream)에 항목을 하나씩, 1번과 2번으로 남기고, 기록에는 서로 관계없는 두 명령으로 나왔습니다.
+    - 수정 후: 모든 도구 호출이 지나는 FastMCP.call_tool을 덮어써, 호출마다 ID 하나(uuid4, 16진수 32자리)를 정해 호출이 끝날 때까지 맥락 변수에 둡니다. 호출 중에 만든 CommandRecord는 그 값을 call_id로 받고, 기록 항목과 도구가 돌려주는 요약에 같은 값이 실립니다. download_windows_symbol 한 번이 남긴 두 항목은 같은 call_id를, 서로 다른 호출은 다른 call_id를 싣습니다.
+  changes:
+    - "tools/models.py: context variable current_call_id; CommandRecord.call_id defaults to it (a new ID outside a call) and CommandRecordSummary carries call_id"
+    - "server.py: CallIdFastMCP overrides call_tool to set a new call ID for the call and reset it after"
+    - "data_manager.py: get_command keeps the entry's call_id"
+  changes_ko:
+    - "tools/models.py: 맥락 변수 current_call_id를 두고, CommandRecord.call_id의 기본값을 그 값(호출 밖이면 새 ID)으로, CommandRecordSummary에 call_id를 더함"
+    - "server.py: CallIdFastMCP가 call_tool을 덮어써 호출마다 새 호출 ID를 정하고 끝나면 되돌림"
+    - "data_manager.py: get_command가 항목의 call_id를 그대로 둠"
+  known_issues: |
+    Entries written before the patch have no call_id and read back with
+    call_id null.
+
+    Only tools that return an entry (the command tools) carry the call ID
+    in their response. An error response carries none, and a call that ends
+    in an error or a tool with no history code leaves no entry to carry it
+    (P3075).
+
+    The ID is random (122 bits), not checked against the record.
+
+    The ID is passed in a context variable. The tools are synchronous and
+    run in the request's task; a tool that ran its work in another thread
+    would have to carry the context over.
+
+    record-every-call (P3075) overrides the same call_tool; the two together
+    need one override that sets the call ID before it records the call.
+  known_issues_ko: |
+    patch 전에 쓴 항목에는 call_id가 없어 null로 읽힙니다.
+
+    응답에 호출 ID가 실리는 것은 항목을 돌려주는 도구(명령 도구)뿐입니다. 오류 응답에는 실리지 않고, 오류로 끝난 호출이나 기록 코드가 없는 도구는 ID를 실을 항목을 남기지 않습니다(P3075).
+
+    ID는 난수(122비트)이고, 기록과 대조해 겹침을 확인하지 않습니다.
+
+    ID는 맥락 변수로 전합니다. 도구가 동기 함수라 요청의 task 안에서 실행됩니다. 일을 다른 스레드에서 하는 도구가 생기면 맥락을 넘겨야 합니다.
+
+    record-every-call(P3075)도 같은 call_tool을 덮어씁니다. 함께 쓰려면 덮어쓰기 하나에서 호출 ID를 먼저 정한 뒤 호출을 기록해야 합니다.

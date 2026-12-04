@@ -1,0 +1,94 @@
+# EXP-3027: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Give command history numbers no two mcp-dfir processes share"
+title_ko: "mcp-dfir 서버 프로세스 둘이 같은 명령 기록 번호를 주지 않게 하기"
+server: mcp-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch history-number-lock for matrix problem P3080 (case
+  P3080-002).
+
+  - Before: each server process read command_history.json once, when it
+    started, numbered a new command from its own list in memory, and wrote
+    that list over command_history.json; get_command_result found the number
+    in that list and read the result from command_history/<number>.txt on
+    disk.
+  - So two processes on one case folder both gave number 1, the second wrote
+    its own result over 1.txt and its own list over the first's entry, and
+    get_command_result(1) in the first process returned the other process's
+    result.
+  - After: a number is given under a lock every process on the case folder
+    shares, from the list read back from disk, and the list is read back from
+    disk when the history or a result is read.
+change_ko: |
+  매트릭스 문제 P3080(사례 P3080-002)에 대한 우리 patch history-number-lock을 검증한 테스트입니다.
+
+  - 수정 전: 서버 프로세스는 시작할 때 command_history.json을 한 번만 읽고, 새 명령의 번호를 메모리의 자기 목록으로 정하고, 그 목록으로 command_history.json을 덮어썼습니다. get_command_result는 그 목록에서 번호를 찾고 결과 본문은 디스크의 command_history/<번호>.txt에서 읽었습니다.
+  - 그래서 같은 사건 폴더의 두 프로세스가 모두 1번을 주었고, 두 번째 프로세스가 1.txt를 자기 결과로, 목록을 자기 항목으로 덮어써, 첫 프로세스의 get_command_result(1)이 다른 프로세스의 결과를 돌려주었습니다.
+  - 수정 후: 사건 폴더의 모든 프로세스가 함께 쓰는 잠금 아래에서 디스크의 목록을 다시 읽어 번호를 정하고, 기록과 결과를 읽을 때도 디스크의 목록을 다시 읽습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3080-002
+  - https://github.com/Androsh7/mcp_dfir/blob/305fcadb784f4f3e80cc8f8287b0ea57a007f8a5/mcp_dfir/data_manager.py#L44-L49
+  - https://github.com/Androsh7/mcp_dfir/blob/305fcadb784f4f3e80cc8f8287b0ea57a007f8a5/mcp_dfir/data_manager.py#L51-L61
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3080-002
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record
+# (command_history.json) and the result files of numbers 1 and 2. Before the
+# patch there is no 2.txt, and 1.txt is the other process's count.
+keep_files: ${DB_DIR}/case/analysis/command_history.json ${DB_DIR}/case/analysis/command_history/1.txt ${DB_DIR}/case/analysis/command_history/2.txt
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC reads command_history.json,
+# get_command_history and get_command_result, which read the same record
+# back, so the scores name the call record, not the tool output.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Do the commands of two server processes on one case folder get different numbers in the command history?
+    text_ko: 같은 사건 폴더를 쓰는 두 서버 프로세스의 명령이 명령 기록에서 서로 다른 번호를 받나요?
+    checks: [4, 7]
+  - id: Q2
+    text: Does get_command_result(1) return the result of number 1, the grep of auth.log?
+    text_ko: get_command_result(1)이 1번 항목인 auth.log grep의 결과를 돌려주나요?
+    checks: [6]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. Check 5 (this process's history lists
+# number 1 as the auth.log grep and nothing else) is in neither list: number
+# 1 is the auth.log grep in both versions, and the check fails after the
+# patch only because the history read back from disk also lists the other
+# process's number 2.
+normal_checks: [1, 2, 3]
+
+# Server versions, by label (servers/mcp-dfir/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mcp-dfir-305fcad # the analysed commit
+  after: mcp-dfir-305fcad-locked-numbers # plus history-number-lock
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+conclusion: |
+  After the patch, two server processes on one case folder give their
+  commands different numbers, and a number returns its own command's result.
+
+  - Before: the other process's grep -c also gets number 1, command_history.json
+    keeps only that entry, and get_command_result(1) in this process returns
+    its count (24) under the auth.log grep (0 of 2 questions, 0 of 3 facts).
+  - After: the grep -c gets number 2, command_history.json keeps both
+    entries, and get_command_result(1) returns the auth.log lines (2 of 2,
+    3 of 3).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 같은 사건 폴더의 두 서버 프로세스가 명령에 서로 다른 번호를 주고, 번호로 읽은 결과가 그 번호의 명령에서 나옵니다.
+
+  - 수정 전: 다른 프로세스의 grep -c도 1번을 받고, command_history.json에는 그 항목만 남으며, 이 프로세스의 get_command_result(1)은 auth.log grep 자리에 그 개수(24)를 돌려줍니다(질문 0/2, 사실 0/3).
+  - 수정 후: grep -c는 2번을 받고, command_history.json에 두 항목이 모두 남으며, get_command_result(1)은 auth.log 줄을 돌려줍니다(2/2, 3/3).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

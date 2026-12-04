@@ -1,0 +1,51 @@
+diff --git a/server.py b/server.py
+index 9ba7c6c..45ae01e 100644
+--- a/server.py
++++ b/server.py
+@@ -4,7 +4,7 @@ MCP Server setup and tool registration
+ 
+ import logging
+ from mcp.server import Server
+-from mcp.types import Tool, TextContent
++from mcp.types import CallToolRequest, Tool, TextContent
+ 
+ # NOTE: Handlers are imported lazily (on-demand) to speed up server startup
+ 
+@@ -513,8 +513,6 @@ def create_server():
+     async def call_tool(name: str, arguments: dict):
+         """Route tool calls to appropriate handlers (with lazy loading for performance)"""
+         try:
+-            logger.info(f"Tool called: {name} with arguments: {arguments}")
+-            
+             from core.tool_generator import get_tool_handler_mapping
+             yaml_mapping = get_tool_handler_mapping()
+             
+@@ -639,4 +637,28 @@ def create_server():
+             logger.error(f"Tool execution error for {name}: {e}", exc_info=True)
+             return [TextContent(type="text", text=f"ERROR: Tool execution failed: {e}")]
+     
++    # The SDK checks a call's arguments against the tool's inputSchema before
++    # it runs call_tool, so each call is logged where the request arrives,
++    # and again with its outcome when it ends.
++    sdk_call_handler = server.request_handlers[CallToolRequest]
++
++    async def logged_call_handler(req):
++        name, arguments = req.params.name, req.params.arguments
++        logger.info(f"Tool called: {name} with arguments: {arguments}")
++        ended = f"Tool call ended: {name} with arguments: {arguments}"
++        try:
++            result = await sdk_call_handler(req)
++        except BaseException as e:
++            logger.error(f"{ended} - raised {type(e).__name__}: {e}")
++            raise
++        reply = getattr(result, "root", result)
++        is_error = getattr(reply, "isError", None)
++        # The first line of the response: the error message, or how the tool answered.
++        text = next((c.text for c in getattr(reply, "content", None) or [] if getattr(c, "type", "") == "text"), "")
++        first_line = text.strip().split("\n", 1)[0][:300]
++        logger.log(logging.ERROR if is_error else logging.INFO, f"{ended} - isError={is_error} - {first_line}")
++        return result
++
++    server.request_handlers[CallToolRequest] = logged_call_handler
++
+     return server

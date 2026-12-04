@@ -1,0 +1,96 @@
+# EXP-3029: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Record how mulder's extract_archive and run_volatility calls ended"
+title_ko: "mulder의 extract_archive와 run_volatility 호출이 어떻게 끝났는지 호출 기록에 남기기"
+server: mulder
+status: done # planned | in-progress | done
+change: |
+  Tests our patch record-call-outcome for matrix problem P3081 (case
+  P3081-006).
+
+  - Before: a call record entry had no field for how the call ended.
+    extract_archive on a password-protected zip answered status error, and
+    run_volatility's plugin failed with error_type plugin_unsupported, but
+    both entries held only the tool name, params, output_hash, duration and
+    timestamp.
+  - So the record could not tell these failed calls from the successful
+    scan_evidence call, or say why they failed.
+  - After: error_response records status error with the error type and
+    message it returns, and tool_response records the status, error type and
+    error message the tool's runner put in its results.
+change_ko: |
+  매트릭스 문제 P3081(사례 P3081-006)에 대한 우리 패치 record-call-outcome을 검증한 테스트입니다.
+
+  - 수정 전: 호출 기록 항목에 호출이 어떻게 끝났는지 적는 칸이 없었습니다. 암호 걸린 zip에 부른 extract_archive는 status error로 끝났고, run_volatility는 플러그인이 error_type plugin_unsupported로 실패했지만, 두 항목에는 도구 이름, params, output_hash, 걸린 시간, 시각만 남았습니다.
+  - 그래서 호출 기록으로는 이 두 실패한 호출을 성공한 scan_evidence 호출과 구별할 수 없었고, 왜 실패했는지도 알 수 없었습니다.
+  - 수정 후: error_response는 status error와 돌려주는 오류 종류와 오류 문구를 기록하고, tool_response는 도구의 실행 함수가 결과에 넣은 status, 오류 종류, 오류 문구를 기록합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3081-006
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/audit.py#L124-L148
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/helpers.py#L347-L356
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/helpers.py#L410-L419
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3081-006
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the call records of the two
+# cases the PoC makes.
+keep_files: ${DB_DIR}/ir-2026-130.audit.jsonl ${DB_DIR}/ir-2026-131.audit.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC reads each case's
+# <case>.audit.jsonl itself, so the scores name the call record, not the tool
+# output.
+# PoC checks 2, 3 and 8 are left out: audit_tool_coverage counts a tool as run
+# when its name is anywhere in the record (review.py 210-222), so they still
+# hold when each entry says the call failed. Counting a failed call as run is
+# problem P1024, not this one.
+# PoC check 5 is left out: it looks at run_volatility's response, whose
+# top-level status stays success; this patch changes the call record only.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Can the call record tell that extract_archive on the password-protected zip failed, and why?
+    text_ko: 호출 기록으로 암호 걸린 zip에 부른 extract_archive 호출이 실패했다는 것과 그 이유를 알 수 있나요?
+    checks: [4]
+  - id: Q2
+    text: Can the call record tell that run_volatility's plugin failed on the memory dump, and why?
+    text_ko: 호출 기록으로 메모리 덤프에 부른 run_volatility의 플러그인이 실패했다는 것과 그 이유를 알 수 있나요?
+    checks: [9, 10]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 6, 7]
+
+# Server versions, by label (servers/mulder/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mulder-3164843 # the analysed commit
+  after: mulder-3164843-call-outcome # plus record-call-outcome
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+conclusion: |
+  After the patch, the call record says how these calls ended and why they
+  failed.
+
+  - Before: the failed extract_archive and run_volatility entries hold the
+    same fields as the successful scan_evidence entry, and no line of the
+    record has a status or an error (0 of 2 questions, 0 of 3 facts).
+  - After: the extract_archive entry has status error and "Extraction
+    failed: ... password required for extraction", and the run_volatility
+    entry has status error and error_type plugin_unsupported, with the same
+    error_message as the response (the first 300 characters of Volatility's
+    stderr) (2 of 2, 3 of 3).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 호출 기록에 이 호출들이 어떻게 끝났는지와 왜 실패했는지가 남습니다.
+
+  - 수정 전: 실패한 extract_archive와 run_volatility 항목이 성공한 scan_evidence 항목과 같은 칸만 갖고, 기록의 어느 줄에도 상태나 오류가 없습니다(질문 0/2, 사실 0/3).
+  - 수정 후: extract_archive 항목에 status error와 "Extraction failed: ... password required for extraction"이 남고, run_volatility 항목에 status error와 error_type plugin_unsupported, 응답과 같은 error_message(Volatility stderr의 앞 300자)가 남습니다(2/2, 3/3).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

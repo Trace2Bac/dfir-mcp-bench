@@ -1,0 +1,118 @@
+diff --git a/mcp_dfir/data_manager.py b/mcp_dfir/data_manager.py
+index 8bafb75..1c1fe3c 100644
+--- a/mcp_dfir/data_manager.py
++++ b/mcp_dfir/data_manager.py
+@@ -57,6 +57,7 @@ class CommandHistoryManager(BaseModel):
+                         date_run=command.date_run,
+                         result=file.read(),
+                         exit_code=command.exit_code,
++                        call_id=command.call_id,
+                     )
+         raise KeyError(f"Could not find command with number {command_number}")
+ 
+diff --git a/mcp_dfir/server.py b/mcp_dfir/server.py
+index 94e9216..c185f19 100644
+--- a/mcp_dfir/server.py
++++ b/mcp_dfir/server.py
+@@ -1,13 +1,19 @@
+ """Defines the MCP server"""
+ 
++# Standard libraries
++from collections.abc import Sequence
++from typing import Any
++
+ # Third-party libraries
+ from mcp.server.fastmcp import FastMCP
++from mcp.types import ContentBlock
+ 
+ # Project libraries
+ from mcp_dfir.tools.file_search import list_files, run_find, run_grep, run_strings
+ from mcp_dfir.tools.file_tools import untar_file, unzip_file
+ from mcp_dfir.tools.hash import get_hash
+ from mcp_dfir.tools.history import get_command_history, get_command_result
++from mcp_dfir.tools.models import current_call_id, new_call_id
+ from mcp_dfir.tools.notes import (
+     add_analyst_note,
+     show_analyst_note,
+@@ -22,8 +28,20 @@ from mcp_dfir.tools.volatility import (
+     search_linux_symbols,
+ )
+ 
++
++class CallIdFastMCP(FastMCP):
++    """Gives each tool call one ID, written to every command history entry the call adds"""
++
++    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Sequence[ContentBlock] | dict[str, Any]:
++        token = current_call_id.set(new_call_id())
++        try:
++            return await super().call_tool(name, arguments)
++        finally:
++            current_call_id.reset(token)
++
++
+ # Create MCP server
+-mcp = FastMCP(
++mcp = CallIdFastMCP(
+     "llm-forensics",
+     auth=None,
+     instructions="""\
+diff --git a/mcp_dfir/tools/models.py b/mcp_dfir/tools/models.py
+index 0808de0..94d6010 100644
+--- a/mcp_dfir/tools/models.py
++++ b/mcp_dfir/tools/models.py
+@@ -1,12 +1,17 @@
+ """Defines commonly used models"""
+ 
+ # Standard libraries
++import uuid
++from contextvars import ContextVar
+ from datetime import datetime
+ from typing import Literal
+ 
+ # Third-party libraries
+ from pydantic import BaseModel, Field
+ 
++# ID of the tool call being handled, set once per call by the server
++current_call_id: ContextVar[str | None] = ContextVar("current_call_id", default=None)
++
+ 
+ class FileDetails(BaseModel):
+     name: str = Field(examples=["example.mem"])
+@@ -18,11 +23,21 @@ def date_as_str() -> str:
+     return datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+ 
+ 
++def new_call_id() -> str:
++    return uuid.uuid4().hex
++
++
++def call_id_or_new() -> str:
++    """The current tool call's ID, or a new one outside a tool call"""
++    return current_call_id.get() or new_call_id()
++
++
+ class CommandRecordSummary(BaseModel):
+     number: int = Field(examples=[1])
+     command: str = Field(examples=["vol -f capture.mem linux.pslist"])
+     date_run: str = Field(default_factory=date_as_str, examples=["01/01/2024 12:00:00"])
+     exit_code: int = Field(examples=[0])
++    call_id: str | None = Field(default=None, examples=["3f2b6c0e9a7d4e51b8c1d2e3f4a5b6c7"])
+ 
+ 
+ class CommandRecord(BaseModel):
+@@ -35,6 +50,7 @@ class CommandRecord(BaseModel):
+         ],
+     )
+     exit_code: int = Field(examples=[0])
++    call_id: str | None = Field(default_factory=call_id_or_new, examples=["3f2b6c0e9a7d4e51b8c1d2e3f4a5b6c7"])
+ 
+     def summary(self, number: int) -> CommandRecordSummary:
+         return CommandRecordSummary(
+@@ -42,6 +58,7 @@ class CommandRecord(BaseModel):
+             command=self.command,
+             date_run=self.date_run,
+             exit_code=self.exit_code,
++            call_id=self.call_id,
+         )
+ 
+ 

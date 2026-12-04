@@ -48,3 +48,93 @@ lifecycle-archive-names.patch:
     - "attack-lifecycle coverage: a .zip/.rar file name does not mark exfiltration examined"
   changes_ko:
     - "공격 단계 범위: 파일 이름의 .zip/.rar로는 유출 단계를 검사한 것으로 표시하지 않음"
+
+trace-received-args.patch:
+  title: "Trace entries keep the arguments the call received"
+  title_ko: "trace 항목에 호출이 받은 인자를 남김"
+  summary: |
+    Every MCP call passes through one middleware (NarrationMiddleware), which
+    holds the call's arguments. The trace entry written by record_tool_call
+    has no field for them: it keeps only the cmd string a tool builds for
+    itself, or '<py>:<tool>' when the tool does not log itself.
+
+    - Before: read_output cuts its query to 80 characters in cmd and leaves
+      out max_rows and max_chars, verify_evidence_hash records only the
+      evidence path and not the expected hashes it compared against, and a
+      tool such as correlate_network_to_process records no argument at all.
+      Calls that differ only in those arguments leave entries with the same
+      cmd.
+    - After: the middleware keeps a copy of the arguments as received, before
+      anything changes them, and record_tool_call writes it to each tool_call
+      entry of that call as mcp_args. It reaches the entry the same way the
+      tool name (mcp_tool) does; the watchdog thread of with_tool_timeout
+      (hash_file) now carries it too, since a new thread starts with an empty
+      context.
+    - Nothing else changes: cmd, the other fields and the tools' answers stay
+      the same.
+  summary_ko: |
+    모든 MCP 호출은 미들웨어(NarrationMiddleware) 하나를 지나고, 이 미들웨어가 호출의 인자를 갖고 있습니다. 그러나 record_tool_call이 적는 trace 항목에는 인자를 담는 칸이 없어, 도구가 스스로 지은 cmd 문자열이나 스스로 기록하지 않는 도구의 '<py>:<도구 이름>'만 남습니다.
+
+    - 수정 전: read_output은 cmd에 질의를 80자에서 잘라 적고 max_rows, max_chars를 적지 않으며, verify_evidence_hash는 증거 경로만 적고 대조한 기대 해시를 적지 않고, correlate_network_to_process 같은 도구는 인자를 하나도 적지 않습니다. 그 인자만 다른 호출들이 같은 cmd의 항목으로 남습니다.
+    - 수정 후: 미들웨어가 받은 인자를 바뀌기 전에 복사해 두고, record_tool_call이 그 호출의 tool_call 항목마다 mcp_args로 적습니다. 도구 이름(mcp_tool)과 같은 길로 항목까지 전달하며, 새 스레드는 빈 context로 시작하므로 with_tool_timeout의 감시 스레드(hash_file)에도 넘겨 줍니다.
+    - cmd, 다른 칸, 도구의 응답은 바뀌지 않습니다.
+  changes:
+    - "middleware: keep a copy of the arguments as received and expose it to the trace writer"
+    - "record_tool_call: write the call's received arguments as mcp_args"
+    - "with_tool_timeout: carry the received arguments into the watchdog thread"
+  changes_ko:
+    - "미들웨어: 받은 인자를 복사해 두고 trace 기록기에 넘김"
+    - "record_tool_call: 호출이 받은 인자를 mcp_args로 기록"
+    - "with_tool_timeout: 받은 인자를 감시 스레드로 넘김"
+  known_issues: |
+    Only tool_call entries get mcp_args. A call that writes only other
+    entries (a reason_call, a dair_call, a finding) or is refused before it
+    runs (tool_blocked) still leaves no arguments, and the worker threads of
+    misc batch_run start with an empty context as the watchdog did.
+    Large arguments are written whole; the matrix definition (P3201) also
+    accepts a content hash and where the body is kept.
+  known_issues_ko: |
+    mcp_args는 tool_call 항목에만 적힙니다. 다른 항목(reason_call, dair_call, finding)만 남기는 호출이나 실행 전에 막힌 호출(tool_blocked)은 여전히 인자를 남기지 않고, misc batch_run의 작업 스레드도 감시 스레드처럼 빈 context로 시작합니다. 큰 인자는 통째로 적습니다. 매트릭스 정의(P3201)는 본문의 내용 해시와 보관 위치를 적는 것도 받아들입니다.
+
+trace-full-stdout-size.patch:
+  title: "Trace entries record the size of the whole stdout, and mark a cut stored copy"
+  title_ko: "trace 항목에 표준 출력 전체의 크기를 남기고, 잘린 저장본을 표시함"
+  summary: |
+    Every command a tool runs through the executor (run, run_with_progress)
+    is written to the trace by record_tool_call, which counts stdout_chars
+    and stdout_lines on the stdout it is given and stores that stdout in
+    .tool_output/<call_id>.txt, cutting it at STDOUT_SIDECAR_CAP (8 MiB of
+    characters) and marking the entry stdout_partial when it does.
+
+    - Before: the executor cut stdout at STDOUT_SIDECAR_CAP itself before
+      handing it over, and the uncut length it also kept was dropped on the
+      way. An output longer than the cap was recorded with the size of the
+      stored copy, and since the text given was already within the cap,
+      stdout_partial was never set.
+    - After: the executor hands over the whole stdout, so stdout_chars and
+      stdout_lines count all of it, and the trace writer's own cut sets
+      stdout_partial. The stored copy and the cap stay the same, and the
+      classify hook of run still gets the stdout cut at the cap, as before.
+    - The tools' answers do not change.
+  summary_ko: |
+    도구가 실행기(run, run_with_progress)로 돌린 명령은 record_tool_call이 trace에 적습니다. record_tool_call은 넘겨받은 표준 출력으로 stdout_chars와 stdout_lines를 세고, 그 출력을 .tool_output/<call_id>.txt에 저장하면서 STDOUT_SIDECAR_CAP(8 MiB 글자)에서 자르고, 잘랐으면 항목에 stdout_partial을 붙입니다.
+
+    - 수정 전: 실행기가 넘기기 전에 표준 출력을 STDOUT_SIDECAR_CAP에서 직접 잘랐고, 함께 구해 둔 자르기 전 길이는 넘기는 길에 버렸습니다. 그래서 한도보다 긴 출력이 저장본의 크기로 기록되었고, 넘겨받은 글이 이미 한도 안이라 stdout_partial도 붙지 않았습니다.
+    - 수정 후: 실행기가 표준 출력 전체를 넘기므로 stdout_chars와 stdout_lines는 출력 전체에서 세고, trace 기록기가 직접 자르면서 stdout_partial을 붙입니다. 저장본과 한도는 그대로이고, run의 classify 함수도 전처럼 한도에서 자른 출력을 받습니다.
+    - 도구의 응답은 바뀌지 않습니다.
+  changes:
+    - "run, run_with_progress: hand the whole stdout to the trace writer instead of the copy cut at STDOUT_SIDECAR_CAP"
+    - "run: the classify hook still gets the stdout cut at STDOUT_SIDECAR_CAP"
+  changes_ko:
+    - "run, run_with_progress: STDOUT_SIDECAR_CAP에서 자른 글 대신 표준 출력 전체를 trace 기록기에 넘김"
+    - "run: classify 함수는 전처럼 STDOUT_SIDECAR_CAP에서 자른 출력을 받음"
+  known_issues: |
+    Only the executor's two paths change. A finished background job
+    (core/jobs.py) still reads only the first 8 MiB of its output file
+    before handing it over, and SSH runs (core/ssh.py) hand over only the
+    stdout cut for the answer, so their entries still count a part.
+    stdout_chars counts characters of the stdout decoded as UTF-8 with
+    invalid bytes replaced, not the bytes the program wrote; the two match
+    only for valid UTF-8 output.
+  known_issues_ko: |
+    실행기의 두 경로만 바뀝니다. 끝난 백그라운드 job(core/jobs.py)은 여전히 출력 파일의 앞 8 MiB만 읽어 넘기고, SSH 실행(core/ssh.py)은 응답용으로 자른 표준 출력만 넘기므로, 그 항목은 여전히 일부로 셉니다. stdout_chars는 프로그램이 쓴 바이트 수가 아니라, 잘못된 바이트를 바꿔 넣으며 UTF-8로 디코딩한 글의 글자 수입니다. 둘은 출력이 올바른 UTF-8일 때만 같습니다.

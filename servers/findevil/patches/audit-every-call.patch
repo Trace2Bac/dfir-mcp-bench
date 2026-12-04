@@ -1,0 +1,101 @@
+diff --git a/src/findevil/server.py b/src/findevil/server.py
+index 515efeb..1c79acf 100644
+--- a/src/findevil/server.py
++++ b/src/findevil/server.py
+@@ -15,8 +15,10 @@ import json
+ import logging
+ import os
+ import subprocess
++from contextvars import ContextVar
+ from datetime import datetime, timezone
+ from pathlib import Path
++from typing import Any
+ 
+ from mcp.server.fastmcp import FastMCP
+ 
+@@ -45,7 +47,14 @@ if not audit_logger.handlers:
+     audit_logger.addHandler(_handler)
+ 
+ 
+-def _audit(tool: str, params: dict, result_summary: str) -> None:
++# Tools of the entries written during the tool call now running (None
++# outside a tool call).
++_call_entries: ContextVar[list[str] | None] = ContextVar("_call_entries", default=None)
++
++
++def _audit(
++    tool: str, params: dict, result_summary: str, is_error: bool | None = None
++) -> None:
+     """Write a structured audit log entry for every tool invocation."""
+     entry = {
+         "timestamp": datetime.now(timezone.utc).isoformat(),
+@@ -53,7 +62,12 @@ def _audit(tool: str, params: dict, result_summary: str) -> None:
+         "params": params,
+         "result_summary": result_summary[:500],
+     }
++    if is_error is not None:
++        entry["is_error"] = is_error
+     audit_logger.info(json.dumps(entry))
++    written = _call_entries.get()
++    if written is not None:
++        written.append(tool)
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -113,7 +127,40 @@ def _run_tool(cmd: list[str], timeout: int = 120) -> str:
+ # MCP Server
+ # ---------------------------------------------------------------------------
+ 
+-mcp = FastMCP(
++def _first_line(result: Any) -> str:
++    """First line of the text a tool call returned."""
++    blocks = result[0] if isinstance(result, tuple) else result
++    if isinstance(blocks, dict):
++        text = json.dumps(blocks)
++    else:
++        text = "\n".join(getattr(b, "text", None) or "" for b in blocks)
++    return text.splitlines()[0] if text else ""
++
++
++class _RecordedFastMCP(FastMCP):
++    """FastMCP that writes an audit entry for every tool call it receives.
++
++    A call whose tool body wrote no entry (rejected before the body, an
++    unknown tool, an early return, get_audit_trail) gets one here with the
++    arguments as received and how it ended; a call that raised always does.
++    """
++
++    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
++        written: list[str] = []
++        token = _call_entries.set(written)
++        try:
++            result = await super().call_tool(name, arguments)
++        except BaseException as e:
++            _audit(name, arguments, str(e) or type(e).__name__, is_error=True)
++            raise
++        finally:
++            _call_entries.reset(token)
++        if not written:
++            _audit(name, arguments, _first_line(result), is_error=False)
++        return result
++
++
++mcp = _RecordedFastMCP(
+     "findevil",
+     instructions=(
+         "You are an autonomous incident response analyst examining forensic "
+diff --git a/src/findevil/tools/autonomy.py b/src/findevil/tools/autonomy.py
+index da7aba2..fa71390 100644
+--- a/src/findevil/tools/autonomy.py
++++ b/src/findevil/tools/autonomy.py
+@@ -285,7 +285,9 @@ def assess_coverage(findings_json: str = "") -> str:
+         gaps with recommended next actions, and a COVERAGE CLEAN / N GAPS
+         verdict.
+     """
+-    entries = _audited_tool_calls()
++    # Entries with is_error are written by the server for calls whose tool
++    # body wrote none (refused, failed or returned early); they are not runs.
++    entries = [e for e in _audited_tool_calls() if "is_error" not in e]
+     called = _called_tool_names(entries)
+     inventory = _inventory_evidence()
+ 

@@ -1,0 +1,105 @@
+diff --git a/mcp_dfir/data_manager.py b/mcp_dfir/data_manager.py
+index 8bafb75..ca0f104 100644
+--- a/mcp_dfir/data_manager.py
++++ b/mcp_dfir/data_manager.py
+@@ -2,6 +2,14 @@
+ 
+ # Standard libraries
+ import json
++import os
++from collections.abc import Iterator
++from contextlib import contextmanager
++
++if os.name == "nt":
++    import msvcrt
++else:
++    import fcntl
+ 
+ # Third-party libraries
+ from pydantic import BaseModel, Field
+@@ -20,6 +28,26 @@ class CommandHistoryManager(BaseModel):
+             self.load()
+         config.command_record_directory.mkdir(mode=500, parents=True, exist_ok=True)
+ 
++    @contextmanager
++    def locked(self) -> Iterator[None]:
++        """Holds the case's command history lock, shared by every server process on the case folder,
++        and reloads the command list from disk"""
++        with open(file=config.analysis_directory / "command_history.lock", mode="a+b") as lock_file:
++            lock_file.seek(0)
++            if os.name == "nt":
++                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
++            else:
++                fcntl.flock(lock_file, fcntl.LOCK_EX)
++            try:
++                self.command_summary_list.clear()
++                if config.command_history_json.exists():
++                    self.load()
++                yield
++            finally:
++                if os.name == "nt":
++                    lock_file.seek(0)
++                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
++
+     def dump(self, command: CommandRecord | None, command_number: int | None = None):
+         # Write to command history
+         with open(file=config.command_history_json, mode="w", encoding="utf-8") as command_summary_file:
+@@ -42,24 +70,32 @@ class CommandHistoryManager(BaseModel):
+                 self.command_summary_list.append(CommandRecordSummary.model_validate(command_summary_dict))
+ 
+     def add_command(self, command_record: CommandRecord) -> CommandRecordSummary:
+-        number = len(self.command_summary_list) + 1
+-        summary = command_record.summary(number=number)
+-        self.command_summary_list.append(summary)
+-        self.dump(command_record, number)
++        with self.locked():
++            number = max((command.number for command in self.command_summary_list), default=0) + 1
++            summary = command_record.summary(number=number)
++            self.command_summary_list.append(summary)
++            self.dump(command_record, number)
+         return summary
+ 
+     def get_command(self, command_number: int) -> CommandRecord:
+-        for command in self.command_summary_list:
+-            if command.number == command_number:
+-                with open(file=config.command_record_directory / f"{command_number}.txt", encoding="utf-8") as file:
+-                    return CommandRecord(
+-                        command=command.command,
+-                        date_run=command.date_run,
+-                        result=file.read(),
+-                        exit_code=command.exit_code,
+-                    )
++        with self.locked():
++            for command in self.command_summary_list:
++                if command.number == command_number:
++                    with open(
++                        file=config.command_record_directory / f"{command_number}.txt", encoding="utf-8"
++                    ) as file:
++                        return CommandRecord(
++                            command=command.command,
++                            date_run=command.date_run,
++                            result=file.read(),
++                            exit_code=command.exit_code,
++                        )
+         raise KeyError(f"Could not find command with number {command_number}")
+ 
++    def get_command_list(self) -> list[CommandRecordSummary]:
++        with self.locked():
++            return list(self.command_summary_list)
++
+ 
+ class AnalystNoteManager(BaseModel):
+     note_list: list[AnalystNoteSummary] = Field(default_factory=list, init=False)
+diff --git a/mcp_dfir/tools/history.py b/mcp_dfir/tools/history.py
+index 582c4f4..85877bc 100644
+--- a/mcp_dfir/tools/history.py
++++ b/mcp_dfir/tools/history.py
+@@ -10,7 +10,7 @@ from mcp_dfir.tools.models import CommandRecordSummary
+ 
+ 
+ def get_command_history() -> list[CommandRecordSummary]:
+-    return command_history_manager.command_summary_list
++    return command_history_manager.get_command_list()
+ 
+ 
+ def get_command_result(

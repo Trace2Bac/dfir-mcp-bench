@@ -5,9 +5,10 @@
 # variant with ON=; other variants are built from source by the server's own
 # Dockerfile.
 #
-# Only for servers that run their source as installed (an editable install,
-# PYTHONPATH, or tsx on the TypeScript source). A patch that changes
-# dependencies or a compiled part needs the server's own Dockerfile.
+# For servers that run their source as installed (an editable install,
+# PYTHONPATH, or tsx on the TypeScript source), and for a compiled server
+# whose CHECK rebuilds it from SRC (Camel). A patch that changes
+# dependencies needs the server's own Dockerfile.
 ARG FROM_IMAGE
 FROM ${FROM_IMAGE}
 

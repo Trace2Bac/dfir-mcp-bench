@@ -1,0 +1,75 @@
+diff --git a/src/findevil/server.py b/src/findevil/server.py
+index 515efeb..23e9470 100644
+--- a/src/findevil/server.py
++++ b/src/findevil/server.py
+@@ -12,9 +12,9 @@ Key design principles:
+ """
+ 
+ import json
+-import logging
+ import os
+ import subprocess
++import threading
+ from datetime import datetime, timezone
+ from pathlib import Path
+ 
+@@ -32,17 +32,31 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
+ # Logging — every tool call is recorded for the audit trail
+ # ---------------------------------------------------------------------------
+ 
+-audit_logger = logging.getLogger("findevil.audit")
+-audit_logger.setLevel(logging.INFO)
+-audit_logger.propagate = False  # don't bubble to root logger
++AUDIT_LOG = LOGS_DIR / "audit.json"
++_audit_lock = threading.Lock()
+ 
+-# Guard: server.py runs both as __main__ and as findevil.server (re-imported
+-# by tool modules). Without this check, the handler is registered twice and
+-# every audit entry gets written twice.
+-if not audit_logger.handlers:
+-    _handler = logging.FileHandler(LOGS_DIR / "audit.json")
+-    _handler.setFormatter(logging.Formatter("%(message)s"))
+-    audit_logger.addHandler(_handler)
++
++class AuditWriteError(OSError):
++    """A tool call's entry could not be written to audit.json."""
++
++
++def _append_audit_line(line: bytes) -> None:
++    """Append one whole line to audit.json, or leave the file as it was."""
++    fd = os.open(AUDIT_LOG, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o644)
++    try:
++        size = os.fstat(fd).st_size
++        # A line an earlier process left cut off: end it before this entry.
++        if size and os.pread(fd, 1, size - 1) != b"\n":
++            line = b"\n" + line
++        try:
++            view = memoryview(line)
++            while view:
++                view = view[os.write(fd, view):]
++        except OSError:
++            os.ftruncate(fd, size)
++            raise
++    finally:
++        os.close(fd)
+ 
+ 
+ def _audit(tool: str, params: dict, result_summary: str) -> None:
+@@ -53,7 +67,16 @@ def _audit(tool: str, params: dict, result_summary: str) -> None:
+         "params": params,
+         "result_summary": result_summary[:500],
+     }
+-    audit_logger.info(json.dumps(entry))
++    try:
++        with _audit_lock:
++            _append_audit_line((json.dumps(entry) + "\n").encode("utf-8"))
++    except OSError as exc:
++        raise AuditWriteError(
++            exc.errno,
++            f"audit log write failed: the {tool} call ran, but its entry was not "
++            f"written to {AUDIT_LOG} ({exc.strerror}); the file was left as it "
++            f"was before this entry. Result of the call: {entry['result_summary']}",
++        ) from exc
+ 
+ 
+ # ---------------------------------------------------------------------------

@@ -1,0 +1,57 @@
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..aa4e01a 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -240,6 +240,25 @@ def _path_within_analysis_dir(path: str) -> bool:
+         return False
+ 
+ 
++def _refuse_record_output(*paths: Path) -> Optional[str]:
++    """Return an error when a path a tool will write is the server's call record or case state file."""
++    records = {
++        "call record": Path(os.path.realpath(_audit_logger.output_path)),
++        "case state file": Path(os.path.realpath(_state_manager.get_state_path())),
++    }
++    for path in paths:
++        target = Path(os.path.realpath(path))
++        for kind, record in records.items():
++            if target == record or (
++                target.exists() and record.exists() and os.path.samefile(target, record)
++            ):
++                return (
++                    f"output path {path} is the server's {kind} ({record}); "
++                    "refusing to write over it."
++                )
++    return None
++
++
+ # ---------------------------------------------------------------------------
+ # Tool module init
+ # ---------------------------------------------------------------------------
+@@ -3383,7 +3402,12 @@ def generate_graph(
+         # Try relative to workspace
+         graph_script = Path("./scripts/investigation_graph.py").resolve()
+ 
+-    if not graph_script.exists():
++    # The script writes graph.json beside the HTML output.
++    refused = _refuse_record_output(
++        resolved_output, resolved_output.with_name("graph.json"))
++    if refused:
++        result = {"status": "error", "error": refused}
++    elif not graph_script.exists():
+         result = {
+             "status": "error",
+             "error": (
+@@ -3612,6 +3636,12 @@ def merge_host_graphs(
+         else resolved_reports / "unified" / "graph.html"
+     )
+ 
++    # The script writes graph.json beside the HTML output.
++    refused = _refuse_record_output(
++        resolved_output, resolved_output.with_name("graph.json"))
++    if refused:
++        return {"status": "error", "error": refused}
++
+     merge_script = project_root / "scripts" / "merge_graphs.py"
+     if not merge_script.exists():
+         return {

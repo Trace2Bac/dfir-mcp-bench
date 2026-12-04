@@ -1,0 +1,79 @@
+diff --git a/src/mulder/audit.py b/src/mulder/audit.py
+index 51a2416..124cbc7 100644
+--- a/src/mulder/audit.py
++++ b/src/mulder/audit.py
+@@ -130,8 +130,15 @@ class AuditLog:
+         duration_ms: float = 0,
+         sub_calls: list[str] | None = None,
+         batch_id: str | None = None,
++        status: str | None = None,
++        error_type: str | None = None,
++        error_message: str | None = None,
+     ) -> None:
+-        """Record a tool invocation as one JSONL line and index ``tool_call_id``."""
++        """Record a tool invocation as one JSONL line and index ``tool_call_id``.
++
++        ``status``, ``error_type`` and ``error_message`` record how the call
++        ended, as the tool reported it.
++        """
+         entry: dict[str, object] = {
+             "type": "tool_call",
+             "tool_call_id": tool_call_id,
+@@ -145,6 +152,12 @@ class AuditLog:
+             entry["sub_calls"] = sub_calls
+         if batch_id is not None:
+             entry["batch_id"] = batch_id
++        if status is not None:
++            entry["status"] = status
++        if error_type is not None:
++            entry["error_type"] = error_type
++        if error_message is not None:
++            entry["error_message"] = error_message
+         self._append(entry)
+ 
+     def has_tool_call(self, tool_call_id: str) -> bool:
+diff --git a/src/mulder/server/helpers.py b/src/mulder/server/helpers.py
+index 28e4e0e..22491d3 100644
+--- a/src/mulder/server/helpers.py
++++ b/src/mulder/server/helpers.py
+@@ -345,6 +345,20 @@ def tool_response(
+     tools whose output is not indexed elsewhere).
+     """
+     if has_ctx():
++        # Record the outcome the tool's runner reported in results, if any.
++        status = "success"
++        error_type: str | None = None
++        error_message: str | None = None
++        if isinstance(results, dict):
++            rs = results.get("status")
++            if isinstance(rs, str):
++                status = rs
++            et = results.get("error_type")
++            if isinstance(et, str):
++                error_type = et
++            em = results.get("error_message")
++            if isinstance(em, str):
++                error_message = em
+         ctx = get_ctx()
+         ctx.audit.log_tool_call(
+             tool_call_id=tc_id,
+@@ -353,6 +367,9 @@ def tool_response(
+             output_hash=hash_output(results),
+             duration_ms=elapsed_ms,
+             batch_id=current_batch_id.get(),
++            status=status,
++            error_type=error_type,
++            error_message=error_message,
+         )
+ 
+     if source is None:
+@@ -416,6 +433,9 @@ def error_response(
+             output_hash=hash_output({"error": error}),
+             duration_ms=elapsed_ms,
+             batch_id=current_batch_id.get(),
++            status="error",
++            error_type=error_type,
++            error_message=error,
+         )
+     result: dict[str, object] = {
+         "tool_call_id": tc_id,

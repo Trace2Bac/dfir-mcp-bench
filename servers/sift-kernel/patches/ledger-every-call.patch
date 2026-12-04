@@ -1,0 +1,94 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..75b1785 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1,7 +1,9 @@
+ import crypto from "node:crypto";
++import { AsyncLocalStorage } from "node:async_hooks";
+ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+ import {
+   CallToolRequestSchema,
++  type CallToolRequest,
+   ListToolsRequestSchema,
+   ListResourcesRequestSchema,
+   ReadResourceRequestSchema,
+@@ -292,6 +294,15 @@ export function createSiftKernelServer(config: ServerConfig) {
+   // ── Infrastructure ──
+   mkdirSync(config.outputPath, { recursive: true });
+   const ledgerStore = new SqliteLedgerStore(config.dbPath);
++  // Counts the ledger entries each tool call appends, so the call handler knows whether the call left one.
++  const callLedgerWrites = new AsyncLocalStorage<{ appended: number }>();
++  const appendLedgerEntry = ledgerStore.append.bind(ledgerStore);
++  ledgerStore.append = (entry) => {
++    const appended = appendLedgerEntry(entry);
++    const call = callLedgerWrites.getStore();
++    if (call && appended.isOk()) call.appended++;
++    return appended;
++  };
+   const executor = new ProcessExecutor(config.outputPath, config.sudo ?? false);
+   const rawStore = new FileRawOutputStore(join(config.outputPath, "raw"));
+   const evidenceStore = new FsEvidenceStore(config.outputPath);
+@@ -379,7 +390,7 @@ export function createSiftKernelServer(config: ServerConfig) {
+ 
+   // ─── Tool Call Handler ─────────────────────────────────────────────────────
+ 
+-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
++  const handleToolCall = async (request: CallToolRequest) => {
+     let { name, arguments: params } = request.params;
+     let toolParams = (params ?? {}) as Record<string, unknown>;
+ 
+@@ -2155,8 +2166,54 @@ ${(() => {
+     }
+ 
+     return { content: [{ type: "text" as const, text: JSON.stringify(response) }], structuredContent: response };
++  };
++
++  // Every tools/call passes here. A call that appended no ledger entry of its own gets one with
++  // the tool name and arguments as received and how it ended; a call that threw always gets one.
++  server.setRequestHandler(CallToolRequestSchema, async (request) => {
++    const { name, arguments: args } = request.params;
++    const received = structuredClone(args ?? {});
++    const startedAt = Date.now();
++    const call = { appended: 0 };
++    let result: Awaited<ReturnType<typeof handleToolCall>>;
++    try {
++      result = await callLedgerWrites.run(call, () => handleToolCall(request));
++    } catch (e) {
++      recordCall(name, received, startedAt, undefined, e instanceof Error ? e.message : String(e));
++      throw e;
++    }
++    if (call.appended === 0) recordCall(name, received, startedAt, result, undefined);
++    return result;
+   });
+ 
++  function recordCall(tool: string, params: Record<string, unknown>, startedAt: number, result: { content: Array<{ type: string; text: string }>; isError?: boolean } | undefined, thrown: string | undefined): void {
++    let reason = thrown;
++    if (result) {
++      const text = result.content.find((c) => c.type === "text")?.text ?? "";
++      let errorField = false;
++      try {
++        const body: unknown = JSON.parse(text);
++        errorField = body !== null && typeof body === "object" && "error" in body;
++      } catch { /* not JSON */ }
++      if (result.isError || errorField) reason = text;
++    }
++    const lastEntry = ledgerStore.getLastEntry();
++    const entry = createLedgerEntry({
++      tool,
++      toolParams: params,
++      outputHash: hashData(result ?? thrown),
++      rawOutputPath: "",
++      prevHash: lastEntry ? hashEntry(lastEntry) : getGenesisHash(),
++      capabilitiesHeld: capabilityGraph.getHeld(),
++      findingsProduced: [],
++      anomaliesFlagged: [],
++      durationMs: Date.now() - startedAt,
++      success: reason === undefined,
++      ...(reason !== undefined ? { errorMessage: reason } : {}),
++    });
++    ledgerStore.append(entry);
++  }
++
+   // ─── Resources ─────────────────────────────────────────────────────────────
+ 
+   server.setRequestHandler(ListResourcesRequestSchema, async () => ({

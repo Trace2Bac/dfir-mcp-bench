@@ -1,0 +1,86 @@
+# EXP-3053: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Write each findevil audit entry as a whole line, or leave audit.json as it was"
+title_ko: "findevil 호출 기록 항목을 온전한 한 줄로 쓰거나, audit.json을 쓰기 전 그대로 두기"
+server: findevil
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-append-whole-line for matrix problem P3082 (case
+  P3082-028).
+
+  - Before: _audit wrote each entry through a logging.FileHandler opened for
+    appending. A write that failed on a full disk left the bytes it had
+    written at the end of audit.json, the error stayed inside logging, and a
+    restarted server appended to the file without looking at its last byte.
+  - So after a restart and once space was freed, the next call's entry was
+    written right after the cut bytes, on one line with them, and that line
+    did not read as JSON.
+  - After: _audit appends the entry itself. A failed write is cut back to the
+    size audit.json had, the call ends with an error that says its entry was
+    not written, and a line left cut off at the end of the file is ended
+    before the next entry.
+change_ko: |
+  매트릭스 문제 P3082(사례 P3082-028)에 대한 우리 패치 audit-append-whole-line을 검증한 테스트입니다.
+
+  - 수정 전: _audit가 이어 쓰기로 연 logging.FileHandler로 항목을 썼습니다. 디스크가 차서 쓰기가 실패해도 이미 쓴 바이트가 audit.json 끝에 남았고, 오류는 logging 안에서 처리되었으며, 다시 띄운 서버는 파일의 마지막 바이트를 확인하지 않고 이어 썼습니다.
+  - 그래서 재시작하고 공간을 비운 뒤의 다음 호출 항목이 끊긴 바이트 바로 뒤에 같은 줄로 쓰여, 그 줄이 JSON으로 읽히지 않았습니다.
+  - 수정 후: _audit가 항목을 직접 이어 씁니다. 실패한 쓰기는 audit.json을 쓰기 전 크기로 잘라 내고, 그 호출은 항목이 쓰이지 않았다고 밝히는 오류로 끝나며, 파일 끝에 끊긴 줄이 남아 있으면 다음 항목 앞에서 그 줄을 끝냅니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3082-028
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/server.py#L42-L56
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3082-028
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record.
+keep_files: ${FULL}/logs/audit.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC reads audit.json itself, its
+# size and last byte and then one line at a time as JSON, so the scores name
+# the call record, not the tool output.
+answered_from: call record
+questions:
+  - id: Q1
+    text: After audit writes fail on a full disk, does audit.json still end with a whole line?
+    text_ko: 디스크가 차서 호출 기록 쓰기가 실패한 뒤에도 audit.json이 온전한 줄로 끝나나요?
+    checks: [2]
+  - id: Q2
+    text: After the server is restarted, is the entry of its first call (the syslog hash) on its own line and readable as JSON?
+    text_ko: 서버를 다시 띄운 뒤 첫 호출(syslog 해시)의 항목이 제 줄에 쓰여 JSON으로 읽히나요?
+    checks: [4, 5, 6, 7]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 3]
+
+# Server versions, by label (servers/findevil/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: findevil-d1a8d25 # the analysed commit
+  after: findevil-d1a8d25-whole-line # plus audit-append-whole-line
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/5 }
+  after: { questions: 2/2, facts: 5/5 }
+
+conclusion: |
+  After the patch, a failed audit write leaves no cut line in audit.json, and
+  a restarted server's first entry is on its own line.
+
+  - Before: the hash_file entry cut by the full disk stays at the end of
+    audit.json, and after the restart the syslog hash entry is written on the
+    same line, which does not read as JSON (0 of 2 questions, 0 of 5 facts).
+  - After: the cut entry is removed and audit.json ends with a whole line, so
+    the syslog hash entry is written on its own line and reads as JSON (2 of
+    2, 5 of 5).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 실패한 호출 기록 쓰기가 audit.json에 끊긴 줄을 남기지 않고, 다시 띄운 서버의 첫 항목이 제 줄에 쓰입니다.
+
+  - 수정 전: 디스크가 차서 끊긴 hash_file 항목이 audit.json 끝에 남고, 재시작 뒤 syslog 해시 항목이 같은 줄에 쓰여 JSON으로 읽히지 않습니다(질문 0/2, 사실 0/5).
+  - 수정 후: 끊긴 항목은 잘라 내 audit.json이 온전한 줄로 끝나고, syslog 해시 항목이 제 줄에 쓰여 JSON으로 읽힙니다(2/2, 5/5).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

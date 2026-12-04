@@ -1,0 +1,149 @@
+diff --git a/scripts/summarize_run.py b/scripts/summarize_run.py
+index d9997a7..808ffe3 100644
+--- a/scripts/summarize_run.py
++++ b/scripts/summarize_run.py
+@@ -127,19 +127,28 @@ def _read_json_file(path: Path) -> Optional[dict]:
+         return None
+ 
+ 
+-def _read_jsonl(path: Path) -> list[dict]:
++def _read_jsonl(path: Path, unreadable: Optional[list[dict]] = None) -> list[dict]:
++    """Read one JSON row per line. Lines that do not parse are skipped and,
++    when *unreadable* is given, appended to it with their line number."""
+     rows: list[dict] = []
+     if not path.exists():
+         return rows
+     try:
+         with path.open(encoding="utf-8") as fh:
+-            for line in fh:
++            for lineno, line in enumerate(fh, start=1):
+                 line = line.strip()
+                 if not line:
+                     continue
+                 try:
+                     rows.append(json.loads(line))
+-                except json.JSONDecodeError:
++                except json.JSONDecodeError as exc:
++                    if unreadable is not None:
++                        unreadable.append({
++                            "file": str(path),
++                            "line": lineno,
++                            "error": str(exc),
++                            "text_head": line[:200],
++                        })
+                     continue
+     except OSError:
+         return rows
+@@ -376,8 +385,10 @@ def _build_findings_section(state: dict) -> dict:
+     }
+ 
+ 
+-def _build_gate_coverage(audit_rows: list[dict]) -> dict:
+-    """For each mandatory tool, surface its last completed run."""
++def _build_gate_coverage(audit_rows: list[dict], audit_incomplete: bool = False) -> dict:
++    """For each mandatory tool, surface its last completed run. With
++    *audit_incomplete*, a tool with no run is marked as possibly recorded on
++    a skipped line."""
+     by_tool: dict[str, dict] = {}
+     for row in audit_rows:
+         if row.get("event_type") != "completed":
+@@ -402,6 +413,8 @@ def _build_gate_coverage(audit_rows: list[dict]) -> dict:
+             }
+         else:
+             summary[short] = {"ran": False}
++            if audit_incomplete:
++                summary[short]["audit_incomplete"] = True
+     summary["__missing__"] = [short for short, s in summary.items() if not s.get("ran")]
+     return summary
+ 
+@@ -442,6 +455,36 @@ def _build_failures_section(audit_rows: list[dict], max_items: int = 5) -> list[
+     return failures[-max_items:]
+ 
+ 
++_READ_SECTIONS: dict[str, str] = {
++    "audit": "session, phase_timeline, gate_coverage, report_attempts and failures",
++    "ledger": "lanes and ledger_summary",
++}
++
++
++def _build_read_section(unreadable: dict[str, list[dict]], max_lines: int = 20) -> dict:
++    """Lines of the JSONL inputs that could not be parsed and were skipped."""
++    warnings = []
++    lines = []
++    for source, skipped in unreadable.items():
++        if not skipped:
++            continue
++        where = ", ".join(str(s["line"]) for s in skipped[:max_lines])
++        if len(skipped) > max_lines:
++            where += f" and {len(skipped) - max_lines} more"
++        warnings.append(
++            f"{len(skipped)} line(s) of {skipped[0]['file']} could not be parsed "
++            f"and were skipped (line {where}); {_READ_SECTIONS[source]} are built "
++            f"from the remaining rows and may miss calls recorded on those lines"
++        )
++        lines.extend(skipped[:max_lines])
++    return {
++        "complete": not warnings,
++        "unreadable_line_count": sum(len(v) for v in unreadable.values()),
++        "unreadable_lines": lines,
++        "warnings": warnings,
++    }
++
++
+ # ---------------------------------------------------------------------------
+ # Top-level entry point
+ # ---------------------------------------------------------------------------
+@@ -458,8 +501,10 @@ def build_summary(
+     paths = _resolve_paths(case_id, analysis_dir, ledger_path, session_ptr_path, reports_dir)
+ 
+     state = _read_json_file(paths["state_path"]) or {}
+-    audit_rows = _read_jsonl(paths["audit_path"])
+-    ledger_rows_all = _read_jsonl(paths["ledger_path"])
++    audit_unreadable: list[dict] = []
++    ledger_unreadable: list[dict] = []
++    audit_rows = _read_jsonl(paths["audit_path"], audit_unreadable)
++    ledger_rows_all = _read_jsonl(paths["ledger_path"], ledger_unreadable)
+     session_ptr = _read_json_file(paths["session_ptr_path"]) or {}
+     report_json = _read_json_file(paths["report_json"]) or {}
+ 
+@@ -473,12 +518,13 @@ def build_summary(
+     return {
+         "case_id": case_id,
+         "paths": {k: str(v) for k, v in paths.items()},
++        "read": _build_read_section({"audit": audit_unreadable, "ledger": ledger_unreadable}),
+         "session": _build_session_section(audit_rows, session_ptr),
+         "phase_timeline": _build_phase_timeline(audit_rows),
+         "lanes": _build_lanes_section(state, ledger_rows_session),
+         "ledger_summary": _build_ledger_section(ledger_rows_session),
+         "findings": _build_findings_section(state),
+-        "gate_coverage": _build_gate_coverage(audit_rows),
++        "gate_coverage": _build_gate_coverage(audit_rows, bool(audit_unreadable)),
+         "report_attempts": _build_report_attempts(audit_rows),
+         "failures": _build_failures_section(audit_rows),
+         "report_artifact_summary": {
+@@ -500,6 +546,16 @@ def render_markdown(summary: dict[str, Any]) -> str:
+     a(f"# SAVVYDFIR Run Summary — {summary['case_id']}")
+     a("")
+ 
++    # Unreadable input lines
++    read = summary.get("read") or {}
++    if read.get("warnings"):
++        a("## Unreadable Lines")
++        for w in read["warnings"]:
++            a(f"**WARNING:** {w}")
++        for u in read.get("unreadable_lines") or []:
++            a(f"- `{u['file']}` line {u['line']}: {u['error']} :: `{u['text_head'][:120]}`")
++        a("")
++
+     # Session
+     sess = summary["session"]
+     a("## Session")
+@@ -615,6 +671,8 @@ def render_markdown(summary: dict[str, Any]) -> str:
+     missing = cov.get("__missing__", [])
+     if missing:
+         a(f"**MISSING ({len(missing)}):** " + ", ".join(f"`{m}`" for m in missing))
++        if any(cov[m].get("audit_incomplete") for m in missing):
++            a("The audit log has lines that could not be parsed; a tool listed as missing may have run on one of them.")
+     a("")
+     a("| Tool | Ran | execution_id | Duration | Exit | Output |")
+     a("|------|-----|--------------|----------|------|--------|")

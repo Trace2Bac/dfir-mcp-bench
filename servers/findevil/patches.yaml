@@ -201,3 +201,113 @@ refuse-record-output.patch:
     findevil tool that writes to a path it is given.
   known_issues_ko: |
     거부된 호출은 증거 폴더 검사 때와 같이 감사 항목을 남기지 않습니다(baseline_create가 _audit 앞에서 돌아감, 매트릭스 문제 P3075). self_correction.py와 autonomy.py는 audit.json과 get_audit_trail_invocations.jsonl 이름을 여전히 따로 적습니다. 받은 경로에 쓰는 findevil 도구는 baseline_create 하나입니다.
+
+audit-every-call.patch:
+  title: "Every tool call the server receives leaves an audit entry"
+  title_ko: "서버가 받은 도구 호출마다 호출 기록에 항목을 남김"
+  summary: |
+    findevil's tools write their entry to the audit log (audit.json) with
+    _audit at the end of their body, and get_audit_trail reads the entries
+    back and counts them by tool as invocations.
+
+    - Before: a call that did not reach that _audit wrote nothing: a call
+      FastMCP refused before the body (a wrong argument type, an unknown tool
+      name), a call that raised (an unreadable file), a call that returned
+      early from a path or file check, and every get_audit_trail call.
+      get_audit_trail then showed fewer calls than were made.
+    - After: server.py makes mcp a FastMCP subclass whose call_tool, which
+      every tools/call goes through, writes an entry when the call ended and
+      its body wrote none: the tool name, the arguments as received, the first
+      line of the answer or the error, and is_error. A call that raised always
+      gets one.
+    - A call whose body wrote its entry gets no second one, so each call has
+      one entry and get_audit_trail's counts are call counts.
+    - assess_coverage does not count the entries with is_error as runs, so a
+      refused or failed call does not make an artifact examined or a claim
+      verified.
+    - The answers of the tools do not change.
+  summary_ko: |
+    findevil의 도구는 본문 끝에서 _audit로 호출 기록(audit.json)에 항목을 적고, get_audit_trail은 그 항목을 다시 읽어 도구별 호출 수로 셉니다.
+
+    - 수정 전: 그 _audit에 이르지 않은 호출은 아무것도 남기지 않았습니다. FastMCP가 본문 전에 거부한 호출(자료형이 틀린 인자, 없는 도구 이름), 예외로 끝난 호출(읽을 수 없는 파일), 경로나 파일 확인에서 일찍 돌아간 호출, 모든 get_audit_trail 호출이 그렇습니다. 그래서 get_audit_trail이 실제보다 적은 호출을 보였습니다.
+    - 수정 후: server.py가 mcp를 FastMCP 하위 클래스로 만들고, 모든 tools/call이 지나는 그 call_tool이 호출이 끝났을 때 본문이 항목을 쓰지 않았으면 항목을 하나 씁니다. 항목에는 도구 이름, 받은 그대로의 인자, 응답의 첫 줄이나 오류, is_error가 들어갑니다. 예외로 끝난 호출은 언제나 이 항목을 받습니다.
+    - 본문이 항목을 쓴 호출에는 둘째 항목을 쓰지 않으므로 호출마다 항목이 하나이고, get_audit_trail의 수는 호출 수입니다.
+    - assess_coverage는 is_error가 있는 항목을 실행으로 세지 않습니다. 그래서 거부되거나 실패한 호출 때문에 자료가 검사한 것이 되거나 주장이 검증된 것이 되지 않습니다.
+    - 도구의 응답은 바뀌지 않습니다.
+  changes:
+    - "server.py: mcp is a FastMCP subclass whose call_tool writes an entry for a call whose body wrote none, or that raised"
+    - "_audit: takes an optional is_error and notes each entry written during the current call"
+    - "assess_coverage: does not count entries with is_error as runs"
+  changes_ko:
+    - "server.py: mcp를 FastMCP 하위 클래스로 만들고, 그 call_tool이 본문이 항목을 쓰지 않은 호출과 예외로 끝난 호출에 항목을 씀"
+    - "_audit: is_error를 선택으로 받고, 지금 호출 동안 쓴 항목을 표시함"
+    - "assess_coverage: is_error가 있는 항목을 실행으로 세지 않음"
+  known_issues: |
+    get_audit_trail was deliberately kept out of audit.json. Its calls are now
+    recorded after they end, so a read does not list itself, but later
+    get_audit_trail listings and counts include the earlier reads
+    (assess_coverage's counts do not change, as those entries have
+    is_error). The comment in
+    self_correction.py still says it is not audited. Entries a tool body
+    writes keep the params it chose (some leave out or change an argument,
+    matrix problem P3201). An early return such as "Error: Access denied" is
+    an answer, not an error, so its entry has is_error false with the reason
+    in result_summary. FastMCP receives arguments as the SDK passes them (no
+    arguments becomes {}), and a tools/call the SDK cannot parse does not
+    reach call_tool. The time-out path of _run_tool was checked in the code,
+    not run.
+  known_issues_ko: |
+    get_audit_trail은 일부러 audit.json에서 빼 두었던 도구입니다. 이제 그 호출은 끝난 뒤에 기록되므로 읽는 호출이 자기 자신을 보이지는 않지만, 뒤의 get_audit_trail 목록과 호출 수에는 앞선 get_audit_trail 호출이 들어갑니다(그 항목에는 is_error가 있어 assess_coverage의 수는 바뀌지 않음). self_correction.py의 주석은 여전히 기록하지 않는다고 적습니다. 도구 본문이 쓰는 항목은 본문이 고른 params를 그대로 둡니다(일부 도구는 인자를 빼거나 바꿔 적음, 매트릭스 문제 P3201). "Error: Access denied" 같은 일찍 돌아간 응답은 오류가 아니라 응답이므로, 그 항목의 is_error는 false이고 사유는 result_summary에 있습니다. FastMCP는 SDK가 넘긴 인자를 받으므로 arguments가 없는 호출은 {}로 적히고, SDK가 해석하지 못하는 tools/call은 call_tool에 이르지 않습니다. _run_tool의 시간 초과 경로는 코드로만 확인했고 실행하지 않았습니다.
+
+audit-append-whole-line.patch:
+  title: "Each audit entry is written as a whole line, or audit.json is left as it was"
+  title_ko: "호출 기록 항목을 온전한 한 줄로 쓰거나, audit.json을 쓰기 전 그대로 둠"
+  summary: |
+    Every findevil tool writes one entry per call to the audit log
+    (LOGS_DIR/audit.json) with _audit, one JSON line per call, and
+    get_audit_trail and assess_coverage read it back one line at a time.
+
+    - Before: _audit wrote through a logging.FileHandler opened for appending
+      when the server started. A write that failed (a full disk) left the
+      bytes already written at the end of audit.json, and logging handled the
+      error itself: it printed "--- Logging error ---" on standard error, and
+      neither _audit nor the tool knew. A restarted server appended to the
+      file without looking at its last byte, so its next entry was written on
+      the line cut off before and did not read as JSON.
+    - After: _audit appends the entry itself. It opens audit.json for each
+      entry, notes its size, and writes the whole line. When the write fails,
+      the file is cut back to that size and the call ends with an error that
+      says its entry was not written, gives the OS error and repeats the
+      call's result summary.
+    - When audit.json does not end with a newline (a line cut off by an
+      earlier process), the entry is written after a newline, on its own line.
+      The cut line stays in the file as it was.
+    - The entry and its format do not change, and nor do the answers of
+      calls whose entry is written.
+  summary_ko: |
+    findevil의 도구는 호출마다 _audit로 호출 기록(LOGS_DIR/audit.json)에 JSON 한 줄씩 항목을 적고, get_audit_trail과 assess_coverage는 그 기록을 한 줄씩 다시 읽습니다.
+
+    - 수정 전: _audit가 서버가 뜰 때 이어 쓰기로 연 logging.FileHandler로 썼습니다. 쓰기가 실패하면(디스크가 참) 이미 쓴 바이트가 audit.json 끝에 남았고, 오류는 logging이 스스로 처리해 표준 오류에 "--- Logging error ---"만 남겼으며 _audit와 도구는 알지 못했습니다. 다시 띄운 서버는 파일의 마지막 바이트를 확인하지 않고 이어 써서, 다음 항목이 앞서 끊긴 줄에 붙어 JSON으로 읽히지 않았습니다.
+    - 수정 후: _audit가 항목을 직접 이어 씁니다. 항목마다 audit.json을 열어 크기를 적어 두고 한 줄을 끝까지 씁니다. 쓰기가 실패하면 파일을 그 크기로 잘라 내고, 그 호출은 항목이 쓰이지 않았다고 밝히는 오류로 끝납니다. 오류에는 운영체제 오류와 그 호출의 결과 요약이 들어갑니다.
+    - audit.json이 줄바꿈으로 끝나지 않으면(앞 프로세스가 쓰다 끊은 줄) 줄을 바꾼 뒤 항목을 제 줄에 씁니다. 끊긴 줄은 그대로 남습니다.
+    - 항목과 그 형식, 항목이 쓰인 호출의 응답은 바뀌지 않습니다.
+  changes:
+    - "_audit: append the entry to audit.json itself in place of a logging.FileHandler"
+    - "_audit: cut a failed write back to the size audit.json had and raise AuditWriteError, which names the record write failure and gives the result summary"
+    - "_audit: end a line left cut off at the end of audit.json before writing the entry"
+  changes_ko:
+    - "_audit: logging.FileHandler 대신 audit.json에 항목을 직접 이어 씀"
+    - "_audit: 실패한 쓰기는 audit.json을 쓰기 전 크기로 잘라 내고, 호출 기록 쓰기 실패와 결과 요약을 밝히는 AuditWriteError를 올림"
+    - "_audit: audit.json 끝에 끊긴 줄이 있으면 항목을 쓰기 전에 그 줄을 끝냄"
+  known_issues: |
+    A call whose entry cannot be written now ends with an error, so FastMCP
+    does not return its answer; the error carries only the result summary,
+    which is the whole answer for some tools (hash_file) and a count for
+    others (list_evidence). A file a tool wrote before _audit
+    (baseline_create's output) stays, and the summary names it. The cut line
+    left by an earlier process is ended but not removed or marked, and
+    get_audit_trail and assess_coverage still skip it without saying so
+    (matrix problem P3194). Cutting back a failed write is safe only while no
+    other process appends to the same audit.json; there is no file lock.
+  known_issues_ko: |
+    항목을 쓰지 못한 호출은 이제 오류로 끝나므로 FastMCP가 그 응답을 돌려주지 않습니다. 오류에는 결과 요약만 들어가는데, 결과 요약은 도구에 따라 응답 전체(hash_file)이거나 개수(list_evidence)입니다. 도구가 _audit보다 먼저 쓴 파일(baseline_create의 출력)은 남고, 결과 요약이 그 파일 이름을 적습니다. 앞 프로세스가 남긴 끊긴 줄은 줄을 끝낼 뿐 지우거나 표시하지 않고, get_audit_trail과 assess_coverage는 여전히 그 줄을 알리지 않고 건너뜁니다(매트릭스 문제 P3194). 실패한 쓰기를 잘라 내는 것은 같은 audit.json에 다른 프로세스가 이어 쓰지 않는 동안에만 안전하며, 파일 잠금은 없습니다.

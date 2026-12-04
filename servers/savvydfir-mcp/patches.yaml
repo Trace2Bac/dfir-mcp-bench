@@ -1,0 +1,237 @@
+# Changes to SAVVYDFIR-MCP that the experiments test, one entry each: what it
+# changes and why. Shown on the site's patch pages next to the diff. Same
+# format as servers/mulder/patches.yaml.
+
+audit-every-call.patch:
+  title: "Every tool call the server receives leaves an audit row"
+  title_ko: "서버가 받은 도구 호출마다 호출 기록에 항목을 남김"
+  summary: |
+    SAVVYDFIR-MCP writes its audit log (analysis/audit.jsonl) from the runner
+    (SafeRunner.run writes started and completed rows around each command)
+    and from tool bodies that write rows themselves; export_trace reads the
+    log back.
+
+    - Before: the server had no step that records every call, so a call that
+      did not reach one of those writes left no row: a call the runner
+      refused before its started row (verify_integrity on /dev/sdb), a call
+      that ended in its wrapper before the body (summarize_evtx with
+      event_ids "4688;4624"), a call whose own command failed outside the
+      runner (extract_srum when esedbexport fails), a tool with no logging
+      code (add_finding, read_state, export_trace and others), and a call
+      FastMCP refused (an unknown tool name, a schema error).
+    - After: a FastMCP middleware, which every tools/call goes through, notes
+      the rows written while the call is served. When the call wrote none, it
+      writes a call row: the tool name and arguments as received, status
+      (error when the answer is an error result or has status "error", else
+      ok), is_error, the error message and the duration. A call that raised
+      always gets one.
+    - A call whose runner or body wrote rows gets no call row, so those rows
+      and the execution IDs (E-NNN) stay as before. A call row has a call ID
+      (CALL-NNN), kept monotonic across restarts like the execution IDs, and
+      event_type "call", which the readers that count started or completed
+      rows do not count.
+    - The answers of the tools do not change.
+  summary_ko: |
+    SAVVYDFIR-MCP는 실행기(SafeRunner.run이 명령 앞뒤로 started와 completed 항목을 씀)와 스스로 항목을 쓰는 도구 본문이 호출 기록(analysis/audit.jsonl)을 쓰고, export_trace가 그 기록을 다시 읽어 보여 줍니다.
+
+    - 수정 전: 모든 호출을 기록하는 단계가 없어, 그 쓰기에 이르지 않은 호출은 항목을 남기지 않았습니다. 실행기가 started 항목 전에 거부한 호출(/dev/sdb의 verify_integrity), 래퍼가 본문 전에 끝낸 호출(event_ids "4688;4624"의 summarize_evtx), 실행기를 거치지 않은 명령이 실패한 호출(esedbexport가 실패한 extract_srum), 기록 코드가 없는 도구(add_finding, read_state, export_trace 등), FastMCP가 거부한 호출(없는 도구 이름, 스키마 오류)이 그렇습니다.
+    - 수정 후: 모든 tools/call이 지나는 FastMCP 미들웨어가 호출을 처리하는 동안 쓰인 항목을 표시해 둡니다. 그 호출이 항목을 하나도 쓰지 않았으면 call 항목을 씁니다. 항목에는 받은 그대로의 도구 이름과 인자, status(응답이 오류 결과이거나 status가 "error"이면 error, 아니면 ok), is_error, 오류 문구, 걸린 시간이 들어갑니다. 예외로 끝난 호출은 언제나 이 항목을 받습니다.
+    - 실행기나 본문이 항목을 쓴 호출에는 call 항목을 쓰지 않으므로, 그 항목과 실행 ID(E-NNN)는 전과 같습니다. call 항목은 실행 ID처럼 다시 시작해도 이어지는 호출 ID(CALL-NNN)와 event_type "call"을 가지며, started나 completed 항목을 세는 쪽은 이 항목을 세지 않습니다.
+    - 도구의 응답은 바뀌지 않습니다.
+  changes:
+    - "server.py: a FastMCP middleware writes a call row for a tools/call that wrote no audit row, or that raised"
+    - "audit.py: notes the rows written during the current call, adds log_call and keeps the CALL-NNN counter across restarts"
+  changes_ko:
+    - "server.py: FastMCP 미들웨어가 항목을 쓰지 않은 tools/call과 예외로 끝난 호출에 call 항목을 씀"
+    - "audit.py: 지금 호출 동안 쓴 항목을 표시하고, log_call을 더하고, CALL-NNN 번호를 다시 시작해도 이어지게 함"
+  known_issues: |
+    Rows the runner or a body writes keep what they record: the runner's rows
+    of verify_integrity and summarize_evtx have empty parameters (matrix
+    problem P3201), and verify_integrity called before a case is loaded is
+    recorded as completed with exit code 0 although it answered with an
+    error (P3081). The call row records the tool's error message, not the
+    command it ran or its stderr (P3199, P3081). is_error is whether the
+    client got an error result; the tools answer most errors as an ordinary
+    result with status "error", so status says error while is_error is
+    false. A call row records the tool name as received (extract_prefetch),
+    while the runner's rows use the tool's own name (disk.extract_prefetch).
+    Calls to read-only tools (export_trace, read_state) now add rows, so
+    export_trace's entry_count grows with each read; a read does not list
+    itself, as its row is written after it returns. The rows are noted through
+    a context variable, which FastMCP passes to the worker thread of a sync
+    tool; a row written from a thread a tool starts itself would not be
+    noted (no tool does so at this commit). A tools/call the SDK cannot
+    parse does not reach the middleware.
+  known_issues_ko: |
+    실행기나 본문이 쓰는 항목은 적는 내용이 그대로입니다. verify_integrity와 summarize_evtx의 실행기 항목은 parameters가 비어 있고(매트릭스 문제 P3201), 사건을 열기 전에 부른 verify_integrity는 오류로 답했는데도 종료 코드 0의 completed로 남습니다(P3081). call 항목은 도구의 오류 문구를 적고, 실행한 명령이나 stderr는 적지 않습니다(P3199, P3081). is_error는 클라이언트가 오류 결과를 받았는지입니다. 도구는 대부분의 오류를 status "error"인 보통 응답으로 돌려주므로, status는 error인데 is_error는 false일 수 있습니다. call 항목은 받은 도구 이름(extract_prefetch)을 적고, 실행기 항목은 도구가 정한 이름(disk.extract_prefetch)을 적습니다. 읽기 도구(export_trace, read_state)의 호출도 항목을 남기므로 읽을 때마다 export_trace의 entry_count가 늘어납니다. 그 항목은 응답이 끝난 뒤에 쓰이므로 읽는 호출이 자기 자신을 보이지는 않습니다. 쓰인 항목은 context 변수로 표시하는데, FastMCP는 동기 도구를 돌리는 작업 스레드에 이 변수를 넘깁니다. 도구가 스스로 띄운 스레드에서 쓴 항목은 표시되지 않습니다(이 커밋에는 그런 도구가 없음). SDK가 해석하지 못하는 tools/call은 미들웨어에 이르지 않습니다.
+
+audit-executed-commands.patch:
+  title: "Audit rows list each process a SAVVYDFIR-MCP execution started, with argument boundaries"
+  title_ko: "SAVVYDFIR-MCP 호출 기록 항목에 그 실행이 띄운 프로세스마다 인자 경계가 남는 명령을 적음"
+  summary: |
+    SAVVYDFIR-MCP writes a started and a completed row to its audit log
+    (analysis/audit.jsonl) for each execution, each with one command_line
+    string. The runner (SafeRunner.run) builds it for every runner method,
+    and tool bodies that start processes themselves build their own
+    (extract_windows_artifacts, extract_srum).
+
+    - Before: command_line was the argument list joined with single spaces,
+      so a path with a space read as several arguments (the runner, and
+      extract_windows_artifacts's fls). extract_windows_artifacts runs icat
+      once per staged file, and none of those runs was recorded. extract_srum
+      recorded "esedbexport ... && SrumECmd parse ..." for every call,
+      although esedbexport runs only when no export exists and SrumECmd is
+      never run.
+    - After: a completed row lists in executed the argument list of each
+      process the execution started, one per process, in order: the runner's
+      command, extract_windows_artifacts's fls (and its retry without -p) and
+      every icat, and extract_srum's esedbexport when it ran (an empty list
+      when the export was reused). A process counts once it was started, so
+      a run that timed out is listed and a program that could not be started
+      is not. command_line quotes each argument (shlex.join), and
+      extract_srum's is the esedbexport command it ran or a note that the
+      export was reused.
+    - The arguments received (parameters) do not change. Rows of other tools
+      have no executed field, as their processes are not collected.
+    - The answers of the tools do not change, except that raw_command, which
+      takes the same string, quotes an argument with a space or a shell
+      character.
+  summary_ko: |
+    SAVVYDFIR-MCP는 실행마다 호출 기록(analysis/audit.jsonl)에 started와 completed 항목을 쓰고, 각 항목에는 command_line 문자열 한 칸이 있습니다. 실행기(SafeRunner.run)가 모든 실행기 메서드의 command_line을 만들고, 스스로 프로세스를 띄우는 도구 본문(extract_windows_artifacts, extract_srum)은 따로 만듭니다.
+
+    - 수정 전: command_line은 인자 목록을 공백 하나로 연결한 문자열이라, 공백이 들어간 경로가 인자 여러 개로 읽혔습니다(실행기, extract_windows_artifacts의 fls). extract_windows_artifacts는 꺼낼 파일마다 icat을 실행하는데 그 실행은 하나도 기록되지 않았습니다. extract_srum은 esedbexport가 내보내기가 없을 때만 실행되고 SrumECmd는 실행되지 않는데도 모든 호출에 "esedbexport ... && SrumECmd parse ..."를 적었습니다.
+    - 수정 후: completed 항목의 executed에 그 실행이 띄운 프로세스마다 인자 목록을 실행한 순서대로 적습니다. 실행기의 명령, extract_windows_artifacts의 fls(-p 없이 다시 실행한 것 포함)와 모든 icat, extract_srum의 esedbexport(실행했을 때만, 내보내기를 재사용하면 빈 목록)입니다. 프로세스를 띄운 뒤에 적으므로 시간 제한으로 끝난 실행은 들어가고, 띄우지 못한 프로그램은 들어가지 않습니다. command_line은 인자마다 인용하고(shlex.join), extract_srum의 command_line은 실행한 esedbexport 명령이거나 내보내기를 재사용했다는 표시입니다.
+    - 받은 인자(parameters)는 바뀌지 않습니다. 다른 도구의 항목은 프로세스를 모으지 않으므로 executed 칸이 없습니다.
+    - 도구의 응답은 바뀌지 않습니다. 다만 같은 문자열을 쓰는 raw_command는 공백이나 셸 특수 문자가 들어간 인자를 인용합니다.
+  changes:
+    - "audit.py: log_result takes executed and writes it to the completed row when given"
+    - "runners/base.py: SafeRunner.run quotes command_line with shlex.join and passes the argument list it ran as executed"
+    - "server.py: extract_windows_artifacts collects fls and every icat once each process started (_run_tsk_command appends on start, the icat loop after Popen) and quotes command_line; extract_srum records esedbexport only when it ran and no longer writes SrumECmd; _record_tool_success_audit passes executed on"
+  changes_ko:
+    - "audit.py: log_result가 executed를 받아, 주어지면 completed 항목에 적음"
+    - "runners/base.py: SafeRunner.run이 command_line을 shlex.join으로 인용하고, 실행한 인자 목록을 executed로 넘김"
+    - "server.py: extract_windows_artifacts가 프로세스를 띄울 때마다 fls와 모든 icat을 모으고(_run_tsk_command는 띄운 뒤, icat은 Popen 뒤에 더함) command_line을 인용함. extract_srum은 esedbexport를 실행했을 때만 적고 SrumECmd를 적지 않음. _record_tool_success_audit가 executed를 넘김"
+  known_issues: |
+    Only the runner, extract_windows_artifacts and extract_srum are covered.
+    The other tool bodies that start processes themselves (extract_shimcache,
+    sigma_hunt, hayabusa_hunt, analyze_vss, generate_graph and others, about
+    20 places in server.py) keep their command_line as before and have no
+    executed field; extract_shimcache still records "dotnet rla.exe ..." as
+    composed by the tool (matrix problem P3199). The started row is written
+    before the processes run and keeps a single command_line, the command the
+    tool means to run; what ran is in the completed row. When extract_srum's
+    esedbexport ran but produced no export, or extract_srum raised before its
+    completed row, the esedbexport run is not recorded (P3075). Program
+    names are recorded as passed (fls, icat, esedbexport), not the path the
+    system found on PATH. shlex.join quotes for a POSIX shell. The state
+    record (state.json) gets the quoted command_line but no executed. The
+    runner's rows of verify_integrity still have empty parameters (P3201).
+  known_issues_ko: |
+    실행기, extract_windows_artifacts, extract_srum만 고쳤습니다. 스스로 프로세스를 띄우는 다른 도구 본문(extract_shimcache, sigma_hunt, hayabusa_hunt, analyze_vss, generate_graph 등 server.py의 20곳가량)은 command_line이 그대로이고 executed 칸이 없습니다. extract_shimcache는 여전히 도구가 만든 "dotnet rla.exe ..."를 적습니다(매트릭스 문제 P3199). started 항목은 프로세스를 실행하기 전에 쓰므로 command_line 한 칸에 실행하려는 명령을 그대로 적고, 실제로 실행한 것은 completed 항목에 있습니다. extract_srum의 esedbexport가 실행되었지만 내보내기를 만들지 못했거나 extract_srum이 completed 항목 전에 예외로 끝나면, 그 esedbexport 실행은 기록되지 않습니다(P3075). 프로그램은 넘긴 이름(fls, icat, esedbexport)으로 적고, 시스템이 PATH에서 찾은 경로는 적지 않습니다. shlex.join은 POSIX 셸 규칙으로 인용합니다. 상태 기록(state.json)에는 인용한 command_line이 들어가지만 executed는 들어가지 않습니다. verify_integrity의 실행기 항목은 여전히 parameters가 비어 있습니다(P3201).
+
+refuse-record-output.patch:
+  title: "Graph outputs of SAVVYDFIR-MCP cannot replace its call record or case state file"
+  title_ko: "SAVVYDFIR-MCP의 그래프 출력이 호출 기록 파일이나 사건 상태 파일을 덮어쓰지 못하게 함"
+  summary: |
+    SAVVYDFIR-MCP sets its call record (analysis/audit.jsonl, written by the
+    AuditLogger) and its case state file (analysis/state.json, written by the
+    CaseStateManager) once at start, in the analysis folder. generate_graph
+    and merge_host_graphs take output_path and pass it to a script
+    (scripts/investigation_graph.py, scripts/merge_graphs.py) that writes the
+    graph HTML there and graph.json beside it.
+
+    - Before: both tools only resolved output_path and checked it against
+      nothing, so an output_path naming the call record or the state file,
+      directly, through "..", a symbolic link or a hard link, was written
+      over: the earlier calls' rows or the case state were replaced by the
+      graph page.
+    - After: before running the script, each tool resolves the HTML path and
+      the graph.json path beside it (links and ".." resolved) and refuses the
+      call when either is the call record or the state file, or the same file
+      as one of them (a hard link). The answer is status "error" with the path
+      and which file it is, and nothing is written.
+    - The files are taken from the AuditLogger and the CaseStateManager, so
+      the check follows SAVVYDFIR_ANALYSIS_DIR. Other files in the analysis
+      folder can still be written, and the answers for any other output path
+      do not change.
+  summary_ko: |
+    SAVVYDFIR-MCP는 시작할 때 분석 폴더에 호출 기록 파일(analysis/audit.jsonl, AuditLogger가 씀)과 사건 상태 파일(analysis/state.json, CaseStateManager가 씀)의 위치를 한 번 정합니다. generate_graph와 merge_host_graphs는 output_path를 받아 스크립트(scripts/investigation_graph.py, scripts/merge_graphs.py)에 넘기고, 스크립트는 그 경로에 그래프 HTML을, 그 옆에 graph.json을 씁니다.
+
+    - 수정 전: 두 도구가 output_path를 resolve()만 하고 아무것과도 대조하지 않아, output_path가 호출 기록 파일이나 상태 파일을 가리키면(직접, "..", 심볼릭 링크, 하드 링크 모두) 그 파일을 덮어썼습니다. 앞선 호출의 기록 줄이나 사건 상태가 그래프 페이지로 바뀌었습니다.
+    - 수정 후: 스크립트를 실행하기 전에 각 도구가 HTML 경로와 그 옆의 graph.json 경로를 해석하고(링크와 ".."를 해석), 둘 중 하나가 호출 기록 파일이나 상태 파일이거나 그와 같은 파일(하드 링크)이면 호출을 거부합니다. 응답은 status "error"이고 그 경로와 어느 파일인지를 알리며, 아무것도 쓰지 않습니다.
+    - 대조할 파일은 AuditLogger와 CaseStateManager에서 가져오므로 SAVVYDFIR_ANALYSIS_DIR을 따릅니다. 분석 폴더의 다른 파일은 그대로 쓸 수 있고, 다른 출력 경로의 응답은 바뀌지 않습니다.
+  changes:
+    - "server.py: _refuse_record_output compares the paths a tool will write with the AuditLogger's output_path and the CaseStateManager's state path"
+    - "server.py: generate_graph and merge_host_graphs call it with the HTML path and the graph.json beside it before running their script"
+  changes_ko:
+    - "server.py: _refuse_record_output이 도구가 쓸 경로를 AuditLogger의 output_path, CaseStateManager의 상태 경로와 대조함"
+    - "server.py: generate_graph와 merge_host_graphs가 스크립트를 실행하기 전에 HTML 경로와 그 옆의 graph.json으로 이를 부름"
+  known_issues: |
+    merge_host_graphs writes no audit row, so a refused call is not recorded
+    either (matrix problem P3075); generate_graph records the refusal in its
+    completed row. The state file's temporary file (state.json.tmp) is not in
+    the list; a write there is replaced at the next state save. load_memory
+    extracts an archive into output_dir with 7z, which picks the file names
+    itself, so its writes are not compared. The delegate queue file
+    (SAVVYDFIR_DELEGATE_QUEUE_PATH) is written by agent_trigger.py, not by the
+    server, and is not in the list. Whether output_path is in an allowed
+    output location (validate_path with write=True) is not checked (matrix
+    problem P3085). A refused path in the answer is the resolved one.
+  known_issues_ko: |
+    merge_host_graphs는 호출 기록 항목을 쓰지 않으므로 거부된 호출도 기록되지 않습니다(매트릭스 문제 P3075). generate_graph는 거부를 completed 항목에 남깁니다. 상태 파일의 임시 파일(state.json.tmp)은 목록에 없습니다. 거기에 쓴 것은 다음 상태 저장 때 바뀝니다. load_memory는 7z로 압축을 output_dir에 해제하고 파일 이름은 7z가 정하므로, 그 쓰기는 대조하지 않습니다. 위임 대기열 파일(SAVVYDFIR_DELEGATE_QUEUE_PATH)은 서버가 아니라 agent_trigger.py가 쓰므로 목록에 없습니다. output_path가 쓰기 허용 위치(validate_path의 write=True)인지는 검사하지 않습니다(매트릭스 문제 P3085). 응답에 나오는 거부된 경로는 해석한 경로입니다.
+
+summary-unreadable-lines.patch:
+  title: "summarize_run reports the audit lines it could not read"
+  title_ko: "summarize_run이 읽지 못한 호출 기록 줄을 요약에 알림"
+  summary: |
+    The summarize_run tool builds a post-mortem of a run with
+    scripts/summarize_run.py (build_summary), which reads the call record
+    (analysis/audit.jsonl) and the delegation ledger one JSON row per line
+    with _read_jsonl and builds its sections from the rows.
+
+    - Before: _read_jsonl skipped every line that did not parse as JSON
+      without counting it, and its result was the list of rows only. A call
+      whose row was cut mid-write dropped out of phase_timeline,
+      gate_coverage, report_attempts and failures, and the tool answered
+      status ok with nothing about the lost line.
+    - After: _read_jsonl notes each skipped line with its file, line number,
+      parse error and the first 200 characters. The summary gets a read
+      section (complete, unreadable_line_count, unreadable_lines, warnings);
+      each warning names the file, the line numbers and the sections built
+      from that file's remaining rows. A mandatory tool with no run in
+      gate_coverage is marked audit_incomplete when the audit log had a
+      skipped line. The markdown output shows the same warnings at the top
+      and under the gate coverage list.
+    - With no skipped line the summary is as before, plus a read section
+      with complete true. The status stays ok, and the lost row is not read
+      back.
+  summary_ko: |
+    summarize_run 도구는 scripts/summarize_run.py(build_summary)로 실행의 사후 요약을 만듭니다. 이 스크립트는 _read_jsonl로 호출 기록(analysis/audit.jsonl)과 위임 기록을 한 줄에 JSON 항목 하나씩 읽고, 그 항목으로 요약의 칸을 만듭니다.
+
+    - 수정 전: _read_jsonl이 JSON으로 읽히지 않는 줄을 세지 않고 건너뛰었고, 돌려주는 값은 항목 목록뿐이었습니다. 쓰다가 잘린 항목의 호출은 phase_timeline, gate_coverage, report_attempts, failures에서 빠졌고, 도구는 잃은 줄에 대해 아무 말 없이 status ok로 답했습니다.
+    - 수정 후: _read_jsonl이 건너뛴 줄마다 파일, 줄 번호, 해석 오류, 앞 200자를 적어 둡니다. 요약에 read 칸(complete, unreadable_line_count, unreadable_lines, warnings)이 생기고, 경고마다 파일, 줄 번호, 그 파일의 남은 줄로만 만든 칸을 적습니다. 호출 기록에 건너뛴 줄이 있으면 gate_coverage에서 실행 기록이 없는 필수 도구에 audit_incomplete를 붙입니다. markdown 출력은 같은 경고를 맨 위와 gate coverage 목록 아래에 보입니다.
+    - 건너뛴 줄이 없으면 요약은 전과 같고 complete가 true인 read 칸만 더해집니다. status는 ok 그대로이고, 잃은 항목을 되살리지는 않습니다.
+  changes:
+    - "scripts/summarize_run.py: _read_jsonl notes each skipped line (file, line number, error, start of the line) in a list the caller passes"
+    - "scripts/summarize_run.py: build_summary adds a read section with the skipped lines and a warning per file naming the sections built from it, and passes to _build_gate_coverage whether the audit log had a skipped line"
+    - "scripts/summarize_run.py: _build_gate_coverage marks a tool with no run audit_incomplete when the audit log had a skipped line; render_markdown shows the warnings"
+  changes_ko:
+    - "scripts/summarize_run.py: _read_jsonl이 건너뛴 줄마다 파일, 줄 번호, 오류, 줄 앞부분을 부르는 쪽이 넘긴 목록에 적음"
+    - "scripts/summarize_run.py: build_summary가 건너뛴 줄과 파일마다 그 파일로 만든 칸을 적은 경고를 담은 read 칸을 더하고, 호출 기록에 건너뛴 줄이 있었는지를 _build_gate_coverage에 넘김"
+    - "scripts/summarize_run.py: _build_gate_coverage가 호출 기록에 건너뛴 줄이 있으면 실행 기록이 없는 도구에 audit_incomplete를 붙이고, render_markdown이 경고를 보임"
+  known_issues: |
+    Only summarize_run is changed. The same audit.jsonl is read by
+    AuditLogger.read_all, which raises on such a line (export_trace answers
+    "Cannot read audit log"), and by the Stop hook (.claude/hooks/stop.py),
+    which still skips it and blocks with the missing-tool list (matrix case
+    P3194-008). The lost row is not read back, so report_attempts and
+    failures still miss the cut call; a row cut before its newline and
+    followed by the next row without one also loses that next row. The
+    started row of the cut call is read, but the summary builds its sections
+    from completed rows only, so a call with a started row and no completed
+    row is not listed as unfinished. A line that parses as JSON but is not
+    an object still makes the tool fail, and a read error in the middle of
+    the file still returns the rows read so far without a warning. At most
+    20 skipped lines per file are listed; the count covers all of them.
+  known_issues_ko: |
+    summarize_run만 고쳤습니다. 같은 audit.jsonl을 AuditLogger.read_all도 읽는데, 이 함수는 그런 줄에서 예외를 내고(export_trace가 "Cannot read audit log"로 답함), Stop hook(.claude/hooks/stop.py)은 여전히 그 줄을 건너뛰고 빠진 도구 목록으로 종료를 막습니다(매트릭스 사례 P3194-008). 잃은 항목을 되살리지 않으므로 report_attempts와 failures에는 여전히 잘린 호출이 없습니다. 줄바꿈 전에 잘린 줄 뒤에 다음 항목이 줄바꿈 없이 붙으면 그 다음 항목도 함께 잃습니다. 잘린 호출의 started 항목은 읽히지만, 요약은 completed 항목으로만 칸을 만들므로 started만 있고 completed가 없는 호출을 끝나지 않은 호출로 보이지 않습니다. JSON으로 읽히지만 객체가 아닌 줄에서는 여전히 도구가 실패하고, 파일을 읽다 중간에 읽기 오류가 나면 그때까지 읽은 항목을 경고 없이 돌려줍니다. 건너뛴 줄은 파일마다 20개까지 싣고, 수는 모두 셉니다.

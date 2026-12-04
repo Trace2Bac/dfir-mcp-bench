@@ -1,0 +1,93 @@
+diff --git a/core/execution_log.py b/core/execution_log.py
+index 8b04e04..344be7b 100644
+--- a/core/execution_log.py
++++ b/core/execution_log.py
+@@ -42,6 +42,11 @@ _flock_local = threading.local()
+ current_mcp_tool: contextvars.ContextVar[str] = contextvars.ContextVar(
+     "trudi_current_mcp_tool", default="")
+ 
++# The arguments of that MCP call as received, before any change (set by
++# core.middleware). record_tool_call stamps them on the entry as `mcp_args`.
++current_mcp_args: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
++    "trudi_current_mcp_args", default=None)
++
+ 
+ @contextmanager
+ def _hook_flock():
+@@ -1502,6 +1507,9 @@ class ExecutionLog:
+             _mcp_tool = current_mcp_tool.get()
+             if _mcp_tool:
+                 entry["mcp_tool"] = _mcp_tool
++            _mcp_args = current_mcp_args.get()
++            if _mcp_args is not None:
++                entry["mcp_args"] = _mcp_args
+             if timed_out:
+                 entry["timed_out"] = True
+             if stdout_excerpt:
+diff --git a/core/middleware.py b/core/middleware.py
+index 2c6b125..b1f404b 100644
+--- a/core/middleware.py
++++ b/core/middleware.py
+@@ -1,5 +1,6 @@
+ """FastMCP middleware: trace every MCP tool call and enforce DAIR oversight."""
+ import asyncio
++import copy
+ import os
+ import sys
+ import time
+@@ -636,6 +637,8 @@ class NarrationMiddleware(Middleware):
+         context: MiddlewareContext[mt.CallToolRequestParams],
+         call_next,
+     ):
++        # The arguments as received, kept apart before anything changes them.
++        received_args = copy.deepcopy(dict(context.message.arguments or {}))
+         args = dict(context.message.arguments or {})
+         note = args.pop("_note", None)
+         tool_name = context.message.name
+@@ -729,6 +732,12 @@ class NarrationMiddleware(Middleware):
+             _tool_token = _cur_tool.set(tool_name)
+         except Exception:
+             _cur_tool, _tool_token = None, None
++        # Received arguments for the trace: record_tool_call stamps them as mcp_args.
++        try:
++            from core.execution_log import current_mcp_args as _cur_args
++            _args_token = _cur_args.set(received_args)
++        except Exception:
++            _cur_args, _args_token = None, None
+ 
+         async def _invoke(concurrent: bool):
+             try:
+@@ -782,6 +791,11 @@ class NarrationMiddleware(Middleware):
+                     _cur_tool.reset(_tool_token)
+                 except Exception:
+                     pass
++            if _cur_args is not None and _args_token is not None:
++                try:
++                    _cur_args.reset(_args_token)
++                except Exception:
++                    pass
+ 
+         # 4. Forensic-knowledge enrichment — adds interpretive context to the
+         #    result (caveats, does_not_prove, field/exit-code meanings, generic
+diff --git a/core/timeout.py b/core/timeout.py
+index 530a668..6652da3 100644
+--- a/core/timeout.py
++++ b/core/timeout.py
+@@ -41,8 +41,17 @@ def with_tool_timeout(seconds: int, label: str | None = None) -> Callable:
+         @functools.wraps(fn)
+         def wrapper(*args: Any, **kwargs: Any) -> Any:
+             box: dict[str, Any] = {"result": None, "error": None}
++            # A new thread starts with an empty context: carry the call's
++            # received arguments so its trace entries keep them.
++            try:
++                from core.execution_log import current_mcp_args as _cur_args
++                _call_args = _cur_args.get()
++            except Exception:
++                _cur_args, _call_args = None, None
+ 
+             def _runner() -> None:
++                if _cur_args is not None:
++                    _cur_args.set(_call_args)
+                 try:
+                     box["result"] = fn(*args, **kwargs)
+                 except BaseException as e:  # noqa: BLE001 — re-raised after join

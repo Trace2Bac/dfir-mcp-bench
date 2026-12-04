@@ -1,0 +1,55 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..72768b1 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -333,7 +333,7 @@ export function createSiftKernelServer(config: ServerConfig) {
+   };
+ 
+   // Async job store for long-running tools (timeline, carving, bulk analysis)
+-  const asyncJobs = new Map<string, { status: "running" | "completed" | "failed"; tool: string; startedAt: string; result?: string; error?: string; outputPath?: string }>();
++  const asyncJobs = new Map<string, { status: "running" | "completed" | "failed"; tool: string; startedAt: string; result?: string; error?: string; outputPath?: string; ledger_entry_id: string }>();
+ 
+   // Tools that genuinely take minutes — run async, return job_id for polling
+   const ASYNC_TOOLS = new Set(["generate_timeline", "carve_files", "analyze_unallocated", "recover_deleted"]);
+@@ -1807,30 +1807,31 @@ ${(() => {
+       const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+       const evidencePath = investigationState.imagePath || config.evidencePath;
+       const args = mapping.buildArgs(toolParams, evidencePath, investigationState.partitionOffset, config.outputPath);
+-      asyncJobs.set(jobId, { status: "running", tool: name, startedAt: new Date().toISOString() });
++      // Async output is written to this file in the output directory
++      const outputPath = `${config.outputPath}/async-${jobId}.txt`;
++      // Record in ledger before the job starts, with the file the job writes
++      const lastEntry = ledgerStore.getLastEntry();
++      const prevHash = lastEntry ? hashEntry(lastEntry) : getGenesisHash();
++      const entry = createLedgerEntry({ tool: name, toolParams, outputHash: "", rawOutputPath: outputPath, prevHash, capabilitiesHeld: capabilityGraph.getHeld(), findingsProduced: [], anomaliesFlagged: [], durationMs: 0, success: true });
++      ledgerStore.append(entry);
++      asyncJobs.set(jobId, { status: "running", tool: name, startedAt: new Date().toISOString(), ledger_entry_id: entry.id });
+       // Fire and forget — runs in background
+       executor.execute(mapping.binary, args, { timeoutMs: 300_000 }).then((result) => {
+         if (result.isOk()) {
+           const output = result.value.stdout;
+-          // Write async output to a file in the output directory
+-          const outputPath = `${config.outputPath}/async-${jobId}.txt`;
+           try { writeFileSync(outputPath, output); } catch { /* best-effort */ }
+-          asyncJobs.set(jobId, { status: "completed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, result: output.slice(0, 2000), outputPath });
++          asyncJobs.set(jobId, { status: "completed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, result: output.slice(0, 2000), outputPath, ledger_entry_id: entry.id });
+         } else {
+-          asyncJobs.set(jobId, { status: "failed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, error: result.error.message });
++          asyncJobs.set(jobId, { status: "failed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, error: result.error.message, ledger_entry_id: entry.id });
+         }
+       });
+-      // Record in ledger
+-      const lastEntry = ledgerStore.getLastEntry();
+-      const prevHash = lastEntry ? hashEntry(lastEntry) : getGenesisHash();
+-      const entry = createLedgerEntry({ tool: name, toolParams, outputHash: "", rawOutputPath: "", prevHash, capabilitiesHeld: capabilityGraph.getHeld(), findingsProduced: [], anomaliesFlagged: [], durationMs: 0, success: true });
+-      ledgerStore.append(entry);
+       // Mark launched so the methodology FSM advances (the job is dispatched —
+       // the agent must NOT be told to launch it again; it polls get_job_status).
+       methodology.recordExecution(name);
+       return { content: [{ type: "text" as const, text: JSON.stringify({
+         status: "ASYNC_JOB_STARTED",
+         job_id: jobId,
++        ledger_entry_id: entry.id,
+         tool: name,
+         message: `${name} is a long-running operation. It has been started in the background. Call get_job_status with job_id="${jobId}" to check progress.`,
+         suggested_next_actions: [{ tool: "get_job_status", params: { job_id: jobId }, reason: "Check if the background job has completed" }],

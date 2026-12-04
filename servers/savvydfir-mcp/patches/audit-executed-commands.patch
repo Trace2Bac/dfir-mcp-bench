@@ -1,0 +1,220 @@
+diff --git a/sift_mcp/audit.py b/sift_mcp/audit.py
+index 99f0197..00e1757 100644
+--- a/sift_mcp/audit.py
++++ b/sift_mcp/audit.py
+@@ -184,6 +184,7 @@ class AuditLogger:
+         command_line: Optional[str] = None,
+         parameters: Optional[dict[str, Any]] = None,
+         agent_turn: Optional[int] = None,
++        executed: Optional[list[list[str]]] = None,
+     ) -> AuditEntry:
+         """Write a ``completed`` entry to ``audit.jsonl``.
+ 
+@@ -213,6 +214,9 @@ class AuditLogger:
+             Structured high-level parameters associated with this execution.
+         agent_turn:
+             agent turn number associated with this execution.
++        executed:
++            Argument list of every process started for this execution, one
++            per process, in order.  Written as ``executed`` when not ``None``.
+         """
+         entry: AuditEntry = {
+             "timestamp": _utcnow_iso(),
+@@ -229,6 +233,8 @@ class AuditLogger:
+             "finding_ids_generated": finding_ids,
+             "correction_event": correction_event,
+         }
++        if executed is not None:
++            entry["executed"] = [[str(arg) for arg in argv] for argv in executed]
+         return self._write_entry(entry)
+ 
+     def log_link(
+diff --git a/sift_mcp/runners/base.py b/sift_mcp/runners/base.py
+index 25fe757..5151666 100644
+--- a/sift_mcp/runners/base.py
++++ b/sift_mcp/runners/base.py
+@@ -19,6 +19,7 @@ Design decisions
+ from __future__ import annotations
+ 
+ import os
++import shlex
+ import subprocess
+ import time
+ from dataclasses import dataclass, field
+@@ -471,7 +472,7 @@ class SafeRunner:
+         # 3. Generate execution ID and log pre-execution (fail-closed)
+         # ------------------------------------------------------------------
+         execution_id = self._audit.next_execution_id()
+-        command_line = " ".join(cmd_parts)
++        command_line = shlex.join(cmd_parts)
+         effective_tool = tool_name or self._tool_name
+ 
+         # Fail-closed: if this write raises, we do NOT run the command.
+@@ -535,6 +536,7 @@ class SafeRunner:
+             command_line=command_line,
+             parameters=parameters,
+             agent_turn=agent_turn,
++            executed=[list(cmd_parts)],
+         )
+ 
+         if self._state_manager is not None:
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..e66c3fe 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -95,6 +95,7 @@ import hashlib
+ import json
+ import os
+ import re
++import shlex
+ import shutil
+ import subprocess
+ import sys
+@@ -1277,6 +1278,8 @@ def _record_tool_success_audit(
+     # find the produced CSV and silently misses evidence.
+     raw_evidence_refs: Optional[list[dict[str, Any]]] = None,
+     csv_path: Optional[str] = None,  # convenience wrapper for the common case
++    # Argument lists of the processes the tool started, written as "executed".
++    executed: Optional[list[list[str]]] = None,
+ ) -> str:
+     """follow-up: monolithic tools must record execution parity
+     for SUCCESS paths with REAL provenance, not synthetic placeholders.
+@@ -1343,6 +1346,7 @@ def _record_tool_success_audit(
+         tool_name=tool_name,
+         command_line=command_line,
+         parameters=parameters,
++        executed=executed,
+     )
+     if isinstance(completed, dict):
+         _record_execution_parity(
+@@ -6911,6 +6915,7 @@ def extract_srum(
+ 
+     # esedbexport creates {export_base}.export/
+     export_dir = Path(str(export_base) + ".export")
++    srum_executed: list[list[str]] = []
+     if not export_dir.exists():
+         cmd = [
+             "esedbexport", "-m", "all",
+@@ -6921,6 +6926,7 @@ def extract_srum(
+             cmd, capture_output=True, text=True,
+             encoding="utf-8", errors="replace", timeout=120,
+         )
++        srum_executed.append(cmd)
+         if not export_dir.exists():
+             return {
+                 "status": "error",
+@@ -7108,10 +7114,11 @@ def extract_srum(
+         f"median_mb_sent={round(median_sent/1_048_576, 2)} "
+         f"csv_path={network_csv_path}"
+     )
+-    srum_command_line = (
+-        f"esedbexport -m all -t {export_base} {srudb} && "
+-        f"SrumECmd parse {export_dir} (network table + IdMapTable resolution)"
+-    )
++    # The tables are parsed in Python; esedbexport ran only if no export existed.
++    if srum_executed:
++        srum_command_line = shlex.join(srum_executed[0])
++    else:
++        srum_command_line = f"extract_srum(reused_export={str(export_dir)!r})"
+     eid = _record_tool_success_audit(
+         tool_name="disk.extract_srum",
+         outputs_summary=success_summary,
+@@ -7125,6 +7132,7 @@ def extract_srum(
+         command_line=srum_command_line,
+         start_time=_srum_start_time,
+         csv_path=str(network_csv_path) if network_csv_path else None,
++        executed=srum_executed,
+     )
+ 
+     return {
+@@ -7689,8 +7697,22 @@ def _classify_raw_artifact(path_text: str, selected: set[str]) -> Optional[str]:
+     return None
+ 
+ 
+-def _run_tsk_command(args: list[str], *, timeout: int = 300) -> subprocess.CompletedProcess:
+-    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
++def _run_tsk_command(
++    args: list[str],
++    *,
++    timeout: int = 300,
++    executed: Optional[list[list[str]]] = None,
++) -> subprocess.CompletedProcess:
++    """Run a TSK command; append ``args`` to ``executed`` once the process started."""
++    try:
++        result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
++    except subprocess.TimeoutExpired:
++        if executed is not None:
++            executed.append(list(args))
++        raise
++    if executed is not None:
++        executed.append(list(args))
++    return result
+ 
+ 
+ @mcp.tool()
+@@ -7719,7 +7741,9 @@ def extract_windows_artifacts(
+     offset_args: list[str] = []
+     if partition_offset_sectors is not None:
+         offset_args = ["-o", str(int(partition_offset_sectors))]
+-    command_line = " ".join(["fls", "-r", "-p", *offset_args, device])
++    command_line = shlex.join(["fls", "-r", "-p", *offset_args, device])
++    # Argument lists of the processes started by this call, in order.
++    executed: list[list[str]] = []
+ 
+     # Durable-reuse MVP (review 2026-06-03): content-aware skip-if-present.
+     # Probe each selected family against THIS case's raw_base (parameterized -
+@@ -7840,6 +7864,7 @@ def extract_windows_artifacts(
+                     "force_reextract": force_reextract,
+                     "cache_validation": "content_presence_only_no_evidence_fingerprint",
+                 },
++                executed=executed,
+             )
+             return _finalize_tool_response(tool, cache_response)
+ 
+@@ -7848,11 +7873,11 @@ def extract_windows_artifacts(
+ 
+         raw_base.mkdir(parents=True, exist_ok=True)
+         fls_args = ["fls", "-r", "-p", *offset_args, device]
+-        fls_result = _run_tsk_command(fls_args, timeout=300)
++        fls_result = _run_tsk_command(fls_args, timeout=300, executed=executed)
+         if fls_result.returncode != 0 and "-p" in fls_args:
+             fls_args = ["fls", "-r", *offset_args, device]
+-            command_line = " ".join(fls_args)
+-            fls_result = _run_tsk_command(fls_args, timeout=300)
++            command_line = shlex.join(fls_args)
++            fls_result = _run_tsk_command(fls_args, timeout=300, executed=executed)
+         if fls_result.returncode != 0:
+             duration = time.monotonic() - float(started_at)
+             _audit_logger.log_result(
+@@ -7870,6 +7895,7 @@ def extract_windows_artifacts(
+                     "tsk_device_path": tsk_device_path,
+                     "partition_offset_sectors": partition_offset_sectors,
+                 },
++                executed=executed,
+             )
+             return {
+                 "status": "error",
+@@ -7925,6 +7951,7 @@ def extract_windows_artifacts(
+                     proc = subprocess.Popen(
+                         icat_args, stdout=fh_out, stderr=subprocess.PIPE
+                     )
++                    executed.append(list(icat_args))
+                     try:
+                         _, stderr_bytes = proc.communicate(timeout=300)
+                     except subprocess.TimeoutExpired:
+@@ -8127,6 +8154,7 @@ def extract_windows_artifacts(
+                 "tsk_device_path": tsk_device_path,
+                 "partition_offset_sectors": partition_offset_sectors,
+             },
++            executed=executed,
+         )
+         return _finalize_tool_response(tool, response)
+     except Exception as exc:
+@@ -8148,6 +8176,7 @@ def extract_windows_artifacts(
+                 "tsk_device_path": tsk_device_path,
+                 "partition_offset_sectors": partition_offset_sectors,
+             },
++            executed=executed,
+         )
+         return {
+             "status": "error",

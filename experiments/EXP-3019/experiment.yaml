@@ -1,0 +1,91 @@
+# EXP-3019: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Record every tool call SAVVYDFIR-MCP receives"
+title_ko: "SAVVYDFIR-MCP가 받은 도구 호출을 모두 호출 기록에 남기기"
+server: savvydfir-mcp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-every-call for matrix problem P3075 (case
+  P3075-042).
+
+  - Before: audit.jsonl got rows only from the runner and the tool bodies
+    that write them, and the server had no step that records every call.
+  - So a tool name the server does not register (mount_image), a call
+    FastMCP refused for its arguments (extract_srum), tools with no logging
+    code (add_finding, flag_discrepancy, get_provenance, read_state) and a
+    call that returned before its body started logging (extract_prefetch)
+    left no row.
+  - After: every tool call the server receives is in the record; a call that
+    wrote no row of its own gets a call row with the tool name, the
+    arguments as received and how the call ended.
+change_ko: |
+  매트릭스 문제 P3075(사례 P3075-042)에 대한 우리 패치 audit-every-call을 검증한 테스트입니다.
+
+  - 수정 전: audit.jsonl에는 실행기와, 항목을 쓰는 도구 본문이 쓴 항목만 남았고, 서버에는 모든 호출을 기록하는 단계가 없었습니다.
+  - 그래서 서버에 없는 도구 이름(mount_image), FastMCP가 인자 때문에 거부한 호출(extract_srum), 기록 코드가 없는 도구(add_finding, flag_discrepancy, get_provenance, read_state), 본문이 기록을 시작하기 전에 돌아간 호출(extract_prefetch)이 항목을 남기지 않았습니다.
+  - 수정 후: 서버가 받은 도구 호출이 모두 기록에 남습니다. 스스로 항목을 쓰지 않은 호출에는 도구 이름, 받은 그대로의 인자, 끝난 결과를 적은 call 항목이 생깁니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3075-042
+  - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/server.py#L155-L177
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3075-042
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record.
+keep_files: ${DB_DIR}/analysis/audit.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: export_trace reads back the call
+# record, and the other checks read audit.jsonl itself, so the scores name the
+# call record, not the tool output.
+# PoC check 19 (no disk.extract_prefetch in export_trace) is in neither list:
+# it looks for the name the tool body writes, and the call row has the tool
+# name as received (extract_prefetch); check 21 shows the row is there.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Can the call record tell which calls were refused before a tool body ran (the unknown tool mount_image, extract_srum without mount_point)?
+    text_ko: 호출 기록으로 도구 본문에 이르기 전에 거부된 호출(없는 도구 mount_image, mount_point 없이 부른 extract_srum)을 알 수 있나요?
+    checks: [5, 6, 7, 8]
+  - id: Q2
+    text: Can the call record tell that add_finding, flag_discrepancy, get_provenance and read_state were called?
+    text_ko: 호출 기록으로 add_finding, flag_discrepancy, get_provenance, read_state를 불렀는지 알 수 있나요?
+    checks: [11, 12, 14, 15]
+  - id: Q3
+    text: Can the call record tell that extract_prefetch was called on a missing path and returned an error?
+    text_ko: 호출 기록으로 extract_prefetch를 없는 경로로 불렀다가 오류로 돌아간 호출이 있었는지 알 수 있나요?
+    checks: [18, 21]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 3, 4, 9, 10, 13, 16, 17, 20]
+
+# Server versions, by label (servers/savvydfir-mcp/variants/<name>.env). before
+# is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: savvydfir-mcp-9ac8e47 # the analysed commit
+  after: savvydfir-mcp-9ac8e47-audit-every-call # plus audit-every-call
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/10 }
+  after: { questions: 3/3, facts: 10/10 }
+
+conclusion: |
+  After the patch, every tool call the server receives is in the call record.
+
+  - Before: only the verify_integrity call, which went through the runner,
+    left rows; the refused calls, the tools with no logging code and the
+    early return of extract_prefetch are missing, and export_trace shows
+    three rows (0 of 3 questions, 0 of 10 facts).
+  - After: each of those calls leaves a call row with its tool name, the
+    arguments as received and how it ended (3 of 3, 10 of 10).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 서버가 받은 도구 호출이 모두 호출 기록에 남습니다.
+
+  - 수정 전: 실행기를 거친 verify_integrity 호출만 항목을 남기고, 거부된 호출, 기록 코드가 없는 도구, extract_prefetch의 일찍 돌아간 호출은 빠져 export_trace가 세 줄만 보입니다(질문 0/3, 사실 0/10).
+  - 수정 후: 그런 호출마다 도구 이름, 받은 그대로의 인자, 끝난 결과를 적은 call 항목이 남습니다(3/3, 10/10).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

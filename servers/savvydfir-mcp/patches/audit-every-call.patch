@@ -1,0 +1,208 @@
+diff --git a/sift_mcp/audit.py b/sift_mcp/audit.py
+index 99f0197..805fd87 100644
+--- a/sift_mcp/audit.py
++++ b/sift_mcp/audit.py
+@@ -33,6 +33,7 @@ after every entry.
+ 
+ from __future__ import annotations
+ 
++import contextvars
+ import hashlib
+ import json
+ import threading
+@@ -40,11 +41,17 @@ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any, Optional
+ 
+-__all__ = ["AuditLogger", "AuditEntry"]
++__all__ = ["AuditLogger", "AuditEntry", "call_entries"]
+ 
+ 
+ _SCHEMA_VERSION = 2
+ 
++#: Execution IDs of the entries written while the current tool call is served
++#: (set per call by the server; None outside a tool call).
++call_entries: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
++    "savvydfir_call_entries", default=None
++)
++
+ 
+ # ---------------------------------------------------------------------------
+ # Audit entry type alias (for callers that want typed dicts)
+@@ -86,6 +93,7 @@ class AuditLogger:
+         self.output_path = Path(output_path).resolve()
+         self._lock = threading.RLock()
+         self._execution_counter: int = 0
++        self._call_counter: int = 0
+         self._current_iteration: int = 1
+         self._last_entry_hash: Optional[str] = None
+ 
+@@ -378,6 +386,38 @@ class AuditLogger:
+             agent_turn=None,
+         )
+ 
++    def log_call(
++        self,
++        tool_name: str,
++        parameters: Any,
++        status: Optional[str],
++        is_error: bool,
++        outputs_summary: Optional[str],
++        duration: float,
++    ) -> AuditEntry:
++        """Write a ``call`` entry for a received MCP tool call.
++
++        The server writes one for a call that ended without writing any
++        other entry, so every received call is in the log.  ``execution_id``
++        is a ``CALL-NNN`` ID, as the call ran no execution.
++        """
++        with self._lock:
++            self._call_counter += 1
++            call_id = f"CALL-{self._call_counter:03d}"
++        entry: AuditEntry = {
++            "timestamp": _utcnow_iso(),
++            "execution_id": call_id,
++            "event_type": "call",
++            "tool": tool_name,
++            "parameters": parameters,
++            "iteration": self._current_iteration,
++            "status": status,
++            "is_error": is_error,
++            "outputs_summary": outputs_summary,
++            "duration_seconds": round(duration, 4),
++        }
++        return self._write_entry(entry)
++
+     # ------------------------------------------------------------------
+     # W1.7 - CTX (context bundle) audit primitive
+     # ------------------------------------------------------------------
+@@ -592,6 +632,9 @@ class AuditLogger:
+                 import os as _os
+                 _os.fsync(fh.fileno())
+             self._last_entry_hash = sealed["entry_hash"]
++            written = call_entries.get()
++            if written is not None:
++                written.append(str(sealed.get("execution_id")))
+             return sealed
+ 
+     def _seal_entry(self, entry: AuditEntry) -> AuditEntry:
+@@ -627,6 +670,7 @@ class AuditLogger:
+             return
+ 
+         max_id = 0
++        max_call_id = 0
+         last_entry_hash: Optional[str] = None
+         try:
+             with self.output_path.open("r", encoding="utf-8") as fh:
+@@ -647,6 +691,11 @@ class AuditLogger:
+                                 max_id = numeric
+                         except ValueError:
+                             pass
++                    elif eid.startswith("CALL-"):
++                        try:
++                            max_call_id = max(max_call_id, int(eid[5:]))
++                        except ValueError:
++                            pass
+                     if entry.get("entry_hash"):
+                         last_entry_hash = str(entry["entry_hash"])
+                     else:
+@@ -655,6 +704,7 @@ class AuditLogger:
+             pass  # Best-effort; counter stays at 0
+ 
+         self._execution_counter = max_id
++        self._call_counter = max_call_id
+         self._last_entry_hash = last_entry_hash
+ 
+ 
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..0873fe4 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -82,7 +82,7 @@ from sift_mcp.tools.disk import (
+ from sift_mcp.tools.evidence import get_provenance as _get_provenance
+ from sift_mcp.tools.evidence import verify_integrity as _verify_integrity
+ from sift_mcp.state import CaseStateManager
+-from sift_mcp.audit import AuditLogger
++from sift_mcp.audit import AuditLogger, call_entries
+ from sift_mcp.analysis_debt import (
+     compute_analysis_debt as _compute_analysis_debt,
+     data_gaps_fingerprint as _data_gaps_fingerprint,
+@@ -107,6 +107,7 @@ from pathlib import Path
+ from typing import Any, Optional
+ 
+ from fastmcp import FastMCP
++from fastmcp.server.middleware import Middleware, MiddlewareContext
+ 
+ from sift_mcp.detectors import normalize_enabled_detectors, run_two_phase_scan
+ from sift_mcp.models.sigma import (
+@@ -176,6 +177,70 @@ _ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
+ _audit_logger = AuditLogger(output_path=str(_ANALYSIS_DIR / "audit.jsonl"))
+ _state_manager = CaseStateManager(state_path=str(_ANALYSIS_DIR / "state.json"))
+ 
++
++# ---------------------------------------------------------------------------
++# Call audit - every received tools/call leaves an audit entry
++# ---------------------------------------------------------------------------
++
++
++def _call_outcome(result: Any) -> tuple[str, bool, Optional[str]]:
++    """Return (status, is_error, reason) of a tool result.
++
++    status is "error" when the answer is an error result or a response with
++    status "error" (the tools' error shape), else "ok".
++    """
++    content = getattr(result, "structured_content", None)
++    is_error = bool(getattr(result, "is_error", False))
++    failed = is_error
++    reason = None
++    if isinstance(content, dict) and content.get("status") == "error":
++        failed = True
++        reason = content.get("error") or content.get("error_message")
++    return (
++        "error" if failed else "ok",
++        is_error,
++        None if reason is None else str(reason)[:500],
++    )
++
++
++class _CallAuditMiddleware(Middleware):
++    """Write a ``call`` entry for a tools/call that wrote no audit entry."""
++
++    async def on_call_tool(self, context: MiddlewareContext, call_next):
++        name = context.message.name
++        arguments = context.message.arguments
++        written: list[str] = []
++        token = call_entries.set(written)
++        start = time.monotonic()
++        try:
++            result = await call_next(context)
++        except BaseException as exc:
++            call_entries.reset(token)
++            _audit_logger.log_call(
++                tool_name=name,
++                parameters=arguments,
++                status="error",
++                is_error=True,
++                outputs_summary=(str(exc) or type(exc).__name__)[:500],
++                duration=time.monotonic() - start,
++            )
++            raise
++        call_entries.reset(token)
++        if not written:
++            status, is_error, reason = _call_outcome(result)
++            _audit_logger.log_call(
++                tool_name=name,
++                parameters=arguments,
++                status=status,
++                is_error=is_error,
++                outputs_summary=reason,
++                duration=time.monotonic() - start,
++            )
++        return result
++
++
++mcp.add_middleware(_CallAuditMiddleware())
++
+ # ---------------------------------------------------------------------------
+ # RBAC path model - case-agnostic read/write enforcement
+ # ---------------------------------------------------------------------------

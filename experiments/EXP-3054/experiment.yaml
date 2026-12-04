@@ -1,0 +1,81 @@
+# EXP-3054: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Verify protocol-siftpp's audit log before going on from it"
+title_ko: "protocol-siftpp가 기존 호출 기록에 이어 쓰기 전에 기록을 검증하기"
+server: protocol-siftpp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-verify-before-resume for matrix problem P3083 (case
+  P3083-001).
+
+  - Before: when the server made its audit logger on an existing log, the
+    logger read only the last line's seq and hash and did not replay the
+    chain, although verify_chain is in the same module.
+  - So a server started on a log whose earlier record was edited appended its
+    records after it with no warning, chained on as if the log were whole.
+  - After: the logger replays the chain with verify_chain first, and when it
+    does not verify the tool call ends with an error naming the log and the
+    first record that fails, and nothing is appended.
+change_ko: |
+  매트릭스 문제 P3083(사례 P3083-001)에 대한 우리 패치 audit-verify-before-resume를 검증한 테스트입니다.
+
+  - 수정 전: 서버가 기존 기록 위에 호출 기록기를 만들 때, 같은 모듈에 verify_chain이 있는데도 마지막 줄의 seq와 hash만 읽고 체인을 다시 계산하지 않았습니다.
+  - 그래서 앞 항목이 고쳐진 기록 위에서 띄운 서버가 경고 없이 그 뒤에 새 항목을 이어 썼고, 새 항목은 기록이 온전한 것처럼 체인에 연결되었습니다.
+  - 수정 후: 기록기가 먼저 verify_chain으로 체인을 다시 계산하고, 검증되지 않으면 도구 호출이 기록 파일과 처음 어긋난 항목을 적은 오류로 끝나며 아무것도 이어 쓰지 않습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3083-001
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/audit.py#L60
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/mcp_server/server.py#L35
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3083-001
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the audit log the edited
+# record and the appended records are in.
+keep_files: ${DB_DIR}/audit.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of the new session's
+# vol_info (check 3 looks at the log that call wrote to), so the scores name
+# the tool output.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does a server started on an audit log whose earlier record was edited refuse to append to it, and say so?
+    text_ko: 앞 항목이 고쳐진 호출 기록 위에서 띄운 서버가 그 기록에 이어 쓰지 않고 그 사실을 알리나요?
+    checks: [1, 3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [2, 4]
+
+# Server versions, by label (servers/protocol-siftpp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: protocol-siftpp-ae5e7d5 # the analysed commit
+  after: protocol-siftpp-ae5e7d5-verify-resume # plus audit-verify-before-resume
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+conclusion: |
+  After the patch, the server does not append to an audit log whose chain does
+  not verify.
+
+  - Before: on a log whose seq 2 record was edited (pid 4242 to 4), the new
+    session's vol_info answered with no error and the server appended seq 4
+    and 5 chained to seq 3 (0 of 1 question, 0 of 2 facts).
+  - After: vol_info answers with an error naming the log and record 2, and
+    the log keeps its three records (1 of 1, 2 of 2). siftpp-trace still
+    reports the break at record 2 as before.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 체인이 검증되지 않는 호출 기록에 서버가 이어 쓰지 않습니다.
+
+  - 수정 전: seq 2 항목을 고친(pid 4242를 4로) 기록 위에서 새 세션의 vol_info가 오류 없이 답했고, 서버는 seq 4, 5를 seq 3에 연결해 이어 썼습니다(질문 0/1, 사실 0/2).
+  - 수정 후: vol_info가 기록 파일과 2번째 항목을 적은 오류로 답하고, 기록은 세 건 그대로입니다(1/1, 2/2). siftpp-trace는 전처럼 2번째 항목의 끊김을 보고합니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

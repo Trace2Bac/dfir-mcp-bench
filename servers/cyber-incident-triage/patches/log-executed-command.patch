@@ -1,0 +1,246 @@
+diff --git a/core/command_log.py b/core/command_log.py
+new file mode 100644
+--- /dev/null
++++ b/core/command_log.py
+@@ -0,0 +1,25 @@
++"""
++Server-log lines for the external programs the handlers run
++"""
++
++import json
++import subprocess
++
++
++def command_text(cmd):
++    """The argument list as a JSON array, so each argument keeps its boundaries."""
++    return json.dumps(list(cmd), ensure_ascii=False, default=str)
++
++
++def run_logged(logger, label, cmd, **kwargs):
++    """subprocess.run(cmd, **kwargs) that logs the argument list once the process has started."""
++    try:
++        result = subprocess.run(cmd, **kwargs)
++    except OSError:
++        # The process could not be started.
++        raise
++    except BaseException:
++        logger.info(f"{label} {command_text(cmd)}")
++        raise
++    logger.info(f"{label} {command_text(cmd)}")
++    return result
+diff --git a/handlers/amcache_forensics_handler.py b/handlers/amcache_forensics_handler.py
+--- a/handlers/amcache_forensics_handler.py
++++ b/handlers/amcache_forensics_handler.py
+@@ -19,6 +19,7 @@ from mcp.types import TextContent
+ from app_config import CONFIG, BASE_OUTPUT_DIR, CASES_DIR
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import command_text, run_logged
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -263,11 +264,10 @@ async def _execute_amcache_analysis(
+         "-i",
+         "--mp",
+     ]
+-    command = " ".join(cmd)
+-    logger.info(f"Executing: {command}")
++    command = command_text(cmd)
+ 
+     try:
+-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
++        proc = run_logged(logger, "Executing:", cmd, capture_output=True, text=True, timeout=600)
+     except subprocess.TimeoutExpired:
+         return {'status': 'failed', 'error': "AmcacheParser timed out after 600s",
+                 'command': command, 'output_files': []}
+diff --git a/handlers/event_logs_forensics_handler.py b/handlers/event_logs_forensics_handler.py
+--- a/handlers/event_logs_forensics_handler.py
++++ b/handlers/event_logs_forensics_handler.py
+@@ -24,6 +24,7 @@ from core.security import validate_file_access, SecurityError
+ from models.prepared_images import PREPARED_IMAGES
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import run_logged
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -298,10 +299,9 @@ def _execute_evtxecmd_analysis(input_paths: list, output_dir: str, output_format
+         cmd.extend(["--csv", output_dir])
+         output_format = "csv"
+     
+-    logger.info(f"Executing command: {' '.join(cmd)}")
+-    
+     try:
+-        process = subprocess.run(
++        process = run_logged(
++            logger, "Executing command:",
+             cmd,
+             capture_output=True,
+             text=True,
+diff --git a/handlers/lnk_forensics_handler.py b/handlers/lnk_forensics_handler.py
+--- a/handlers/lnk_forensics_handler.py
++++ b/handlers/lnk_forensics_handler.py
+@@ -26,6 +26,7 @@ from core.security import validate_file_access, SecurityError
+ from models.prepared_images import PREPARED_IMAGES
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import command_text
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -444,8 +445,6 @@ async def execute_lnk_module(
+             # Note: LECmd --removable flag is built into the module, not a KAPE parameter
+             logger.info("Module configured for removable drives only")
+         
+-        logger.info(f"Executing KAPE command: {' '.join(command)}")
+-        
+         start_time = datetime.now()
+         
+         process = await asyncio.create_subprocess_exec(
+@@ -454,6 +453,7 @@ async def execute_lnk_module(
+             stderr=asyncio.subprocess.PIPE,
+             cwd=os.path.dirname(kape_exe)
+         )
++        logger.info(f"Executing KAPE command: {command_text(command)}")
+         
+         stdout, stderr = await process.communicate()
+         
+diff --git a/handlers/memory_forensics_handler.py b/handlers/memory_forensics_handler.py
+--- a/handlers/memory_forensics_handler.py
++++ b/handlers/memory_forensics_handler.py
+@@ -13,6 +13,7 @@ from typing import List, Dict, Optional
+ from mcp.types import TextContent
+ 
+ from app_config import CASES_DIR, BASE_OUTPUT_DIR, CONFIG
++from core.command_log import run_logged
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -61,9 +62,8 @@ def _execute_volatility_command(memory_file: str, plugin: str,
+         if extra_args:
+             cmd.extend(extra_args)
+         
+-        logger.info(f"Executing: {' '.join(cmd)}")
+-        
+-        result = subprocess.run(
++        result = run_logged(
++            logger, "Executing:",
+             cmd,
+             capture_output=True,
+             text=True,
+diff --git a/handlers/mft_forensics_handler.py b/handlers/mft_forensics_handler.py
+--- a/handlers/mft_forensics_handler.py
++++ b/handlers/mft_forensics_handler.py
+@@ -22,6 +22,7 @@ from app_config import CONFIG, BASE_OUTPUT_DIR, CASES_DIR
+ from models.prepared_images import PREPARED_IMAGES
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import command_text, run_logged
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -294,9 +295,7 @@ async def _execute_mft_analysis(
+     
+     cmd_parts.append("--vss")
+     
+-    command = " ".join(cmd_parts)
+-    
+-    logger.info(f"Executing: {command}")
++    command = command_text(cmd_parts)
+     
+     try:
+         config = get_forensic_config()
+@@ -326,11 +325,10 @@ async def _execute_mft_analysis(
+             }
+         
+         cmd_parts[0] = str(binary_path.absolute())
+-        command = " ".join(cmd_parts)
+-        
+-        logger.info(f"Executing MFTECmd: {command}")
++        command = command_text(cmd_parts)
+         
+-        result = subprocess.run(
++        result = run_logged(
++            logger, "Executing MFTECmd:",
+             cmd_parts,
+             capture_output=True,
+             text=True,
+diff --git a/handlers/registry_forensics_handler.py b/handlers/registry_forensics_handler.py
+--- a/handlers/registry_forensics_handler.py
++++ b/handlers/registry_forensics_handler.py
+@@ -21,6 +21,7 @@ from models.prepared_images import PREPARED_IMAGES
+ from utils.extraction_manager import get_extraction_manager
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import command_text
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -361,8 +362,6 @@ async def execute_registry_module(
+         "--mef", output_format
+     ]
+     
+-    logger.info(f"Executing KAPE: {' '.join(cmd)}")
+-    
+     start_time = datetime.now()
+     
+     try:
+@@ -371,6 +370,7 @@ async def execute_registry_module(
+             stdout=asyncio.subprocess.PIPE,
+             stderr=asyncio.subprocess.PIPE
+         )
++        logger.info(f"Executing KAPE: {command_text(cmd)}")
+         
+         stdout, stderr = await process.communicate()
+         
+diff --git a/handlers/shellbags_forensics_handler.py b/handlers/shellbags_forensics_handler.py
+--- a/handlers/shellbags_forensics_handler.py
++++ b/handlers/shellbags_forensics_handler.py
+@@ -31,6 +31,7 @@ from core.security import validate_file_access
+ from models.prepared_images import PREPARED_IMAGES
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import command_text
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -416,8 +417,6 @@ async def execute_shellbags_module(
+             "--mflush"
+         ]
+         
+-        logger.info(f"Executing KAPE command: {' '.join(command)}")
+-        
+         start_time = datetime.now()
+         
+         process = await asyncio.create_subprocess_exec(
+@@ -426,6 +425,7 @@ async def execute_shellbags_module(
+             stderr=asyncio.subprocess.PIPE,
+             cwd=str(kape_exe_path.parent)
+         )
++        logger.info(f"Executing KAPE command: {command_text(command)}")
+         
+         stdout, stderr = await process.communicate()
+         
+diff --git a/handlers/shimcache_forensics_handler.py b/handlers/shimcache_forensics_handler.py
+--- a/handlers/shimcache_forensics_handler.py
++++ b/handlers/shimcache_forensics_handler.py
+@@ -35,6 +35,7 @@ from app_config import CONFIG, BASE_OUTPUT_DIR, CASES_DIR
+ from models.prepared_images import PREPARED_IMAGES
+ 
+ from core.forensic_helpers import get_case_output_directory
++from core.command_log import run_logged
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -293,9 +294,8 @@ def _execute_shimcache_analysis(
+             '--csvf', csv_name
+         ]
+         
+-        logger.info(f"Executing: {' '.join(cmd)}")
+-        
+-        result = subprocess.run(
++        result = run_logged(
++            logger, "Executing:",
+             cmd,
+             capture_output=True,
+             text=True,

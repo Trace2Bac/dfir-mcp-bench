@@ -1,0 +1,61 @@
+diff --git a/mcp_dfir/server.py b/mcp_dfir/server.py
+index 94e9216..75004dc 100644
+--- a/mcp_dfir/server.py
++++ b/mcp_dfir/server.py
+@@ -1,13 +1,21 @@
+ """Defines the MCP server"""
+ 
++# Standard libraries
++import json
++from collections.abc import Sequence
++from typing import Any
++
+ # Third-party libraries
+ from mcp.server.fastmcp import FastMCP
++from mcp.types import ContentBlock
+ 
+ # Project libraries
++from mcp_dfir.data_manager import command_history_manager
+ from mcp_dfir.tools.file_search import list_files, run_find, run_grep, run_strings
+ from mcp_dfir.tools.file_tools import untar_file, unzip_file
+ from mcp_dfir.tools.hash import get_hash
+ from mcp_dfir.tools.history import get_command_history, get_command_result
++from mcp_dfir.tools.models import CommandRecord
+ from mcp_dfir.tools.notes import (
+     add_analyst_note,
+     show_analyst_note,
+@@ -22,8 +30,33 @@ from mcp_dfir.tools.volatility import (
+     search_linux_symbols,
+ )
+ 
++
++class RecordedFastMCP(FastMCP):
++    """Adds a command history entry for every tool call that does not add one itself"""
++
++    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Sequence[ContentBlock] | dict[str, Any]:
++        entries_before = len(command_history_manager.command_summary_list)
++        command = f"mcp_dfir:call:{name}({json.dumps(arguments, ensure_ascii=False)})"
++        try:
++            result = await super().call_tool(name, arguments)
++        except Exception as ex:
++            # Rejected or failed call: the error is its result, exit code 1
++            command_history_manager.add_command(CommandRecord(command=command, result=str(ex), exit_code=1))
++            raise
++        if len(command_history_manager.command_summary_list) == entries_before:
++            content = result[0] if isinstance(result, tuple) else result
++            command_history_manager.add_command(
++                CommandRecord(
++                    command=command,
++                    result="\n".join(getattr(block, "text", "") for block in content),
++                    exit_code=0,
++                )
++            )
++        return result
++
++
+ # Create MCP server
+-mcp = FastMCP(
++mcp = RecordedFastMCP(
+     "llm-forensics",
+     auth=None,
+     instructions="""\
