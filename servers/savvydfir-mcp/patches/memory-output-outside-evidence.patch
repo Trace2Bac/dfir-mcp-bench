@@ -1,0 +1,95 @@
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..b9f1ab6 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -229,6 +229,40 @@ def validate_path(path: str, *, write: bool = False) -> bool:
+     return any(resolved.startswith(p) for p in allowed)
+ 
+ 
++def _case_output_root() -> Path:
++    """Return $OUTPUT_BASE/<case_id> for the loaded case."""
++    safe_case = re.sub(r"[^A-Za-z0-9._-]+", "_", str(_state_manager.case_id)).strip("._") or "UNKNOWN"
++    return Path(os.environ.get("OUTPUT_BASE", "/cases")) / safe_case
++
++
++def _evidence_write_conflict(target: str, evidence_files: tuple[str, ...] = ()) -> Optional[str]:
++    """Return the protected evidence path a write at *target* would overlap, or None.
++
++    Protected: the runner's WRITE_PROTECTED_PATHS, and each evidence file given
++    with the folder it lies in (only the file when that folder is an output
++    root or the case's output folder). Real paths are compared; *target*
++    overlaps when it is a protected path, lies under one, or contains one.
++    """
++    from sift_mcp.runners.base import SafeRunner
++
++    work_dirs = {os.path.realpath(p) for p in OUTPUT_PATHS}
++    work_dirs.add(os.path.realpath(os.environ.get("OUTPUT_BASE", "/cases")))
++    work_dirs.add(os.path.realpath(_case_output_root()))
++
++    protected = [os.path.realpath(p) for p in SafeRunner.WRITE_PROTECTED_PATHS]
++    for evidence in evidence_files:
++        real_evidence = os.path.realpath(evidence)
++        protected.append(real_evidence)
++        if os.path.dirname(real_evidence) not in work_dirs:
++            protected.append(os.path.dirname(real_evidence))
++
++    real = os.path.realpath(target)
++    for path in protected:
++        if os.path.commonpath([real, path]) in (real, path):
++            return path
++    return None
++
++
+ def _path_within_analysis_dir(path: str) -> bool:
+     try:
+         resolved = Path(path).resolve()
+@@ -10763,7 +10797,7 @@ def mount_image(
+ @mcp.tool()
+ def load_memory(
+     dump_path: str,
+-    output_dir: str = "/evidence/memory",
++    output_dir: Optional[str] = None,
+ ) -> dict[str, Any]:
+     """Load a memory dump for analysis, extracting from ZIP if needed.
+ 
+@@ -10775,7 +10809,11 @@ def load_memory(
+     dump_path:
+         Absolute path to the memory dump file (.raw, .mem, .vmem, or .zip).
+     output_dir:
+-        Directory for extracted files. Default: /evidence/memory
++        Directory for extracted files. Default:
++        $OUTPUT_BASE/<case_id>/artifacts/raw/memory (OUTPUT_BASE defaults to
++        /cases). For a ZIP, a folder that is, lies under or contains the
++        evidence (the write-protected evidence paths, the dump and the folder
++        it lies in) is refused.
+ 
+     Returns
+     -------
+@@ -10801,6 +10839,9 @@ def load_memory(
+                 error=f"Memory dump not found: {dump_path}",
+             ).model_dump()
+ 
++        if not output_dir:
++            output_dir = str(_case_output_root() / "artifacts" / "raw" / "memory")
++
+         data: dict[str, Any] = {"original_path": str(dump)}
+ 
+         # Check if file is a ZIP archive
+@@ -10809,6 +10850,17 @@ def load_memory(
+             capture_output=True, text=True, timeout=30
+         )
+         file_type = proc.stdout.lower()
++        # A ZIP is extracted into output_dir: refuse before anything is created there.
++        if "zip" in file_type or dump.suffix.lower() == ".zip":
++            conflict = _evidence_write_conflict(output_dir, (str(dump),))
++            if conflict:
++                return ToolResult(
++                    status="error", tool="load_memory",
++                    error=(
++                        f"Refused: output_dir {output_dir} overlaps protected "
++                        f"evidence {conflict}; extract outside the evidence."
++                    ),
++                ).model_dump()
+ 
+         if "zip" in file_type or dump.suffix.lower() == ".zip":
+             # Extract ZIP

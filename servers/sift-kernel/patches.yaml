@@ -211,3 +211,789 @@ ledger-received-args.patch:
     the entries it adds; the two patches apply together.
   known_issues_ko: |
     tool 칸은 내부 도구 이름 그대로라, 범주 호출은 보낸 범주 이름(registry)이 아니라 get_system_config로, params에는 operation get_system_config로 남습니다. 도구 이름은 이 문제의 범위가 아닙니다. mount_evidence 항목은 바꾸지 않았습니다. 그 params에는 받은 image_path가 그대로 있고 서버가 판별한 format이 함께 있습니다. export_audit_log의 csv 형식에는 전처럼 params와 resolvedParams 열이 없습니다. 인자는 크기와 상관없이 그대로 적습니다. 요청자는 적지 않습니다. stdio(기본값이고 bench도 이렇게 실행함)에는 확인이 없고, HTTP에서는 시작할 때 준 bearer token 하나만 확인하며 그 token은 요청자를 가리지 않습니다. ledger-every-call 패치(P3075)도 자신이 더하는 항목에 받은 그대로의 인자를 적으며, 두 패치는 함께 적용됩니다.
+
+async-output-whole.patch:
+  title: "sift-kernel's background jobs leave no partly written result file under the result's name"
+  title_ko: "sift-kernel 백그라운드 작업이 결과 파일 이름으로 쓰다 만 파일을 남기지 않음"
+  summary: |
+    Four sift-kernel tools (generate_timeline, carve_files,
+    analyze_unallocated, recover_deleted) run in the background: the
+    tools/call handler starts the job and answers with a job_id, and when the
+    tool ends the server writes its standard output to
+    async-<job_id>.txt in the output folder. get_job_status answers with the
+    job's status, which is kept in memory.
+
+    - Before: the server wrote straight to async-<job_id>.txt with
+      writeFileSync inside a try whose catch did nothing, then set the job to
+      completed with that file as outputPath. When the output folder was
+      full, the write failed, an empty file was left under the result's
+      name, and get_job_status said completed and gave that file.
+    - After: the server writes to a temporary name in the same folder
+      (.tmp-async-<job_id>.txt) and renames it to async-<job_id>.txt only once
+      the whole output is written, as the server's raw output store
+      (file-raw-output.ts) already does. If the write or the rename fails, it
+      removes the temporary file and sets the job to failed, with no
+      outputPath and an error that gives the reason and says nothing was
+      saved under the result's name (and the temporary file's path, if it
+      could not be removed). The start of the tool's output stays in result,
+      as before.
+    - A job whose output is written in full ends completed with the same
+      outputPath and file as before. The file only this job writes is
+      removed; nothing written before the job is touched.
+  summary_ko: |
+    sift-kernel의 네 도구(generate_timeline, carve_files, analyze_unallocated, recover_deleted)는 백그라운드에서 실행됩니다. tools/call 처리기가 작업을 시작하고 job_id로 응답하며, 도구가 끝나면 서버가 그 표준 출력을 출력 폴더의 async-<job_id>.txt에 씁니다. get_job_status는 메모리에만 있는 작업 상태로 답합니다.
+
+    - 수정 전: 서버가 catch에서 아무것도 하지 않는 try 안에서 writeFileSync로 async-<job_id>.txt에 바로 쓰고, 그 파일을 outputPath로 하여 작업을 completed로 두었습니다. 출력 폴더가 가득 차면 쓰기가 실패해 결과 파일 이름으로 빈 파일이 남았고, get_job_status는 completed라고 답하며 그 파일을 주었습니다.
+    - 수정 후: 서버의 원 출력 저장소(file-raw-output.ts)가 이미 하는 것처럼, 같은 폴더의 임시 이름(.tmp-async-<job_id>.txt)에 쓰고 출력을 다 쓴 뒤에만 async-<job_id>.txt로 이름을 바꿉니다. 쓰기나 이름 바꾸기가 실패하면 임시 파일을 지우고 작업을 failed로 둡니다. outputPath는 싣지 않고, error에 까닭과 결과 파일 이름으로 저장한 것이 없다는 것을 적습니다(임시 파일을 지우지 못하면 그 경로도 적습니다). 도구 출력의 앞부분은 전처럼 result에 남습니다.
+    - 출력을 다 쓴 작업은 전과 같은 outputPath와 파일로 completed로 끝납니다. 지우는 것은 이 작업만 쓰는 임시 파일이고, 작업 전에 있던 것은 건드리지 않습니다.
+  changes:
+    - "Background jobs: write the output to .tmp-async-<job_id>.txt and rename it to async-<job_id>.txt once written in full"
+    - "Background jobs: when the write or the rename fails, remove the temporary file and end the job failed with no outputPath and the reason in error"
+  changes_ko:
+    - "백그라운드 작업: 출력을 .tmp-async-<job_id>.txt에 쓰고 다 쓴 뒤 async-<job_id>.txt로 이름을 바꿈"
+    - "백그라운드 작업: 쓰기나 이름 바꾸기가 실패하면 임시 파일을 지우고, outputPath 없이 error에 까닭을 적어 작업을 failed로 끝냄"
+  known_issues: |
+    The job's status is kept in memory only, so after a restart nothing says
+    the job failed; what the fix guarantees after a restart is that no partly
+    written file is left under the result's name. A temporary file can be
+    left if the server stops during the write or cannot remove it (its path
+    is then in error). What the tool itself wrote is not touched: tsk_recover
+    writes the recovered files to recovered/ in the output folder and ends
+    with exit 0 even when the folder fills; whether those files are whole is
+    the tool's own failure judgment. The same kind of write in
+    process-executor.ts (extractToFile, the files extracted for the
+    registry and event log parsers) is not changed. The async-ledger-id
+    patch (P3080) changes the same lines, and the two patches do not apply
+    together.
+  known_issues_ko: |
+    작업 상태는 메모리에만 있으므로, 서버를 다시 시작하면 작업이 실패했다는 것은 어디에도 남지 않습니다. 다시 시작한 뒤에 이 수정이 보장하는 것은 결과 파일 이름으로 쓰다 만 파일이 남지 않는다는 것입니다. 쓰는 도중 서버가 멈추거나 임시 파일을 지우지 못하면 임시 파일이 남을 수 있습니다(지우지 못한 경우 그 경로를 error에 적습니다). 도구가 직접 쓴 것은 건드리지 않습니다. tsk_recover는 복구한 파일을 출력 폴더의 recovered/에 쓰고 폴더가 차도 종료 코드 0으로 끝나는데, 그 파일들이 온전한지는 도구 자체의 실패 판단에 속합니다. process-executor.ts의 같은 꼴의 쓰기(extractToFile, 레지스트리와 이벤트 로그 파서에 넘길 꺼낸 파일)는 바꾸지 않았습니다. async-ledger-id 패치(P3080)가 같은 줄을 고치므로 두 패치는 함께 적용되지 않습니다.
+
+revoke-integrity-capability.patch:
+  title: "A failed verification or a change of image withdraws integrity_verified"
+  title_ko: "검증이 실패하거나 이미지가 바뀌면 integrity_verified를 지움"
+  summary: |
+    sift-kernel gates its tools with capabilities kept in CapabilityGraph, a
+    set of names. verify_integrity runs ewfverify on the image the tools read
+    (investigationState.imagePath) and, when the common tools/call path counts
+    the run as a success, produces integrity_verified, which list_directory,
+    carve_files and generate_timeline require.
+
+    - Before: CapabilityGraph could only add capabilities; reset_investigation
+      was the only way to clear them. A failed verify_integrity recorded the
+      failure for the methodology and left integrity_verified in place, and
+      mount_evidence left it in place when it switched the image the tools
+      read. After a first image was verified, a second image whose
+      verification failed was listed by list_directory, and
+      get_investigation_state still held integrity_verified.
+    - After: CapabilityGraph has revoke. When verify_integrity fails, the
+      common path removes integrity_verified. mount_evidence notes the image
+      the tools read before it runs and removes integrity_verified when a
+      successful mount changes it (the memory, pcap and Sleuth Kit branches);
+      this is done before the mount's ledger entry, so the entry's
+      capabilitiesHeld no longer lists it.
+    - Mounting the same image again, or a mount that fails, leaves it in
+      place, as the tools still read the image that was verified. A new
+      verify_integrity that succeeds produces it again.
+  summary_ko: |
+    sift-kernel은 이름 집합인 CapabilityGraph에 둔 능력으로 도구 실행을 막거나 엽니다. verify_integrity는 도구가 읽는 이미지(investigationState.imagePath)에 ewfverify를 실행하고, 공통 tools/call 경로가 그 실행을 성공으로 보면 integrity_verified를 만듭니다. list_directory, carve_files, generate_timeline은 이 능력을 요구합니다.
+
+    - 수정 전: CapabilityGraph는 능력을 더하기만 했고, 지우는 길은 reset_investigation뿐이었습니다. 실패한 verify_integrity는 방법론에 실패만 적고 integrity_verified를 그대로 두었으며, mount_evidence는 도구가 읽는 이미지를 바꿀 때도 이 능력을 그대로 두었습니다. 그래서 첫 이미지를 검증한 뒤 연결한 둘째 이미지는 검증이 실패해도 list_directory로 목록이 나왔고, get_investigation_state에는 integrity_verified가 남아 있었습니다.
+    - 수정 후: CapabilityGraph에 revoke를 더했습니다. verify_integrity가 실패하면 공통 경로가 integrity_verified를 지웁니다. mount_evidence는 실행 전에 도구가 읽는 이미지를 적어 두고, 연결이 성공해 그 이미지가 바뀌면(메모리, pcap, Sleuth Kit 분기) integrity_verified를 지웁니다. 이 일은 연결의 호출 기록 항목을 쓰기 전에 하므로, 그 항목의 capabilitiesHeld에도 이 능력이 적히지 않습니다.
+    - 같은 이미지를 다시 연결하거나 연결이 실패하면, 도구는 여전히 검증한 이미지를 읽으므로 이 능력을 그대로 둡니다. 새 verify_integrity가 성공하면 다시 만들어집니다.
+  changes:
+    - "CapabilityGraph: add revoke, which removes one held capability"
+    - "tools/call: remove integrity_verified when verify_integrity fails"
+    - "mount_evidence: remove integrity_verified when a successful mount changes the image the tools read"
+  changes_ko:
+    - "CapabilityGraph: 가진 능력 하나를 지우는 revoke를 더함"
+    - "tools/call: verify_integrity가 실패하면 integrity_verified를 지움"
+    - "mount_evidence: 연결이 성공해 도구가 읽는 이미지가 바뀌면 integrity_verified를 지움"
+  known_issues: |
+    Only integrity_verified is removed. Capabilities produced by tools that
+    required it, such as filesystem_accessible from list_directory, stay, so
+    tools that require only those (search_filename, extract_file, the
+    registry and event log tools) still run on an image whose verification
+    failed or that replaced the verified one. What counts as a failure is
+    unchanged: an ewfverify run cut off by the time limit with some output,
+    or one that ends SUCCESS on an image with no stored hash, is still a
+    success (matrix case P1044-005). The suggested next action is unchanged
+    and can still name list_directory after integrity_verified is removed.
+    The capability holds no image path, so an image whose content changes at
+    the same path keeps it until verify_integrity is run again and fails.
+    When mount_evidence mounts a new E01 through ewfmount while an image is
+    already set, the tools keep reading the old image, so the capability is
+    kept for it.
+  known_issues_ko: |
+    지우는 것은 integrity_verified뿐입니다. 이 능력을 요구한 도구가 만든 능력(list_directory가 만드는 filesystem_accessible 등)은 남으므로, 그 능력만 요구하는 도구(search_filename, extract_file, 레지스트리와 이벤트 로그 도구)는 검증이 실패했거나 검증한 이미지를 대신한 이미지에서도 실행됩니다. 무엇을 실패로 보는지는 바꾸지 않았습니다. 시간 제한으로 끊겼지만 출력이 있는 ewfverify 실행과, 저장 해시가 없는 이미지에서 SUCCESS로 끝난 실행은 여전히 성공입니다(매트릭스 사례 P1044-005). 다음 작업 제안은 바꾸지 않았으므로, integrity_verified를 지운 뒤에도 list_directory를 권할 수 있습니다. 능력에는 이미지 경로가 없어서, 같은 경로에서 내용이 바뀐 이미지는 verify_integrity를 다시 실행해 실패할 때까지 이 능력을 유지합니다. 이미 이미지가 정해진 상태에서 mount_evidence가 새 E01을 ewfmount로 연결하면 도구는 이전 이미지를 계속 읽으므로, 능력도 그 이미지에 대해 유지됩니다.
+
+extract-copy-check.patch:
+  title: "sift-kernel compares the file it extracts with the inode's size before a tool reads it"
+  title_ko: "sift-kernel이 꺼낸 파일을 도구가 읽기 전에 inode 크기와 대조함"
+  summary: |
+    Fifteen sift-kernel registry and event log tools (get_system_config,
+    parse_event_log and the like) read a file on the host, not a path in the
+    image. For these, the tools/call handler resolves the evidence path to an
+    inode with fls, extracts the file with icat through the executor's
+    extractToFile into the output folder as extracted_<inode>_<name>, and
+    makes that copy the tool's path; the ledger entry records the same path.
+
+    - Before: extractToFile counted an icat run that ended non-zero as a
+      success when it had written some bytes, and only timeouts and runs that
+      wrote nothing as failures. Nothing compared the copy with the inode it
+      came from. When icat stopped with a read error after 5,120 of the SYSTEM
+      hive's 16,384 bytes, the handler gave the partial copy to regipy, the
+      answer said only that regipy-plugins-run exited with code 1, and the
+      copy stayed as extracted_78_SYSTEM. When the extraction failed outright,
+      the tool ran with the evidence path unchanged.
+    - After: extractToFile treats any non-zero exit as a failure. After the
+      extraction the handler runs istat on the inode and reads the size of its
+      data (on NTFS the unnamed $DATA attribute, on FAT, exFAT and ext the
+      Size line), and compares it with the copy's size on disk. Only a copy
+      from a successful icat run whose size equals the inode's becomes the
+      tool's path. Otherwise (icat failed, the sizes differ, or istat gave no
+      size) the copy is removed, the tool is not run, the call fails with an
+      error that gives the reason, both sizes and what happened to the copy,
+      and the ledger entry keeps the evidence path. The answer carries the
+      comparison in extracted_copy (source_path, inode, inode_size,
+      copy_size, sizes_match, copy, and reason when it is not used).
+    - A copy whose size matches is used as before, and the tool's result is
+      the same; the answer only gains extracted_copy. Only sizes are compared:
+      the answer does not call the copy verified, and no hash of the copy is
+      given.
+  summary_ko: |
+    sift-kernel의 레지스트리와 이벤트 로그 도구 15개(get_system_config, parse_event_log 등)는 이미지 안의 경로가 아니라 호스트의 파일을 읽습니다. 이 도구들에 대해 tools/call 처리기는 증거 경로를 fls로 inode로 바꾸고, 실행기의 extractToFile로 icat을 돌려 그 파일을 출력 폴더의 extracted_<inode>_<이름>으로 꺼낸 뒤, 그 사본을 도구의 path로 바꿉니다. 호출 기록 항목에도 같은 경로가 남습니다.
+
+    - 수정 전: extractToFile은 0이 아닌 코드로 끝난 icat 실행도 쓴 바이트가 있으면 성공으로 보았고, 시간 제한과 아무것도 쓰지 않은 실행만 실패로 보았습니다. 사본을 그 사본을 꺼낸 inode와 대조하는 곳이 없었습니다. icat이 SYSTEM 하이브 16,384바이트 가운데 5,120바이트를 쓰고 읽기 오류로 끝났을 때, 처리기는 일부만 쓰인 사본을 regipy에 넘겼고, 응답은 regipy-plugins-run이 코드 1로 끝났다는 말뿐이었으며, 사본은 extracted_78_SYSTEM으로 남았습니다. 꺼내기가 아예 실패하면 도구는 바뀌지 않은 증거 경로로 실행되었습니다.
+    - 수정 후: extractToFile은 0이 아닌 종료를 모두 실패로 봅니다. 처리기는 꺼낸 뒤 그 inode에 istat을 실행해 데이터 크기(NTFS는 이름 없는 $DATA 속성, FAT, exFAT, ext는 Size 줄)를 읽고, 디스크에 쓰인 사본의 크기와 대조합니다. icat이 성공했고 크기가 inode와 같은 사본만 도구의 path가 됩니다. 그렇지 않으면(icat 실패, 크기가 다름, istat이 크기를 주지 않음) 사본을 지우고 도구를 실행하지 않으며, 까닭과 두 크기, 사본을 어떻게 했는지를 적은 error로 호출을 실패로 돌리고, 호출 기록 항목에는 증거 경로가 그대로 남습니다. 응답의 extracted_copy에 대조 결과(source_path, inode, inode_size, copy_size, sizes_match, copy, 쓰지 않았으면 reason)를 싣습니다.
+    - 크기가 맞는 사본은 전처럼 쓰이고 도구의 결과도 같으며, 응답에 extracted_copy만 더해집니다. 대조하는 것은 크기뿐이므로 응답은 사본을 verified라고 부르지 않고, 사본의 해시도 싣지 않습니다.
+  changes:
+    - "extractToFile: treat a non-zero exit as a failure even when bytes were written"
+    - "tools/call: compare the extracted copy's size with the inode's data size from istat before the copy becomes the tool's path"
+    - "tools/call: when icat failed, the sizes differ or istat gives no size, remove the copy, do not run the tool, and fail the call with the reason and both sizes"
+    - "tools/call: add extracted_copy with the comparison to the answer"
+  changes_ko:
+    - "extractToFile: 쓴 바이트가 있어도 0이 아닌 종료를 실패로 봄"
+    - "tools/call: 꺼낸 사본이 도구의 path가 되기 전에 그 크기를 istat이 주는 inode 데이터 크기와 대조함"
+    - "tools/call: icat이 실패했거나 크기가 다르거나 istat이 크기를 주지 않으면 사본을 지우고, 도구를 실행하지 않으며, 까닭과 두 크기로 호출을 실패로 돌림"
+    - "tools/call: 대조 결과를 담은 extracted_copy를 응답에 더함"
+  known_issues: |
+    Sizes only: a copy of the right size with other content is not caught,
+    as nothing in the image holds a hash of the file. A path the model gives
+    inside the output folder (an earlier extracted_ copy, for example) is
+    still used without extraction and without a comparison; copies this
+    patch rejects are removed, so such a path no longer points at one of
+    them, but a copy changed after it was accepted would not be noticed. A
+    file system whose istat output has none of the size lines read here
+    (HFS and ISO 9660 were not tried) makes every copy fail as one that
+    cannot be compared. An inode whose data is 0 bytes still fails, as
+    extractToFile already treated an empty copy as a failure. When fls
+    cannot resolve the path, the tool still runs on the evidence path, as
+    before. The background tools (recover_deleted and the like) do not use
+    this step and are not changed (P3089-061).
+  known_issues_ko: |
+    크기만 대조하므로 크기가 같고 내용이 다른 사본은 가려내지 못합니다. 이미지 안의 파일은 그 파일의 해시를 따로 갖지 않습니다. 모델이 출력 폴더 안의 경로(앞서 꺼낸 extracted_ 사본 등)를 주면 여전히 꺼내지도 대조하지도 않고 그 파일을 씁니다. 이 patch가 쓰지 않은 사본은 지우므로 그런 경로가 그 사본을 가리킬 일은 없지만, 받아들인 뒤에 바뀐 사본은 알아채지 못합니다. istat 출력에 여기서 읽는 크기 줄이 없는 파일 시스템(HFS, ISO 9660은 해 보지 않음)에서는 모든 사본이 대조할 수 없는 사본으로 실패합니다. 데이터가 0바이트인 inode는 extractToFile이 원래 빈 사본을 실패로 보았으므로 여전히 실패합니다. fls가 경로를 찾지 못하면 전처럼 증거 경로로 도구가 실행됩니다. 백그라운드 도구(recover_deleted 등)는 이 단계를 거치지 않아 바꾸지 않았습니다(P3089-061).
+
+hive-logs-notice.patch:
+  title: "sift-kernel says in the answer when a dirty hive it extracted alone was read without the transaction logs next to it"
+  title_ko: "sift-kernel이 하나만 꺼낸 dirty 하이브를 그 옆의 트랜잭션 로그 없이 읽었을 때 응답에 밝힘"
+  summary: |
+    For sift-kernel's registry tools (get_system_config, parse_registry_key
+    and the like), the tools/call handler resolves the evidence path to an
+    inode with fls, one folder at a time, extracts that one file with icat as
+    extracted_<inode>_<name>, and makes the copy the tool's path. The tool
+    (regipy-plugins-run, or AppCompatCacheParser for parse_shimcache) reads
+    the copy.
+
+    - Before: only the hive file was extracted. Its .LOG1 and .LOG2
+      transaction logs in the same folder were not extracted or looked for,
+      regipy-plugins-run has no way to take them, and nothing read the hive's
+      base block. With SYSTEM dirty (base block sequence numbers 3 and 2) and
+      its last change, the computer name WS-FIN-09, only in SYSTEM.LOG1,
+      get_system_config answered WS-FIN-07 and said nothing of the logs.
+    - After: when the copy the tool reads is a regf hive whose two base block
+      sequence numbers differ, the handler looks for <hive>.LOG, .LOG1 and
+      .LOG2 (case ignored, deleted entries left out) in the hive's folder
+      listing, which fls already gave while resolving the path. When there
+      are any, the answer's anomalies get a HIVE_TRANSACTION_LOGS_NOT_APPLIED
+      entry that gives both sequence numbers, names the logs with their image
+      paths and inodes, and says that only the hive was extracted, the logs
+      were not applied and changes held only in them are not in this result.
+    - The logs are not applied: the program that would apply them
+      (regipy-process-transaction-logs) is not in the executor's allowed list
+      or on its PATH. The result is unchanged. A hive whose sequence numbers
+      are equal, and a file that is not a regf hive (an event log, for
+      example), get the same answer as before.
+  summary_ko: |
+    sift-kernel의 레지스트리 도구(get_system_config, parse_registry_key 등)에 대해 tools/call 처리기는 증거 경로를 fls로 한 폴더씩 inode로 바꾸고, 그 파일 하나를 icat으로 extracted_<inode>_<이름>으로 꺼내 그 사본을 도구의 path로 바꿉니다. 도구(regipy-plugins-run, parse_shimcache는 AppCompatCacheParser)는 그 사본을 읽습니다.
+
+    - 수정 전: 하이브 파일 하나만 꺼냈습니다. 같은 폴더의 .LOG1, .LOG2 트랜잭션 로그는 꺼내지도 찾지도 않았고, regipy-plugins-run에는 로그를 받는 방법이 없으며, 하이브의 기본 블록을 읽는 곳이 없었습니다. SYSTEM이 dirty(기본 블록 순번 3과 2)이고 마지막 변경인 컴퓨터 이름 WS-FIN-09가 SYSTEM.LOG1에만 있을 때, get_system_config는 WS-FIN-07을 돌려주었고 로그에 대한 말이 없었습니다.
+    - 수정 후: 도구가 읽을 사본이 regf 하이브이고 기본 블록 순번 두 개가 다르면, 처리기는 경로를 찾을 때 fls가 이미 준 하이브 폴더 목록에서 <하이브>.LOG, .LOG1, .LOG2(대소문자 무시, 삭제된 항목 제외)를 찾습니다. 있으면 응답의 anomalies에 HIVE_TRANSACTION_LOGS_NOT_APPLIED 항목을 더해, 두 순번과 로그의 이미지 경로와 inode를 적고, 하이브만 꺼냈으며 로그를 반영하지 않았고 로그에만 있는 변경은 이 결과에 없다고 밝힙니다.
+    - 로그를 반영하지는 않습니다. 반영할 프로그램(regipy-process-transaction-logs)이 실행기 허용 목록과 실행기의 PATH에 없습니다. 결과는 바뀌지 않습니다. 순번 두 개가 같은 하이브와 regf 하이브가 아닌 파일(이벤트 로그 등)의 응답은 전과 같습니다.
+  changes:
+    - "tools/call: keep the evidence path and the fls listing of the folder that holds the file being resolved"
+    - "tools/call: after extraction, read the copy's first 12 bytes; for a regf hive whose base block sequence numbers differ, find <hive>.LOG, .LOG1 and .LOG2 in that listing"
+    - "tools/call: when there are any, add a HIVE_TRANSACTION_LOGS_NOT_APPLIED anomaly that names them and says they were not applied"
+  changes_ko:
+    - "tools/call: 증거 경로와, 찾는 파일이 들어 있는 폴더의 fls 목록을 남겨 둠"
+    - "tools/call: 꺼낸 뒤 사본의 앞 12바이트를 읽고, 기본 블록 순번이 다른 regf 하이브이면 그 목록에서 <하이브>.LOG, .LOG1, .LOG2를 찾음"
+    - "tools/call: 있으면 그 파일을 적고 반영하지 않았다고 밝히는 HIVE_TRANSACTION_LOGS_NOT_APPLIED anomaly를 더함"
+  known_issues: |
+    The logs are named, not applied, so the result still lacks what only the
+    logs hold. A dirty hive with no log in its folder gets no entry, and a
+    hive is judged dirty only by its sequence numbers (a base block whose
+    checksum does not match is not checked). The anomaly also raises the
+    answer's inference_constraint to level 4, as any anomaly does. A path
+    the model gives inside the output folder (an earlier extracted_ copy) is
+    not resolved in the image, so no listing is read and no entry is added.
+    Event log tools go through the same extraction and are not changed.
+  known_issues_ko: |
+    로그를 적기만 하고 반영하지 않으므로, 로그에만 있는 내용은 결과에 여전히 없습니다. 폴더에 로그가 없는 dirty 하이브에는 항목을 더하지 않고, dirty는 순번 두 개로만 판단합니다(기본 블록 checksum이 맞지 않는 경우는 보지 않음). 다른 anomaly와 마찬가지로 이 항목도 응답의 inference_constraint를 level 4로 올립니다. 모델이 출력 폴더 안의 경로(앞서 꺼낸 extracted_ 사본)를 주면 이미지에서 경로를 찾지 않으므로 폴더 목록이 없고 항목도 더하지 않습니다. 이벤트 로그 도구는 같은 꺼내기 단계를 거치지만 바뀌지 않습니다.
+
+advice-sees-earlier-runs.patch:
+  title: "sift-kernel's advice takes in get_hypothesis_status calls and background jobs that have ended"
+  title_ko: "sift-kernel의 권고가 get_hypothesis_status 호출과 끝난 백그라운드 작업을 반영함"
+  summary: |
+    sift-kernel makes its advice (suggest_next_action, the
+    suggested_next_actions of each answer) and its readiness for a report
+    from a methodology FSM, whose executedTools say which tools have run, and
+    lets a tool run only when the capability graph holds what it requires
+    (otherwise CAPABILITY_BLOCKED). Both are updated in one place, after a
+    tool has run on the tools/call path.
+
+    - Before: get_hypothesis_status is answered before that path and returned
+      without recording its call, while the CORRELATE step asks for it, and
+      keeps the FSM out of REPORT, until executedTools has it. A background
+      tool (generate_timeline, carve_files, analyze_unallocated,
+      recover_deleted) recorded its launch, but when its job ended nothing
+      called capabilityGraph.produce. So after get_hypothesis_status had been
+      called, suggest_next_action advised it again with
+      CONTINUE_INVESTIGATING, and after a generate_timeline job had
+      completed, detect_timeline_anomalies was blocked for want of
+      timeline_generated and told to run the tools that produce it first.
+    - After: get_hypothesis_status records its call with the FSM before it
+      answers, as the tools/call path does for a tool that has run. When a
+      background job's process ends with exit 0, the job grants what its tool
+      produces (generate_timeline: timeline_generated) before its status
+      becomes completed.
+    - A job that fails, one that is still running and one whose output was
+      cut at the executor's line limit (exit -1) grant nothing. Advice for
+      work not yet done is unchanged.
+  summary_ko: |
+    sift-kernel은 방법론 상태 기계로 권고(suggest_next_action, 각 응답의 suggested_next_actions)와 보고서 준비 여부를 정하고, 상태 기계의 executedTools가 어떤 도구를 실행했는지를 나타냅니다. 도구는 능력 그래프가 그 도구가 요구하는 능력을 가질 때만 실행되고, 아니면 CAPABILITY_BLOCKED로 막힙니다. 두 상태는 tools/call 일반 경로에서 도구를 실행한 뒤 한 곳에서만 갱신됩니다.
+
+    - 수정 전: get_hypothesis_status는 그 경로 앞에서 답하고 호출을 기록하지 않은 채 돌아갔는데, CORRELATE 단계는 executedTools에 이 도구가 들어갈 때까지 이 도구를 요구하고 상태 기계를 REPORT로 넘기지 않았습니다. 백그라운드 도구(generate_timeline, carve_files, analyze_unallocated, recover_deleted)는 시작했다는 것만 기록했고, 작업이 끝날 때 capabilityGraph.produce를 부르는 곳이 없었습니다. 그래서 get_hypothesis_status를 불러도 suggest_next_action은 CONTINUE_INVESTIGATING과 함께 같은 호출을 다시 권했고, generate_timeline 작업이 completed로 끝난 뒤에도 detect_timeline_anomalies는 timeline_generated가 없다며 막히고 그 능력을 만드는 도구를 먼저 돌리라는 안내를 받았습니다.
+    - 수정 후: get_hypothesis_status는 일반 경로가 실행한 도구에 하듯이 답하기 전에 상태 기계에 호출을 기록합니다. 백그라운드 작업의 프로세스가 exit 0으로 끝나면, 작업 상태를 completed로 적기 전에 그 도구가 만드는 능력(generate_timeline은 timeline_generated)을 줍니다.
+    - 실패한 작업, 아직 실행 중인 작업, 실행기의 줄 수 제한으로 출력이 잘린 작업(exit -1)은 능력을 주지 않습니다. 아직 하지 않은 작업의 권고는 바뀌지 않습니다.
+  changes:
+    - "get_hypothesis_status: record the call with the methodology FSM (methodology.recordExecution) before answering"
+    - "Background tools: when the job's process ends with exit 0, call capabilityGraph.produce for the tool before the job's status becomes completed"
+  changes_ko:
+    - "get_hypothesis_status: 답하기 전에 방법론 상태 기계에 호출을 기록(methodology.recordExecution)"
+    - "백그라운드 도구: 작업 프로세스가 exit 0으로 끝나면 작업 상태를 completed로 적기 전에 그 도구에 대해 capabilityGraph.produce를 부름"
+  known_issues: |
+    detect_timeline_anomalies is no longer blocked, but its in-process
+    handler does not read Plaso output: with generate_timeline entries in the
+    ledger it answers requires_data and "Run generate_timeline first." on
+    every call, so the advice to run generate_timeline again now comes from
+    that handler. get_timeline_statistics and compare_timelines have handlers
+    of the same kind. A call to get_hypothesis_status made before CORRELATE
+    also meets the CORRELATE condition, as executedTools keeps every tool
+    once run. generate_report, also answered before the tools/call path, does
+    not record its call either, so the REPORT step keeps advising it after a
+    report has been written; this patch does not change it. A background
+    job's launch is still recorded with the FSM as an execution, and its
+    ledger entry as a success, before the job ends; when the job fails, the
+    FSM still counts the tool as run. Capabilities granted by a job are kept
+    when another image is mounted, as all capabilities are.
+  known_issues_ko: |
+    detect_timeline_anomalies는 더 이상 막히지 않지만, 그 in-process 처리기는 Plaso 출력을 읽지 않습니다. 호출 기록에 generate_timeline 항목이 있으면 매번 requires_data와 "Run generate_timeline first."로 답하므로, generate_timeline을 다시 돌리라는 안내가 이제 이 처리기에서 나옵니다. get_timeline_statistics와 compare_timelines의 처리기도 같은 꼴입니다. executedTools는 한 번 실행한 도구를 계속 남기므로, CORRELATE 전에 부른 get_hypothesis_status도 CORRELATE 조건을 채웁니다. generate_report도 일반 경로 앞에서 답하고 호출을 기록하지 않아, 보고서를 쓴 뒤에도 REPORT 단계가 generate_report를 계속 권합니다. 이 패치는 그것을 바꾸지 않습니다. 백그라운드 작업은 끝나기 전에 시작만으로 상태 기계에 실행으로, 호출 기록에 성공으로 기록되므로, 작업이 실패해도 상태 기계는 그 도구를 실행한 것으로 셉니다. 작업이 준 능력은 다른 이미지를 연결해도 다른 능력과 마찬가지로 그대로 남습니다.
+
+advice-registered-tools.patch:
+  title: "sift-kernel's list_workflows and challenge_finding advise tools as they are registered and as they can run now"
+  title_ko: "sift-kernel의 list_workflows와 challenge_finding이 등록된 대로, 지금 실행할 수 있는 대로 도구를 안내함"
+  summary: |
+    sift-kernel registers two kinds of tools: one category tool per
+    FORENSIC_CATEGORIES entry, called as category(operation=...), and the
+    KERNEL_TOOL_NAMES called by their own names. The capability graph
+    (TOOL_SPECS, canExecute) says which tool can run with the capabilities
+    held, and the tools/call path blocks the others (CAPABILITY_BLOCKED).
+
+    - Before: list_workflows answered the fixed hint "Each workflow is a
+      callable category tool. Call category(operation='...') to use any
+      operation within it." for every workflow, but reporting has no category
+      tool (its 21 tools are KERNEL_TOOL_NAMES), and mount_evidence and
+      verify_integrity of acquisition are not its operations either.
+      challenge_finding answered a fixed list of three strategies, one naming
+      detect_anti_forensics_summary, which is neither a tool nor an
+      operation (the anti_forensics operation is get_anti_forensics_summary),
+      and none checked with canExecute.
+    - After: list_workflows gives each workflow call_as, built from the same
+      lists the tool list is built from: category_tool and its operations
+      (getCategoryOperations) when the workflow's category is in
+      FORENSIC_CATEGORIES, and direct_tools, the workflow's KERNEL_TOOL_NAMES.
+      The hint says to use call_as. challenge_finding names
+      get_anti_forensics_summary and checks each strategy's tool: a strategy
+      whose tool has a registered route and passes canExecute goes in
+      challenge_strategies with call_as; the others go in blocked_strategies
+      with the missing capabilities and the guidance of the capability check.
+    - The workflows, the tool list and the other answers do not change.
+  summary_ko: |
+    sift-kernel은 두 가지 도구를 등록합니다. FORENSIC_CATEGORIES마다 범주 도구 하나를 등록해 category(operation=...)로 부르게 하고, KERNEL_TOOL_NAMES는 자기 이름으로 부르게 합니다. 능력 그래프(TOOL_SPECS, canExecute)는 지금 가진 능력으로 어느 도구를 실행할 수 있는지 판단하고, tools/call 경로는 나머지를 막습니다(CAPABILITY_BLOCKED).
+
+    - 수정 전: list_workflows는 모든 workflow에 "Each workflow is a callable category tool. Call category(operation='...') to use any operation within it."라는 고정 hint를 주었습니다. 그러나 reporting에는 범주 도구가 없고(도구 21개가 모두 KERNEL_TOOL_NAMES), acquisition의 mount_evidence와 verify_integrity도 그 범주 도구의 연산이 아닙니다. challenge_finding은 전략 세 개의 고정 목록을 돌려주었고, 그 가운데 detect_anti_forensics_summary는 도구도 연산도 아닙니다(anti_forensics의 연산 이름은 get_anti_forensics_summary). 어느 전략도 canExecute로 확인하지 않았습니다.
+    - 수정 후: list_workflows는 workflow마다 도구 목록을 만드는 것과 같은 목록으로 call_as를 만듭니다. workflow의 범주가 FORENSIC_CATEGORIES에 있으면 category_tool과 그 연산(getCategoryOperations)을, 그 workflow의 KERNEL_TOOL_NAMES는 direct_tools로 싣습니다. hint는 call_as를 따르라고 적습니다. challenge_finding은 get_anti_forensics_summary를 권하고 전략마다 도구를 확인합니다. 등록된 호출 경로가 있고 canExecute를 통과한 전략은 call_as와 함께 challenge_strategies에, 나머지는 빠진 능력과 능력 검사의 guidance와 함께 blocked_strategies에 싣습니다.
+    - workflow 목록, 도구 목록, 다른 응답은 바뀌지 않습니다.
+  changes:
+    - "list_workflows: give each workflow call_as (category_tool, operations, direct_tools) from FORENSIC_CATEGORIES, getCategoryOperations and KERNEL_TOOL_NAMES, and a hint that points to it"
+    - "challenge_finding: name get_anti_forensics_summary in place of detect_anti_forensics_summary"
+    - "challenge_finding: offer a strategy in challenge_strategies, with call_as, only when its tool has a registered route and passes canExecute; give the others in blocked_strategies with the missing capabilities and the guidance"
+  changes_ko:
+    - "list_workflows: FORENSIC_CATEGORIES, getCategoryOperations, KERNEL_TOOL_NAMES로 workflow마다 call_as(category_tool, operations, direct_tools)를 만들고, hint가 그것을 가리키게 함"
+    - "challenge_finding: detect_anti_forensics_summary 대신 get_anti_forensics_summary를 권함"
+    - "challenge_finding: 도구에 등록된 호출 경로가 있고 canExecute를 통과한 전략만 call_as와 함께 challenge_strategies에 싣고, 나머지는 빠진 능력과 guidance와 함께 blocked_strategies에 실음"
+  known_issues: |
+    The strategies themselves are still a fixed list of three that does not
+    look at the finding; the patch only checks them against the registered
+    routes and the capabilities held. blocked_strategies names the missing
+    capabilities with the capability check's own guidance, "Run the tools
+    that produce these capabilities first.", which does not name those tools.
+    available in list_workflows still means only that the workflow's
+    prerequisites are held; it is not a check of each tool. The other fixed
+    advice of the server (suggest_next_action's EFE condition, P1021-007; the
+    in-process suggestions and call_as parameters, P1021-055) is not changed.
+  known_issues_ko: |
+    전략 자체는 여전히 발견사항을 보지 않는 고정된 세 개이고, 이 패치는 그 전략을 등록된 호출 경로와 지금 가진 능력에 대조할 뿐입니다. blocked_strategies는 빠진 능력과 함께 능력 검사의 guidance("Run the tools that produce these capabilities first.")를 그대로 싣는데, 이 문구는 그 능력을 만드는 도구 이름을 적지 않습니다. list_workflows의 available은 여전히 workflow의 선행 능력을 가졌다는 뜻일 뿐, 도구마다 확인한 값이 아닙니다. 서버의 다른 안내(suggest_next_action의 EFE 조건, P1021-007, 처리기 권고와 call_as 인자, P1021-055)는 바꾸지 않습니다.
+
+reset-clears-state.patch:
+  title: "reset_investigation also clears the evidence type and open hypotheses its advice is made from"
+  title_ko: "reset_investigation이 권고의 바탕인 증거 유형과 열린 가설 수도 지움"
+  summary: |
+    sift-kernel keeps the state of an investigation in several objects made
+    when the server starts: the methodology FSM (MethodologyTracker), which
+    makes suggest_next_action's advice from the tools run, the evidence type
+    and the count of open hypotheses, and the shared investigationState
+    (image path, partition offset, evidence type), which mount_evidence
+    writes and the forensic tools read. reset_investigation, which its
+    description calls "Clear all state and start a fresh investigation",
+    calls reset() on each object.
+
+    - Before: MethodologyTracker.reset() cleared five of its seven fields but
+      not evidenceType or openHypothesesCount, and investigationState was not
+      reset at all. The count is set again only when a finding or a
+      hypothesis is registered, and the OS mount branch of mount_evidence
+      keeps the image path when one is set and passes the evidence type
+      already in investigationState to the FSM. So after a Linux image and a
+      hypothesis, a reset left the Linux baseline in the advice before any
+      evidence was mounted, and the new investigation's CORRELATE step asked
+      to review "1 hypotheses remain unresolved" while
+      get_hypothesis_status returned [].
+    - After: MethodologyTracker.reset() also sets evidenceType back to
+      unknown and openHypothesesCount to 0. investigationState is made by one
+      function, which reset_investigation calls again, so the reset gives the
+      values a new server starts with.
+    - The rest of the reset, its answer and the ledger are unchanged. A
+      hypothesis or finding registered after the reset sets the count again
+      as before.
+  summary_ko: |
+    sift-kernel은 서버가 시작할 때 만드는 여러 객체에 조사 상태를 나누어 둡니다. 방법론 상태 기계(MethodologyTracker)는 실행한 도구, 증거 유형, 열린 가설 수로 suggest_next_action의 권고를 만들고, 공용 investigationState(이미지 경로, 파티션 위치, 증거 유형)는 mount_evidence가 쓰고 포렌식 도구가 읽습니다. 설명에 "Clear all state and start a fresh investigation"이라고 적힌 reset_investigation은 객체마다 reset()을 부릅니다.
+
+    - 수정 전: MethodologyTracker.reset()은 필드 일곱 가운데 다섯만 비우고 evidenceType과 openHypothesesCount는 두었고, investigationState는 전혀 되돌리지 않았습니다. 열린 가설 수는 발견사항이나 가설을 등록할 때만 다시 정해지고, mount_evidence의 운영체제 mount 갈래는 이미지 경로가 있으면 그대로 두고 investigationState에 남은 증거 유형을 상태 기계에 넘깁니다. 그래서 리눅스 이미지와 가설 하나 뒤에 초기화하면, 아무 증거도 연결하지 않았는데 권고에 Linux 기준선이 남았고, 새 조사의 CORRELATE 단계는 get_hypothesis_status가 []인데도 "1 hypotheses remain unresolved"를 검토하라고 했습니다.
+    - 수정 후: MethodologyTracker.reset()이 evidenceType을 unknown으로, openHypothesesCount를 0으로 되돌립니다. investigationState는 한 함수로 만들고 reset_investigation이 그 함수를 다시 불러, 초기화 뒤에는 새 서버가 시작할 때의 값이 됩니다.
+    - 나머지 초기화 동작, 응답, 호출 기록은 바뀌지 않습니다. 초기화 뒤에 가설이나 발견사항을 등록하면 전처럼 그때 열린 가설 수가 다시 정해집니다.
+  changes:
+    - "MethodologyTracker.reset(): set evidenceType to unknown and openHypothesesCount to 0"
+    - "investigationState: made by initialInvestigationState(), which reset_investigation calls again to restore the start values"
+  changes_ko:
+    - "MethodologyTracker.reset(): evidenceType을 unknown으로, openHypothesesCount를 0으로 되돌림"
+    - "investigationState: initialInvestigationState()로 만들고, reset_investigation이 이 함수를 다시 불러 시작할 때의 값으로 되돌림"
+  known_issues: |
+    reset_investigation still keeps the background jobs (asyncJobs) and the
+    determinism counts: a running job's callback reads its own entry when it
+    ends, so clearing the map would need that callback changed. Mounts made
+    outside the server process (ewfmount) are not undone. Saving and
+    restoring the FSM across a restart (exportState and restoreState, which
+    nothing calls) is not changed. The evidence type the FSM gets is still
+    unknown after a capture file or a memory image is mounted, and after an
+    E01 mounted through the OS mount branch, as on a new server.
+  known_issues_ko: |
+    reset_investigation은 여전히 백그라운드 작업 목록(asyncJobs)과 determinism 집계를 그대로 둡니다. 실행 중인 작업은 끝날 때 콜백이 자기 항목을 읽으므로, 목록을 비우려면 그 콜백도 고쳐야 합니다. 서버 프로세스 밖에서 한 연결(ewfmount)도 해제하지 않습니다. 재시작 뒤 상태 기계를 저장하고 되살리는 것(부르는 곳이 없는 exportState와 restoreState)은 바꾸지 않습니다. 캡처 파일이나 메모리 이미지, 운영체제 mount 갈래로 연결한 E01 뒤에 상태 기계가 받는 증거 유형은 새 서버에서처럼 여전히 unknown입니다.
+
+count-analyzed-only.patch:
+  title: "sift-kernel counts a tool as executed only when its handler analyzed data"
+  title_ko: "sift-kernel이 처리기가 자료를 분석한 도구만 실행한 도구로 셈"
+  summary: |
+    sift-kernel decides its coverage (get_methodology_coverage,
+    get_coverage_gaps, overall_coverage), its remaining steps and its advice
+    from a methodology FSM, whose executedTools say which tools have run. The
+    tools/call path adds a tool to executedTools after the tool has run, when
+    the run succeeded, and adds a failed tool to failedTools, which the
+    coverage leaves out of its denominator and the remaining steps leave out.
+
+    - Before: the in-process handlers, which work on the output of earlier
+      tools, answer success: true also when that output is not there yet, and
+      say so only in their result: file_not_extracted (a Linux log or history
+      file was not extracted), no_data, no_event_data, no_registry_data and
+      the like. The tools/call path looked only at success, so each of these
+      calls was counted as an executed tool.
+    - After: executeInProcess marks a handler result as inputMissing when its
+      result is one of the codes the handlers return, before analyzing, for
+      missing input (no_data, no_event_data, file_not_extracted,
+      databases_not_extracted, no_filesystem_data, no_registry_data,
+      no_network_data, no_timeline, insufficient_timelines,
+      insufficient_data, no_analysis_yet, no_findings). The tools/call path
+      then does not add the tool to executedTools. It does not add it to
+      failedTools either, so the tool stays in the coverage gaps, the
+      remaining steps and the denominator of the overall coverage.
+    - Such a tool is not advised again, and does not hold back the move from
+      INVESTIGATE or the report, while the same call would still find no
+      input: the FSM keeps the tool with the params of that call, and before
+      advising, and when generate_report counts the tools still actionable,
+      the server runs the handler again with those params on the successful
+      calls recorded so far. Once the handler would find input (for example a
+      file was extracted, or a call whose output it reads has succeeded), the
+      tool is advised and actionable again.
+    - The handler's answer, the ledger entry and the capabilities the tool
+      produces do not change. A call whose handler analyzed data is counted
+      as before.
+  summary_ko: |
+    sift-kernel은 방법론 상태 기계로 범위(get_methodology_coverage, get_coverage_gaps, overall_coverage), 남은 단계, 권고를 정하고, 상태 기계의 executedTools가 어떤 도구를 실행했는지를 나타냅니다. tools/call 경로는 도구를 실행한 뒤 성공했으면 그 도구를 executedTools에 넣고, 실패했으면 failedTools에 넣습니다. failedTools에 들어간 도구는 범위의 분모와 남은 단계에서 빠집니다.
+
+    - 수정 전: 앞선 도구의 출력을 읽어 분석하는 처리기는 그 출력이 아직 없을 때도 success: true로 답하고, 결과 칸에만 그렇다고 적었습니다. file_not_extracted(Linux 로그나 명령 기록 파일을 추출하지 않음), no_data, no_event_data, no_registry_data 같은 값입니다. tools/call 경로는 success만 보았으므로 이런 호출이 모두 실행한 도구로 세어졌습니다.
+    - 수정 후: executeInProcess는 처리기 결과 칸이 처리기가 입력이 없어 분석 전에 돌려주는 값(no_data, no_event_data, file_not_extracted, databases_not_extracted, no_filesystem_data, no_registry_data, no_network_data, no_timeline, insufficient_timelines, insufficient_data, no_analysis_yet, no_findings) 가운데 하나면 inputMissing을 표시합니다. tools/call 경로는 그 도구를 executedTools에 넣지 않습니다. failedTools에도 넣지 않으므로, 그 도구는 범위 빈 곳, 남은 단계, 전체 범위의 분모에 그대로 남습니다.
+    - 같은 호출을 지금 다시 해도 입력이 없는 동안에는 그 도구를 다시 권하지 않고, INVESTIGATE 단계를 넘어가는 것과 보고서 생성도 그 도구 때문에 막지 않습니다. 상태 기계는 그 도구를 그 호출의 인자와 함께 두고, 서버는 권고를 정하기 전과 generate_report가 아직 실행할 수 있는 도구를 셀 때 그 인자로, 지금까지 기록된 성공한 호출만 두고 처리기를 다시 돌려 봅니다. 처리기가 입력을 찾게 되면(예: 파일을 추출했거나, 처리기가 출력을 읽는 호출이 성공함) 그 도구는 다시 권해지고 실행할 수 있는 도구로 셉니다.
+    - 처리기의 응답, 호출 기록 항목, 그 도구가 만드는 능력은 바뀌지 않습니다. 처리기가 자료를 분석한 호출은 전처럼 셉니다.
+  changes:
+    - "executeInProcess: mark the result inputMissing when the handler's result code is one of those returned, before analyzing, for missing input (HandlerResult.inputMissing)"
+    - "tools/call path: on success, call methodology.recordExecution only when the result is not inputMissing; otherwise call methodology.recordInputMissing(tool, params), never recordFailure"
+    - "MethodologyTracker: keep the tools whose input was missing with the params of that call (inputMissingTools); getInputMissing() drops those that the server's check (setInputCheck) says would now find input and returns the rest; recordExecution and reset() clear the entry"
+    - "MethodologyTracker.nextInvestigateTool: skip the tools getInputMissing() returns, as candidates and as unlockers; getRemainingSteps, the coverage and its denominator are unchanged"
+    - "server: handlerContext() builds what the handlers read (also used by the tools/call path); setInputCheck runs each kept tool's handler again with the same params on it, keeping only the successful calls"
+    - "generate_report: a remaining tool in getInputMissing() is not counted as actionable"
+  changes_ko:
+    - "executeInProcess: 처리기 결과 칸이 입력이 없어 분석 전에 돌려주는 값이면 inputMissing을 표시(HandlerResult.inputMissing)"
+    - "tools/call 경로: 성공한 호출이라도 inputMissing이면 methodology.recordExecution 대신 methodology.recordInputMissing(도구, 인자)를 부르고, recordFailure는 부르지 않음"
+    - "MethodologyTracker: 입력이 없던 도구를 그 호출의 인자와 함께 둠(inputMissingTools). getInputMissing()은 서버의 확인(setInputCheck)이 지금은 입력을 찾는다고 한 도구를 빼고 나머지를 돌려줌. recordExecution과 reset()이 그 항목을 지움"
+    - "MethodologyTracker.nextInvestigateTool: getInputMissing()이 돌려준 도구는 후보로도, 선행 능력을 만드는 도구로도 고르지 않음. getRemainingSteps, 범위와 그 분모는 그대로"
+    - "server: handlerContext()가 처리기가 읽는 상태를 만듦(tools/call 경로도 이것을 씀). setInputCheck는 둔 도구마다 같은 인자로, 그 상태에서 성공한 호출만 두고 처리기를 다시 돌림"
+    - "generate_report: 남은 도구 가운데 getInputMissing()에 들어간 도구는 실행할 수 있는 도구로 세지 않음"
+  known_issues: |
+    The check of whether a kept tool would now find input runs its handler
+    on the successful calls only, as a failed call adds no input. The
+    handlers themselves still read failed calls as data: called again by
+    hand, check_startup_locations answered startup_check_complete
+    (checked_from_registry_entries 1) from a failed get_persistence_keys
+    call and was then counted as executed, and handlers that answer a result
+    read from failed earlier calls as clean (detect_log_clearing with
+    analyzed_records 0, detect_account_manipulation with
+    manipulations_detected 0) are still counted, as their result does not
+    say that input is missing. The FSM still has no step that advises the
+    extraction or parsing a handler asks for: with nothing else to run it
+    moves on and answers READY_FOR_REPORT while its remaining steps still
+    list the tools whose input is missing, and generate_report no longer
+    stops for them; what the report says about them is not changed. The kept
+    tools are not part of exportState and restoreState (which nothing calls).
+    Results that report a search over the data at hand (no_evtx_in_cache,
+    no_capture, artifacts_not_found, artifacts_located, parse_failed) are
+    counted as before. Capabilities are still produced for a call whose
+    input is missing (check_services: persistence_checked).
+  known_issues_ko: |
+    둔 도구가 지금은 입력을 찾는지 보는 확인은 성공한 호출만으로 처리기를 돌립니다. 실패한 호출은 새 입력이 아니기 때문입니다. 처리기 자체는 여전히 실패한 호출을 자료로 읽습니다. 손으로 다시 부른 check_startup_locations는 실패한 get_persistence_keys 호출에서 startup_check_complete(checked_from_registry_entries 1)로 답했고 그 뒤 실행한 도구로 세어졌습니다. 실패한 앞선 호출을 읽고 clean으로 답하는 처리기(analyzed_records 0인 detect_log_clearing, manipulations_detected 0인 detect_account_manipulation)도 결과 칸이 입력 없음이라고 말하지 않으므로 여전히 셉니다. 처리기가 요구하는 추출이나 파싱을 권하는 단계는 상태 기계에 여전히 없습니다. 더 실행할 도구가 없으면 상태 기계는 다음 단계로 넘어가 READY_FOR_REPORT로 답하고, 남은 단계에는 입력이 없던 도구가 그대로 있으며, generate_report는 그 도구 때문에 멈추지 않습니다. 보고서가 그 도구를 어떻게 적는지는 바꾸지 않았습니다. 둔 도구는 exportState와 restoreState(부르는 곳이 없음)에 들어가지 않습니다. 가진 자료를 찾아본 결과를 알리는 값(no_evtx_in_cache, no_capture, artifacts_not_found, artifacts_located, parse_failed)은 전처럼 셉니다. 입력이 없는 호출에도 능력은 그대로 만들어집니다(check_services의 persistence_checked).
+fallback-same-function.patch:
+  title: "ewfverify is not replaced by img_stat when it is not found"
+  title_ko: "ewfverify를 찾지 못해도 img_stat으로 대신 실행하지 않음"
+  summary: |
+    sift-kernel runs external programs through ProcessExecutor. When spawn
+    reports ENOENT, the executor looks the name up in BINARY_FALLBACKS and
+    runs the name it finds with the same arguments. The result
+    (ToolExecutionResult) carries stdout, stderr, the exit code and the
+    duration, not the name that ran, and the common tools/call path counts a
+    run that exits 0 as a success. verify_integrity runs ewfverify on the
+    image and, on success, produces integrity_verified, which list_directory,
+    carve_files and generate_timeline require.
+
+    - Before: BINARY_FALLBACKS mapped ewfverify to img_stat. On a host
+      without ewfverify, verify_integrity ran img_stat on the image, which
+      prints the image information and the MD5 stored in the image and exits
+      0 without reading the data or computing a hash. The call answered
+      success, integrity_verified was produced, list_directory was not
+      blocked, and the ledger entry for verify_integrity said success: true.
+    - After: the ewfverify entry is removed from BINARY_FALLBACKS. When
+      ewfverify is not found, the executor returns its error, the tools/call
+      path sets success to false with the error message, the answer has
+      isError: true, the ledger entry says success: false, and
+      integrity_verified is not produced, so list_directory stays blocked.
+    - The other entries are unchanged: the .py names of the same programs
+      (log2timeline, psort, pinfo, vol), evtx_dump and evtxexport,
+      regipy-plugins-run and rip.pl, and img_stat to ewfverify for
+      get_image_metadata.
+  summary_ko: |
+    sift-kernel은 외부 프로그램을 ProcessExecutor로 실행합니다. spawn이 ENOENT를 알리면 실행기는 BINARY_FALLBACKS에서 그 이름을 찾아, 짝지은 이름을 같은 인자로 실행합니다. 실행 결과(ToolExecutionResult)에는 stdout, stderr, 종료 코드, 걸린 시간만 있고 실제로 실행한 이름은 없으며, 공통 tools/call 경로는 종료 코드 0으로 끝난 실행을 성공으로 봅니다. verify_integrity는 이미지에 ewfverify를 실행하고, 성공하면 integrity_verified를 만듭니다. list_directory, carve_files, generate_timeline은 이 능력을 요구합니다.
+
+    - 수정 전: BINARY_FALLBACKS가 ewfverify를 img_stat과 짝지었습니다. ewfverify가 없는 호스트에서 verify_integrity는 이미지에 img_stat을 실행했고, img_stat은 데이터를 읽거나 해시를 계산하지 않고 이미지 정보와 이미지에 적힌 MD5만 출력한 뒤 0으로 끝났습니다. 그래서 호출은 성공으로 답했고, integrity_verified가 만들어져 list_directory가 막히지 않았으며, verify_integrity의 호출 기록 항목에는 success: true가 남았습니다.
+    - 수정 후: BINARY_FALLBACKS에서 ewfverify 항목을 뺐습니다. ewfverify를 찾지 못하면 실행기가 오류를 돌려주고, tools/call 경로는 success를 false로, 오류 글을 errorMessage로 둡니다. 응답은 isError: true가 되고, 호출 기록 항목에는 success: false가 남으며, integrity_verified가 만들어지지 않아 list_directory는 막힙니다.
+    - 다른 항목은 그대로입니다. 같은 프로그램의 .py 이름(log2timeline, psort, pinfo, vol), evtx_dump와 evtxexport, regipy-plugins-run과 rip.pl, get_image_metadata를 위한 img_stat에서 ewfverify로의 대체가 남습니다.
+  changes:
+    - "ProcessExecutor: remove the ewfverify to img_stat entry from BINARY_FALLBACKS"
+  changes_ko:
+    - "ProcessExecutor: BINARY_FALLBACKS에서 ewfverify를 img_stat으로 대체하는 항목을 뺌"
+  known_issues: |
+    The failed answer reads 'Tool "ewfverify" exited with code null'; that
+    the program was not found (spawn ewfverify ENOENT) is only in the error's
+    stderr and guidance, which the tools/call path does not put in the
+    answer. On a host without ewfverify, verify_integrity cannot succeed, so
+    the tools that require integrity_verified stay blocked. The remaining
+    entries between different programs (evtx_dump and evtxexport,
+    regipy-plugins-run and rip.pl, img_stat to ewfverify) were not checked
+    for whether the substitute does the same work with the same arguments.
+  known_issues_ko: |
+    실패 응답의 글은 'Tool "ewfverify" exited with code null'입니다. 프로그램을 찾지 못했다는 것(spawn ewfverify ENOENT)은 오류 객체의 stderr와 guidance에만 있고, tools/call 경로는 이를 응답에 싣지 않습니다. ewfverify가 없는 호스트에서는 verify_integrity가 성공할 수 없으므로 integrity_verified를 요구하는 도구가 계속 막힙니다. 서로 다른 프로그램을 짝지은 나머지 항목(evtx_dump와 evtxexport, regipy-plugins-run과 rip.pl, img_stat에서 ewfverify로)은 대체 프로그램이 같은 인자로 같은 일을 하는지 확인하지 않았습니다.
+
+yara-rules-id.patch:
+  title: "scan_yara names the content of the rules it scanned with"
+  title_ko: "scan_yara가 검사에 쓴 룰의 내용을 남김"
+  summary: |
+    sift-kernel runs its forensic tools from a table of tool-to-binary
+    mappings (binary, buildArgs) and one shared step of the tools/call
+    handler, which runs the binary and builds both the answer and the call's
+    entry in the hash-chained ledger (ledger.db, read back by
+    export_audit_log and verify_chain). scan_yara passes the rules path it
+    is given (/usr/share/yara/rules when none) to yara, and
+    scan_memory_yara passes it to Volatility yarascan.
+
+    - Before: the answer carried the matches only, and the entry kept the
+      rules path in params; nothing said what the rule file held when the
+      scan ran. When the file at the same path changed between two scans,
+      the two entries had the same params and only their output hashes
+      differed, so neither the answer nor the ledger told which rules a
+      verdict came from.
+    - After: a mapping can name the reference files among the arguments it
+      builds (referenceFiles); scan_yara and scan_memory_yara name their
+      rule file. Right before the run, the shared step reads each such file
+      and the files it includes (YARA include, resolved against the
+      including file's folder; a relative rules path resolves against the
+      output folder, where the tools run) and keeps each file's path and
+      SHA-256, or why it could not be read (a folder, a missing file). After
+      the run it reads them again and marks a file whose content changed
+      meanwhile (changed_during_run).
+    - The answer carries the list as reference_data and the entry as
+      referenceData, apart from params, which stay as received.
+      referenceData is a new ledger column (reference_data; a ledger made
+      before it gets the column on opening) and is part of the hashed entry.
+      An entry without it hashes as before, so existing ledgers still
+      verify.
+  summary_ko: |
+    sift-kernel은 도구와 실행 파일의 대응표(binary, buildArgs)와 tools/call 처리기의 공통 단계 하나로 포렌식 도구를 실행합니다. 이 공통 단계가 실행 파일을 실행하고 응답과 그 호출의 호출 기록 항목(해시 체인으로 이어진 ledger.db, export_audit_log와 verify_chain이 읽음)을 함께 만듭니다. scan_yara는 받은 룰 경로(없으면 /usr/share/yara/rules)를 yara에, scan_memory_yara는 Volatility yarascan에 넘깁니다.
+
+    - 수정 전: 응답에는 일치 항목만 있고 항목의 params에는 룰 경로만 남아, 검사할 때 룰 파일에 무엇이 있었는지 알 수 없었습니다. 같은 경로의 파일이 두 검사 사이에 바뀌면 두 항목은 params가 같고 출력 해시만 달라, 응답으로도 호출 기록으로도 판정이 어느 룰로 나왔는지 알 수 없었습니다.
+    - 수정 후: 대응표 항목이 자신이 만든 인자 가운데 참조 파일을 가리킬 수 있게 했고(referenceFiles), scan_yara와 scan_memory_yara는 룰 파일을 가리킵니다. 공통 단계는 실행 직전에 그 파일과 그 파일이 include하는 파일(YARA include, include한 파일의 폴더 기준. 상대 경로의 룰은 도구가 실행되는 출력 폴더 기준)을 읽어 파일마다 경로와 SHA-256을, 읽지 못하면 그 까닭(폴더, 없는 파일)을 남깁니다. 실행 뒤에 다시 읽어 그사이 내용이 바뀐 파일에는 changed_during_run을 붙입니다.
+    - 응답에는 reference_data로, 항목에는 referenceData로 이 목록을 싣고, params는 받은 그대로 둡니다. referenceData는 ledger의 새 열(reference_data)이고(그 전에 만든 호출 기록은 열 때 이 열을 더합니다), 항목 해시에 들어갑니다. 이 칸이 없는 항목은 전과 같은 해시가 나와, 기존 호출 기록도 그대로 검증됩니다.
+  changes:
+    - "tool mappings: scan_yara and scan_memory_yara name the rule file among their arguments (referenceFiles)"
+    - "tools/call: hash the named files and the files they include right before the run, and mark a file that changed during it"
+    - "tools/call: give the list in the answer (reference_data) and the ledger entry (referenceData), apart from params"
+    - "ledger: add referenceData to the entry, the hashed fields and the ledger table (reference_data, added to an existing ledger on opening)"
+  changes_ko:
+    - "도구 대응표: scan_yara와 scan_memory_yara가 인자 가운데 룰 파일을 가리킴(referenceFiles)"
+    - "tools/call: 가리킨 파일과 그 파일이 include하는 파일을 실행 직전에 해시하고, 실행 중에 바뀐 파일을 표시함"
+    - "tools/call: 그 목록을 응답(reference_data)과 호출 기록 항목(referenceData)에 params와 따로 실음"
+    - "ledger: 항목, 해시 대상, ledger 테이블에 referenceData를 더함(reference_data, 기존 호출 기록은 열 때 열을 더함)"
+  known_issues: |
+    The server reads the files it passes; what yara itself loaded is not
+    reported back. The include lines are found with a line pattern, so an
+    include inside a block comment is also followed. yara 4.1.3
+    in the image does not compile a folder given as the rules path (the call
+    fails), so a folder is recorded with "not a file" and its files are not
+    hashed. The default /usr/share/yara/rules does not exist in the image and
+    is recorded with the error. The async-job path (generate_timeline and the
+    others) passes no rules and is not changed. The csv format of
+    export_audit_log has no referenceData column, as before. This patch and
+    ledger-received-args (P3201) both add a ledger column at the same lines
+    of sqlite-ledger.ts and do not apply together as they are.
+  known_issues_ko: |
+    서버는 자신이 넘기는 파일을 읽을 뿐, yara가 실제로 불러온 것을 돌려받지는 않습니다. include 줄은 줄 단위 패턴으로 찾으므로 블록 주석 안의 include도 따라갑니다. 이미지의 yara 4.1.3은 룰 경로로 준 폴더를 컴파일하지 못하므로(호출이 실패함) 폴더는 "not a file"로 적고 그 안의 파일은 해시하지 않습니다. 기본값 /usr/share/yara/rules는 이미지에 없어 오류와 함께 적힙니다. 비동기 작업 경로(generate_timeline 등)는 룰을 넘기지 않아 바꾸지 않았습니다. export_audit_log의 csv 형식에는 전처럼 referenceData 열이 없습니다. 이 patch와 ledger-received-args(P3201)는 sqlite-ledger.ts의 같은 줄에 ledger 열을 더하므로 지금 모양으로는 함께 적용되지 않습니다.
+
+mount-switch-target.patch:
+  title: "A successful mount of another image makes it the image the tools read"
+  title_ko: "다른 이미지의 마운트가 성공하면 그 이미지를 도구가 읽는 이미지로 바꿈"
+  summary: |
+    sift-kernel keeps the image its tools read in one object of the server
+    process, investigationState (path, format, partition offset, evidence and
+    filesystem types). mount_evidence is the only tool that writes it, and
+    every Sleuth Kit, carving and hashing tool reads its path. mount_evidence
+    has four branches: memory, pcap, the mount command (ewfmount, qemu-nbd,
+    affuse, or mount for raw images), and the Sleuth Kit fallback when that
+    command fails.
+
+    - Before: the memory, pcap and fallback branches set the path every time,
+      but when the mount command succeeded the path and format were set only
+      if no image was set yet. The answer gave the image it was asked to
+      mount, and its evidence_type and filesystem_type were read from the
+      state. After a first USB stick was opened, a second stick's mount
+      answered status mounted with the second stick's path, while
+      verify_integrity returned the first stick's MD5 and list_directory
+      listed the first stick, and the answer's types were the first stick's.
+    - After: when the mount command succeeds on an image other than the one
+      the tools read, mount_evidence makes it the image the tools read, with
+      the offset and types a first mount gets (offset 0, evidence type
+      unknown, no filesystem type), none kept from the old image. This is
+      done right after the mount command, before the fallback and the
+      mount's ledger entry, as the fallback sets its image where it finds it
+      readable.
+    - Mounting the same image again leaves the state as it was, so an offset
+      and types found by the fallback for that image stay. A failed mount
+      changes nothing.
+  summary_ko: |
+    sift-kernel은 도구가 읽는 이미지를 서버 프로세스의 객체 하나, investigationState(경로, 형식, 파티션 오프셋, 증거 유형과 파일 시스템 유형)에 둡니다. 이 객체를 쓰는 도구는 mount_evidence뿐이고, Sleuth Kit, 카빙, 해시 도구는 모두 이 경로를 읽습니다. mount_evidence에는 메모리, pcap, 마운트 명령(ewfmount, qemu-nbd, affuse, raw 이미지는 mount), 그 명령이 실패했을 때의 Sleuth Kit 대체 분기가 있습니다.
+
+    - 수정 전: 메모리, pcap, 대체 분기는 매번 경로를 바꿨지만, 마운트 명령이 성공한 분기는 정해진 이미지가 아직 없을 때만 경로와 형식을 정했습니다. 응답에는 연결을 요청받은 이미지를 적고, evidence_type과 filesystem_type은 상태에서 읽었습니다. 그래서 첫째 USB를 연 뒤 둘째 USB를 마운트하면 응답은 둘째 USB의 경로로 status mounted라고 답했지만, verify_integrity는 첫째 USB의 MD5를, list_directory는 첫째 USB의 목록을 돌려주었고, 응답의 유형도 첫째 USB의 값이었습니다.
+    - 수정 후: 마운트 명령이 도구가 읽는 이미지와 다른 이미지에서 성공하면, mount_evidence는 그 이미지를 도구가 읽는 이미지로 바꾸고 오프셋과 유형은 처음 연결 때의 값(오프셋 0, 증거 유형 unknown, 파일 시스템 유형 없음)으로 둡니다. 앞 이미지의 값은 남기지 않습니다. 대체 분기가 이미지를 읽을 수 있다고 확인한 자리에서 상태를 바꾸듯, 이 일은 마운트 명령 바로 뒤, 대체 분기와 연결의 호출 기록 항목보다 먼저 합니다.
+    - 같은 이미지를 다시 연결하면 상태를 그대로 두므로, 대체 분기가 그 이미지에서 찾은 오프셋과 유형은 남습니다. 연결이 실패하면 아무것도 바꾸지 않습니다.
+  changes:
+    - "mount_evidence: when the mount command succeeds on another image, set the image the tools read, its format, offset 0 and unknown types, before the fallback and the ledger entry"
+    - "mount_evidence: drop the success branch's update that ran only when no image was set"
+  changes_ko:
+    - "mount_evidence: 마운트 명령이 다른 이미지에서 성공하면, 대체 분기와 호출 기록 항목보다 먼저 도구가 읽는 이미지와 형식을 바꾸고 오프셋은 0, 유형은 unknown으로 둠"
+    - "mount_evidence: 정해진 이미지가 없을 때만 실행되던 성공 분기의 상태 갱신을 뺌"
+  known_issues: |
+    The offset and types are not detected for a mounted image, as on a first
+    mount: a raw disk image with a partition table gets offset 0, and the
+    answer says evidence type unknown. Capabilities gained on the old image
+    are kept; with this patch alone, integrity_verified from the first
+    stick still lets list_directory run on the second after its
+    verify_integrity fails (revoke-integrity-capability removes it when the
+    image changes, and applies with this patch). The answer still gives the
+    requested path, now the same as the state, and says nothing about the
+    image it replaced.
+  known_issues_ko: |
+    처음 연결 때처럼, 마운트한 이미지의 오프셋과 유형은 판별하지 않습니다. 파티션 표가 있는 raw 디스크 이미지도 오프셋이 0이고, 응답의 증거 유형은 unknown입니다. 앞 이미지에서 얻은 능력은 그대로 남습니다. 이 patch만 넣으면 첫째 USB에서 얻은 integrity_verified 때문에 둘째 USB의 verify_integrity가 실패해도 list_directory가 실행됩니다(revoke-integrity-capability가 이미지가 바뀔 때 이 능력을 지우며, 이 patch와 함께 적용됩니다). 응답은 여전히 요청한 경로를 적으며(이제 상태와 같음), 대신한 앞 이미지는 말하지 않습니다.
+
+async-jobs-kept.patch:
+  title: "sift-kernel's get_job_status finds a background job after a restart"
+  title_ko: "sift-kernel을 다시 시작한 뒤에도 get_job_status가 백그라운드 작업을 찾음"
+  summary: |
+    Four sift-kernel tools (generate_timeline, carve_files,
+    analyze_unallocated, recover_deleted) run in the background: the
+    tools/call handler starts the job in the server process and answers with
+    a job_id, and when the tool ends the server writes its standard output to
+    async-<job_id>.txt in the output folder. get_job_status answers with the
+    job's status (running, completed or failed), the start of the output and
+    outputPath, or lists every job when no job_id is given.
+
+    - Before: the job's status and outputPath were kept only in asyncJobs, a
+      Map local to the server instance that createSiftKernelServer makes, and
+      get_job_status looked only there. After the server was restarted on the
+      same output folder, get_job_status answered "Job not found" for a job
+      that had finished, while async-<job_id>.txt was still in the folder.
+      Over HTTP, where each request gets a new server instance, the job was
+      not in the next instance's Map either.
+    - After: asyncJobs is an AsyncJobStore (src/adapters/async-job-store.ts),
+      a Map that also writes each job's state, as set, to
+      jobs/<job_id>.json in the output folder (written to a temporary name
+      and renamed), with the server process that wrote it. get_job_status
+      reads that file when the job is not in memory, and the job list takes
+      in the jobs on disk. A job saved as running by another server process
+      is given as failed, with an error saying the process that ran it
+      stopped before the job completed; a job running in this process (from
+      another server instance, as over HTTP) is given as running.
+    - The answer has the same fields in the same order as before; a job
+      that finished before the restart is given exactly as it was before the
+      restart. Only job_ids of the form the server makes (job-<ms>-<base36>)
+      are read from disk.
+  summary_ko: |
+    sift-kernel의 네 도구(generate_timeline, carve_files, analyze_unallocated, recover_deleted)는 백그라운드에서 실행됩니다. tools/call 처리기가 서버 프로세스 안에서 작업을 시작하고 job_id로 응답하며, 도구가 끝나면 서버가 그 표준 출력을 출력 폴더의 async-<job_id>.txt에 씁니다. get_job_status는 작업의 상태(running, completed, failed), 출력 앞부분, outputPath로 답하고, job_id 없이 부르면 모든 작업을 나열합니다.
+
+    - 수정 전: 작업 상태와 outputPath를 createSiftKernelServer가 만드는 서버 객체 안의 Map(asyncJobs)에만 두었고, get_job_status는 그 Map만 보았습니다. 같은 출력 폴더로 서버를 다시 시작하면, async-<job_id>.txt가 폴더에 남아 있는데도 끝난 작업을 "Job not found"라고 답했습니다. 요청마다 서버 객체를 새로 만드는 HTTP에서도 다음 요청의 서버 객체에는 그 작업이 없었습니다.
+    - 수정 후: asyncJobs를 AsyncJobStore(src/adapters/async-job-store.ts)로 바꿉니다. 이 Map은 작업 상태가 바뀔 때마다 그 상태를, 그것을 쓴 서버 프로세스와 함께 출력 폴더의 jobs/<job_id>.json에도 씁니다(임시 이름에 쓴 뒤 이름을 바꿈). get_job_status는 메모리에 없는 작업을 그 파일에서 읽고, 작업 목록에도 디스크의 작업을 넣습니다. 다른 서버 프로세스가 running으로 남긴 작업은, 그것을 실행한 프로세스가 작업을 끝내기 전에 멈췄다는 error와 함께 failed로 돌려줍니다. 지금 프로세스에서 실행 중인 작업(HTTP처럼 다른 서버 객체가 띄운 작업 포함)은 running으로 돌려줍니다.
+    - 응답의 칸과 순서는 전과 같고, 다시 시작하기 전에 끝난 작업은 다시 시작하기 전과 똑같이 돌려줍니다. 디스크에서는 서버가 만드는 꼴(job-<ms>-<base36>)의 job_id만 읽습니다.
+  changes:
+    - "New src/adapters/async-job-store.ts: AsyncJobStore, a Map that writes each job's state with the server process to <dir>/<job_id>.json and reads it back when the job is not in memory"
+    - "Background jobs: keep asyncJobs in an AsyncJobStore on jobs/ in the output folder"
+    - "get_job_status: a job saved as running by another server process is given as failed with the reason in error"
+    - "get_job_status without job_id: list the jobs on disk as well"
+  changes_ko:
+    - "새 파일 src/adapters/async-job-store.ts: 작업 상태를 서버 프로세스와 함께 <폴더>/<job_id>.json에 쓰고, 메모리에 없는 작업을 그 파일에서 읽는 Map인 AsyncJobStore"
+    - "백그라운드 작업: asyncJobs를 출력 폴더의 jobs/를 쓰는 AsyncJobStore로 둠"
+    - "get_job_status: 다른 서버 프로세스가 running으로 남긴 작업은 error에 까닭을 적어 failed로 돌려줌"
+    - "job_id 없는 get_job_status: 디스크의 작업도 나열함"
+  known_issues: |
+    The state file holds what the Map holds, including the first 2000
+    characters of the tool's output in result, so it is kept in the output
+    folder with ledger.db and async-<job_id>.txt; --fresh removes it with
+    them, and reset_investigation leaves it, as it leaves asyncJobs. Whether
+    the file that outputPath names is still whole and unchanged when it is
+    read back is not checked (matrix problem P3005). A job ended by a restart
+    is given as failed even if the tool it started (foremost, log2timeline)
+    outlived the server and kept writing beside the output; in the bench the
+    tool ended with the server. If the state file cannot be written, the
+    server writes a line to stderr and the job runs on, so that job is not
+    found after a restart, as before. The async-ledger-id patch (P3080)
+    changes the same asyncJobs line, and the two patches do not apply
+    together; the others apply with it in either order.
+  known_issues_ko: |
+    상태 파일에는 Map에 있는 값이 그대로 들어가며, result에 도구 출력의 앞 2000자도 들어갑니다. 그래서 ledger.db, async-<job_id>.txt와 같은 출력 폴더에 둡니다. --fresh는 이들과 함께 지우고, reset_investigation은 asyncJobs처럼 남겨 둡니다. 다시 읽은 outputPath의 파일이 그때도 온전하고 바뀌지 않았는지는 확인하지 않습니다(매트릭스 문제 P3005). 다시 시작해 끝난 작업은, 그 작업이 띄운 도구(foremost, log2timeline)가 서버보다 오래 살아 출력 옆에 계속 쓰더라도 failed로 돌려줍니다. bench에서는 도구가 서버와 함께 끝났습니다. 상태 파일을 쓰지 못하면 서버는 stderr에 한 줄을 남기고 작업은 계속되며, 그 작업은 다시 시작한 뒤 전처럼 찾지 못합니다. async-ledger-id 패치(P3080)가 같은 asyncJobs 줄을 고치므로 두 패치는 함께 적용되지 않습니다. 다른 패치와는 어느 순서로도 함께 적용됩니다.
+
+handler-current-image.patch:
+  title: "sift-kernel's in-process handlers read only the ledger entries of the current image"
+  title_ko: "sift-kernel 프로세스 안 처리기가 지금 이미지의 호출 기록 항목만 읽음"
+  summary: |
+    sift-kernel keeps a hash-chained ledger of tool calls (ledger.db) and the
+    raw output of each call. Tools with no binary run as in-process handlers
+    (list_event_logs, detect_log_clearing, correlate_logon_events and the
+    like), which work on the output of earlier calls. One step of the
+    tools/call path builds what they read: findings, hypotheses, ledger
+    entries and their raw output. mount_evidence records the image it
+    mounted (image_path) in its ledger entry.
+
+    - Before: that step passed every entry of the ledger, and the handlers
+      picked entries by tool name only. An entry does not say which image it
+      came from, and mounting another image left the earlier entries in
+      place. After a workstation volume's winevt/Logs was listed and a USB
+      stick with no event logs was mounted and listed, list_event_logs
+      answered evtx_files_found 5 with the workstation's Security.evtx and
+      four other logs as the stick's.
+    - After: the step passes only the entries recorded for the image the
+      tools read now. Going through the ledger in order, an entry belongs to
+      the image_path of the last successful mount_evidence entry before it
+      (a mount_evidence entry to its own image); entries before any
+      successful mount belong to none. The handlers get those entries and
+      their raw output only.
+    - When entries were left out, the handler's answer gets ledger_scope with
+      the number of calls read and not read. It gives no file names and no
+      image path.
+    - In a session that mounts one image, every entry belongs to it, and the
+      answers are as before. Mounting the same image again keeps its earlier
+      entries.
+  summary_ko: |
+    sift-kernel은 도구 호출을 해시 체인으로 이어진 호출 기록(ledger.db)에 남기고 호출마다 원 출력을 둡니다. 실행 파일이 없는 도구는 프로세스 안 처리기(list_event_logs, detect_log_clearing, correlate_logon_events 등)로 실행되며, 앞선 호출의 출력을 읽어 분석합니다. tools/call 경로의 한 단계가 처리기가 읽을 것(findings, hypotheses, 호출 기록 항목과 그 원 출력)을 만듭니다. mount_evidence는 연결한 이미지(image_path)를 자기 호출 기록 항목에 적습니다.
+
+    - 수정 전: 그 단계가 호출 기록의 모든 항목을 넘겼고, 처리기는 도구 이름으로만 항목을 골랐습니다. 항목에는 어느 이미지의 출력인지가 없고, 다른 이미지를 연결해도 앞 항목은 그대로 남았습니다. 그래서 PC 볼륨의 winevt/Logs 목록을 본 뒤 이벤트 로그가 없는 USB를 연결해 목록을 보면, list_event_logs가 PC의 Security.evtx와 다른 로그 네 개를 evtx_files_found 5로, USB의 것처럼 돌려주었습니다.
+    - 수정 후: 그 단계는 도구가 지금 읽는 이미지의 항목만 넘깁니다. 호출 기록을 순서대로 보며, 각 항목은 그 앞의 마지막 성공한 mount_evidence 항목의 image_path에 속합니다(mount_evidence 항목은 자기 이미지에 속함). 성공한 연결보다 앞선 항목은 어느 이미지에도 속하지 않습니다. 처리기는 그 항목과 그 원 출력만 받습니다.
+    - 빠진 항목이 있으면 처리기 응답에 ledger_scope를 더해 읽은 호출 수와 읽지 않은 호출 수를 적습니다. 파일 이름과 이미지 경로는 적지 않습니다.
+    - 이미지 하나만 연결한 세션에서는 모든 항목이 그 이미지에 속하므로 응답이 전과 같습니다. 같은 이미지를 다시 연결하면 그 이미지의 앞 항목도 그대로 읽습니다.
+  changes:
+    - "tools/call path, in-process step: pass the handlers only the ledger entries whose last successful mount_evidence entry before them (or themselves) has the image_path the tools read now (investigationState.imagePath, else --evidence), with their raw output"
+    - "tools/call path, in-process step: when entries were left out and the handler's output is a JSON object, add ledger_scope with calls_read and calls_not_read"
+  changes_ko:
+    - "tools/call 경로의 처리기 단계: 앞의 마지막 성공한 mount_evidence 항목(또는 그 항목 자신)의 image_path가 도구가 지금 읽는 이미지(investigationState.imagePath, 없으면 --evidence)인 호출 기록 항목과 그 원 출력만 처리기에 넘김"
+    - "tools/call 경로의 처리기 단계: 빠진 항목이 있고 처리기 출력이 JSON 객체이면 calls_read와 calls_not_read를 담은 ledger_scope를 더함"
+  known_issues: |
+    An entry's image is taken from the order of the ledger, as an entry has
+    no image of its own. HTTP sessions each run their own server with their
+    own current image but write the same ledger.db, so a call recorded by
+    another session on another image after this session's mount, with no
+    mount of its own in between, is read as this image's; and a mount by
+    another session leaves this session's later calls to that image. The
+    image is told by its path only: a different file put at the same path,
+    or a restart without --fresh that mounts the same path, reads the
+    earlier entries. Failed calls are still read as data (P3092-007 still
+    reproduces). Without mount-switch-target, a successful ewfmount of a
+    second image does not change the image the tools read, so the calls
+    recorded after it are read by neither image. get_investigation_summary's
+    tool_calls_total counts only the current image's calls after another
+    image was mounted. ledger_scope gives counts, not the image path, as
+    the handler output is also scanned for investigation signals (a path
+    with "dump" in it would raise CREDENTIAL_ACCESS). With
+    count-analyzed-only, which moves this step into handlerContext(), the
+    two patches touch the same lines and do not apply together.
+  known_issues_ko: |
+    항목에는 이미지 칸이 없으므로 항목의 이미지는 호출 기록의 순서로 정합니다. HTTP 세션은 세션마다 자기 서버와 지금 이미지를 따로 두지만 같은 ledger.db에 씁니다. 그래서 이 세션이 연결한 뒤 다른 세션이 자기 연결 없이 다른 이미지에서 남긴 호출은 이 이미지의 것으로 읽히고, 다른 세션이 연결하면 이 세션의 뒤 호출은 그 이미지의 것이 됩니다. 이미지는 경로로만 구별합니다. 같은 경로에 다른 파일을 두거나, --fresh 없이 다시 시작해 같은 경로를 연결하면 앞 항목을 읽습니다. 실패한 호출은 여전히 자료로 읽습니다(P3092-007은 그대로 재현됨). mount-switch-target 없이 둘째 이미지의 ewfmount가 성공하면 도구가 읽는 이미지가 바뀌지 않으므로, 그 뒤 호출은 어느 이미지로도 읽히지 않습니다. 다른 이미지를 연결한 뒤 get_investigation_summary의 tool_calls_total은 지금 이미지의 호출만 셉니다. 처리기 출력은 조사 신호 탐지에도 쓰이므로(경로에 "dump"가 있으면 CREDENTIAL_ACCESS가 생김) ledger_scope에는 이미지 경로 대신 수만 적습니다. 이 단계를 handlerContext()로 옮기는 count-analyzed-only와는 같은 줄을 고치므로 함께 적용되지 않습니다.

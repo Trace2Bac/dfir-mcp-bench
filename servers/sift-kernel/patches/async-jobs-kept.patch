@@ -1,0 +1,121 @@
+diff --git a/src/adapters/async-job-store.ts b/src/adapters/async-job-store.ts
+new file mode 100644
+index 0000000..eebda6d
+--- /dev/null
++++ b/src/adapters/async-job-store.ts
+@@ -0,0 +1,84 @@
++import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { randomUUID } from "node:crypto";
++
++// Job IDs the server makes (job-<ms>-<base36>); no other name is read from disk
++const JOB_ID_RE = /^job-\d+-[a-z0-9]+$/;
++
++// This server process. A job saved as running by another process did not finish.
++const PROCESS_RUN = randomUUID();
++
++interface AsyncJob {
++  status: "running" | "completed" | "failed";
++  error?: string;
++}
++
++interface SavedJob<J> {
++  process_pid: number;
++  process_run: string;
++  job: J;
++}
++
++// ─── Async Job Store ─────────────────────────────────────────────────────────
++
++// Keeps each job's state in <dir>/<job_id>.json as well as in memory, so a job
++// is found after a restart and by another server instance in the same process.
++export class AsyncJobStore<J extends AsyncJob> extends Map<string, J> {
++  private readonly dir: string;
++
++  constructor(dir: string) {
++    super();
++    this.dir = dir;
++  }
++
++  override set(jobId: string, job: J): this {
++    super.set(jobId, job);
++    this.save(jobId, job);
++    return this;
++  }
++
++  override get(jobId: string): J | undefined {
++    return super.get(jobId) ?? this.load(jobId);
++  }
++
++  // Jobs in memory and on disk
++  list(): Array<[string, J]> {
++    const jobs = new Map<string, J>(super.entries());
++    const names = existsSync(this.dir) ? readdirSync(this.dir).sort() : [];
++    for (const name of names) {
++      const jobId = name.replace(/\.json$/, "");
++      if (jobs.has(jobId)) continue;
++      const job = this.load(jobId);
++      if (job) jobs.set(jobId, job);
++    }
++    return Array.from(jobs.entries());
++  }
++
++  private save(jobId: string, job: J): void {
++    if (!JOB_ID_RE.test(jobId)) return;
++    const saved: SavedJob<J> = { process_pid: process.pid, process_run: PROCESS_RUN, job };
++    const tmpPath = join(this.dir, `.tmp-${jobId}.json`);
++    try {
++      mkdirSync(this.dir, { recursive: true });
++      writeFileSync(tmpPath, JSON.stringify(saved));
++      renameSync(tmpPath, join(this.dir, `${jobId}.json`));
++    } catch (e) {
++      process.stderr.write(`[sift-kernel] Job state not saved for ${jobId}: ${e instanceof Error ? e.message : String(e)}\n`);
++    }
++  }
++
++  private load(jobId: string): J | undefined {
++    if (!JOB_ID_RE.test(jobId)) return undefined;
++    const path = join(this.dir, `${jobId}.json`);
++    if (!existsSync(path)) return undefined;
++    const saved = JSON.parse(readFileSync(path, "utf-8")) as SavedJob<J>;
++    if (saved.job.status === "running" && saved.process_run !== PROCESS_RUN) {
++      return {
++        ...saved.job,
++        status: "failed",
++        error: `Job did not finish: the server process that ran it (pid ${saved.process_pid}) stopped before the job completed`,
++      } as J;
++    }
++    return saved.job;
++  }
++}
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..439112e 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -19,6 +19,7 @@ import { SqliteLedgerStore } from "./adapters/sqlite-ledger.js";
+ import { ProcessExecutor } from "./adapters/process-executor.js";
+ import { FileRawOutputStore } from "./adapters/file-raw-output.js";
+ import { FsEvidenceStore } from "./adapters/fs-evidence.js";
++import { AsyncJobStore } from "./adapters/async-job-store.js";
+ import { ForensicReasoningEngine, computeCorrelationGraph } from "./reasoning/index.js";
+ import type { FindingForCorrelation } from "./reasoning/index.js";
+ import type { LedgerEntryId, Finding, Hypothesis, ArtifactCategory, Capability } from "./domain/types.js";
+@@ -333,7 +334,8 @@ export function createSiftKernelServer(config: ServerConfig) {
+   };
+ 
+   // Async job store for long-running tools (timeline, carving, bulk analysis)
+-  const asyncJobs = new Map<string, { status: "running" | "completed" | "failed"; tool: string; startedAt: string; result?: string; error?: string; outputPath?: string }>();
++  // Also kept in <output>/jobs/ so get_job_status finds a job after a restart
++  const asyncJobs = new AsyncJobStore<{ status: "running" | "completed" | "failed"; tool: string; startedAt: string; result?: string; error?: string; outputPath?: string }>(join(config.outputPath, "jobs"));
+ 
+   // Tools that genuinely take minutes — run async, return job_id for polling
+   const ASYNC_TOOLS = new Set(["generate_timeline", "carve_files", "analyze_unallocated", "recover_deleted"]);
+@@ -501,7 +503,7 @@ Example: anti_forensics(operation="detect_timestomping", path="/Windows")
+         return { content: [{ type: "text" as const, text: JSON.stringify(job) }] };
+       }
+       // List all jobs
+-      const jobs = Array.from(asyncJobs.entries()).map(([id, j]) => ({ job_id: id, ...j }));
++      const jobs = asyncJobs.list().map(([id, j]) => ({ job_id: id, ...j }));
+       return { content: [{ type: "text" as const, text: JSON.stringify({ jobs }) }] };
+     }
+ 

@@ -1,0 +1,152 @@
+diff --git a/core/jobs.py b/core/jobs.py
+index 09c111b..d425258 100644
+--- a/core/jobs.py
++++ b/core/jobs.py
+@@ -202,8 +202,10 @@ def list_jobs() -> dict:
+ # ── In-process tool jobs (long-running MCP tools) ─────────────────────────────
+ # Tools that measured > ~30 s across the recorded runs run as background tasks
+ # inside the server: the whole tool call (wrapper parsing, self-logging, trace
+-# identity) runs unchanged, it just no longer blocks the agent's turn. Jobs do
+-# not survive a server restart; job_status then reports them as lost.
++# identity) runs unchanged, it just no longer blocks the agent's turn. A job
++# does not survive a server restart, but its state file (_task_path) does:
++# job_status then gives a finished job's outcome and trace entry, and reports a
++# job the restart cut off as cancelled.
+ 
+ # Always long (p50 over 30 s in the recorded traces): return a job_id at once.
+ BACKGROUND_ALWAYS = frozenset({
+@@ -227,6 +229,93 @@ MAX_CONCURRENT = int(os.environ.get("TRUDI_JOB_SLOTS") or "3")
+ _TASK_JOBS: dict = {}
+ _SLOTS = None                    # asyncio.Semaphore, created in the server loop
+ 
++# One JSON state file per in-process job: JOBS_DIR/tasks/<job_id>.state. Not
++# .json, so the detached jobs' job_status (JOBS_DIR/<job_id>.json) never reads it.
++# Result fields kept in the state file: where the output is, not the output.
++_KEPT_RESULT_KEYS = ("_trudi_call_id", "cmd", "output_path", "output_dir",
++                     "exit_code", "timed_out")
++
++
++def _proc_start(pid) -> str | None:
++    """A process's start time (Linux /proc), which tells it from a reused pid."""
++    try:
++        with open(f"/proc/{int(pid)}/stat") as f:
++            return f.read().rsplit(")", 1)[1].split()[19]
++    except (OSError, ValueError, TypeError, IndexError):
++        return None
++
++
++_OWNER = {"pid": os.getpid(), "pid_start": _proc_start(os.getpid())}
++
++
++def _task_path(job_id: str) -> str:
++    return os.path.join(JOBS_DIR, "tasks", f"{job_id}.state")
++
++
++def _save_task(j: dict, **fields) -> None:
++    """Write an in-process job's state file. A failed write is reported and
++    the job goes on (it is then not found after a restart)."""
++    state = {"job_id": j["job_id"], "tool": j["tool"], "started": j["started"],
++             "status": j["status"], "owner": _OWNER, **fields}
++    path = _task_path(j["job_id"])
++    try:
++        os.makedirs(os.path.dirname(path), exist_ok=True)
++        with open(path + ".tmp", "w") as f:
++            json.dump(state, f)
++        os.replace(path + ".tmp", path)
++    except OSError as e:
++        import sys
++        print(f"[TRUDI WARN] job state write failed for {j['job_id']}: {e}",
++              file=sys.stderr)
++
++
++def _task_done(job_id: str) -> None:
++    out = task_job_status(job_id)
++    if out is None:
++        return
++    try:
++        from core.execution_log import log
++        trace_path, case_id = log._path, log._case_id
++    except Exception:
++        trace_path, case_id = None, None
++    _save_task({**_TASK_JOBS[job_id], "status": out["status"]},
++               finished=time.time(), success=out["success"],
++               error=str(out.get("error") or "")[:500],
++               result={k: out[k] for k in _KEPT_RESULT_KEYS if k in out},
++               trace_path=trace_path, case_id=case_id)
++
++
++def _saved_task_status(job_id: str) -> dict | None:
++    """An in-process job this process does not hold, from its state file."""
++    import re
++    if not re.fullmatch(r"[A-Za-z0-9_-]+-[0-9a-f]{12}", job_id or ""):
++        return None
++    try:
++        with open(_task_path(job_id)) as f:
++            s = json.load(f)
++    except (OSError, ValueError):
++        return None
++    base = {"job_id": job_id, "tool": s["tool"]}
++    if s["status"] in ("queued", "running"):
++        owner = s.get("owner") or {}
++        if owner.get("pid_start") and _proc_start(owner.get("pid")) == owner["pid_start"]:
++            return {"success": True, "status": s["status"], **base,
++                    "elapsed_seconds": round(time.time() - s["started"], 1),
++                    "note": f"running in another server process (pid {owner['pid']})"}
++        return {"success": False, "status": "cancelled", **base,
++                "error": (f"job did not finish: the server process that ran it "
++                          f"(pid {owner.get('pid')}) stopped before it completed")}
++    out = {**s.get("result", {}), "status": s["status"], **base,
++           "elapsed_seconds": round(s["finished"] - s["started"], 1),
++           "success": bool(s.get("success"))}
++    if s.get("error"):
++        out["error"] = s["error"]
++    out.update(trace_path=s.get("trace_path"), case_id=s.get("case_id"),
++               note="read back from the job's state file after a server restart")
++    if "_trudi_call_id" in out:
++        out["note"] += "; the tool's output is in the trace entry _trudi_call_id"
++    return out
++
+ 
+ def background_mode(tool_name: str) -> str:
+     """'always' | 'if_slow' | '' for a mounted tool name."""
+@@ -249,12 +338,17 @@ def register_task(tool: str, task, args_summary: str) -> str:
+     job_id = _new_job_id(tool)
+     _TASK_JOBS[job_id] = {"job_id": job_id, "tool": tool, "args": args_summary[:300],
+                           "task": task, "started": time.time(), "status": "running"}
++    _save_task(_TASK_JOBS[job_id])
++    if hasattr(task, "add_done_callback"):
++        task.add_done_callback(lambda _t: _task_done(job_id))
+     return job_id
+ 
+ 
+ def mark_state(job_id: str, status: str) -> None:
+     if job_id in _TASK_JOBS:
+         _TASK_JOBS[job_id]["status"] = status
++        if not _TASK_JOBS[job_id]["task"].done():
++            _save_task(_TASK_JOBS[job_id])
+ 
+ 
+ def task_job_status(job_id: str) -> dict | None:
+@@ -262,7 +356,7 @@ def task_job_status(job_id: str) -> dict | None:
+     handled by job_status)."""
+     j = _TASK_JOBS.get(job_id)
+     if j is None:
+-        return None
++        return _saved_task_status(job_id)
+     elapsed = round(time.time() - j["started"], 1)
+     task = j["task"]
+     if not task.done():
+diff --git a/tools/misc.py b/tools/misc.py
+index 0c13bae..3fa8cca 100644
+--- a/tools/misc.py
++++ b/tools/misc.py
+@@ -2364,7 +2364,8 @@ def job_status(job_id: str) -> dict:
+     return a job_id instead of blocking. While running: status (running |
+     queued) + elapsed. When finished: the tool's full result with its citable
+     _trudi_call_id. Poll between other work; never wait idle on a running job.
+-    A job_id that is unknown after a server restart was lost — re-run the tool.
++    After a server restart a finished job still gives its status and
++    _trudi_call_id; a job the restart cut off is reported cancelled.
+     """
+     from core.jobs import job_status as _job_status, task_job_status
+     return task_job_status(job_id) or _job_status(job_id)

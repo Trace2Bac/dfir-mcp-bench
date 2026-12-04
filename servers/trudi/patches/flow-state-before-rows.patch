@@ -1,0 +1,68 @@
+diff --git a/tools/velo.py b/tools/velo.py
+index cc712d4..ae8b645 100644
+--- a/tools/velo.py
++++ b/tools/velo.py
+@@ -322,13 +322,36 @@ def get_collection_results(
+     flow_id: str,
+     artifact: str,
+ ) -> dict:
+-    """Fetch rows produced by a completed flow's artifact source.
++    """Fetch rows produced by a flow's artifact source, with the flow's state.
+ 
+     Call after `wait_for_flow` returns FINISHED. The artifact name must
+     match what was collected (e.g. "Linux.Sys.Pslist").
++
++    The flow's state is read before the rows and returned under `flow`
++    (flow_id, state, complete, total_collected_rows, status). `complete`
++    is true only when the flow was FINISHED before the rows were read;
++    otherwise the rows are what the flow had produced so far, and
++    `warning` says so.
+     """
+     if not flow_id.startswith("F."):
+         return {"success": False, "error": f"flow_id must look like 'F.xxx', got {flow_id!r}"}
++    # Read the state first: a flow FINISHED or ERROR here does not change
++    # before the rows below are read.
++    state_res = _velo_query(
++        f"SELECT session_id AS flow_id, state, total_collected_rows, status "
++        f"FROM flows(client_id={json.dumps(client_id)}) "
++        f"WHERE session_id = {json.dumps(flow_id)}",
++    )
++    state_rows = _parse_jsonl(state_res["stdout"]) if state_res["success"] else []
++    flow_row = state_rows[0] if state_rows else {}
++    state = flow_row.get("state")
++    flow = {
++        "flow_id": flow_id,
++        "state": state,
++        "complete": state == "FINISHED",
++        "total_collected_rows": flow_row.get("total_collected_rows"),
++        "status": flow_row.get("status") or "",
++    }
+     res = _velo_query(
+         f"SELECT * FROM source("
+         f"client_id={json.dumps(client_id)}, "
+@@ -338,6 +361,25 @@ def get_collection_results(
+     )
+     if res["success"]:
+         res["rows"] = _parse_jsonl(res["stdout"])
++    res["flow"] = flow
++    if not state_res["success"]:
++        res["warning"] = (
++            f"could not read the state of flow {flow_id}: "
++            f"{state_res['stderr'] or 'velociraptor query failed'}; "
++            f"rows may be incomplete"
++        )
++    elif state is None:
++        res["warning"] = f"flow {flow_id} not found for client {client_id}"
++    elif state == "ERROR":
++        res["warning"] = (
++            f"flow {flow_id} ended in ERROR ({flow['status'].strip()}); "
++            f"rows are only what it produced before failing"
++        )
++    elif state != "FINISHED":
++        res["warning"] = (
++            f"flow {flow_id} is {state}, not FINISHED; rows are only what "
++            f"the client had sent so far"
++        )
+     return res
+ 
+ 

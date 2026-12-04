@@ -1,0 +1,100 @@
+# EXP-1017: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Have trudi read its own vol JSON as JSON when joining connections to processes"
+title_ko: "trudi가 네트워크 연결의 소유 프로세스를 찾을 때 자신의 vol JSON 출력을 JSON으로 읽게 하기"
+server: trudi
+status: done # planned | in-progress | done
+change: |
+  Tests our patch correlate-read-vol-json for matrix problem P1032 (case
+  P1032-009).
+
+  - Before: correlate_network_to_process read the netscan, netstat, pslist
+    and psscan outputs in the trace line by line with regular expressions
+    for a text table, without checking that the output was in that form.
+    trudi's own vol tools always run with -r json.
+  - So on the server's own JSON outputs it returned every address line of
+    the JSON as a connection of its own with no PID and no port, indexed no
+    PID, and answered success with no connection for ports the records
+    hold.
+  - After: an output that is JSON is read as JSON records (PID, Owner,
+    LocalAddr, LocalPort, ForeignAddr, ForeignPort, ImageFileName), from the
+    full stdout file when the trace kept one. An output cut before its end,
+    or one read as neither JSON nor a table, is named in the response with
+    complete false and a warning that connections from it may be missing.
+    Outputs that are not JSON are read as a text table, as before.
+change_ko: |
+  매트릭스 문제 P1032(사례 P1032-009)에 대한 우리 패치 correlate-read-vol-json을 검증한 테스트입니다.
+
+  - 수정 전: correlate_network_to_process는 trace의 netscan, netstat, pslist, psscan 출력이 글 표 꼴인지 확인하지 않고, 글 표를 가정한 정규식으로 한 줄씩 읽었습니다. trudi의 vol 도구는 늘 -r json으로 돌아갑니다.
+  - 그래서 서버 자신의 JSON 출력에서 JSON의 주소 줄 하나하나를 PID와 포트 없는 연결로 내고, PID를 하나도 색인하지 못했으며, 레코드에 있는 포트로 거르면 연결 없음을 성공으로 냈습니다.
+  - 수정 후: JSON인 출력은 JSON 레코드(PID, Owner, LocalAddr, LocalPort, ForeignAddr, ForeignPort, ImageFileName)로 읽고, trace가 표준 출력 전체 파일을 남겼으면 그 파일에서 읽습니다. 뒷부분이 잘린 출력이나 JSON으로도 표로도 읽지 못한 출력은 응답에 complete false와 함께 그 호출을 밝히고, 그 출력의 연결이 빠졌을 수 있다고 알립니다. JSON이 아닌 출력은 전처럼 글 표로 읽습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1032-009
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/correlate.py#L167-L229
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1032-009
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the case trace the tool
+# reads, with the five vol outputs it was given.
+keep_files: ${OUTSIDE}/srl-2018-enterprise/analysis/SRL-2018-ENTERPRISE_trace.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the correlate_network_to_process
+# responses.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does correlate_network_to_process return each address line of the recorded JSON as a connection of its own, with no PID and no port?
+    text_ko: correlate_network_to_process가 기록의 JSON 주소 줄 하나하나를 PID와 포트 없는 연결로 내나요?
+    checks: [5, 6, 8]
+  - id: Q2
+    text: With three process listings in the trace, does it return a result that indexed no PID as a success?
+    text_ko: 프로세스 목록 기록이 셋 있는데 PID를 하나도 색인하지 못한 결과를 성공으로 내나요?
+    checks: [7]
+  - id: Q3
+    text: Filtered on a port the recorded connections hold, does it return no connection as a success?
+    text_ko: 기록에 있는 포트로 거른 결과가 연결 없음으로 성공 처리되나요?
+    checks: [9, 10]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 3, 4]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-correlate-json # plus correlate-read-vol-json
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/6 }
+  after: { questions: 3/3, facts: 6/6 }
+
+conclusion: |
+  After the patch, trudi reads its own vol JSON outputs as JSON records when
+  it joins connections to processes, and says which outputs it could not read
+  in full.
+
+  - Before: correlate_network_to_process returned every address line of the
+    netscan and netstat JSON as a connection of its own with pid null and no
+    port, indexed 0 PIDs from three pslist outputs, and answered success with
+    no connection for port 8080 and port 49666, which the records hold (0 of
+    3 questions, 0 of 6 facts).
+  - After: it returned the netscan record of port 49666 as one connection of
+    PID 556 svchost.exe and the two netstat records to 172.16.4.10:8080 as
+    connections with their ports, indexed 3 PIDs (4, 8260, 8712), and found
+    those connections when filtered on 8080 or 49666 (3 of 3, 6 of 6). Every
+    answer has complete false and names calls 43, 56 and 57, whose recorded
+    excerpts are cut before the end of the JSON, with a warning that
+    connections from them may be missing.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 trudi가 네트워크 연결의 소유 프로세스를 찾을 때 자신의 vol JSON 출력을 JSON 레코드로 읽고, 전부 읽지 못한 출력이 무엇인지 밝힙니다.
+
+  - 수정 전: correlate_network_to_process는 netscan과 netstat JSON의 주소 줄 하나하나를 pid null, 포트 없는 연결로 냈고, pslist 기록 셋에서 PID를 0개 색인했으며, 레코드에 있는 포트 8080과 49666으로 거르면 연결 없음을 성공으로 냈습니다(질문 0/3, 사실 0/6).
+  - 수정 후: 포트 49666의 netscan 레코드를 PID 556 svchost.exe의 연결 하나로, 172.16.4.10:8080으로 가는 netstat 레코드 둘을 포트가 있는 연결로 냈고, PID 3개(4, 8260, 8712)를 색인했으며, 8080이나 49666으로 걸러도 그 연결을 찾았습니다(3/3, 6/6). 모든 응답에 complete false가 붙고, 기록된 발췌의 JSON 뒷부분이 잘린 호출 43, 56, 57을 밝히며 그 출력의 연결이 빠졌을 수 있다고 알립니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

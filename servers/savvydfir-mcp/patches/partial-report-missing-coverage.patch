@@ -1,0 +1,132 @@
+diff --git a/sift_mcp/reporting.py b/sift_mcp/reporting.py
+index 82f84ba..d945629 100644
+--- a/sift_mcp/reporting.py
++++ b/sift_mcp/reporting.py
+@@ -3024,6 +3024,26 @@ def render_report_html(payload: dict[str, Any]) -> str:
+             "</section>"
+         )
+ 
++    partial_banner = ""
++    if payload.get("partial_report"):
++        _missing = [m for m in (payload.get("missing_coverage") or []) if isinstance(m, dict)]
++        _missing_items = "".join(
++            f'<li><span class="mono">{html.escape(str(m.get("tool", "")))}</span> '
++            f'({html.escape(str(m.get("classification", "")))})</li>'
++            for m in _missing
++        ) or "<li>None reported by the coverage gate.</li>"
++        partial_banner = (
++            '<section style="border-color: var(--danger); border-left: 4px solid var(--danger);">'
++            '<h2 style="color: var(--danger);">Partial Report</h2>'
++            '<p>This is a partial report, generated with <span class="mono">allow_partial=True</span>: '
++            "the pending-delegate, graph, specialist-contribution, coverage and "
++            "CONFIRMED-finding checks were not enforced. It is NOT court-defensible "
++            "without re-running the missing tools.</p>"
++            f"<p>Required by the coverage gate but missing ({len(_missing)}):</p>"
++            f"<ul>{_missing_items}</ul>"
++            "</section>"
++        )
++
+     # Trace companion links (rendered in the header band; hidden in print).
+     _trace_d = payload.get("trace_detailed_path")
+     _trace_s = payload.get("trace_path")
+@@ -3156,7 +3176,7 @@ def render_report_html(payload: dict[str, Any]) -> str:
+     </div>
+   </section>
+ 
+-  {no_confirmed_banner}
++  {partial_banner}{no_confirmed_banner}
+ 
+   {render_activity_thread_html(activity_thread)}
+ 
+@@ -3502,20 +3522,23 @@ def generate_report_payload(
+     analysis_debt_warning = _debt.get("warning", [])
+     analysis_debt_blocking = _debt.get("blocking", [])
+ 
++    # Computed in partial mode too: a partial report carries what is missing.
++    try:
++        _memory_present = bool(state_manager.get_memory_present())
++    except Exception:
++        _memory_present = True
++    coverage_check = evaluate_ir_coverage_gate(
++        findings=findings,
++        executions=executions,
++        sigma_result=sigma_result,
++        analysis_lanes=state_manager.get_analysis_lanes(),
++        selector=state_manager.get_file_access_selector(),
++        analysis_roots=analysis_roots,
++        memory_present=_memory_present,
++    )
++    missing_coverage = list(coverage_check["missing"])
++
+     if not allow_partial:
+-        try:
+-            _memory_present = bool(state_manager.get_memory_present())
+-        except Exception:
+-            _memory_present = True
+-        coverage_check = evaluate_ir_coverage_gate(
+-            findings=findings,
+-            executions=executions,
+-            sigma_result=sigma_result,
+-            analysis_lanes=state_manager.get_analysis_lanes(),
+-            selector=state_manager.get_file_access_selector(),
+-            analysis_roots=analysis_roots,
+-            memory_present=_memory_present,
+-        )
+         if not coverage_check["ok"]:
+             # Tier-B2: surface allow_partial=True
+             # escape hatch in the deny message so the agent doesn't loop.
+@@ -3640,6 +3663,19 @@ def generate_report_payload(
+             "handle_path": _d.get("handle_path"),
+             "next_required_tool": "run_analysis",
+         })
++    # Partial mode: each item the coverage gate would have blocked on is a
++    # data gap of this report.
++    if allow_partial:
++        for _m in missing_coverage:
++            data_gaps.append({
++                **_m,
++                "artifact_family": _m.get("tool"),
++                "reason": (
++                    f"{_m.get('tool')} is missing from this partial report "
++                    f"(generate_report allow_partial=True). {_m.get('reason', '')}"
++                ),
++                "next_required_tool": _m.get("tool"),
++            })
+     analysis_lanes = validation["analysis_lanes"]
+     orchestration_warnings = validation["orchestration_warnings"]
+     unresolved_discrepancies = [
+@@ -3703,10 +3739,14 @@ def generate_report_payload(
+     #   #6 Surface CorrectionEvent count (criterion-#1 tiebreaker signal).
+     correction_events_count = _count_correction_events(state_manager)
+ 
++    # A report made with allow_partial=True skipped gates, so the case is not
++    # COMPLETE (the Stop hook treats only COMPLETE as a finished case).
++    case_status = "PARTIAL_REPORT" if allow_partial else "COMPLETE"
++
+     payload = {
+         "status": "ok",
+         "case_id": case_id,
+-        "summary": {**pre_summary, "status": "COMPLETE", "triage_status": triage_status},
++        "summary": {**pre_summary, "status": case_status, "triage_status": triage_status},
+         "triage_status": triage_status,
+         "status_flags": status_flags,
+         "actionable_leads": actionable_leads,
+@@ -3795,6 +3835,9 @@ def generate_report_payload(
+         }
+         for f in findings
+     ]
++    if allow_partial:
++        payload["partial_report"] = True
++        payload["missing_coverage"] = missing_coverage
+ 
+     state_manager.update_triage_state(
+         triage_status=triage_status,
+@@ -3805,7 +3848,7 @@ def generate_report_payload(
+         anti_forensics_warnings=anti_forensics_warnings,
+         data_gaps=data_gaps,
+     )
+-    state_manager.set_status("COMPLETE")
++    state_manager.set_status(case_status)
+     summary = state_manager.to_summary()
+     payload["summary"] = summary
+     payload["triage_status"] = summary.get("triage_status", triage_status)

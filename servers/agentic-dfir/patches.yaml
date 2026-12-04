@@ -1,2 +1,49 @@
-# Patches for agentic-dfir variants, one entry each. None yet. Same format as servers/findevil/patches.yaml.
-{}
+# Changes to agentic-dfir that the experiments test, one entry each: what it
+# changes and why. Shown on the site's patch pages next to the diff. Same
+# format as servers/findevil/patches.yaml.
+
+sqlite-uri-escape.patch:
+  title: "A '#' or '?' in an evidence path no longer drops the read-only setting of an SQLite open"
+  title_ko: "증거 경로의 '#'이나 '?'가 SQLite 열기의 읽기 전용 설정을 버리지 않음"
+  summary: |
+    analyze_downloads, parse_knowledgec and parse_browser_history open an
+    evidence SQLite database with f"file:{path}?mode=ro&immutable=1", and
+    parse_macos_quarantine with f"file:{path}?mode=ro", each in its own body.
+
+    - Before: the path went into the URI as it was. In an SQLite URI '#'
+      starts the fragment and '?' the query, so for a database under a folder
+      named case#7 the path ended at .../case and mode=ro (and immutable=1)
+      was dropped with the rest. SQLite then opened .../case read-write,
+      created it as an empty file in the evidence folder, and the tool read
+      that file: no downloads, or no such table. A '%' followed by two hex
+      digits was decoded, so p%20y opened p y, which did not exist.
+    - After: a new helper, _sqlite_ro_uri, percent-encodes the path
+      (urllib.parse.quote, '/' kept) into file://<path>?mode=ro, with
+      &immutable=1 when the caller asks for it. The four tools build their URI
+      through it, so the database they were given is the one opened, and
+      read-only.
+    - The read-only settings do not change: the three tools that used
+      immutable=1 still do, and parse_macos_quarantine still uses mode=ro
+      alone. Paths with no '#', '?' or '%xx' give the same answers as before.
+  summary_ko: |
+    analyze_downloads, parse_knowledgec, parse_browser_history는 증거 SQLite DB를 f"file:{path}?mode=ro&immutable=1"로, parse_macos_quarantine은 f"file:{path}?mode=ro"로 엽니다. 네 도구가 각자 본문에서 URI를 만듭니다.
+
+    - 수정 전: 경로를 그대로 URI에 넣었습니다. SQLite URI에서 '#'은 조각, '?'는 쿼리의 시작이라, case#7 폴더 아래의 DB이면 경로가 .../case에서 끝나고 mode=ro(그리고 immutable=1)가 뒤와 함께 버려졌습니다. 그래서 SQLite가 .../case를 쓰기 모드로 열어 증거 폴더에 빈 파일로 만들었고, 도구는 그 파일을 읽어 다운로드 0건이나 표가 없다는 오류를 냈습니다. '%' 뒤의 16진수 두 자리는 디코딩되어, p%20y는 없는 p y를 열었습니다.
+    - 수정 후: 새 도우미 _sqlite_ro_uri가 경로를 퍼센트 인코딩해(urllib.parse.quote, '/'는 그대로) file://<경로>?mode=ro를 만들고, 부르는 쪽이 요청하면 &immutable=1을 붙입니다. 네 도구가 이 도우미로 URI를 만들어, 지정한 DB를 읽기 전용으로 엽니다.
+    - 읽기 전용 설정은 바뀌지 않습니다. immutable=1을 쓰던 세 도구는 그대로 쓰고, parse_macos_quarantine은 그대로 mode=ro만 씁니다. '#', '?', '%xx'가 없는 경로의 응답은 수정 전과 같습니다.
+  changes:
+    - "_sqlite_ro_uri: builds file://<percent-encoded path>?mode=ro, with &immutable=1 when asked"
+    - "analyze_downloads, parse_knowledgec, parse_browser_history, parse_macos_quarantine: build their read-only SQLite URI through _sqlite_ro_uri"
+  changes_ko:
+    - "_sqlite_ro_uri: file://<퍼센트 인코딩한 경로>?mode=ro를 만들고, 요청하면 &immutable=1을 붙임"
+    - "analyze_downloads, parse_knowledgec, parse_browser_history, parse_macos_quarantine: 읽기 전용 SQLite URI를 _sqlite_ro_uri로 만듦"
+  known_issues: |
+    parse_macos_quarantine still opens with mode=ro alone, so for a
+    QuarantineEventsV2 in WAL mode SQLite still creates its -shm next to it in
+    the evidence folder (run with and without the patch). immutable=1 would
+    create no file but would skip rows only in -wal; this patch leaves that
+    as it was. The three tools that use immutable=1 still skip rows only in
+    -wal and do not say so. Upstream's tests were not run (the image has no
+    pytest).
+  known_issues_ko: |
+    parse_macos_quarantine은 여전히 mode=ro만 주어 열므로, WAL 모드 QuarantineEventsV2이면 SQLite가 여전히 증거 폴더의 DB 옆에 -shm을 만듭니다(수정 전후 모두 실행으로 확인). immutable=1이면 파일은 생기지 않지만 -wal에만 있는 행을 읽지 않으므로, 이 패치는 그 부분을 그대로 둡니다. immutable=1을 쓰는 세 도구는 여전히 -wal에만 있는 행을 읽지 않고 그 사실을 알리지 않습니다. upstream 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).

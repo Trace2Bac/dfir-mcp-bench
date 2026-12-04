@@ -1,0 +1,125 @@
+diff --git a/tools/correlate.py b/tools/correlate.py
+index ea2c919..61b9846 100644
+--- a/tools/correlate.py
++++ b/tools/correlate.py
+@@ -13,6 +13,7 @@ from fastmcp import FastMCP
+ from tools.mitre import (
+     DEFAULT_TECHNIQUES_PATH as DEFAULT_MITRE_PATH,
+     load_techniques as _load_mitre_techniques,
++    techniques_staleness as _mitre_staleness,
+ )
+ 
+ mcp = FastMCP("correlate")
+@@ -305,9 +306,13 @@ def mitre_validate(technique_id: str, table_path: Optional[str] = None) -> dict:
+             "tactic": info.get("tactic", ""),
+             "description": info.get("description", ""),
+         }
+-    return {
++    result = {
+         "success": True,
+         "exists": False,
+         "technique_id": technique_id,
+         "available_count": len(techniques),
+     }
++    staleness = _mitre_staleness(table_path or DEFAULT_MITRE_PATH)
++    if staleness:
++        result["table_check"] = staleness
++    return result
+diff --git a/tools/mitre/__init__.py b/tools/mitre/__init__.py
+index 9c96d56..0da40ef 100644
+--- a/tools/mitre/__init__.py
++++ b/tools/mitre/__init__.py
+@@ -5,9 +5,11 @@ the MITRE CTI public JSON. Loaders memoise the parsed dict and re-read only
+ when the file's mtime changes — call sites can hit `load_techniques()` /
+ `load_groups()` in tight loops without re-parsing.
+ """
++import datetime
+ import functools
+ import json
+ import os
++import re
+ import sys
+ from typing import Optional
+ 
+@@ -15,6 +17,11 @@ DEFAULT_TECHNIQUES_PATH = os.environ.get(
+     "TRUDI_MITRE_TABLE",
+     os.path.expanduser("~/cases/.common/mitre_techniques.json"),
+ )
++# The table shipped in this checkout; install.sh copies it to the default path.
++SHIPPED_TECHNIQUES_PATH = os.path.join(
++    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
++    "cases", ".common", "mitre_techniques.json",
++)
+ DEFAULT_DETECTION_PATH = os.environ.get(
+     "TRUDI_MITRE_DETECTION",
+     os.path.expanduser("~/cases/.common/mitre_detection.json"),
+@@ -53,6 +60,69 @@ def load_techniques(path: Optional[str] = None) -> dict:
+     return _read_with_mtime_key(p, {"techniques": {}})
+ 
+ 
++def _meta_version(meta: dict) -> Optional[int]:
++    m = re.fullmatch(r"v?(\d+)", str(meta.get("version") or "").strip())
++    return int(m.group(1)) if m else None
++
++
++def _meta_built_at(meta: dict) -> Optional[datetime.datetime]:
++    try:
++        t = datetime.datetime.fromisoformat(str(meta.get("built_at") or ""))
++    except ValueError:
++        return None
++    return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
++
++
++def techniques_staleness(path: Optional[str] = None) -> Optional[dict]:
++    """Compare a techniques table's _meta with the table shipped in this checkout.
++
++    Returns None when the table is not older than the shipped one, otherwise
++    {status: "older_than_shipped" | "not_compared", ...}.
++    """
++    p = path or DEFAULT_TECHNIQUES_PATH
++    meta = load_techniques(p).get("_meta") or {}
++    shipped = load_techniques(SHIPPED_TECHNIQUES_PATH).get("_meta") or {}
++    result = {
++        "table_version": meta.get("version"),
++        "table_built_at": meta.get("built_at"),
++        "shipped_version": shipped.get("version"),
++        "shipped_built_at": shipped.get("built_at"),
++    }
++    tv, sv = _meta_version(meta), _meta_version(shipped)
++    tb, sb = _meta_built_at(meta), _meta_built_at(shipped)
++    if tv is not None and sv is not None and tv != sv:
++        older = tv < sv
++    elif tb and sb:
++        older = tb < sb
++    elif tv is not None and tv == sv:
++        older = False
++    else:
++        if not shipped:
++            reason = "shipped table not found or has no _meta"
++        elif not meta:
++            reason = "table not found or has no _meta"
++        else:
++            reason = "no comparable version or built_at in the two tables' _meta"
++        return {
++            "status": "not_compared",
++            **result,
++            "reason": reason,
++            "note": ("Could not tell whether this table is older than the table "
++                     "shipped with this server; an absent technique may exist in "
++                     "a newer table."),
++        }
++    if not older:
++        return None
++    return {
++        "status": "older_than_shipped",
++        **result,
++        "note": (f"This result came from table version {result['table_version']}, "
++                 f"older than the table shipped with this server (version "
++                 f"{result['shipped_version']}, built {result['shipped_built_at']}); "
++                 f"the technique may exist in the current table."),
++    }
++
++
+ def load_groups(path: Optional[str] = None) -> dict:
+     """Return the groups table:
+         {"_meta": {...}, "groups": {gid: {name, aliases, description, technique_ids}}}.

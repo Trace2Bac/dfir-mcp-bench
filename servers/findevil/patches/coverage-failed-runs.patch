@@ -1,0 +1,157 @@
+diff --git a/src/findevil/server.py b/src/findevil/server.py
+index 515efeb..8b309e8 100644
+--- a/src/findevil/server.py
++++ b/src/findevil/server.py
+@@ -45,14 +45,19 @@ if not audit_logger.handlers:
+     audit_logger.addHandler(_handler)
+ 
+ 
+-def _audit(tool: str, params: dict, result_summary: str) -> None:
+-    """Write a structured audit log entry for every tool invocation."""
++def _audit(tool: str, params: dict, result_summary: str, failed: bool = False) -> None:
++    """Write a structured audit log entry for every tool invocation.
++
++    failed marks a run that did not complete its analysis.
++    """
+     entry = {
+         "timestamp": datetime.now(timezone.utc).isoformat(),
+         "tool": tool,
+         "params": params,
+         "result_summary": result_summary[:500],
+     }
++    if failed:
++        entry["failed"] = True
+     audit_logger.info(json.dumps(entry))
+ 
+ 
+diff --git a/src/findevil/tools/autonomy.py b/src/findevil/tools/autonomy.py
+index da7aba2..d0b0f10 100644
+--- a/src/findevil/tools/autonomy.py
++++ b/src/findevil/tools/autonomy.py
+@@ -285,7 +285,10 @@ def assess_coverage(findings_json: str = "") -> str:
+         gaps with recommended next actions, and a COVERAGE CLEAN / N GAPS
+         verdict.
+     """
+-    entries = _audited_tool_calls()
++    recorded = _audited_tool_calls()
++    # A run marked failed examined nothing, so it is not counted as a run.
++    failed = [e for e in recorded if e.get("failed") is True]
++    entries = [e for e in recorded if e.get("failed") is not True]
+     called = _called_tool_names(entries)
+     inventory = _inventory_evidence()
+ 
+@@ -346,9 +349,12 @@ def assess_coverage(findings_json: str = "") -> str:
+     # ---- assemble report ----
+     out = ["# Coverage assessment", ""]
+ 
+-    tool_calls = [e.get("tool", "?") for e in entries]
++    tool_calls = [e.get("tool", "?") for e in recorded]
+     out.append(f"- **Tool executions recorded:** {len(tool_calls)}")
+     out.append(f"- **Distinct tools used:** {len(called - {''})}")
++    if failed:
++        names = ", ".join(sorted({e.get("tool", "?") for e in failed}))
++        out.append(f"- **Failed runs, not counted as examined:** {len(failed)} ({names})")
+     if findings_json.strip():
+         out.append(f"- **CONFIRMED claims supplied:** {confirmed_count}")
+     out.append("")
+diff --git a/src/findevil/tools/linux_memory.py b/src/findevil/tools/linux_memory.py
+index a322854..2f32e13 100644
+--- a/src/findevil/tools/linux_memory.py
++++ b/src/findevil/tools/linux_memory.py
+@@ -429,10 +429,10 @@ def analyze_memory_processes(memory_dump_path: str) -> str:
+     if res.no_symbols:
+         banner, _ = _identify_kernel(dump)
+         out = _format_no_symbols_block(banner)
+-        _audit("analyze_memory_processes", {"path": memory_dump_path}, "no symbols")
++        _audit("analyze_memory_processes", {"path": memory_dump_path}, "no symbols", failed=True)
+         return out
+     if res.rc != 0:
+-        _audit("analyze_memory_processes", {"path": memory_dump_path}, f"rc={res.rc}")
++        _audit("analyze_memory_processes", {"path": memory_dump_path}, f"rc={res.rc}", failed=True)
+         return (
+             f"# Memory processes — `{memory_dump_path}`\n\n"
+             f"vol failed (rc={res.rc}):\n```\n{res.stderr[:500]}\n```"
+@@ -495,10 +495,10 @@ def analyze_memory_network(memory_dump_path: str) -> str:
+     if res.no_symbols:
+         banner, _ = _identify_kernel(dump)
+         out = _format_no_symbols_block(banner)
+-        _audit("analyze_memory_network", {"path": memory_dump_path}, "no symbols")
++        _audit("analyze_memory_network", {"path": memory_dump_path}, "no symbols", failed=True)
+         return out
+     if res.rc != 0:
+-        _audit("analyze_memory_network", {"path": memory_dump_path}, f"rc={res.rc}")
++        _audit("analyze_memory_network", {"path": memory_dump_path}, f"rc={res.rc}", failed=True)
+         return (
+             f"# Memory network — `{memory_dump_path}`\n\n"
+             f"vol failed (rc={res.rc}):\n```\n{res.stderr[:500]}\n```"
+@@ -571,21 +571,27 @@ def analyze_memory_modules(memory_dump_path: str) -> str:
+     if lsmod.no_symbols or check.no_symbols:
+         banner, _ = _identify_kernel(dump)
+         out = _format_no_symbols_block(banner)
+-        _audit("analyze_memory_modules", {"path": memory_dump_path}, "no symbols")
++        _audit("analyze_memory_modules", {"path": memory_dump_path}, "no symbols", failed=True)
+         return out
+     if lsmod.rc != 0:
+         out = (
+             f"# Memory modules — vol linux.lsmod failed (rc={lsmod.rc})\n"
+             f"```\n{lsmod.stderr[:400]}\n```"
+         )
+-        _audit("analyze_memory_modules", {"path": memory_dump_path}, f"lsmod rc={lsmod.rc}")
++        _audit(
++            "analyze_memory_modules", {"path": memory_dump_path},
++            f"lsmod rc={lsmod.rc}", failed=True,
++        )
+         return out
+     if check.rc != 0:
+         out = (
+             f"# Memory modules — vol linux.check_modules failed (rc={check.rc})\n"
+             f"```\n{check.stderr[:400]}\n```"
+         )
+-        _audit("analyze_memory_modules", {"path": memory_dump_path}, f"check_modules rc={check.rc}")
++        _audit(
++            "analyze_memory_modules", {"path": memory_dump_path},
++            f"check_modules rc={check.rc}", failed=True,
++        )
+         return out
+ 
+     diff = _diff_modules(lsmod.rows, check.rows)
+@@ -646,11 +652,14 @@ def analyze_memory_bash_history(memory_dump_path: str) -> str:
+     if res.no_symbols:
+         banner, _ = _identify_kernel(dump)
+         out = _format_no_symbols_block(banner)
+-        _audit("analyze_memory_bash_history", {"path": memory_dump_path}, "no symbols")
++        _audit("analyze_memory_bash_history", {"path": memory_dump_path}, "no symbols", failed=True)
+         return out
+     if res.rc != 0:
+         out = f"# Memory bash history — vol failed (rc={res.rc})\n```\n{res.stderr[:400]}\n```"
+-        _audit("analyze_memory_bash_history", {"path": memory_dump_path}, f"rc={res.rc}")
++        _audit(
++            "analyze_memory_bash_history", {"path": memory_dump_path},
++            f"rc={res.rc}", failed=True,
++        )
+         return out
+ 
+     lines = [
+@@ -709,11 +718,11 @@ def analyze_memory_malfind(memory_dump_path: str) -> str:
+     if res.no_symbols:
+         banner, _ = _identify_kernel(dump)
+         out = _format_no_symbols_block(banner)
+-        _audit("analyze_memory_malfind", {"path": memory_dump_path}, "no symbols")
++        _audit("analyze_memory_malfind", {"path": memory_dump_path}, "no symbols", failed=True)
+         return out
+     if res.rc != 0:
+         out = f"# Memory malfind — vol failed (rc={res.rc})\n```\n{res.stderr[:400]}\n```"
+-        _audit("analyze_memory_malfind", {"path": memory_dump_path}, f"rc={res.rc}")
++        _audit("analyze_memory_malfind", {"path": memory_dump_path}, f"rc={res.rc}", failed=True)
+         return out
+ 
+     lines = [
+@@ -958,7 +967,7 @@ def analyze_memory_summary(memory_dump_path: str) -> str:
+             "",
+             _format_no_symbols_block(banner),
+         ]
+-        _audit("analyze_memory_summary", {"path": memory_dump_path}, "no symbols")
++        _audit("analyze_memory_summary", {"path": memory_dump_path}, "no symbols", failed=True)
+         return "\n".join(out)
+ 
+     # Aggregate findings

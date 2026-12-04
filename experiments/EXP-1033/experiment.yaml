@@ -1,0 +1,94 @@
+# EXP-1033: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Start trudi's fresh investigation run without the earlier run's state"
+title_ko: "trudi의 새 조사 실행을 앞 실행의 상태 없이 시작하기"
+server: trudi
+status: done # planned | in-progress | done
+change: |
+  Tests our patch reset-clears-run-state for matrix problem P1028 (case
+  P1028-007).
+
+  - Before: the repeat-call gate kept its counts in a module variable that
+    no new trace or case reset cleared, and misc_clear_case_run deleted the
+    case's trace file but left the execution log's entries in memory.
+  - So the first search of a fresh run was refused for the earlier run's
+    repeats, list_iocs still returned the IOC recorded before the reset,
+    and that IOC was written back to the deleted trace.
+  - After: a new trace, another case's trace or a case reset starts a new
+    run; the gate drops the earlier run's counts, and a case reset empties
+    the execution log's in-memory run when its trace is gone.
+change_ko: |
+  매트릭스 문제 P1028(사례 P1028-007)에 대한 우리 패치 reset-clears-run-state를 검증한 테스트입니다.
+
+  - 수정 전: 반복 호출 게이트는 횟수를 모듈 변수에 두었고, 새 기록을 열어도 사건을 초기화해도 그 횟수를 지우지 않았습니다. misc_clear_case_run은 사건의 기록 파일을 지우면서 기록 객체의 메모리 항목은 그대로 두었습니다.
+  - 그래서 새 조사의 첫 검색이 앞 조사의 반복 횟수로 거부되었고, 초기화 뒤에도 list_iocs가 초기화 전에 기록한 IOC를 돌려주었고, 그 IOC가 지운 기록 파일에 다시 써졌습니다.
+  - 수정 후: 새 기록, 다른 사건의 기록, 사건 초기화를 새 조사 실행으로 봅니다. 게이트는 앞 실행의 횟수를 버리고, 사건 초기화는 기록 파일이 지워졌을 때 기록 객체의 메모리 실행 상태를 비웁니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1028-007
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/core/middleware.py#L233-L235
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/misc.py#L2373-L2433
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1028-007
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the traces of the fresh
+# run (CASE-002) and of the reset case (CASE-003).
+keep_files: ${OUTSIDE}/cases/CASE-002/analysis/CASE-002_trace.json ${OUTSIDE}/cases/CASE-003/analysis/CASE-003_trace.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: Q1 and Q2 by the tools' answers (Q1
+# also by the fresh run's trace), Q3 by the trace file.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: In a fresh run, is the first search refused for the repeats of the earlier run instead of being run?
+    text_ko: 새로 연 조사에서 처음 부른 검색이 실행되지 않고 앞 조사의 반복 횟수 때문에 막히나요?
+    checks: [4, 5, 6]
+  - id: Q2
+    text: After the case is reset, does the IOC list still show the earlier run's IOC?
+    text_ko: 사건을 초기화한 뒤 IOC 목록에 앞 조사의 IOC가 나오나요?
+    checks: [10, 12]
+  - id: Q3
+    text: Are the earlier run's entries written back to the trace file of the reset case?
+    text_ko: 초기화한 사건의 기록 파일에 앞 조사의 항목이 다시 써지나요?
+    checks: [14]
+# Checks 11 and 13 are in no question: the reset call itself is recorded to
+# the same path after the reset, which recreates the trace with a
+# trace_file_missing_at_flush entry, and start_execution_log resumes it, with
+# no entry of the earlier run.
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 3, 7, 8, 9]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-reset-clears # plus reset-clears-run-state
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/6 }
+  after: { questions: 3/3, facts: 6/6 }
+
+conclusion: |
+  After the patch, a fresh run and a reset case start without the earlier
+  run's repeat counts and entries.
+
+  - Before: the first search of the fresh run is refused for the earlier
+    run's repeats, and after the reset list_iocs returns the earlier IOC,
+    which is written back to the deleted trace (0 of 3 questions, 0 of 6
+    facts).
+  - After: the search runs, the IOC list is empty after the reset and in the
+    new run, and the recreated trace has no entry of the earlier run (3 of
+    3, 6 of 6).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 새 조사와 초기화한 사건이 앞 조사의 반복 횟수와 항목 없이 시작합니다.
+
+  - 수정 전: 새 조사의 첫 검색이 앞 조사의 반복 횟수로 거부되고, 초기화 뒤 list_iocs가 앞 조사의 IOC를 돌려주며 그 IOC가 지운 기록 파일에 다시 써집니다(질문 0/3, 사실 0/6).
+  - 수정 후: 검색이 실행되고, 초기화 뒤와 새 조사의 IOC 목록이 비어 있으며, 다시 만들어진 기록 파일에 앞 조사의 항목이 없습니다(3/3, 6/6).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

@@ -1,0 +1,52 @@
+diff --git a/handlers/macos_handlers.py b/handlers/macos_handlers.py
+index 51a0392..3d8e09d 100644
+--- a/handlers/macos_handlers.py
++++ b/handlers/macos_handlers.py
+@@ -936,11 +936,19 @@ async def analyze_macos_fsevents_handler(
+                 
+                 result_text += f"Found {len(fsevent_files)} FSEvents files to parse\n\n"
+                 
++                # When the configured icat is not there, run no other icat and say why.
++                icat_cmd = sleuth.sleuthkit_tools.get('icat', 'icat')
++                icat_missing = (bool(fsevent_files) and bool(os.path.dirname(icat_cmd))
++                                and not os.path.isfile(icat_cmd))
++                if icat_missing:
++                    result_text += (f"⚠️  Configured icat not found: sleuthkit.tools.icat is {icat_cmd}, "
++                                    f"which is not a file. No other icat was run, so no FSEvents file was extracted.\n\n")
++
+                 with tempfile.TemporaryDirectory() as temp_dir:
+                     temp_path = Path(temp_dir)
+                     
+                     extracted_count = 0
+-                    for item in fsevent_files[:10]:
++                    for item in ([] if icat_missing else fsevent_files[:10]):
+                         file_name = item.get('name')
+                         file_path = f"{linux_path}/{file_name}"
+                         
+@@ -948,21 +956,13 @@ async def analyze_macos_fsevents_handler(
+                         if inode_result.get('success'):
+                             inode = inode_result.get('inode')
+                             
+-                            import subprocess
+                             output_file = temp_path / file_name
+-                            cmd = [
+-                                "icat",
+-                                "-o", str(partition_offset),
+-                                image_path,
+-                                str(inode)
+-                            ]
+-                            
+-                            try:
+-                                with open(output_file, 'wb') as f:
+-                                    subprocess.run(cmd, stdout=f, check=True, stderr=subprocess.PIPE)
++                            # Extract with the configured icat (sleuthkit.tools.icat).
++                            extract_result = sleuth.extract_file(inode, str(output_file))
++                            if extract_result.get('success'):
+                                 extracted_count += 1
+-                            except subprocess.CalledProcessError as e:
+-                                logger.warning(f"Failed to extract {file_name}: {e}")
++                            else:
++                                logger.warning(f"Failed to extract {file_name}: {extract_result.get('error')}")
+                     
+                     result_text += f"Extracted {extracted_count} FSEvents files for parsing\n\n"
+                     

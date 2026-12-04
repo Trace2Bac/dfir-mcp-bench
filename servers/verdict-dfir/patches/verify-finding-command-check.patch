@@ -1,0 +1,147 @@
+diff --git a/services/agent_mcp/findevil_agent_mcp/tools/verify_finding.py b/services/agent_mcp/findevil_agent_mcp/tools/verify_finding.py
+index 9785ad4..79ae796 100644
+--- a/services/agent_mcp/findevil_agent_mcp/tools/verify_finding.py
++++ b/services/agent_mcp/findevil_agent_mcp/tools/verify_finding.py
+@@ -18,6 +18,10 @@ state leak between findings.
+ 
+ from __future__ import annotations
+ 
++import os
++import re
++import shutil
++from pathlib import Path
+ from typing import Any
+ 
+ from findevil_agent.events import Finding
+@@ -57,9 +61,11 @@ class VerifyFindingInput(BaseModel):
+     findevil_mcp_command: list[str] = Field(
+         ...,
+         description=(
+-            "Argv to launch findevil-mcp (the Rust DFIR tool server). "
+-            "Example: ['cargo', 'run', '--release', '-p', 'findevil-mcp', "
+-            "'--quiet']."
++            "Argv to launch findevil-mcp (the Rust DFIR tool server): the "
++            "server's findevil-mcp binary ($FINDEVIL_MCP_BIN, else "
++            "<repo>/target/release/findevil-mcp), optionally after an "
++            "'env [-i] [-u NAME] [NAME=VALUE]...' prefix. Any other argv is "
++            "refused and nothing is run."
+         ),
+         min_length=1,
+     )
+@@ -105,9 +111,102 @@ class VerifyFindingOutput(BaseModel):
+ _REPLAY_TIMEOUT_S = 1800.0
+ 
+ 
++def _findevil_mcp_bin() -> Path:
++    """The findevil-mcp binary scripts/run-mcp-rust.sh runs."""
++    configured = os.environ.get("FINDEVIL_MCP_BIN", "").strip()
++    if configured:
++        return Path(configured)
++    root = os.environ.get("PROJECT_ROOT", "").strip()
++    repo = Path(root) if root else Path(__file__).resolve().parents[4]
++    return repo / "target" / "release" / "findevil-mcp"
++
++
++_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
++
++
++def _same_file(a: str | None, b: str | Path) -> bool:
++    try:
++        return bool(a) and os.path.samefile(a, b)
++    except OSError:
++        return False
++
++
++def _split_env_prefix(command: list[str]) -> tuple[list[str], str | None, list[str]]:
++    """Split ``env [-i] [-u NAME]... [NAME=VALUE]...`` off the front of ``command``.
++
++    Returns (env argv to keep, PATH the program is looked up in, the rest).
++    Other env options are refused, since they can change what runs.
++    """
++    env_bin = shutil.which("env")
++    if not command or not (command[0] == "env" or _same_file(command[0], env_bin or "")):
++        return [], None, command
++    if env_bin is None:
++        raise ValueError("env not found; nothing was run")
++    args: list[str] = []
++    search_path = os.environ.get("PATH", os.defpath)
++    i = 1
++    options = True
++    while i < len(command):
++        arg = command[i]
++        if options and arg in ("-i", "--ignore-environment"):
++            args.append(arg)
++            search_path = os.defpath
++        elif options and arg in ("-u", "--unset") and i + 1 < len(command):
++            args += [arg, command[i + 1]]
++            if command[i + 1] == "PATH":
++                search_path = os.defpath
++            i += 1
++        elif options and (arg.startswith("--unset=") or (arg.startswith("-u") and len(arg) > 2)):
++            args.append(arg)
++            if arg in ("--unset=PATH", "-uPATH"):
++                search_path = os.defpath
++        elif options and arg == "--":
++            args.append(arg)
++            options = False
++        elif options and arg.startswith("-"):
++            raise ValueError(
++                f"env option {arg!r} in findevil_mcp_command is not accepted; nothing was run"
++            )
++        elif "=" in arg:
++            name, value = arg.split("=", 1)
++            if not _ENV_NAME.match(name):
++                raise ValueError(
++                    f"env assignment {arg!r} in findevil_mcp_command is not accepted; "
++                    "nothing was run"
++                )
++            args.append(arg)
++            if name == "PATH":
++                search_path = value
++            options = False
++        else:
++            break
++        i += 1
++    return [env_bin, *args], search_path, command[i:]
++
++
++def _check_findevil_mcp_command(command: list[str]) -> list[str]:
++    """Return the argv to run if ``command`` launches the server's findevil-mcp.
++
++    A leading ``env`` prefix is kept and the program after it must be that
++    binary. Raises ValueError otherwise; nothing is run.
++    """
++    expected = _findevil_mcp_bin()
++    if not (expected.is_file() and os.access(expected, os.X_OK)):
++        raise ValueError(f"findevil-mcp binary not found at {str(expected)!r}; nothing was run")
++    prefix, search_path, rest = _split_env_prefix(command)
++    if len(rest) == 1:
++        program = rest[0] if os.sep in rest[0] else shutil.which(rest[0], path=search_path)
++        if _same_file(program, expected):
++            return [*prefix, str(expected)]
++    raise ValueError(
++        f"findevil_mcp_command {command!r} is not the server's findevil-mcp "
++        f"binary [{str(expected)!r}]; nothing was run"
++    )
++
++
+ # Indirection to let tests monkeypatch the client factory.
+ def _make_mcp_client(command: list[str]) -> McpClient:
+-    return StdioMcpClient(command, request_timeout_s=_REPLAY_TIMEOUT_S)
++    return StdioMcpClient(_check_findevil_mcp_command(command), request_timeout_s=_REPLAY_TIMEOUT_S)
+ 
+ 
+ async def _handle(inp: BaseModel) -> VerifyFindingOutput:
+@@ -174,8 +273,10 @@ SPEC = ToolSpec(
+         "tool_call_index must map every cited tool_call_id to its original "
+         "{tool_name, arguments, output_sha256} from the audit log — build this index "
+         "from your audit_verify pass before calling here. "
+-        "On error: if an MCP rpc error code surfaces, check that findevil_mcp_command "
+-        "is correct (default: ['cargo','run','--release','-p','findevil-mcp','--quiet'])."
++        "findevil_mcp_command must be the server's findevil-mcp binary, optionally "
++        "after an env prefix (e.g. ['/path/to/repo/target/release/findevil-mcp'] or "
++        "['env', 'HAYABUSA_BIN=/path/to/hayabusa', '/path/to/repo/target/release/"
++        "findevil-mcp']); any other argv is refused with an error and nothing is run."
+     ),
+     input_model=VerifyFindingInput,
+     output_model=VerifyFindingOutput,

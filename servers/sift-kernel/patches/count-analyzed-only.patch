@@ -1,0 +1,212 @@
+diff --git a/src/handlers/in-process.ts b/src/handlers/in-process.ts
+index 0b76868..8fd81bb 100644
+--- a/src/handlers/in-process.ts
++++ b/src/handlers/in-process.ts
+@@ -24,6 +24,8 @@ export interface HandlerResult {
+   success: boolean;
+   output: string;
+   error?: string;
++  /** Set by executeInProcess: the handler answered without analyzing, as its input is missing */
++  inputMissing?: boolean;
+ }
+ 
+ type HandlerFn = (params: Record<string, unknown>, context: HandlerContext) => HandlerResult;
+@@ -858,7 +860,25 @@ export function hasInProcessHandler(tool: string): boolean {
+ export function executeInProcess(tool: string, params: Record<string, unknown>, context: HandlerContext): HandlerResult | null {
+   const handler = IN_PROCESS_HANDLERS.get(tool);
+   if (!handler) return null;
+-  return handler(params, context);
++  const result = handler(params, context);
++  return { ...result, inputMissing: isInputMissing(result.output) };
++}
++
++/** Results a handler returns before analyzing, because the data it reads is not there yet */
++const INPUT_MISSING_RESULTS: ReadonlySet<string> = new Set([
++  "no_data", "no_event_data", "file_not_extracted", "databases_not_extracted",
++  "no_filesystem_data", "no_registry_data", "no_network_data", "no_timeline",
++  "insufficient_timelines", "insufficient_data", "no_analysis_yet", "no_findings",
++]);
++
++function isInputMissing(output: string): boolean {
++  try {
++    const parsed: unknown = JSON.parse(output);
++    const code = parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>)["result"] : undefined;
++    return typeof code === "string" && INPUT_MISSING_RESULTS.has(code);
++  } catch {
++    return false;
++  }
+ }
+ 
+ // ─── Utility Functions ───────────────────────────────────────────────────────
+diff --git a/src/domain/methodology.ts b/src/domain/methodology.ts
+index 663f3d3..6c3a655 100644
+--- a/src/domain/methodology.ts
++++ b/src/domain/methodology.ts
+@@ -396,6 +396,10 @@ interface CoverageGap {
+ export class MethodologyTracker {
+   private readonly executedTools: Set<string> = new Set();
+   private readonly failedTools: Set<string> = new Set();
++  /** Tools whose handler had no input to analyze, with the params of that call: neither executed nor failed */
++  private readonly inputMissingTools: Map<string, Record<string, unknown>> = new Map();
++  /** Of the tools given, those that would now find input if called again with the same params */
++  private inputFound: (pending: ReadonlyMap<string, Record<string, unknown>>) => readonly string[] = () => [];
+   private readonly observedSignals: Set<InvestigationSignal> = new Set();
+   private readonly activePaths: Set<string> = new Set();
+   private currentState: FSMState = "COLLECTION";
+@@ -479,6 +483,7 @@ export class MethodologyTracker {
+   recordExecution(tool: string): void {
+     this.executedTools.add(tool);
+     this.failedTools.delete(tool);
++    this.inputMissingTools.delete(tool);
+   }
+ 
+   /** Record failed tool execution */
+@@ -486,6 +491,24 @@ export class MethodologyTracker {
+     this.failedTools.add(tool);
+   }
+ 
++  /** Record a call whose handler had no input to analyze: the tool stays remaining */
++  recordInputMissing(tool: string, params: Record<string, unknown>): void {
++    this.inputMissingTools.set(tool, params);
++  }
++
++  /** Set how to tell which tools that had no input would now find some */
++  setInputCheck(inputFound: (pending: ReadonlyMap<string, Record<string, unknown>>) => readonly string[]): void {
++    this.inputFound = inputFound;
++  }
++
++  /** Tools that had no input and, called again now with the same params, would still have none */
++  getInputMissing(): ReadonlySet<string> {
++    if (this.inputMissingTools.size > 0) {
++      for (const tool of this.inputFound(this.inputMissingTools)) this.inputMissingTools.delete(tool);
++    }
++    return new Set(this.inputMissingTools.keys());
++  }
++
+   /** Get current FSM state */
+   getState(): FSMState { return this.currentState; }
+ 
+@@ -710,8 +733,11 @@ export class MethodologyTracker {
+       return 0;
+     });
+ 
++    // Not advised again while the same call would find no input again
++    const lacksInput = this.getInputMissing();
+     for (const c of ordered) {
+       if (this.executedTools.has(c.tool) || this.failedTools.has(c.tool)) continue; // attempted
++      if (lacksInput.has(c.tool)) continue;
+       const spec = TOOL_SPECS.find(s => s.tool === c.tool);
+       if (!spec) continue;
+       const missing = spec.requires.filter(cap => !heldSet.has(cap));
+@@ -721,7 +747,7 @@ export class MethodologyTracker {
+       // Prerequisite missing — suggest an unlocker that hasn't been attempted yet.
+       const unlocker = TOOL_SPECS.find(s =>
+         s.produces.some(p => missing.includes(p)) &&
+-        !this.executedTools.has(s.tool) && !this.failedTools.has(s.tool)
++        !this.executedTools.has(s.tool) && !this.failedTools.has(s.tool) && !lacksInput.has(s.tool)
+       );
+       if (unlocker) {
+         return { tool: unlocker.tool, reason: `Prerequisite for "${c.tool}": unlocks ${unlocker.produces.join(", ")}`, critical: c.critical };
+@@ -924,6 +950,7 @@ export class MethodologyTracker {
+   reset(): void {
+     this.executedTools.clear();
+     this.failedTools.clear();
++    this.inputMissingTools.clear();
+     this.observedSignals.clear();
+     this.activePaths.clear();
+     this.currentState = "COLLECTION";
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..28d5fe1 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -343,6 +343,33 @@ export function createSiftKernelServer(config: ServerConfig) {
+     server.notification({ method: "notifications/tools/list_changed" });
+   });
+ 
++  // What the in-process handlers read: findings, hypotheses and the recorded calls with their raw output
++  const handlerContext = (): HandlerContext => {
++    const entries = ledgerStore.getAllEntries();
++    const rawOutputMap = new Map<string, string>();
++    for (const e of entries) {
++      const r = rawStore.retrieve(e.id);
++      if (r.isOk()) rawOutputMap.set(e.id as string, r.value);
++    }
++    return {
++      findings,
++      hypotheses,
++      ledgerEntries: entries,
++      rawOutputs: rawOutputMap,
++      evidencePath: investigationState.imagePath || config.evidencePath,
++    };
++  };
++
++  // A tool whose handler had no input is advised again once the same call would now find input
++  methodology.setInputCheck((pending) => {
++    const all = handlerContext();
++    // A failed call adds no input to read
++    const context = { ...all, ledgerEntries: all.ledgerEntries.filter((e) => e.success) };
++    return [...pending]
++      .filter(([tool, toolParams]) => executeInProcess(tool, toolParams, context)?.inputMissing === false)
++      .map(([tool]) => tool);
++  });
++
+   // ─── Tool Definitions (Progressive Disclosure) ─────────────────────────────
+ 
+   server.setRequestHandler(ListToolsRequestSchema, async () => {
+@@ -820,8 +847,10 @@ Example: anti_forensics(operation="detect_timestomping", path="/Windows")
+       if (!methodology.isReadyForReport()) {
+         const remaining = methodology.getRemainingSteps();
+         const heldCaps = capabilityGraph.getHeld();
++        const lacksInput = methodology.getInputMissing();
+         // A tool is "actionable" if it hasn't been attempted AND its prerequisites are met
+         const actionableRemaining = remaining.tools.filter(t => {
++          if (lacksInput.has(t)) return false; // run again, it would find no input again
+           const spec = TOOL_SPECS.find(s => s.tool === t);
+           if (!spec) return false;
+           return spec.requires.every(cap => heldCaps.includes(cap));
+@@ -1797,6 +1826,7 @@ ${(() => {
+     // ── Execute Forensic Tool ──
+     const startTime = Date.now();
+     const mapping = getToolBinaryMapping(name, investigationState.partitionOffset);
++    let inputMissing = false;
+ 
+     let rawOutput: string;
+     let success: boolean;
+@@ -1990,24 +2020,12 @@ ${(() => {
+       }
+     } else {
+       // Try in-process handler (intelligence detectors, correlation, text parsing)
+-      const entries = ledgerStore.getAllEntries();
+-      const rawOutputMap = new Map<string, string>();
+-      for (const e of entries) {
+-        const r = rawStore.retrieve(e.id);
+-        if (r.isOk()) rawOutputMap.set(e.id as string, r.value);
+-      }
+-      const context: HandlerContext = {
+-        findings,
+-        hypotheses,
+-        ledgerEntries: entries,
+-        rawOutputs: rawOutputMap,
+-        evidencePath: investigationState.imagePath || config.evidencePath,
+-      };
+-      const inProcessResult = executeInProcess(name, toolParams, context);
++      const inProcessResult = executeInProcess(name, toolParams, handlerContext());
+       if (inProcessResult) {
+         rawOutput = inProcessResult.output;
+         success = inProcessResult.success;
+         errorMsg = inProcessResult.success ? undefined : inProcessResult.error;
++        inputMissing = inProcessResult.inputMissing === true;
+       } else {
+         // No binary mapping AND no in-process handler — HONEST failure
+         rawOutput = "";
+@@ -2058,7 +2076,9 @@ ${(() => {
+     let produced: readonly Capability[] = [];
+      if (success) {
+        produced = capabilityGraph.produce(name) as readonly Capability[];
+-       methodology.recordExecution(name);
++       // A handler that had no data to analyze has not done the work: leave it remaining
++       if (inputMissing) methodology.recordInputMissing(name, toolParams);
++       else methodology.recordExecution(name);
+        // Detect investigation signals from tool output (drives FSM transitions)
+        if (rawOutput) {
+          methodology.detectSignals(rawOutput);

@@ -1,0 +1,75 @@
+diff --git a/tools/plaso.py b/tools/plaso.py
+index f9fdd9b..f4b6ea3 100644
+--- a/tools/plaso.py
++++ b/tools/plaso.py
+@@ -1,5 +1,6 @@
+ """Plaso (log2timeline) — super-timeline generation and filtering."""
+ import os
++import time
+ from typing import Optional
+ from fastmcp import FastMCP
+ from core import run, output_safe, DEFAULT_TIMEOUT, VOL_TIMEOUT, PLASO_TIMEOUT
+@@ -8,6 +9,41 @@ from core.paths import assert_output_safe
+ mcp = FastMCP("plaso")
+ 
+ 
++def _storage_state(path: str):
++    try:
++        st = os.stat(path)
++    except OSError:
++        return None
++    return (st.st_ino, st.st_size, st.st_mtime_ns)
++
++
++def _set_aside_incomplete(storage_file: str, before, result: dict) -> dict:
++    """When log2timeline did not finish, take its storage file off the
++    storage_file name: remove it if this call created it, move it aside if
++    it was there before and this call added to it. A file this call did not
++    touch stays as it is."""
++    if result.get("success"):
++        return result
++    after = _storage_state(storage_file)
++    if after is None or after == before:
++        return result
++    info = {"path": storage_file}
++    try:
++        if before is None:
++            os.remove(storage_file)
++            info["action"] = "removed"
++        else:
++            moved_to = f"{storage_file}.incomplete-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
++            os.rename(storage_file, moved_to)
++            info["action"] = "moved"
++            info["moved_to"] = moved_to
++    except OSError as e:
++        info["action"] = "left"
++        info["error"] = str(e)
++    result["incomplete_storage_file"] = info
++    return result
++
++
+ @mcp.tool()
+ @output_safe
+ def plaso_create_timeline(
+@@ -27,7 +63,9 @@ def plaso_create_timeline(
+     if parsers:
+         cmd += ["--parsers", parsers]
+     cmd.append(evidence_path)
+-    return run(cmd, timeout=PLASO_TIMEOUT)  # 6 hour timeout for full images
++    before = _storage_state(storage_file)
++    result = run(cmd, timeout=PLASO_TIMEOUT)  # 6 hour timeout for full images
++    return _set_aside_incomplete(storage_file, before, result)
+ 
+ 
+ @mcp.tool()
+@@ -53,7 +91,9 @@ def plaso_create_targeted(
+         "--artifact-filters", artifact_filters,
+         evidence_path,
+     ]
+-    return run(cmd, timeout=VOL_TIMEOUT*12)
++    before = _storage_state(storage_file)
++    result = run(cmd, timeout=VOL_TIMEOUT*12)
++    return _set_aside_incomplete(storage_file, before, result)
+ 
+ 
+ @mcp.tool()

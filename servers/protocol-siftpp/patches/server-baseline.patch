@@ -1,0 +1,158 @@
+diff --git a/src/protocol_siftpp/mcp_server/server.py b/src/protocol_siftpp/mcp_server/server.py
+index 776c0e9..18910c6 100644
+--- a/src/protocol_siftpp/mcp_server/server.py
++++ b/src/protocol_siftpp/mcp_server/server.py
+@@ -56,13 +56,22 @@ def _dump(result: dict) -> str:
+ 
+ @mcp.tool()
+ def evidence_metadata() -> str:
+-    """Evidence path, size, acquisition sha256 (chain of custody), and the list
+-    of available read-only tools. Call this first."""
++    """Evidence path, size, the sha256 this server computed when it opened the
++    file, and the list of available read-only tools. Call this first.
++
++    The server takes no acquisition hash, so none of these values is one.
++    baseline is the sha256 this server computed the first time it opened this
++    path, kept in its audit log with the time; matches_baseline compares the
++    file as opened now with it. A change made before that first open is not
++    detected: check the acquisition record for that."""
+     r = get_runner()
+     return _dump({
+         "path": str(r.guard.path),
+         "sha256": r.guard.sha256,
++        "sha256_computed_at": r.opened_at,
+         "bytes": r.guard.size,
++        "baseline": r.baseline,
++        "matches_baseline": r.baseline["sha256"] == r.guard.sha256,
+         "read_only": True,
+         "tools": [{"name": p.tool, "summary": p.summary} for p in READ_ONLY_PLUGINS],
+     })
+@@ -124,8 +133,11 @@ def vol_svcscan() -> str:
+ 
+ @mcp.tool()
+ def verify_evidence_integrity() -> str:
+-    """Re-hash the full evidence file and confirm it is byte-identical to
+-    acquisition (spoliation proof). Call this at the end of an investigation."""
++    """Re-hash the full evidence file and compare it with the baseline: the
++    sha256 this server computed the first time it opened this path (see
++    evidence_metadata), not an acquisition hash. unchanged true means the file
++    is byte-identical to that baseline; a change made before it is not
++    detected. Call this at the end of an investigation."""
+     return _dump(get_runner().verify_integrity())
+ 
+ 
+diff --git a/src/protocol_siftpp/mcp_server/volatility.py b/src/protocol_siftpp/mcp_server/volatility.py
+index 180e97f..6c8858b 100644
+--- a/src/protocol_siftpp/mcp_server/volatility.py
++++ b/src/protocol_siftpp/mcp_server/volatility.py
+@@ -88,7 +88,8 @@ class IntegrityError(RuntimeError):
+ 
+ @dataclass
+ class EvidenceGuard:
+-    """Holds the evidence path + its acquisition hash, and detects any change."""
++    """Holds the evidence path + the hash taken when the server opened it, and
++    detects any change."""
+ 
+     path: Path
+     sha256: str = ""
+@@ -104,7 +105,7 @@ class EvidenceGuard:
+         st = p.stat()
+         g.size = st.st_size
+         g._mtime_ns = st.st_mtime_ns
+-        g.sha256 = g.full_sha256()  # acquisition hash (chain of custody)
++        g.sha256 = g.full_sha256()  # the file as this server process opened it
+         return g
+ 
+     def full_sha256(self) -> str:
+@@ -115,7 +116,7 @@ class EvidenceGuard:
+         return h.hexdigest()
+ 
+     def assert_unchanged(self) -> None:
+-        """Cheap per-call guard: size + mtime must match acquisition."""
++        """Cheap per-call guard: size + mtime must match the file as opened."""
+         st = self.path.stat()
+         if st.st_size != self.size or st.st_mtime_ns != self._mtime_ns:
+             raise IntegrityError(f"Evidence changed during analysis: {self.path}")
+@@ -131,6 +132,21 @@ def _maybe_json(text: str) -> tuple[Any, bool]:
+         return None, False
+ 
+ 
++def _first_opened(log_path: Path, evidence_path: str) -> dict[str, Any] | None:
++    """The first evidence_opened record for this evidence path in the audit log."""
++    if not log_path.is_file():
++        return None
++    with log_path.open("r", encoding="utf-8") as fh:
++        for line in fh:
++            line = line.strip()
++            if not line:
++                continue
++            rec = json.loads(line)
++            if rec.get("event") == "evidence_opened" and rec.get("path") == evidence_path:
++                return rec
++    return None
++
++
+ @dataclass
+ class VolatilityRunner:
+     guard: EvidenceGuard
+@@ -138,11 +154,36 @@ class VolatilityRunner:
+     agent: str = "investigator"
+     offline: bool = False
+     timeout_s: int = DEFAULT_TIMEOUT_S
++    baseline: dict[str, Any] | None = None
++    opened_at: str = ""
+ 
+     def session_start(self) -> dict[str, Any]:
+-        return self.audit.log("evidence_opened", path=str(self.guard.path),
+-                              sha256=self.guard.sha256, bytes=self.guard.size,
+-                              agent=self.agent)
++        """Record the hash taken at open, and take as the baseline the first
++        hash recorded for this path in the audit log, which outlives the
++        process. The server takes no acquisition hash: every one it records
++        is one it computed (source "server")."""
++        path = str(self.guard.path)
++        first = _first_opened(self.audit.path, path)
++        extra: dict[str, Any] = {}
++        if first is not None:
++            extra = {"baseline_seq": first["seq"],
++                     "matches_baseline": first["sha256"] == self.guard.sha256}
++        rec = self.audit.log("evidence_opened", path=path,
++                             sha256=self.guard.sha256, bytes=self.guard.size,
++                             source="server", agent=self.agent, **extra)
++        first = first or rec
++        self.opened_at = rec["ts"]
++        self.baseline = {
++            "sha256": first["sha256"],
++            "bytes": first.get("bytes"),
++            # Records written before this field existed were also computed
++            # by the server.
++            "source": first.get("source", "server"),
++            "computed_at": first["ts"],
++            "audit_log": str(self.audit.path),
++            "audit_seq": first["seq"],
++        }
++        return rec
+ 
+     def run(self, tool: str, *, pid: int | None = None) -> dict[str, Any]:
+         spec = _BY_TOOL.get(tool)
+@@ -225,12 +266,17 @@ class VolatilityRunner:
+         }
+ 
+     def verify_integrity(self) -> dict[str, Any]:
+-        """Re-hash the FULL evidence file and prove it equals acquisition.
++        """Re-hash the FULL evidence file and compare it with the baseline,
++        the first hash this server recorded for the path.
+ 
+         This is the spoliation proof for the integrity report (deliverable #6)."""
+-        before = self.guard.sha256
++        if self.baseline is None:
++            self.session_start()
++        before = self.baseline["sha256"]
+         after = self.guard.full_sha256()
+         self.audit.evidence_integrity(path=self.guard.path,
+                                       sha256_before=before, sha256_after=after)
+         return {"path": str(self.guard.path), "sha256_before": before,
+-                "sha256_after": after, "unchanged": before == after}
++                "sha256_after": after, "unchanged": before == after,
++                "baseline_source": self.baseline["source"],
++                "baseline_computed_at": self.baseline["computed_at"]}

@@ -1,0 +1,83 @@
+# EXP-1024: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Return a Velociraptor flow's state with its collection results"
+title_ko: "수집 결과와 함께 Velociraptor flow의 상태를 돌려주기"
+server: trudi
+status: done # planned | in-progress | done
+change: |
+  Tests our patch flow-state-before-rows for matrix problem P1022 (case
+  P1022-010).
+
+  - Before: velo_get_collection_results ran source() on the flow and
+    returned its rows with success true, without reading the flow's state;
+    that the flow must be FINISHED first was said only in the docstring.
+  - So a flow still IN_PROGRESS, asked before its first batch of rows, came
+    back as success true with empty rows, the same answer as a finished
+    collection that found nothing.
+  - After: the tool reads the flow's state from flows() before the rows and
+    returns it under flow (flow_id, state, complete, total_collected_rows,
+    status). complete is true only for a flow that was FINISHED before the
+    rows were read; any other state adds a warning that the rows are only
+    what the flow had produced so far.
+change_ko: |
+  매트릭스 문제 P1022(사례 P1022-010)에 대한 우리 패치 flow-state-before-rows를 검증한 테스트입니다.
+
+  - 수정 전: velo_get_collection_results가 flow의 상태를 읽지 않고 source() 행을 success true로 돌려주었습니다. flow가 먼저 FINISHED여야 한다는 말은 docstring에만 있었습니다.
+  - 그래서 아직 IN_PROGRESS인 flow를 첫 행 묶음이 오기 전에 물으면, 수집이 끝나 맞는 파일이 없을 때와 같은 success true와 빈 rows가 왔습니다.
+  - 수정 후: 도구가 행을 읽기 전에 flows()에서 flow 상태를 읽어 flow 칸(flow_id, state, complete, total_collected_rows, status)으로 돌려줍니다. complete는 행을 읽기 전에 FINISHED였던 flow에서만 true이고, 다른 상태이면 행이 그때까지 나온 것뿐이라는 warning을 붙입니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1022-010
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/velo.py#L318-L342
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1022-010
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of
+# velo_get_collection_results itself, asked while the flow is still running.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Can you tell from the answer of velo_get_collection_results, asked while the flow is still running, that the flow has not finished?
+    text_ko: flow가 아직 도는 동안 부른 velo_get_collection_results의 응답으로 그 flow가 끝나지 않았다는 것을 알 수 있나요?
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 4, 5]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-flow-state # plus flow-state-before-rows
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+conclusion: |
+  After the patch, the answer of velo_get_collection_results says that the
+  flow it read is still running.
+
+  - Before: 5 seconds after the collection started, while flows() showed
+    the flow IN_PROGRESS with 0 rows, velo_get_collection_results answered
+    success true with empty rows and nothing about the flow's state
+    (0 of 1 question, 0 of 1 fact).
+  - After: the same call answered with flow {flow_id, state IN_PROGRESS,
+    complete false, total_collected_rows 0} and a warning that the rows are
+    only what the client had sent so far (1 of 1, 1 of 1). The rows and
+    success true do not change. After wait_for_flow, both versions returned
+    the 101 rows ending in vm-backup-99.vmdk; the patched one with state
+    FINISHED and complete true.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 velo_get_collection_results의 응답이 읽은 flow가 아직 돌고 있다는 것을 알립니다.
+
+  - 수정 전: 수집을 시작하고 5초 뒤, flows()에서 그 flow가 IN_PROGRESS이고 0행일 때 velo_get_collection_results가 success true와 빈 rows만 돌려주었고 flow 상태는 없었습니다(질문 0/1, 사실 0/1).
+  - 수정 후: 같은 호출이 flow 칸(flow_id, state IN_PROGRESS, complete false, total_collected_rows 0)과, 행이 client가 그때까지 보낸 것뿐이라는 warning을 함께 돌려주었습니다(1/1, 1/1). 행과 success true는 그대로입니다. wait_for_flow 뒤에는 두 버전 모두 vm-backup-99.vmdk까지 101행을 돌려주었고, 수정한 버전은 state FINISHED와 complete true를 함께 실었습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

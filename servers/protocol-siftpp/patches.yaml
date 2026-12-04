@@ -191,3 +191,72 @@ audit-verify-before-resume.patch:
     whole log again.
   known_issues_ko: |
     체인을 기록 안의 값끼리만 대조합니다. 마지막 항목의 해시나 항목 수를 기록 밖에 두지 않으므로, 뒤쪽 항목을 삭제한 기록, 비운 기록, 해시를 모두 다시 계산한 기록은 여전히 검증을 통과합니다(사례 P3084-001). 기록은 기록기를 만들 때만 검증합니다. log()는 메모리에 둔 해시로 이어 쓰므로, 서버가 도는 동안 고친 항목은 알아채지 못합니다. 기록 어디든 JSON이 아닌 줄이 있으면 verify_chain이 JSONDecodeError를 올려, 호출은 AuditChainError가 아닌 그 문구로 실패합니다. 기록기를 서버 시작 때 만드는 audit-every-call과 함께 쓰면, 끊긴 기록에서는 호출마다 실패하는 대신 서버가 시작하지 못합니다. 거부된 호출마다 기록 전체를 다시 계산합니다.
+
+server-baseline.patch:
+  title: "The evidence hash is called what it is and kept as the baseline across restarts"
+  title_ko: "증거 해시를 출처대로 부르고, 재시작 뒤에도 기준값으로 보관함"
+  summary: |
+    protocol-siftpp analyses one memory image named by SIFTPP_EVIDENCE. The
+    first tool call builds the runner, whose EvidenceGuard hashes the whole
+    file and keeps the value in memory; the runner writes it to the
+    hash-chained audit log (SIFTPP_AUDIT_LOG) as an evidence_opened entry.
+    The server has no setting or argument for an acquisition hash.
+
+    - Before: evidence_metadata's description called that value the
+      "acquisition sha256 (chain of custody)", verify_evidence_integrity's
+      said it confirms the file "is byte-identical to acquisition", and the
+      code comments said the same. A restarted server hashed the file again
+      and compared with the new value; the earlier evidence_opened entry in
+      the audit log was not read.
+    - After: the descriptions and comments call the value the hash this
+      server computed when it opened the file, say the server takes no
+      acquisition hash, and say a change made before the first open is not
+      detected. When the runner starts, it reads the audit log for the first
+      evidence_opened entry for the same path and takes that hash as the
+      baseline; the new entry gets source "server", and, when an earlier
+      entry exists, baseline_seq and matches_baseline.
+    - evidence_metadata adds sha256_computed_at, baseline (sha256, bytes,
+      source, computed_at, audit_log, audit_seq) and matches_baseline.
+      verify_evidence_integrity compares the file with the baseline in place
+      of the hash taken by this process, and adds baseline_source and
+      baseline_computed_at after unchanged. The other fields and the
+      Volatility tools do not change.
+  summary_ko: |
+    protocol-siftpp는 SIFTPP_EVIDENCE로 정한 메모리 이미지 하나를 분석합니다. 첫 도구 호출이 실행기를 만들 때 EvidenceGuard가 파일 전체를 해시해 메모리에 두고, 실행기는 그 값을 해시 체인으로 연결된 호출 기록(SIFTPP_AUDIT_LOG)에 evidence_opened 항목으로 적습니다. 서버에는 획득 해시를 받는 설정이나 인자가 없습니다.
+
+    - 수정 전: evidence_metadata 설명은 그 값을 "acquisition sha256 (chain of custody)"라 불렀고, verify_evidence_integrity 설명은 파일이 "byte-identical to acquisition"인지 확인한다고 했으며, 코드 주석도 같았습니다. 재시작한 서버는 파일을 다시 해시해 새 값과 대조했고, 호출 기록에 남은 앞 evidence_opened 항목은 읽지 않았습니다.
+    - 수정 후: 설명과 주석은 그 값을 서버가 파일을 열 때 계산한 해시라고 부르고, 서버가 획득 해시를 받지 않으며 처음 열기 전에 생긴 변경은 알아채지 못한다고 밝힙니다. 실행기는 시작할 때 호출 기록에서 같은 경로의 첫 evidence_opened 항목을 읽어 그 해시를 기준값으로 씁니다. 새 항목에는 source "server"를 적고, 앞 항목이 있으면 baseline_seq와 matches_baseline도 적습니다.
+    - evidence_metadata는 sha256_computed_at, baseline(sha256, bytes, source, computed_at, audit_log, audit_seq), matches_baseline을 더합니다. verify_evidence_integrity는 이 프로세스가 계산한 해시 대신 기준값과 파일을 대조하고, unchanged 뒤에 baseline_source와 baseline_computed_at을 더합니다. 다른 칸과 Volatility 도구는 바뀌지 않습니다.
+  changes:
+    - "server.py: evidence_metadata and verify_evidence_integrity descriptions call the value the hash this server computed, not an acquisition hash"
+    - "server.py: evidence_metadata returns sha256_computed_at, baseline and matches_baseline"
+    - "volatility.py: session_start takes the first evidence_opened hash in the audit log for the path as the baseline and records source, baseline_seq and matches_baseline"
+    - "volatility.py: verify_integrity compares with the baseline and returns its source and time"
+    - "volatility.py: comments no longer call the hash an acquisition hash"
+  changes_ko:
+    - "server.py: evidence_metadata와 verify_evidence_integrity 설명이 그 값을 획득 해시가 아니라 서버가 계산한 해시라고 부름"
+    - "server.py: evidence_metadata가 sha256_computed_at, baseline, matches_baseline을 돌려줌"
+    - "volatility.py: session_start가 호출 기록에서 그 경로의 첫 evidence_opened 해시를 기준값으로 쓰고, source, baseline_seq, matches_baseline을 적음"
+    - "volatility.py: verify_integrity가 기준값과 대조하고 그 출처와 때를 돌려줌"
+    - "volatility.py: 주석이 해시를 획득 해시라고 부르지 않음"
+  known_issues: |
+    A change made before the server first opened the file is still not
+    detected: the server takes no acquisition hash, and in case P1043-003
+    verify_evidence_integrity still answers unchanged true. The baseline is
+    kept in the audit log, so a server started on another log (the bundled
+    CLI gives each case folder its own mcp-server.jsonl) starts a new
+    baseline, and a log that was emptied or lost its first evidence_opened
+    entry gives a later one; the log's chain is not checked here
+    (audit-verify-before-resume does that). The path is matched as the
+    string SIFTPP_EVIDENCE gives, so the same file named by another path
+    starts a new baseline. A line that is not JSON anywhere in the log makes
+    the runner fail to start. Volatility runs on a file that differs from
+    the baseline are not refused: their evidence_sha256 and the per-call
+    size and mtime guard refer to the file as this process opened it, and
+    integrity_ok stays true (matrix problems P1044, P1046). The
+    evidence_integrity entry does not name the baseline's time; its
+    sha256_before is the baseline. The whole log is read at each start. In
+    verify_integrity this patch and integrity-duration change the same
+    lines, so the two do not apply together.
+  known_issues_ko: |
+    서버가 파일을 처음 열기 전에 생긴 변경은 여전히 알아채지 못합니다. 서버는 획득 해시를 받지 않으며, 사례 P1043-003에서 verify_evidence_integrity는 여전히 unchanged true로 답합니다. 기준값은 호출 기록에 보관하므로, 다른 기록으로 띄운 서버(함께 들어 있는 CLI는 사건 폴더마다 mcp-server.jsonl을 따로 씀)는 새 기준값에서 시작하고, 비우거나 첫 evidence_opened 항목이 없어진 기록에서는 뒤의 값이 기준값이 됩니다. 이 patch는 기록의 체인을 검증하지 않습니다(audit-verify-before-resume이 맡음). 경로는 SIFTPP_EVIDENCE에 적힌 문자열로 대조하므로, 같은 파일을 다른 경로로 가리키면 새 기준값에서 시작합니다. 기록 어디든 JSON이 아닌 줄이 있으면 실행기가 시작하지 못합니다. 기준값과 다른 파일에 대한 Volatility 실행은 거부하지 않습니다. 그 응답의 evidence_sha256과 호출마다의 크기와 수정 시각 검사는 이 프로세스가 연 파일을 기준으로 하고, integrity_ok는 true 그대로입니다(매트릭스 문제 P1044, P1046). evidence_integrity 항목에는 기준값의 때가 없고, sha256_before가 기준값입니다. 시작할 때마다 기록 전체를 읽습니다. verify_integrity에서 이 patch와 integrity-duration이 같은 줄을 고치므로, 두 patch는 함께 적용되지 않습니다.

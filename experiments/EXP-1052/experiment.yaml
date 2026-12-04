@@ -1,0 +1,93 @@
+# EXP-1052: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Record sift-mcp's evidence_register in the case it registered the evidence in"
+title_ko: "sift-mcp evidence_register의 호출 기록을 증거를 등록한 사건에 남기기"
+server: sift-mcp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch register-audit-same-case for matrix problem P1009 (case
+  P1009-006).
+
+  - Before: evidence_register resolved the active case once as it started
+    and registered the file there, hashing it first, but passed no case to
+    the call record writer, which resolved the active case again when it
+    wrote the entry.
+  - So when the active case was switched in a terminal while the file
+    hashed, the evidence was registered in the first case and the call's
+    entry, with the second case's id, went to the second case's call record.
+  - After: the entry is written to the case the call resolved as it started,
+    with that case's id, as run_command and log_external_action already do.
+change_ko: |
+  매트릭스 문제 P1009(사례 P1009-006)에 대한 우리 patch register-audit-same-case를 검증한 테스트입니다.
+
+  - 수정 전: evidence_register는 시작할 때 활성 사건을 한 번 정해 그 사건에 파일을 해시하고 등록했지만, 호출 기록기에는 사건을 넘기지 않았습니다. 기록기는 항목을 쓰는 순간 활성 사건을 다시 정했습니다.
+  - 그래서 파일을 해시하는 동안 터미널에서 활성 사건을 바꾸면, 증거는 첫 사건에 등록되고 그 호출의 기록은 둘째 사건 번호로 둘째 사건의 호출 기록에 남았습니다.
+  - 수정 후: run_command와 log_external_action처럼, 호출이 시작할 때 정한 사건에 그 사건 번호로 기록합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1009-006
+  - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/case-mcp/src/case_mcp/server.py#L497-L511
+  - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/sift-common/src/sift_common/audit.py#L81-L132
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1009-006
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the call records of the case
+# the evidence was registered in (INC-2026-0302) and of the case made active
+# during the registration (INC-2026-0303).
+keep_files: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl ${DB_DIR}/home/cases/INC-2026-0303/audit/case-mcp.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the call record files of the two
+# cases, not the evidence_register response.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Can the call record of the case the evidence was registered in (INC-2026-0302) show the evidence_register call?
+    text_ko: 증거를 등록한 사건(INC-2026-0302)의 호출 기록에서 그 evidence_register 호출을 찾을 수 있나요?
+    checks: [5]
+  - id: Q2
+    text: When the active case is switched during the registration, is the evidence_register call still recorded under the case it registered in, and not under the case switched to?
+    text_ko: 등록 도중 활성 사건을 바꿔도, 그 evidence_register 호출은 바뀐 사건이 아니라 등록한 사건의 번호로 기록되나요?
+    checks: [4]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 3]
+
+# Server versions, by label (servers/sift-mcp/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: sift-mcp-5ef6081 # the analysed commit
+  after: sift-mcp-5ef6081-register-case # plus register-audit-same-case
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+conclusion: |
+  After the patch, the registration and its call record entry stay in the
+  case the call started in, even when the active case is switched while the
+  file hashes.
+
+  - Before: with the active case switched to INC-2026-0303 at 3.1 seconds,
+    the 2 GiB image (hashed until 9.9 seconds) was registered in
+    INC-2026-0302's evidence.json, but the call's entry went to
+    INC-2026-0303's audit/case-mcp.jsonl with case_id INC-2026-0303, and
+    INC-2026-0302's record had no evidence_register entry (0 of 2
+    questions, 0 of 2 facts).
+  - After: with the same switch (3.1 seconds, registration ended at 9.8
+    seconds), the image is registered in INC-2026-0302 as before, and the
+    entry is in INC-2026-0302's audit/case-mcp.jsonl with case_id
+    INC-2026-0302; INC-2026-0303's record holds only its case_init (2 of 2,
+    2 of 2). The response is unchanged: it does not name a case, and has
+    nothing to say of a switch, since the call no longer changes case.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 파일을 해시하는 동안 활성 사건이 바뀌어도, 등록과 그 호출 기록이 호출을 시작한 사건에 함께 남습니다.
+
+  - 수정 전: 3.1초에 활성 사건을 INC-2026-0303으로 바꾸자, 9.9초까지 해시한 2GiB 이미지는 INC-2026-0302의 evidence.json에 등록됐지만 그 호출 기록은 case_id INC-2026-0303으로 INC-2026-0303의 audit/case-mcp.jsonl에 남았고, INC-2026-0302의 기록에는 evidence_register 항목이 없었습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 같은 전환(3.1초, 등록은 9.8초에 끝남)에서 이미지는 전처럼 INC-2026-0302에 등록되고, 호출 기록도 case_id INC-2026-0302로 INC-2026-0302의 audit/case-mcp.jsonl에 남습니다. INC-2026-0303의 기록에는 그 사건의 case_init만 있습니다(2/2, 2/2). 응답은 바뀌지 않습니다. 응답에는 사건이 나오지 않으며, 이 호출 안에서는 더 이상 사건이 바뀌지 않으므로 알릴 전환도 없습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

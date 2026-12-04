@@ -1,0 +1,116 @@
+diff --git a/packages/sift-mcp/src/sift_mcp/security.py b/packages/sift-mcp/src/sift_mcp/security.py
+index 470f97b..f118a47 100644
+--- a/packages/sift-mcp/src/sift_mcp/security.py
++++ b/packages/sift-mcp/src/sift_mcp/security.py
+@@ -2,11 +2,13 @@
+ 
+ from __future__ import annotations
+ 
++import json
+ import os
+ import re
+ from pathlib import Path
+ 
+ from sift_common import SYSTEM_DIRS
++from sift_common.file_identity import read_regular
+ 
+ from sift_mcp.catalog import load_security_policy
+ from sift_mcp.config import resolve_case_dir
+@@ -165,7 +167,63 @@ def _harms_case_data(path: str, new_ok: bool = False) -> bool:
+     real = os.path.realpath(path)
+     return any(
+         _harms_under(real, root, lead, new_ok) for root, lead in _case_data_roots()
+-    )
++    ) or _harms_registered(real)
++
++
++def _registry(case: str) -> list[str] | None:
++    """The real paths a case's evidence.json registers: none when it is
++    missing or blank, None when it can't be read."""
++    reg = os.path.join(case, "evidence.json")
++    if not os.path.lexists(reg):
++        return []
++    try:
++        text = read_regular(reg).decode()
++        registry = json.loads(text) if text.strip() else {"files": []}
++    except (OSError, ValueError):
++        return None
++    files = registry.get("files") if isinstance(registry, dict) else registry
++    if not isinstance(files, list):
++        return None
++    return [
++        os.path.realpath(os.path.join(case, e["path"]))
++        for e in files
++        if isinstance(e, dict) and isinstance(e.get("path"), str)
++    ]
++
++
++def _cases_of(real: str) -> set[str]:
++    """The active case, and the case real is in."""
++    cases = set()
++    for root, lead in _case_data_roots():
++        if lead:
++            cases.add(root)
++        elif real.startswith(root + "/"):
++            cases.add(os.path.join(root, real[len(root) + 1 :].split("/")[0]))
++    return cases
++
++
++def _harms_registered(real: str) -> bool:
++    """Whether real is a registered file or folder, is in the folder that
++    holds one, or holds either. The case root and evidence/ keep the rules
++    of _harms_under for new files. An unreadable registry protects all."""
++    for case in _cases_of(real):
++        registered = _registry(case)
++        if registered is None:
++            return True
++        intake = os.path.realpath(os.path.join(case, "evidence"))
++        for p in registered:
++            guarded = [p]
++            d = os.path.dirname(p)
++            if d != case and d != intake and not d.startswith(intake + "/"):
++                guarded.append(d)
++            for g in guarded:
++                if (
++                    real == g
++                    or real.startswith(g.rstrip("/") + "/")
++                    or g.startswith(real.rstrip("/") + "/")
++                ):
++                    return True
++    return False
+ 
+ 
+ def _harms_under(real: str, root: str, lead: list[str], new_ok: bool) -> bool:
+@@ -191,6 +249,9 @@ def _harms_under(real: str, root: str, lead: list[str], new_ok: bool) -> bool:
+ def validate_case_data_targets(command: list[str], base: str | None = None) -> None:
+     """Refuse commands that delete or overwrite case records, audit/ or evidence.
+ 
++    Evidence is what evidence/ holds and what the case's evidence.json
++    registers, with the folder that holds a registered file or folder (new
++    files there are refused too), compared by real path.
+     Moving other files into the case's DELETE/ directory, filing new files
+     into evidence/, and reading anything stay allowed. A best-effort check of
+     the listed commands (no shell runs here, so there are no redirections).
+@@ -198,8 +259,8 @@ def validate_case_data_targets(command: list[str], base: str | None = None) -> N
+     stdbuf -o 0, sudo --user), an attached or combined -t (-t<dir>, -ft <dir>),
+     an option value placed after the operands of cp, install or ln
+     (--suffix .bak, -m 0644), a single-operand ln (the link is created in the
+-    current folder), and an evidence file that is a symlink to a file outside
+-    the cases dir.
++    current folder), and an unregistered evidence file that is a symlink to a
++    file outside the cases dir.
+     """
+     cmd = list(command)
+     while cmd and os.path.basename(cmd[0]) in _WRAPPERS:
+@@ -248,8 +309,9 @@ def validate_case_data_targets(command: list[str], base: str | None = None) -> N
+     if bad:
+         raise ValueError(
+             f"Blocked: {name} would delete or overwrite case data at '{bad[0]}'. "
+-            "Case records, audit/ and evidence files are protected; move other "
+-            "files to the case's DELETE/ directory instead."
++            "Case records, audit/, evidence files, and registered evidence with "
++            "the folder that holds it are protected; move other files to the "
++            "case's DELETE/ directory instead."
+         )
+ 
+ 

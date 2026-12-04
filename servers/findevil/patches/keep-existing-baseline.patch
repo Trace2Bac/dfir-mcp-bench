@@ -1,0 +1,101 @@
+diff --git a/src/findevil/tools/fim.py b/src/findevil/tools/fim.py
+index 9d9a198..fe73f2c 100644
+--- a/src/findevil/tools/fim.py
++++ b/src/findevil/tools/fim.py
+@@ -264,6 +264,62 @@ def _build_baseline(root: Path) -> dict:
+     }
+ 
+ 
++def _baseline_root(path: Path) -> str | None:
++    """root_path recorded in the baseline at `path`, or None if it is not one."""
++    try:
++        return json.loads(path.read_text())["_metadata"]["root_path"]
++    except (OSError, ValueError, KeyError, TypeError):
++        return None
++
++
++def _write_baseline(
++    out_path: Path, baseline: dict, new_name_ok: bool
++) -> tuple[Path, list[str]]:
++    """Write `baseline` without replacing a baseline of another root.
++
++    A file at the path that holds a baseline of the same root is
++    overwritten, and the returned notes say so. Any other existing file
++    is left unchanged: with `new_name_ok` the next free name
++    (`baseline-2.json`, ...) is used, otherwise ValueError is raised.
++    Returns the path written and the notes for the response.
++    """
++    root = baseline["_metadata"]["root_path"]
++    text = json.dumps(baseline, indent=2)
++    notes: list[str] = []
++    path = out_path
++    n = 1
++    while True:
++        try:
++            with path.open("x") as f:
++                f.write(text)
++            return path, notes
++        except FileExistsError:
++            pass
++        existing = _baseline_root(path)
++        if existing == root:
++            path.write_text(text)
++            notes.append(
++                f"`{path}` already existed with a baseline of this root; "
++                "it was replaced (previous baseline overwritten)."
++            )
++            return path, notes
++        held = (
++            f"a baseline of `{existing}`" if existing
++            else "a file that is not a baseline"
++        )
++        if not new_name_ok:
++            raise ValueError(
++                f"baseline output path {path} already exists and holds {held}; "
++                "refusing to replace it. Nothing was written; give another output_file."
++            )
++        notes.append(
++            f"`{path}` already exists and holds {held}; it was left unchanged "
++            "and this baseline was written to a new file."
++        )
++        n += 1
++        path = out_path.with_name(f"{out_path.stem}-{n}{out_path.suffix}")
++
++
+ def _resolve_output_path(output_file: str) -> Path:
+     """Pick the baseline output path. Default is LOGS_DIR/baseline.json.
+ 
+@@ -313,7 +369,11 @@ def baseline_create(root_path: str, output_file: str = "") -> str:
+             FINDEVIL_EVIDENCE_DIR — for live-host monitoring, point
+             FINDEVIL_EVIDENCE_DIR at a read-only mount of `/`)
+         output_file: Where to write the baseline JSON. Defaults to
+-            `<FINDEVIL_LOGS_DIR>/baseline.json`.
++            `<FINDEVIL_LOGS_DIR>/baseline.json`. A baseline of another
++            root already there is never replaced: the default moves to
++            the next free name (`baseline-2.json`, ...), and a given
++            output_file is refused. A baseline of the same root is
++            replaced, and the response says so.
+ 
+     Returns:
+         Markdown summary of what was captured.
+@@ -335,7 +395,11 @@ def baseline_create(root_path: str, output_file: str = "") -> str:
+ 
+     try:
+         out_path.parent.mkdir(parents=True, exist_ok=True)
+-        out_path.write_text(json.dumps(baseline, indent=2))
++        out_path, notes = _write_baseline(
++            out_path, baseline, new_name_ok=not output_file
++        )
++    except ValueError as e:
++        return f"Error: {e}"
+     except (OSError, PermissionError) as e:
+         return f"Error writing baseline: {e}"
+ 
+@@ -349,6 +413,7 @@ def baseline_create(root_path: str, output_file: str = "") -> str:
+         "",
+         f"- **Entries:** {len(entries)}",
+         f"- **Output:** `{out_path}`",
++        *[f"- **Existing file:** {note}" for note in notes],
+         f"- **Created at (UTC):** {baseline['_metadata']['created_at']}",
+         "",
+         "## Entries by severity",

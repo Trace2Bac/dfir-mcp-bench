@@ -1,0 +1,69 @@
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..e3e420b 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -10823,20 +10823,50 @@ def load_memory(
+                     error=f"Extraction failed: {proc.stderr}",
+                 ).model_dump()
+ 
++            # The files this extraction wrote: the archive's file members that
++            # are now under output_dir with the size the archive lists.
++            out_root = Path(output_dir).resolve()
++            listing = _sp.run(
++                ["/usr/bin/7z", "l", "-slt", str(dump)],
++                capture_output=True, text=True, timeout=120
++            )
++            members: list[Path] = []
++            if listing.returncode == 0 and "\n----------\n" in listing.stdout:
++                for block in listing.stdout.split("\n----------\n", 1)[1].split("\n\n"):
++                    entry = dict(
++                        line.split(" = ", 1) for line in block.splitlines() if " = " in line)
++                    if "Path" not in entry or entry.get("Folder") == "+":
++                        continue
++                    target = (out_root / entry["Path"]).resolve()
++                    if (target.is_relative_to(out_root) and target.is_file()
++                            and str(target.stat().st_size) == entry.get("Size")):
++                        members.append(target)
++            if not members:
++                return ToolResult(
++                    status="error", tool="load_memory",
++                    error=(
++                        f"Extracted {dump.name} into {out_root}, but its member list "
++                        f"(7z l, exit code {listing.returncode}) named no extracted file "
++                        "there; no dump is chosen from the folder, which may hold files "
++                        "of earlier extractions."
++                    ),
++                ).model_dump()
++
+             data["was_extracted"] = True
+ 
+             # Find the extracted raw file
+             raw_path = None
+             for ext in (".raw", ".mem", ".vmem", ".lime", ".dmp"):
+-                for f in Path(output_dir).rglob(f"*{ext}"):
+-                    raw_path = f
+-                    break
++                for f in members:
++                    if f.name.endswith(ext):
++                        raw_path = f
++                        break
+                 if raw_path:
+                     break
+ 
+             if not raw_path:
+-                for f in Path(output_dir).iterdir():
+-                    if f.is_file() and f.stat().st_size > 100_000_000:
++                for f in members:
++                    if f.stat().st_size > 100_000_000:
+                         raw_path = f
+                         break
+ 
+@@ -10845,7 +10875,7 @@ def load_memory(
+                     status="error", tool="load_memory",
+                     error="No memory dump found after extraction",
+                     data={"extracted_files": [
+-                        str(f) for f in Path(output_dir).iterdir()]},
++                        str(f) for f in members]},
+                 ).model_dump()
+ 
+             data["raw_dump_path"] = str(raw_path)

@@ -1,0 +1,124 @@
+diff --git a/tools/sleuthkit.py b/tools/sleuthkit.py
+index 6957ed6..588dce8 100644
+--- a/tools/sleuthkit.py
++++ b/tools/sleuthkit.py
+@@ -1,4 +1,6 @@
+ """The Sleuth Kit — filesystem navigation and timeline tools."""
++import os
++import re
+ import shutil
+ from typing import Optional
+ from fastmcp import FastMCP
+@@ -80,6 +82,98 @@ def tsk_istat(image: str, inode: int, offset_sectors: Optional[int] = None) -> d
+     return run(cmd, needs_sudo=True)
+ 
+ 
++# istat's size for what icat writes: the size line (FAT, exFAT, ext) or an
++# attribute line (NTFS).
++_ISTAT_SIZE = re.compile(r"^size:\s*(\d+)\s*$", re.IGNORECASE | re.MULTILINE)
++_ISTAT_ATTR = re.compile(
++    r"^Type: \S+ \((\d+)-(\d+)\)\s+Name: (.*?)\s+(?:Non-)?Resident\s+size: (\d+)",
++    re.MULTILINE,
++)
++
++
++def _istat_size(text: str, inode: str) -> Optional[int]:
++    """Size istat gives for what icat extracts from `inode`, or None. A bare
++    number takes the size line or NTFS's unnamed $DATA attribute;
++    'number-type[-id]' takes that attribute."""
++    parts = inode.split("-")
++    if len(parts) == 1:
++        m = _ISTAT_SIZE.search(text)
++        if m:
++            return int(m.group(1))
++    for atype, aid, name, size in _ISTAT_ATTR.findall(text):
++        if len(parts) == 1:
++            if atype == "128" and name == "N/A":
++                return int(size)
++        elif atype == parts[1] and (len(parts) == 2 or aid == parts[2]):
++            return int(size)
++    return None
++
++
++def _file_state(path: str):
++    try:
++        st = os.stat(path)
++    except OSError:
++        return None
++    return (st.st_ino, st.st_size, st.st_mtime_ns)
++
++
++def _compare_copy_with_inode(result: dict, before, image: str, inode: str,
++                             output_path: str, offset_sectors: Optional[int],
++                             slack_space: bool) -> dict:
++    """Compare the copy icat wrote with the inode's size from istat. A copy
++    from a failed run, or one that does not match or cannot be compared, is
++    removed from output_path and the call fails."""
++    after = _file_state(output_path)
++    cmp = {"inode_size": None, "copy_size": after[1] if after else None, "match": None}
++    if not result.get("success"):
++        if after is None or after == before:
++            return result
++        cmp["reason"] = "icat did not succeed"
++    elif slack_space:
++        cmp["reason"] = "slack_space: the copy includes slack, which the inode size does not count"
++        cmp["copy"] = "kept"
++        result["size_comparison"] = cmp
++        return result
++    else:
++        def _read_size(r, out, _err):
++            r["inode_size"] = _istat_size(out, inode)
++
++        cmd = _UTC + ["istat"]
++        if offset_sectors:
++            cmd += ["-o", str(offset_sectors)]
++        cmd += [image, inode.split("-")[0]]
++        st = run(cmd, needs_sudo=True, classify=_read_size)
++        cmp["istat_call_id"] = st.get("_trudi_call_id")
++        if st.get("success"):
++            cmp["inode_size"] = st.get("inode_size")
++        if cmp["inode_size"] is None:
++            cmp["reason"] = "istat gave no size for this inode"
++        elif cmp["inode_size"] == cmp["copy_size"]:
++            cmp["match"] = True
++            cmp["copy"] = "kept"
++            result["size_comparison"] = cmp
++            return result
++        else:
++            cmp["match"] = False
++            cmp["reason"] = "copy size differs from the inode size"
++    try:
++        os.remove(output_path)
++        cmp["copy"] = "removed"
++    except FileNotFoundError:
++        cmp["copy"] = "absent"
++    except OSError as e:
++        cmp["copy"] = "left"
++        cmp["error"] = str(e)
++    where = {"removed": "removed from", "absent": "not found at"}.get(cmp["copy"], "left at")
++    sizes = f"copy {cmp['copy_size']} bytes"
++    if cmp["inode_size"] is not None:
++        sizes += f", inode {inode} {cmp['inode_size']} bytes by istat"
++    result["success"] = False
++    result["stdout"] = f"Copy {where} {output_path}: {cmp['reason']} ({sizes})"
++    result["size_comparison"] = cmp
++    return result
++
++
+ @mcp.tool()
+ @output_safe
+ def tsk_icat(
+@@ -104,9 +198,12 @@ def tsk_icat(
+     if offset_sectors:
+         cmd += ["-o", str(offset_sectors)]
+     cmd += [image, str(inode)]
+-    return run_with_output_file(
++    before = _file_state(output_path)
++    result = run_with_output_file(
+         cmd, output_path=output_path, mode="wb", timeout=120, needs_sudo=True,
+     )
++    return _compare_copy_with_inode(result, before, image, str(inode), output_path,
++                                    offset_sectors, slack_space)
+ 
+ 
+ @mcp.tool()

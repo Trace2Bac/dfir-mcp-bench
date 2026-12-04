@@ -1,0 +1,59 @@
+diff --git a/sift_mcp/reporting.py b/sift_mcp/reporting.py
+index 82f84ba..593f95e 100644
+--- a/sift_mcp/reporting.py
++++ b/sift_mcp/reporting.py
+@@ -1579,6 +1579,35 @@ def _execution_was_successful(ex: dict[str, Any]) -> bool:
+     return True
+ 
+ 
++def _marked_tool_incompatible(ex: dict[str, Any]) -> bool:
++    """The runner marked the failure as one a retry repeats
++    ("tool_incompatible: <code>; ..." from VolatilityRunner)."""
++    return str(ex.get("outputs_summary") or "").lstrip().lower().startswith("tool_incompatible:")
++
++
++def _not_retried_gaps(executions: list[dict[str, Any]]) -> list[dict[str, Any]]:
++    """Data gaps for tools whose runs all failed, one of them with a failure
++    a retry repeats; the coverage gate does not ask for these again."""
++    runs_by_tool: dict[str, list[dict[str, Any]]] = {}
++    for ex in executions:
++        runs_by_tool.setdefault(str(ex.get("tool_name") or ""), []).append(ex)
++    gaps: list[dict[str, Any]] = []
++    for tool, runs in runs_by_tool.items():
++        marked = [ex for ex in runs if _marked_tool_incompatible(ex)]
++        if not tool or not marked or any(_execution_was_successful(ex) for ex in runs):
++            continue
++        gaps.append({
++            "artifact_family": tool,
++            "classification": "tool_incompatible",
++            "reason": (
++                f"{tool} did not succeed in any of {len(runs)} recorded run(s); the "
++                f"failure repeats on retry: {marked[-1].get('outputs_summary')}"
++            ),
++            "execution_id": marked[-1].get("execution_id"),
++        })
++    return gaps
++
++
+ def _has_successful_execution(executions: list[dict[str, Any]], tool_suffix: str) -> bool:
+     """Return True iff at least one execution of the named tool succeeded.
+ 
+@@ -1808,6 +1837,9 @@ def evaluate_ir_coverage_gate(
+             for ex in candidates
+         )
+         if any_with_metadata and not any(_execution_was_successful(ex) for ex in candidates):
++            # Not asked for again; the report carries it (_not_retried_gaps).
++            if any(_marked_tool_incompatible(ex) for ex in candidates):
++                return
+             missing.append({
+                 "tool": tool,
+                 "classification": classification,
+@@ -3617,6 +3649,8 @@ def generate_report_payload(
+     )
+     anti_forensics_warnings = validation["anti_forensics_warnings"]
+     data_gaps = validation["data_gaps"]
++    # Failures the coverage gate does not ask to retry stay in the report.
++    data_gaps.extend(_not_retried_gaps(executions))
+     status_flags = validation["status_flags"]
+     triage_status = validation["triage_status"]
+ 

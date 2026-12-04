@@ -1,0 +1,194 @@
+diff --git a/tools/monitor.py b/tools/monitor.py
+index 99085e2..f919800 100644
+--- a/tools/monitor.py
++++ b/tools/monitor.py
+@@ -9,6 +9,7 @@ Storage layout (per case):
+       artifacts/<artifact>.yaml      rendered Custom.TRUDI.* artifacts (pushed to server)
+       watchers/<client_id>.pid       sidecar process id
+       watchers/<client_id>.log       sidecar stdout/stderr
++      watchers/<client_id>.table.json  monitoring-table items the watcher added
+       alerts/_seq.txt                monotonic alert sequence number
+       alerts/_seq.lock               fcntl lock around _seq.txt
+       alerts/<seq>_<detector>.json   one alert per file, written by the sidecar
+@@ -74,6 +75,29 @@ def _watcher_log_path(case_id: str, client_id: str) -> Path:
+     return _monitoring_dir(case_id) / "watchers" / f"{client_id}.log"
+ 
+ 
++def _watcher_table_path(case_id: str, client_id: str) -> Path:
++    return _monitoring_dir(case_id) / "watchers" / f"{client_id}.table.json"
++
++
++def _read_added_table_items(case_id: str, client_id: str) -> list[str]:
++    """Monitoring-table items this watcher added and has not removed yet."""
++    try:
++        data = json.loads(_watcher_table_path(case_id, client_id).read_text())
++        return [n for n in data.get("added") or [] if isinstance(n, str)]
++    except (OSError, ValueError, AttributeError):
++        return []
++
++
++def _write_added_table_items(case_id: str, client_id: str, names: list[str]) -> None:
++    path = _watcher_table_path(case_id, client_id)
++    if not names:
++        path.unlink(missing_ok=True)
++        return
++    path.write_text(json.dumps(
++        {"case_id": case_id, "client_id": client_id, "added": names}, indent=2
++    ))
++
++
+ def _alerts_dir(case_id: str) -> Path:
+     return _monitoring_dir(case_id) / "alerts"
+ 
+@@ -459,7 +483,7 @@ def start_watcher(
+     if not client_id.startswith("C."):
+         return {"success": False, "error": f"client_id must look like 'C.xxx', got {client_id!r}"}
+ 
+-    from tools.velo import upload_artifact_yaml, update_client_event_table
++    from tools.velo import upload_artifact_yaml, add_client_event_artifacts
+     from monitoring import render
+ 
+     baseline_path = _baseline_path(case_id, client_id)
+@@ -504,11 +528,15 @@ def start_watcher(
+             }
+         pushed.append({"artifact": name, "_trudi_call_id": upload.get("_trudi_call_id")})
+ 
+-    update = update_client_event_table(client_id, detectors)
++    update = add_client_event_artifacts(detectors)
++    # Keep the names of the items this call created; stop_watcher removes only those.
++    _write_added_table_items(case_id, client_id, list(dict.fromkeys(
++        _read_added_table_items(case_id, client_id) + (update.get("added") or [])
++    )))
+     if not update.get("success"):
+         return {
+             "success": False,
+-            "error": f"update_client_event_table failed: {update.get('stderr') or update.get('error')}",
++            "error": f"add_client_event_artifacts failed: {update.get('error')}",
+         }
+ 
+     sidecar = Path(__file__).resolve().parent.parent / "bin" / "trudi-velo-watcher.py"
+@@ -553,7 +581,7 @@ def stop_watcher(client_id: str, case_id: str) -> dict:
+     if not client_id.startswith("C."):
+         return {"success": False, "error": f"client_id must look like 'C.xxx', got {client_id!r}"}
+ 
+-    from tools.velo import update_client_event_table
++    from tools.velo import remove_client_event_artifacts
+ 
+     pid_path = _watcher_pid_path(case_id, client_id)
+     if not pid_path.exists():
+@@ -586,8 +614,12 @@ def stop_watcher(client_id: str, case_id: str) -> dict:
+ 
+     pid_path.unlink(missing_ok=True)
+ 
+-    # Clear the client monitoring table (push empty artifact list).
+-    cleared = update_client_event_table(client_id, ["Generic.Client.Stats"])
++    # Remove only the monitoring-table items start_watcher created.
++    added = _read_added_table_items(case_id, client_id)
++    cleared = remove_client_event_artifacts(added) if added else {"success": True}
++    _write_added_table_items(
++        case_id, client_id, [] if cleared.get("success") else (cleared.get("left") or added)
++    )
+ 
+     return {
+         "success": True,
+diff --git a/tools/velo.py b/tools/velo.py
+index cc712d4..304a6e2 100644
+--- a/tools/velo.py
++++ b/tools/velo.py
+@@ -460,6 +460,96 @@ def update_client_event_table(
+     return res
+ 
+ 
++def _event_table_list() -> tuple[dict, Optional[list[str]]]:
++    """Read the names on the global client monitoring table (None on failure)."""
++    res = _velo_query(
++        "SELECT get_client_monitoring().artifacts.artifacts AS a FROM scope()"
++    )
++    if not res.get("success"):
++        return res, None
++    rows = _parse_jsonl(res["stdout"])
++    return res, (rows[0].get("a") if rows else None) or []
++
++
++def _apply_event_table_ops(ops: list[dict]) -> dict:
++    parts = []
++    for op in ops:
++        fields = [f'op={json.dumps(op["op"])}', f'path={json.dumps(op["path"])}']
++        if "value" in op:
++            fields.append(f'value={json.dumps(op["value"])}')
++        parts.append("dict(" + ", ".join(fields) + ")")
++    return _velo_query(
++        "SELECT set_client_monitoring(value=patch("
++        "item=get_client_monitoring(), "
++        f"patch=[{', '.join(parts)}]"
++        ")) AS r FROM scope()"
++    )
++
++
++def add_client_event_artifacts(artifacts: list[str]) -> dict:
++    """Add `artifacts` to the global client monitoring table and keep every
++    item already on it.
++
++    `added` lists the names that were not on the table before and are on it
++    when read back: the items this call created.
++    """
++    cur, before = _event_table_list()
++    if before is None:
++        return {"success": False, "added": [],
++                "error": cur.get("stderr") or "could not read the client monitoring table"}
++    to_add = [n for n in dict.fromkeys(artifacts) if n not in before]
++    if to_add:
++        res = _apply_event_table_ops(
++            [{"op": "add", "path": "/artifacts/artifacts/-", "value": n} for n in to_add]
++        )
++        if not res.get("success"):
++            return {"success": False, "added": [],
++                    "error": res.get("stderr") or "set_client_monitoring failed"}
++    cur, after = _event_table_list()
++    if after is None:
++        return {"success": False, "added": [],
++                "error": cur.get("stderr") or "could not read back the client monitoring table"}
++    added = [n for n in to_add if n in after]
++    missing = [n for n in artifacts if n not in after]
++    out = {"success": not missing, "added": added, "artifacts": after}
++    if missing:
++        out["error"] = f"not on the client monitoring table after the update: {missing}"
++    return out
++
++
++def remove_client_event_artifacts(names: list[str]) -> dict:
++    """Remove the named items from the global client monitoring table and
++    leave every other item.
++
++    Each remove is preceded by a JSON Patch `test` of the name at that
++    index, so nothing is removed if the table changed after it was read.
++    """
++    cur, before = _event_table_list()
++    if before is None:
++        return {"success": False, "removed": [],
++                "error": cur.get("stderr") or "could not read the client monitoring table"}
++    ops: list[dict] = []
++    for i in range(len(before) - 1, -1, -1):
++        if before[i] in names:
++            ops.append({"op": "test", "path": f"/artifacts/artifacts/{i}", "value": before[i]})
++            ops.append({"op": "remove", "path": f"/artifacts/artifacts/{i}"})
++    if ops:
++        res = _apply_event_table_ops(ops)
++        if not res.get("success"):
++            return {"success": False, "removed": [],
++                    "error": res.get("stderr") or "set_client_monitoring failed"}
++    cur, after = _event_table_list()
++    if after is None:
++        return {"success": False, "removed": [],
++                "error": cur.get("stderr") or "could not read back the client monitoring table"}
++    removed = [n for n in names if n in before and n not in after]
++    left = [n for n in names if n in after]
++    out = {"success": not left, "removed": removed, "left": left, "artifacts": after}
++    if left:
++        out["error"] = f"still on the client monitoring table: {left}"
++    return out
++
++
+ @mcp.tool()
+ @output_safe
+ def upload_artifact_yaml(yaml_text: str) -> dict:

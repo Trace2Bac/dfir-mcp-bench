@@ -1,0 +1,137 @@
+diff --git a/src/findevil/tools/autonomy.py b/src/findevil/tools/autonomy.py
+index da7aba2..f1c44cc 100644
+--- a/src/findevil/tools/autonomy.py
++++ b/src/findevil/tools/autonomy.py
+@@ -179,6 +179,32 @@ _ARTIFACT_CHECKS: list[tuple[str, str, set[str], str]] = [
+     ),
+ ]
+ 
++# Inventory key for evidence files that match no artifact class.
++_NO_CLASS = "no artifact class"
++
++# How much of a journal-named file is read to confirm it is a journal export.
++_JOURNAL_HEAD_BYTES = 64 * 1024
++
++
++def _is_journal_export(path: Path) -> bool:
++    """True if the first non-empty line is a `journalctl -o json` entry."""
++    try:
++        with path.open("rb") as f:
++            head = f.read(_JOURNAL_HEAD_BYTES)
++    except OSError:
++        return False
++    for line in head.decode(errors="replace").splitlines():
++        if not line.strip():
++            continue
++        try:
++            entry = json.loads(line)
++        except json.JSONDecodeError:
++            return False
++        return isinstance(entry, dict) and (
++            "__REALTIME_TIMESTAMP" in entry or "MESSAGE" in entry
++        )
++    return False
++
+ 
+ def _match_artifact(path: Path, kind: str) -> bool:
+     name = path.name.lower()
+@@ -187,7 +213,8 @@ def _match_artifact(path: Path, kind: str) -> bool:
+     if kind == "auth":
+         return name in {"auth.log", "secure"} or name.startswith("auth.log")
+     if kind == "journal":
+-        return name.endswith(".journal") or "journal" in name
++        # The name only picks the files to open; the content decides.
++        return (name.endswith(".journal") or "journal" in name) and _is_journal_export(path)
+     if kind == "weblog":
+         return name.startswith("access.log") or parent in {"nginx", "apache2", "httpd"}
+     if kind == "authkeys":
+@@ -212,7 +239,11 @@ def _match_artifact(path: Path, kind: str) -> bool:
+ def _inventory_evidence() -> dict[str, list[str]]:
+     """Walk EVIDENCE_DIR once; return {artifact-label: [relative paths present]}.
+ 
+-    Read-only: only stats/iterates directory entries, never opens files.
++    Files outside any filesystem root that match no artifact class are listed
++    under `_NO_CLASS`; files inside a filesystem root belong to that root.
++
++    Read-only: only stats/iterates directory entries, and opens only files
++    whose name suggests a journal export, to read their first line.
+     """
+     present: dict[str, list[str]] = {}
+     if not EVIDENCE_DIR.is_dir():
+@@ -228,6 +259,26 @@ def _inventory_evidence() -> dict[str, list[str]]:
+     except OSError:
+         pass
+ 
++    fs_roots = {p for p in all_paths if _is_fs_root(p)}
++    if _is_fs_root(EVIDENCE_DIR):
++        fs_roots.add(EVIDENCE_DIR)
++    no_class: list[str] = []
++    for p in all_paths:
++        if not p.is_file() or fs_roots.intersection(p.parents):
++            continue
++        if any(
++            _match_artifact(p, kind)
++            for _label, kind, _tools, _action in _ARTIFACT_CHECKS
++            if kind != "fsroot"
++        ):
++            continue
++        try:
++            no_class.append(str(p.relative_to(EVIDENCE_DIR)))
++        except ValueError:
++            no_class.append(str(p))
++    if no_class:
++        present[_NO_CLASS] = sorted(no_class)
++
+     for label, kind, _tools, _action in _ARTIFACT_CHECKS:
+         hits: list[str] = []
+         if kind == "fsroot":
+@@ -289,6 +340,7 @@ def assess_coverage(findings_json: str = "") -> str:
+     called = _called_tool_names(entries)
+     inventory = _inventory_evidence()
+ 
++    unassessed = inventory.pop(_NO_CLASS, [])
+     gaps: list[str] = []
+     table: list[str] = []
+ 
+@@ -361,6 +413,20 @@ def assess_coverage(findings_json: str = "") -> str:
+         out.extend(table)
+         out.append("")
+ 
++    if unassessed:
++        out.append(f"## Evidence not assessed ({len(unassessed)})")
++        out.append("")
++        out.append(
++            "These files match no artifact class, so no findevil tool is mapped "
++            "to them and this check cannot tell whether they were examined:"
++        )
++        out.append("")
++        for u in unassessed[:10]:
++            out.append(f"- `{u}`")
++        if len(unassessed) > 10:
++            out.append(f"- … and {len(unassessed) - 10} more")
++        out.append("")
++
+     if gaps:
+         out.append(f"## ⚠ Coverage gaps ({len(gaps)})")
+         out.append("")
+@@ -370,6 +436,20 @@ def assess_coverage(findings_json: str = "") -> str:
+         out.append(
+             f"**Verdict: {len(gaps)} GAP(S) REMAIN — keep investigating, "
+             "then re-run assess_coverage.**"
++            + (
++                f" {len(unassessed)} evidence file(s) match no artifact class "
++                "and were not assessed."
++                if unassessed
++                else ""
++            )
++        )
++    elif unassessed:
++        out.append(
++            f"**Verdict: COVERAGE INCOMPLETE** — {len(unassessed)} evidence "
++            "file(s) match no artifact class and were not assessed; every "
++            "artifact class present in evidence has been examined. Examine "
++            "those files by other means or report them as not examined, then "
++            "proceed to finalize_report."
+         )
+     else:
+         out.append(

@@ -1,0 +1,72 @@
+diff --git a/src/findevil/tools/linux_auth.py b/src/findevil/tools/linux_auth.py
+index 8fd7e71..ccd5bff 100644
+--- a/src/findevil/tools/linux_auth.py
++++ b/src/findevil/tools/linux_auth.py
+@@ -152,6 +152,15 @@ def parse_auth_log(content: str) -> list[AuthEvent]:
+     return events
+ 
+ 
++# Leading bytes of the compressed formats logrotate can write.
++_COMPRESSED_MAGIC = {
++    b"\x1f\x8b": "gzip",
++    b"BZh": "bzip2",
++    b"\xfd7zXZ\x00": "xz",
++    b"\x28\xb5\x2f\xfd": "zstd",
++}
++
++
+ def _read_auth_log(path: str) -> tuple[Path, list[AuthEvent]]:
+     """Validate path, read file, parse events. Raises if path is unsafe."""
+     validated = _validate_evidence_path(path)
+@@ -160,6 +169,17 @@ def _read_auth_log(path: str) -> tuple[Path, list[AuthEvent]]:
+     if not validated.is_file():
+         raise ValueError(f"Not a file: {path}")
+ 
++    # Refuse compressed files by content: read as text they parse to no events.
++    with validated.open("rb") as fh:
++        head = fh.read(6)
++    for magic, fmt in _COMPRESSED_MAGIC.items():
++        if head.startswith(magic):
++            raise ValueError(
++                f"{path} is a {fmt}-compressed file, not a text auth log; "
++                "it was not parsed, so no auth events were read from it. "
++                "Decompress it and pass the text log."
++            )
++
+     content = validated.read_text(errors="replace")
+     return validated, parse_auth_log(content)
+ 
+diff --git a/src/findevil/tools/linux_persistence.py b/src/findevil/tools/linux_persistence.py
+index 5ab0751..b838667 100644
+--- a/src/findevil/tools/linux_persistence.py
++++ b/src/findevil/tools/linux_persistence.py
+@@ -1457,8 +1457,29 @@ def find_persistence(root_path: str) -> str:
+     if not validated.is_dir():
+         return f"Not a directory: {root_path}"
+ 
++    from findevil.tools.autonomy import _is_fs_root
++
+     findings = scan_all(validated)
+     result = _format_findings(findings, validated)
++    # The scans read fixed paths under a root; without etc/ an empty scan
++    # says nothing about the host.
++    if not _is_fs_root(validated):
++        note = (
++            f"`{validated}` is not a Linux filesystem root (it has no etc/ "
++            "folder), so most of the paths the scan reads under a root "
++            "(etc/passwd, etc/cron.d, etc/systemd, ...) were not there to check"
++        )
++        if findings:
++            result = (
++                f"> Note: {note}. The findings below are only what the other "
++                f"paths held.\n\n{result}"
++            )
++        else:
++            result = (
++                f"{note}. Nothing was found, which does not mean the host has no "
++                "persistence. Pass the folder that holds etc/ (for a mounted "
++                "image, the mount point)."
++            )
+     _audit(
+         "find_persistence",
+         {"root_path": root_path},

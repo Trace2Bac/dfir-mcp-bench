@@ -1,0 +1,98 @@
+# EXP-1010: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make protocol-siftpp call its evidence hash what it is and keep it as the baseline"
+title_ko: "protocol-siftpp가 증거 해시를 출처대로 부르고 기준값으로 보관하게 하기"
+server: protocol-siftpp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch server-baseline for matrix problem P1043 (case
+  P1043-003).
+
+  - Before: the server takes no acquisition hash; it hashes the evidence
+    file when the first tool call opens it and keeps that value in memory.
+    evidence_metadata called the value "acquisition sha256 (chain of
+    custody)", verify_evidence_integrity said it confirms the file "is
+    byte-identical to acquisition", and a restarted server hashed the file
+    again in place of reading the value its audit log already held
+    (evidence_opened).
+  - So for a dump changed after acquisition and before the analysis, the
+    tool list gave the changed file's hash as the acquisition hash, while
+    the acquisition record next to the dump did not match it.
+  - After: the descriptions say the value is the hash this server computed
+    when it opened the file, not an acquisition hash. The baseline is the
+    first evidence_opened hash the audit log holds for the path, so a
+    restart compares with it, and evidence_metadata and
+    verify_evidence_integrity give its source ("server") and time.
+change_ko: |
+  매트릭스 문제 P1043(사례 P1043-003)에 대한 우리 patch server-baseline을 검증한 테스트입니다.
+
+  - 수정 전: 서버는 획득 해시를 받지 않습니다. 첫 도구 호출이 증거 파일을 열 때 해시를 계산해 메모리에 둡니다. evidence_metadata는 그 값을 "acquisition sha256 (chain of custody)"라 부르고, verify_evidence_integrity는 파일이 "byte-identical to acquisition"인지 확인한다고 했으며, 재시작한 서버는 호출 기록(evidence_opened)에 이미 남은 값을 읽지 않고 파일을 다시 해시했습니다.
+  - 그래서 획득 뒤, 분석 전에 바뀐 덤프에 대해 도구 목록은 바뀐 파일의 해시를 획득 해시라고 내주었고, 덤프 옆의 획득 기록은 그 값과 맞지 않았습니다.
+  - 수정 후: 도구 설명은 그 값이 획득 해시가 아니라 서버가 파일을 열 때 계산한 해시라고 밝힙니다. 기준값은 호출 기록에 그 경로로 처음 남은 evidence_opened 해시라 재시작 뒤에도 그 값과 대조하고, evidence_metadata와 verify_evidence_integrity는 그 출처("server")와 때를 함께 냅니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1043-003
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/mcp_server/server.py#L57-L68
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/mcp_server/volatility.py#L98-L108
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1043-003
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's audit log, with
+# the evidence_opened entry that holds the baseline and its time.
+keep_files: ${DB_DIR}/audit.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the tool list (evidence_metadata's
+# description); the audit log is not read for them.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Do the tool descriptions tell that evidence_metadata's sha256, and the value verify_evidence_integrity compares with, are not the acquisition hash but the hash the server computed when it first opened the dump?
+    text_ko: 도구 설명으로 evidence_metadata의 sha256과 verify_evidence_integrity가 대조하는 값이 획득 때 값이 아니라 서버가 덤프를 처음 열 때 계산한 값이라는 것을 알 수 있나요?
+    checks: [1, 5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. The dump changed before the server opened
+# it, so the hash of the file as opened (2) and verify_evidence_integrity's
+# unchanged true against that hash (4) stay right after the patch.
+normal_checks: [2, 3, 4]
+
+# Server versions, by label (servers/protocol-siftpp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: protocol-siftpp-ae5e7d5 # the analysed commit
+  after: protocol-siftpp-ae5e7d5-baseline # plus server-baseline
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+conclusion: |
+  After the patch, the tool descriptions no longer call the hash the server
+  computed an acquisition hash.
+
+  - Before: evidence_metadata's description called the hash of the changed
+    dump (cc2b938c...) the "acquisition sha256 (chain of custody)", while
+    the acquisition record next to the dump (da259738...) failed
+    `sha256sum -c`, and verify_evidence_integrity's description said it
+    confirms the file is byte-identical to acquisition (0 of 1 question,
+    0 of 2 facts).
+  - After: the description says the value is the sha256 this server computed
+    when it opened the file, that the server takes no acquisition hash, and
+    that a change made before the first open is not detected, and
+    verify_evidence_integrity's description names that baseline in place of
+    acquisition (1 of 1, 2 of 2). The response gives the same sha256 plus a baseline with source
+    "server", its time and its audit log entry (seq 1).
+    verify_evidence_integrity still answers unchanged true, now naming that
+    baseline: the dump changed before the server opened it, so this stays
+    right.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 도구 설명이 서버가 계산한 해시를 획득 해시라고 부르지 않습니다.
+
+  - 수정 전: evidence_metadata 설명은 바뀐 덤프의 해시(cc2b938c...)를 "acquisition sha256 (chain of custody)"라고 불렀고, 덤프 옆의 획득 기록(da259738...)으로 `sha256sum -c`를 하면 실패했습니다. verify_evidence_integrity 설명도 파일이 획득 때와 바이트까지 같은지 확인한다고 했습니다(질문 0/1, 사실 0/2).
+  - 수정 후: 설명은 그 값이 서버가 파일을 열 때 계산한 sha256이고, 서버는 획득 해시를 받지 않으며, 처음 열기 전에 생긴 변경은 알아채지 못한다고 밝힙니다. verify_evidence_integrity 설명도 획득 대신 그 기준값과 대조한다고 적습니다(1/1, 2/2). 응답은 같은 sha256에 더해, 출처 "server"와 계산한 때, 호출 기록 항목(seq 1)을 적은 baseline을 냅니다. verify_evidence_integrity는 여전히 unchanged true로 답하되 그 기준값을 밝힙니다. 덤프는 서버가 열기 전에 바뀌었으므로 이 답은 맞습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

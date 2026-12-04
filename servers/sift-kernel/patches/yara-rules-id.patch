@@ -1,0 +1,255 @@
+diff --git a/src/adapters/reference-files.ts b/src/adapters/reference-files.ts
+new file mode 100644
+index 0000000..a6e6277
+--- /dev/null
++++ b/src/adapters/reference-files.ts
+@@ -0,0 +1,46 @@
++import { createHash } from "node:crypto";
++import { readFileSync, statSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import type { ReferenceFile } from "../domain/types.js";
++
++/**
++ * Hash each reference file (rules) as it is on disk now, and the files it
++ * includes (YARA `include`, resolved against the including file's folder).
++ * Relative paths resolve against cwd, the folder the tool runs in.
++ */
++export function readReferenceFiles(paths: readonly string[], cwd: string): ReferenceFile[] {
++  const out: ReferenceFile[] = [];
++  const seen = new Set<string>();
++  const visit = (path: string, includedBy?: string): void => {
++    const abs = resolve(cwd, path);
++    if (seen.has(abs)) return;
++    seen.add(abs);
++    const base = includedBy ? { path: abs, included_by: includedBy } : { path: abs };
++    let content: Buffer;
++    try {
++      if (!statSync(abs).isFile()) {
++        out.push({ ...base, error: "not a file" });
++        return;
++      }
++      content = readFileSync(abs);
++    } catch (e) {
++      out.push({ ...base, error: e instanceof Error ? e.message : String(e) });
++      return;
++    }
++    out.push({ ...base, sha256: createHash("sha256").update(content).digest("hex"), size: content.length });
++    for (const m of content.toString("utf8").matchAll(/^\s*include\s+"([^"]+)"/gm)) {
++      visit(resolve(dirname(abs), m[1]!), abs);
++    }
++  };
++  for (const p of paths) {
++    if (p) visit(p);
++    else out.push({ path: p, error: "no path given" });
++  }
++  return out;
++}
++
++/** Mark the files whose content now differs from the content hashed before the run. */
++export function markChangedReferenceFiles(before: readonly ReferenceFile[], paths: readonly string[], cwd: string): ReferenceFile[] {
++  const after = new Map(readReferenceFiles(paths, cwd).map((r) => [r.path, r.sha256]));
++  return before.map((r) => (after.get(r.path) !== r.sha256 ? { ...r, changed_during_run: true } : r));
++}
+diff --git a/src/adapters/sqlite-ledger.ts b/src/adapters/sqlite-ledger.ts
+index 03834f9..00d67ad 100644
+--- a/src/adapters/sqlite-ledger.ts
++++ b/src/adapters/sqlite-ledger.ts
+@@ -1,6 +1,6 @@
+ import Database from "better-sqlite3";
+ import { ok, err, type Result } from "neverthrow";
+-import type { LedgerEntry, LedgerEntryId, FindingId, Capability, Finding, Hypothesis } from "../domain/types.js";
++import type { LedgerEntry, LedgerEntryId, FindingId, Capability, Finding, Hypothesis, ReferenceFile } from "../domain/types.js";
+ import { verifyChain as verifyChainLogic } from "../domain/ledger.js";
+ import type { LedgerError } from "../domain/errors.js";
+ import type { LedgerStore } from "../ports/ledger-store.port.js";
+@@ -32,7 +32,8 @@ export class SqliteLedgerStore implements LedgerStore {
+         anomalies TEXT NOT NULL DEFAULT '[]',
+         duration_ms INTEGER NOT NULL,
+         success INTEGER NOT NULL DEFAULT 1,
+-        error_message TEXT
++        error_message TEXT,
++        reference_data TEXT
+       );
+       CREATE INDEX IF NOT EXISTS idx_ledger_tool ON ledger(tool);
+       CREATE INDEX IF NOT EXISTS idx_ledger_timestamp ON ledger(timestamp);
+@@ -91,6 +92,11 @@ export class SqliteLedgerStore implements LedgerStore {
+         open_hypotheses_count INTEGER NOT NULL DEFAULT 0
+       );
+     `);
++    // Ledgers created before reference_data existed get the column.
++    const columns = this.db.prepare("PRAGMA table_info(ledger)").all() as Array<{ name: string }>;
++    if (!columns.some((c) => c.name === "reference_data")) {
++      this.db.exec("ALTER TABLE ledger ADD COLUMN reference_data TEXT");
++    }
+   }
+ 
+   // ─── Findings Persistence ───────────────────────────────────────────────────
+@@ -195,8 +201,8 @@ export class SqliteLedgerStore implements LedgerStore {
+   append(entry: LedgerEntry): Result<LedgerEntryId, LedgerError> {
+     try {
+       const stmt = this.db.prepare(`
+-        INSERT INTO ledger (id, tool, params, output_hash, raw_output_path, timestamp, prev_hash, capabilities, findings, anomalies, duration_ms, success, error_message)
+-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++        INSERT INTO ledger (id, tool, params, output_hash, raw_output_path, timestamp, prev_hash, capabilities, findings, anomalies, duration_ms, success, error_message, reference_data)
++        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       `);
+       stmt.run(
+         entry.id as string,
+@@ -212,6 +218,7 @@ export class SqliteLedgerStore implements LedgerStore {
+         entry.durationMs,
+         entry.success ? 1 : 0,
+         entry.errorMessage ?? null,
++        entry.referenceData !== undefined ? JSON.stringify(entry.referenceData) : null,
+       );
+       return ok(entry.id);
+     } catch (e) {
+@@ -331,6 +338,7 @@ export class SqliteLedgerStore implements LedgerStore {
+       durationMs: row["duration_ms"] as number,
+       success: (row["success"] as number) === 1,
+       errorMessage: (row["error_message"] as string | null) ?? undefined,
++      referenceData: row["reference_data"] != null ? JSON.parse(row["reference_data"] as string) as ReferenceFile[] : undefined,
+     };
+   }
+ }
+diff --git a/src/domain/ledger.ts b/src/domain/ledger.ts
+index 6b6b6ba..ce4e67d 100644
+--- a/src/domain/ledger.ts
++++ b/src/domain/ledger.ts
+@@ -1,5 +1,5 @@
+ import { createHash } from "node:crypto";
+-import type { LedgerEntry, LedgerEntryId, FindingId, AnomalyId, Capability } from "./types.js";
++import type { LedgerEntry, LedgerEntryId, FindingId, AnomalyId, Capability, ReferenceFile } from "./types.js";
+ import { nanoid } from "nanoid";
+ 
+ // ─── Hash Chain Logic ────────────────────────────────────────────────────────
+@@ -22,6 +22,7 @@ export function serializeEntry(entry: LedgerEntry): string {
+     durationMs: entry.durationMs,
+     success: entry.success,
+     errorMessage: entry.errorMessage,
++    referenceData: entry.referenceData,
+   });
+ }
+ 
+@@ -53,6 +54,7 @@ export function createLedgerEntry(params: {
+   durationMs: number;
+   success: boolean;
+   errorMessage?: string;
++  referenceData?: readonly ReferenceFile[];
+ }): LedgerEntry {
+   const id = nanoid() as unknown as LedgerEntryId;
+   return {
+@@ -69,6 +71,7 @@ export function createLedgerEntry(params: {
+     durationMs: params.durationMs,
+     success: params.success,
+     errorMessage: params.errorMessage,
++    referenceData: params.referenceData,
+   };
+ }
+ 
+diff --git a/src/domain/types.ts b/src/domain/types.ts
+index 8931c0a..b955b04 100644
+--- a/src/domain/types.ts
++++ b/src/domain/types.ts
+@@ -138,6 +138,20 @@ export interface LedgerEntry {
+   readonly durationMs: number;
+   readonly success: boolean;
+   readonly errorMessage?: string | undefined;
++  /** Reference files (rules) the tool was given, with the content hash read at call time. */
++  readonly referenceData?: readonly ReferenceFile[] | undefined;
++}
++
++/** A reference file passed to a tool: its path and the SHA-256 of its content, or why it could not be read. */
++export interface ReferenceFile {
++  readonly path: string;
++  readonly sha256?: string;
++  readonly size?: number;
++  /** Set when the file was pulled in by an include in this file. */
++  readonly included_by?: string;
++  readonly error?: string;
++  /** Set when the content after the run differs from the content hashed before it. */
++  readonly changed_during_run?: boolean;
+ }
+ 
+ export interface Finding {
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..af79037 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -27,6 +27,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
+ import { parseToolOutput as parseToolRaw } from "./parsers/index.js";
+ import type { AnomalyFlag } from "./parsers/index.js";
+ import { hasInProcessHandler, executeInProcess, type HandlerContext } from "./handlers/in-process.js";
++import { readReferenceFiles, markChangedReferenceFiles } from "./adapters/reference-files.js";
+ 
+ // HTML entity escaping for evidence-derived content (H4 fix — prevents XSS from attacker-controlled filenames)
+ function escapeHtml(s: string): string {
+@@ -150,6 +151,8 @@ function parseToolOutput(tool: string, raw: string): { parsed: unknown; anomalie
+ interface BinaryMapping {
+   binary: string;
+   buildArgs: (params: Record<string, unknown>, evidencePath: string, offset: number, outputPath: string) => string[];
++  /** Reference files (rules) among the built arguments, hashed into the response and ledger entry. */
++  referenceFiles?: (args: string[]) => string[];
+ }
+ 
+ function getToolBinaryMapping(tool: string, partitionOffset: number): BinaryMapping | null {
+@@ -188,7 +191,7 @@ function getToolBinaryMapping(tool: string, partitionOffset: number): BinaryMapp
+     parse_powershell_logs: { binary: "evtx_dump", buildArgs: (p, _) => ["-o", "jsonl", String(p["path"] ?? "")] },
+ 
+     // ── YARA (apt: yara) ──
+-    scan_yara: { binary: "yara", buildArgs: (p, ev) => ["-r", "-p", "4", String(p["rules"] ?? "/usr/share/yara/rules"), ev] },
++    scan_yara: { binary: "yara", buildArgs: (p, ev) => ["-r", "-p", "4", String(p["rules"] ?? "/usr/share/yara/rules"), ev], referenceFiles: (args) => args.slice(-2, -1) },
+ 
+     // ── Network (apt: wireshark-common provides tshark) ──
+     parse_pcap_summary: { binary: "tshark", buildArgs: (p, _) => ["-r", String(p["path"] ?? ""), "-q", "-z", "conv,tcp"] },
+@@ -210,7 +213,7 @@ function getToolBinaryMapping(tool: string, partitionOffset: number): BinaryMapp
+     detect_rootkit: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.ssdt.SSDT"] },
+     dump_process: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "windows.dumpfiles.DumpFiles", "--pid", String(p["pid"] ?? 0)] },
+     get_command_history: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.cmdline.CmdLine"] },
+-    scan_memory_yara: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "yarascan.YaraScan", "--yara-file", String(p["rules"] ?? "")] },
++    scan_memory_yara: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "yarascan.YaraScan", "--yara-file", String(p["rules"] ?? "")], referenceFiles: (args) => args.slice(-1) },
+     list_handles: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.handles.Handles", ...(p["pid"] ? ["--pid", String(p["pid"])] : [])] },
+     analyze_privileges: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.privileges.Privs"] },
+     list_kernel_drivers: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.driverscan.DriverScan"] },
+@@ -1840,6 +1843,8 @@ ${(() => {
+     // Long-running tools get progress notifications
+     const LONG_RUNNING_TOOLS = new Set(["generate_timeline", "filter_timeline", "scan_yara", "scan_memory_yara", "list_processes", "detect_process_injection", "carve_files", "analyze_unallocated", "detect_rootkit"]);
+     const isLongRunning = LONG_RUNNING_TOOLS.has(name);
++    // Reference files the tool is given, hashed right before it runs.
++    let referenceData: ReturnType<typeof readReferenceFiles> | undefined;
+ 
+     if (isLongRunning) {
+       server.notification({ method: "notifications/progress", params: { progressToken: name, progress: 0, total: 100, message: `Starting ${name}...` } });
+@@ -1940,6 +1945,9 @@ ${(() => {
+       if (isLongRunning) {
+         server.notification({ method: "notifications/progress", params: { progressToken: name, progress: 10, total: 100, message: `Executing ${mapping.binary}...` } });
+       }
++      // Tools run in config.outputPath (the executor's working folder), so relative paths resolve there.
++      const referencePaths = mapping.referenceFiles?.(args);
++      if (referencePaths) referenceData = readReferenceFiles(referencePaths, config.outputPath);
+       // Per-tool executor options: searches and recursive ops get shorter timeout + line limit
+       const execOpts: import("./ports/tool-executor.port.js").ExecutorOptions = {};
+       if (name === "search_filename") {
+@@ -1975,6 +1983,7 @@ ${(() => {
+           } catch { /* import failure — leave stdout */ }
+         }
+       }
++      if (referencePaths && referenceData) referenceData = markChangedReferenceFiles(referenceData, referencePaths, config.outputPath);
+       // Post-execution filtering: search_filename filters fls output by regex pattern
+       if (name === "search_filename" && success && rawOutput) {
+         const pattern = toolParams["pattern"] as string | undefined;
+@@ -2044,6 +2053,7 @@ ${(() => {
+       durationMs,
+       success,
+       ...(errorMsg ? { errorMessage: errorMsg } : {}),
++      ...(referenceData ? { referenceData } : {}),
+     });
+ 
+     // Store raw output using the entry ID
+@@ -2138,6 +2148,7 @@ ${(() => {
+         score: determinismTracker.getScore(),
+         stats: { total: determinismTracker.totalRecommendations, followed: determinismTracker.followed, deviated: determinismTracker.deviated },
+       },
++      ...(referenceData ? { reference_data: referenceData } : {}),
+       ledger_entry_id: entry.id,
+       duration_ms: durationMs,
+     };

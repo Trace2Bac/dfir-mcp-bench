@@ -1,0 +1,193 @@
+diff --git a/src/mulder/server/jobs.py b/src/mulder/server/jobs.py
+index 9b89488..df9e526 100644
+--- a/src/mulder/server/jobs.py
++++ b/src/mulder/server/jobs.py
+@@ -413,6 +413,21 @@ class JobStore:
+         with self._lock:
+             return list(self._batches.keys())
+ 
++    def job_snapshots(self) -> list[dict[str, Any]]:
++        """Return the ID, batch, tool, status, error and end time of every job."""
++        with self._lock:
++            return [
++                {
++                    "job_id": job.job_id,
++                    "batch_id": job.batch_id,
++                    "tool": job.tool_name,
++                    "status": job.status,
++                    "error": job.error,
++                    "completed_at": job.completed_at,
++                }
++                for job in self._jobs.values()
++            ]
++
+     def wait_for_batch(self, batch_id: str, timeout: float | None = None) -> bool:
+         """Block until all jobs in the batch finish. Returns True if done."""
+         with self._lock:
+diff --git a/src/mulder/server/tools/composite/core.py b/src/mulder/server/tools/composite/core.py
+index aa0414e..5e38c75 100644
+--- a/src/mulder/server/tools/composite/core.py
++++ b/src/mulder/server/tools/composite/core.py
+@@ -17,9 +17,10 @@ from typing import Any
+ 
+ from mulder.models import SourceRow, WindowRow
+ from mulder.server import source_names as _sn
+-from mulder.server.app import get_ctx
++from mulder.server.app import get_ctx, get_job_store
+ from mulder.server.extract_helpers import extract_and_index
+ from mulder.server.helpers import (
++    TOOL_SOURCE_PREFIXES,
+     extract_pid,
+     hash_output,
+     make_tool_call_id,
+@@ -103,6 +104,7 @@ _PPID_RE = re.compile(r"(?:^|\t)(\d{1,6})\t(\d{1,6})(?:\t|$)")
+ 
+ _sources_cache: list[SourceRow] | None = None
+ _sources_cache_case_id: str | None = None
++_sources_cache_read_at: float = 0.0
+ _sources_lock = threading.Lock()
+ 
+ # ---------------------------------------------------------------------------
+@@ -148,17 +150,36 @@ def _strip_source_windows(items: list[Any] | Any) -> None:
+             _strip_source_windows(item)
+ 
+ 
++def _job_snapshots() -> list[dict[str, Any]]:
++    """Return the background job store's job snapshots, or none before server init."""
++    try:
++        return get_job_store().job_snapshots()
++    except RuntimeError:
++        return []
++
++
+ def _get_cached_sources() -> list[SourceRow]:
+-    """Return cached sources for the current case, refreshing if case changed."""
+-    global _sources_cache, _sources_cache_case_id
++    """Return cached sources for the current case.
++
++    Refreshes when the case changed or a background job ended after the
++    cached list was read.
++    """
++    global _sources_cache, _sources_cache_case_id, _sources_cache_read_at
+     ctx = get_ctx()
++    last_job_end = max((j["completed_at"] or 0.0 for j in _job_snapshots()), default=0.0)
+     with _sources_lock:
+-        if _sources_cache is not None and _sources_cache_case_id == ctx.case_id:
++        if (
++            _sources_cache is not None
++            and _sources_cache_case_id == ctx.case_id
++            and _sources_cache_read_at >= last_job_end
++        ):
+             return _sources_cache
++    read_at = time.monotonic()
+     sources = ctx.db.get_sources()
+     with _sources_lock:
+         _sources_cache = sources
+         _sources_cache_case_id = ctx.case_id
++        _sources_cache_read_at = read_at
+     return sources
+ 
+ 
+@@ -396,6 +417,53 @@ def _parse_event_time(ts: str | None) -> datetime | None:
+         return None
+ 
+ 
++_UNFINISHED_JOB_STATUSES = ("pending", "running", "deferred")
++
++
++def _job_fills(tool: str, source: str, suggestion: str | None) -> bool:
++    """Return True if a job running *tool* indexes *source*."""
++    if any(source.startswith(prefix) for prefix in TOOL_SOURCE_PREFIXES.get(tool, [])):
++        return True
++    return bool(suggestion) and str(suggestion).startswith(tool + "(")
++
++
++def _jobs_unfinished_at(
++    sources: list[str],
++    missing: list[dict[str, str]],
++    t0: float,
++) -> list[dict[str, Any]]:
++    """Return the background jobs filling *sources* that had not ended at *t0*.
++
++    *t0* is taken before the composite tool reads any source, so a job that
++    ended after it may have indexed only part of its output, or none, by the
++    time the tool read that source.
++    """
++    suggestions = {m["source"]: m.get("suggestion") for m in missing}
++    wanted = list(dict.fromkeys([*sources, *suggestions]))
++    jobs: list[dict[str, Any]] = []
++    for job in _job_snapshots():
++        ended_at = job["completed_at"]
++        unfinished = job["status"] in _UNFINISHED_JOB_STATUSES
++        if not unfinished and ended_at is not None and ended_at <= t0:
++            continue
++        filled = [s for s in wanted if _job_fills(job["tool"], s, suggestions.get(s))]
++        if not filled:
++            continue
++        entry: dict[str, Any] = {
++            "job_id": job["job_id"],
++            "batch_id": job["batch_id"],
++            "tool": job["tool"],
++            "status": job["status"],
++            "sources": filled,
++        }
++        if not unfinished:
++            entry["ended_during_call"] = True
++        if job["error"]:
++            entry["error"] = job["error"]
++        jobs.append(entry)
++    return jobs
++
++
+ def _invalidate_sources_cache() -> None:
+     """Clear the cached sources list so newly indexed sources are visible."""
+     global _sources_cache, _sources_cache_case_id
+@@ -436,6 +504,7 @@ def finalize_composite_result(
+     Returns:
+         Standardized result dict ready to be returned to the caller.
+     """
++    jobs = _jobs_unfinished_at(coverage_sources, missing, t0)
+     elapsed = (time.monotonic() - t0) * 1000
+     ctx.audit.log_tool_call(
+         tool_call_id=composite_id,
+@@ -481,5 +550,39 @@ def finalize_composite_result(
+         **coverage,
+     }
+     if missing:
+-        result["missing_sources"] = missing
++        # A source an unfinished job will fill points to that job, not to a new run.
++        filling = {
++            s: j for j in jobs if j["status"] in _UNFINISHED_JOB_STATUSES for s in j["sources"]
++        }
++        shown: list[dict[str, str]] = []
++        for m in missing:
++            job = filling.get(m["source"])
++            if job is None:
++                shown.append(m)
++                continue
++            shown.append(
++                {
++                    "source": m["source"],
++                    "job_id": job["job_id"],
++                    "batch_id": job["batch_id"],
++                    "job_status": job["status"],
++                    "suggestion": f"check_extraction_status('{job['batch_id']}')",
++                }
++            )
++        result["missing_sources"] = shown
++    if jobs:
++        listed = "; ".join(
++            f"{j['tool']} ({j['job_id']} in batch {j['batch_id']}: {j['status']}"
++            + (" while this call was reading" if j.get("ended_during_call") else "")
++            + ")"
++            for j in jobs
++        )
++        result["complete"] = False
++        result["background_jobs"] = jobs
++        result["warning"] = (
++            "Background jobs that fill sources this tool reads had not finished "
++            f"when it read them: {listed}. results and missing_sources show only "
++            "what was indexed before that. Poll check_extraction_status(batch_id) "
++            "and call this tool again once the batch reports all_done."
++        )
+     return result

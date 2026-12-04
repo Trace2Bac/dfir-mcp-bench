@@ -1,0 +1,99 @@
+diff --git a/src/mulder/server/helpers.py b/src/mulder/server/helpers.py
+index 28e4e0e..dd2546e 100644
+--- a/src/mulder/server/helpers.py
++++ b/src/mulder/server/helpers.py
+@@ -7,6 +7,7 @@ is meaningful to the consumer (e.g. verify_evidence_integrity).
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import functools
+ import hashlib
+ import json
+@@ -14,9 +15,10 @@ import re
+ import shutil
+ import subprocess
+ import sys
++import tempfile
+ import time
+ from collections import defaultdict
+-from collections.abc import Callable, Mapping, Sequence
++from collections.abc import Callable, Iterator, Mapping, Sequence
+ from contextvars import ContextVar
+ from pathlib import Path
+ from typing import Any, ParamSpec
+@@ -81,6 +83,44 @@ def readonly_sqlite_uri(db_path: Path | str) -> str:
+     return "file:" + quote(str(db_path), safe="") + "?mode=ro"
+ 
+ 
++_SQLITE_SIDE_FILES = ("-wal", "-shm", "-journal")
++
++
++def _sha256_file(path: Path) -> str:
++    digest = hashlib.sha256()
++    with path.open("rb") as fh:
++        for chunk in iter(lambda: fh.read(1 << 20), b""):
++            digest.update(chunk)
++    return digest.hexdigest()
++
++
++@contextlib.contextmanager
++def evidence_sqlite_copy(db_path: Path | str) -> Iterator[Path]:
++    """Yield a copy of *db_path* and its side files in a new temporary folder.
++
++    ``mode=ro`` does not stop SQLite from creating ``-shm`` next to a WAL
++    database, and ``immutable=1`` skips what is only in ``-wal``. The database
++    and any ``-wal``, ``-shm`` and ``-journal`` are copied, each copy is
++    checked against its original by size and SHA-256, and the folder is
++    removed on exit.
++
++    Raises:
++        OSError: a file could not be copied or its copy differs.
++    """
++    src = Path(db_path)
++    with tempfile.TemporaryDirectory(prefix="mulder_sqlite_") as tmp:
++        dst = Path(tmp) / src.name
++        for suffix in ("", *_SQLITE_SIDE_FILES):
++            s = src.with_name(src.name + suffix)
++            if suffix and not s.is_file():
++                continue
++            d = dst.with_name(dst.name + suffix)
++            shutil.copyfile(s, d)
++            if s.stat().st_size != d.stat().st_size or _sha256_file(s) != _sha256_file(d):
++                raise OSError(f"copy of {s} differs from the original")
++        yield dst
++
++
+ def adaptive_timeout(
+     file_path: str | Path,
+     base: int = 600,
+diff --git a/src/mulder/server/tools/phone.py b/src/mulder/server/tools/phone.py
+index 1864d6e..70ed891 100644
+--- a/src/mulder/server/tools/phone.py
++++ b/src/mulder/server/tools/phone.py
+@@ -27,6 +27,7 @@ from mulder.server.app import get_ctx, mcp
+ from mulder.server.extract_helpers import extract_and_index
+ from mulder.server.helpers import (
+     error_response,
++    evidence_sqlite_copy,
+     interpreter_candidates,
+     make_tool_call_id,
+     readonly_sqlite_uri,
+@@ -271,11 +272,12 @@ _ANDROID_ARTIFACTS: dict[str, dict[str, object]] = {
+ def _query_sqlite_safe(db_path: Path, query: str) -> list[str]:
+     """Run a read-only query, returning formatted rows or empty list on error."""
+     try:
+-        conn = sqlite3.connect(readonly_sqlite_uri(db_path), uri=True)
+-        conn.row_factory = sqlite3.Row
+-        rows = conn.execute(query).fetchall()
+-        conn.close()
+-    except sqlite3.Error:
++        with evidence_sqlite_copy(db_path) as copy:
++            conn = sqlite3.connect(readonly_sqlite_uri(copy), uri=True)
++            conn.row_factory = sqlite3.Row
++            rows = conn.execute(query).fetchall()
++            conn.close()
++    except (sqlite3.Error, OSError):
+         return []
+ 
+     if not rows:

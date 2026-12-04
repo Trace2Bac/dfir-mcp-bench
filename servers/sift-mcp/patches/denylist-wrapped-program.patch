@@ -1,0 +1,54 @@
+diff --git a/packages/sift-mcp/src/sift_mcp/mounts.py b/packages/sift-mcp/src/sift_mcp/mounts.py
+index 6441bfc..a7ba633 100644
+--- a/packages/sift-mcp/src/sift_mcp/mounts.py
++++ b/packages/sift-mcp/src/sift_mcp/mounts.py
+@@ -23,10 +23,14 @@ _WRAPPERS = frozenset({"sudo", "nice", "nohup", "time", "timeout", "stdbuf"})
+ _VALUE_OPTS = {
+     "sudo": frozenset(
+         {"-u", "-g", "-C", "-h", "-p", "-U", "-r", "-t", "-D", "-R", "-T"}
++        | {"--user", "--group", "--close-from", "--host", "--prompt"}
++        | {"--other-user", "--role", "--type", "--chdir", "--chroot"}
++        | {"--command-timeout"}
+     ),
+     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
+     "nice": frozenset({"-n", "--adjustment"}),
+     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
++    "time": frozenset({"-f", "-o", "--format", "--output"}),
+ }
+ 
+ 
+@@ -43,6 +47,8 @@ def tool_of(command: list[str]) -> tuple[str, list[str]]:
+                 break
+             if opt in takes_value and cmd:
+                 cmd.pop(0)  # its value: sudo -u root, timeout -s KILL
++        while wrapper == "sudo" and cmd and "=" in cmd[0]:
++            cmd.pop(0)  # sudo VAR=value
+         if wrapper == "timeout" and cmd:
+             cmd.pop(0)  # the duration
+     if not cmd:
+diff --git a/packages/sift-mcp/src/sift_mcp/tools/generic.py b/packages/sift-mcp/src/sift_mcp/tools/generic.py
+index ecab6a4..fc341aa 100644
+--- a/packages/sift-mcp/src/sift_mcp/tools/generic.py
++++ b/packages/sift-mcp/src/sift_mcp/tools/generic.py
+@@ -10,6 +10,7 @@ from sift_mcp.config import get_config
+ from sift_mcp.environment import find_binary
+ from sift_mcp.exceptions import DeniedBinaryError, ExecutionError
+ from sift_mcp.executor import execute
++from sift_mcp.mounts import tool_of
+ from sift_mcp.security import (
+     get_output_flags,
+     is_denied,
+@@ -103,6 +104,13 @@ def run_command(
+             f"Binary '{binary}' is blocked by security policy. "
+             f"This restriction cannot be overridden."
+         )
++    # The same check on the program a wrapper (timeout, nice, ...) runs
++    inner = tool_of(command)[0]
++    if inner != binary and is_denied(inner):
++        raise DeniedBinaryError(
++            f"Binary '{inner}' is blocked by security policy, also when "
++            f"'{binary}' runs it. This restriction cannot be overridden."
++        )
+ 
+     # rm-specific: allow execution but protect evidence directories
+     if binary == "rm":

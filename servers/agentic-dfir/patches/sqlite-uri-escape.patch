@@ -1,0 +1,80 @@
+diff --git a/dfir_mcp/src/dfir_mcp/__init__.py b/dfir_mcp/src/dfir_mcp/__init__.py
+index e30899d..1958764 100644
+--- a/dfir_mcp/src/dfir_mcp/__init__.py
++++ b/dfir_mcp/src/dfir_mcp/__init__.py
+@@ -43,6 +43,7 @@ from dataclasses import dataclass
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Callable
++from urllib.parse import quote
+ 
+ # dfir_corr is a sibling package — extracted from dfir_mcp in v0.7.1.
+ # The supported install path is `pip install -e ./dfir_mcp -e ./dfir_corr`
+@@ -96,6 +97,18 @@ def _sha256(path: Path) -> str:
+     return h.hexdigest()
+ 
+ 
++def _sqlite_ro_uri(path: Path, *, immutable: bool) -> str:
++    """Read-only SQLite URI for an absolute path.
++
++    The path is percent-encoded so that '#', '?' and '%' in it stay part of
++    the file name and do not cut off the query that carries mode=ro.
++    """
++    uri = "file://" + quote(path.as_posix(), safe="/") + "?mode=ro"
++    if immutable:
++        uri += "&immutable=1"
++    return uri
++
++
+ @dataclass
+ class ToolSpec:
+     name: str
+@@ -1058,7 +1071,7 @@ def parse_knowledgec(knowledgec_db, event_stream=None, limit=500):
+     try:
+         import sqlite3
+         # Read-only URI prevents accidental writes even to the evidence file
+-        uri = f"file:{p.as_posix()}?mode=ro&immutable=1"
++        uri = _sqlite_ro_uri(p, immutable=True)
+         con = sqlite3.connect(uri, uri=True)
+         con.row_factory = sqlite3.Row
+         # KnowledgeC schema: ZOBJECT has ZSTREAMNAME, ZVALUESTRING, ZSTARTDATE, ZENDDATE
+@@ -1259,7 +1272,7 @@ def parse_browser_history(history_db, browser="auto", time_window_start=None,
+     # Native SQLite (read-only URI, immutable=1 prevents any write)
+     try:
+         import sqlite3
+-        uri = f"file:{p.as_posix()}?mode=ro&immutable=1"
++        uri = _sqlite_ro_uri(p, immutable=True)
+         con = sqlite3.connect(uri, uri=True)
+         con.row_factory = sqlite3.Row
+ 
+@@ -1385,7 +1398,7 @@ def analyze_downloads(downloads_source, mode="auto", limit=200):
+             # Try native SQLite (Chromium schema)
+             try:
+                 import sqlite3
+-                uri = f"file:{p.as_posix()}?mode=ro&immutable=1"
++                uri = _sqlite_ro_uri(p, immutable=True)
+                 con = sqlite3.connect(uri, uri=True)
+                 con.row_factory = sqlite3.Row
+                 tables = {r[0] for r in con.execute(
+diff --git a/dfir_mcp/src/dfir_mcp/_v06_macos_linux.py b/dfir_mcp/src/dfir_mcp/_v06_macos_linux.py
+index b897982..8e733aa 100644
+--- a/dfir_mcp/src/dfir_mcp/_v06_macos_linux.py
++++ b/dfir_mcp/src/dfir_mcp/_v06_macos_linux.py
+@@ -28,7 +28,7 @@ from collections import Counter
+ from datetime import datetime, timezone, timedelta
+ from pathlib import Path
+ 
+-from dfir_mcp import tool, _safe_resolve, _sha256, _parse_ts
++from dfir_mcp import tool, _safe_resolve, _sha256, _parse_ts, _sqlite_ro_uri
+ 
+ 
+ # =============================================================================
+@@ -125,7 +125,7 @@ def parse_macos_quarantine(
+     events_out = []
+     try:
+         # Use URI mode for read-only open
+-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
++        conn = sqlite3.connect(_sqlite_ro_uri(db_path, immutable=False), uri=True, timeout=2.0)
+         conn.row_factory = sqlite3.Row
+         cur = conn.cursor()
+         # CFAbsoluteTime epoch = 2001-01-01 UTC

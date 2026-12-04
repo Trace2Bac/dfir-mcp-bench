@@ -1,0 +1,59 @@
+diff --git a/mcp_dfir/runner.py b/mcp_dfir/runner.py
+index 96cfad0..2dd94e3 100644
+--- a/mcp_dfir/runner.py
++++ b/mcp_dfir/runner.py
+@@ -15,7 +15,7 @@ def main():
+     parser = argparse.ArgumentParser(prog="mcp-dfir", description="MCP Server for Performing Memory and Disk Forensics")
+     parser.add_argument("--version", action="version", version=f"mcp-dfir v{VERSION}")
+     parser.add_argument(
+-        "-d", "--case-dir", type=Path, default=Path.cwd(), help=f"Working directory for the case, default: {Path.cwd()}"
++        "-d", "--case-dir", type=Path, default=None, help=f"Working directory for the case, default: {Path.cwd()}"
+     )
+     parser.add_argument("--init", action="store_true", help="Create case directories then exit")
+     parser.add_argument(
+@@ -25,6 +25,9 @@ def main():
+         "--clear-docker", action="store_true", help="Clear the forensics docker container before starting the server"
+     )
+     args = parser.parse_args()
++    case_dir_given = args.case_dir is not None
++    if not case_dir_given:
++        args.case_dir = Path.cwd()
+ 
+     if args.clear_case_dir:
+         user_input = input(
+@@ -49,12 +52,34 @@ def main():
+         docker_manager.clear_forensic_container()
+         sys.exit(0)
+ 
++    # Without --case-dir, do not open a case that already has records
++    refusal = None
++    if not case_dir_given:
++        records = [path for path in (config.command_history_json, config.analyst_notes_list_json) if path.exists()]
++        if records:
++            refusal = (
++                "--case-dir was not given, so the case folder is the folder the server was started in, "
++                f"{config.working_directory}, and it already holds the records of a case "
++                f"({', '.join(str(path) for path in records)}). The server does not open that case without "
++                "--case-dir, so no tool runs in this session. To continue that case, restart the server with "
++                f"--case-dir {config.working_directory}; for a new case, restart it with --case-dir set to a new "
++                "case folder, or in a new case folder."
++            )
++            print(f"mcp-dfir: {refusal}", file=sys.stderr)
++
+     # Load MCP server
+     from mcp_dfir.docker_manager import docker_manager
+     from mcp_dfir.server import mcp
+ 
+     # Start the mcp server
+-    docker_manager.start_forensic_container()
++    if refusal is None:
++        docker_manager.start_forensic_container()
++    else:
++        # Answer every tool call with the refusal, and do not start the container on that case folder
++        async def refuse_tool_call(name: str, arguments: dict) -> None:
++            raise RuntimeError(f"mcp-dfir did not run {name}: {refusal}")
++
++        mcp._mcp_server.call_tool(validate_input=False)(refuse_tool_call)
+     try:
+         mcp.run(transport="stdio")
+     except KeyboardInterrupt:

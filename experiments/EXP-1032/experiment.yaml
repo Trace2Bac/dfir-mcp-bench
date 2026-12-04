@@ -1,0 +1,97 @@
+# EXP-1032: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Clear sift-kernel's evidence type and open hypotheses on reset_investigation"
+title_ko: "sift-kernel의 reset_investigation에서 증거 유형과 열린 가설 수 지우기"
+server: sift-kernel
+status: done # planned | in-progress | done
+change: |
+  Tests our patch reset-clears-state for matrix problem P1028 (case
+  P1028-006).
+
+  - Before: reset_investigation called methodology.reset(), which cleared
+    the executed and failed tools, signals, paths and FSM state but not
+    evidenceType or openHypothesesCount, and it did not touch the shared
+    investigationState (image path, partition offset, evidence type).
+    The count of open hypotheses is set again only when a finding or a
+    hypothesis is registered.
+  - So after a Linux image had been opened, a hypothesis registered and the
+    investigation reset, suggest_next_action showed the Linux baseline before
+    any evidence was mounted, and when the new investigation reached
+    CORRELATE it asked to review "1 hypotheses remain unresolved" while
+    get_hypothesis_status returned [].
+  - After: methodology.reset() also sets evidenceType back to unknown and
+    openHypothesesCount to 0, and reset_investigation sets investigationState
+    back to the values a new server starts with, from the same function that
+    makes them at start.
+change_ko: |
+  매트릭스 문제 P1028(사례 P1028-006)에 대한 우리 패치 reset-clears-state를 검증한 테스트입니다.
+
+  - 수정 전: reset_investigation이 부르는 methodology.reset()은 실행한 도구와 실패한 도구, 신호, 경로, 상태 기계의 단계를 비웠지만 evidenceType과 openHypothesesCount는 비우지 않았고, 공용 investigationState(이미지 경로, 파티션 위치, 증거 유형)는 건드리지 않았습니다. 열린 가설 수는 발견사항이나 가설을 등록할 때만 다시 정해집니다.
+  - 그래서 리눅스 이미지를 열고 가설을 등록한 뒤 초기화하자, 아무 증거도 연결하지 않았는데 suggest_next_action이 Linux 기준선을 보였고, 새 조사가 CORRELATE에 이르자 get_hypothesis_status는 []인데도 "1 hypotheses remain unresolved"를 검토하라고 권했습니다.
+  - 수정 후: methodology.reset()이 evidenceType을 unknown으로, openHypothesesCount를 0으로 되돌리고, reset_investigation은 investigationState를 서버가 시작할 때 쓰는 같은 함수로 새 서버의 값으로 되돌립니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1028-006
+  - https://github.com/Sathvik-1007/sift-kernel/blob/ea51bec90d4cb543e4aa6063af6e85ae3e4d9396/src/domain/methodology.ts#L923-L930
+  - https://github.com/Sathvik-1007/sift-kernel/blob/ea51bec90d4cb543e4aa6063af6e85ae3e4d9396/src/domain/methodology.ts#L403-L404
+  - https://github.com/Sathvik-1007/sift-kernel/blob/ea51bec90d4cb543e4aa6063af6e85ae3e4d9396/src/server.ts#L476-L493
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1028-006
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answers of suggest_next_action.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After the reset and before any evidence is mounted, are the remaining steps still those of the earlier investigation's evidence type (Linux)?
+    text_ko: 초기화한 뒤 증거를 연결하기 전, 남은 작업 목록이 여전히 앞 조사의 증거 유형(Linux) 기준으로 나오나요?
+    checks: [3]
+  - id: Q2
+    text: After the reset, is the new investigation still asked to review a hypothesis it does not have?
+    text_ko: 초기화한 뒤 새 조사가 여전히 없는 가설을 검토하라는 권고를 받나요?
+    checks: [5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: a new server shows the Windows baseline,
+# the reset says it cleared one hypothesis, and get_hypothesis_status returns
+# [] after the reset and at CORRELATE.
+normal_checks: [1, 2, 4, 6]
+
+# Server versions, by label (servers/sift-kernel/variants/<name>.env). before
+# is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: sift-kernel-ea51bec # the analysed commit
+  after: sift-kernel-ea51bec-reset-clears # plus reset-clears-state
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+conclusion: |
+  After the patch, a reset leaves no evidence type or open hypothesis of the
+  earlier investigation in suggest_next_action's advice.
+
+  - Before: right after the reset, with nothing mounted, suggest_next_action
+    gave remaining_steps "count":8 from parse_auth_log (the Linux baseline),
+    and when the new investigation reached CORRELATE it advised
+    get_hypothesis_status with "1 hypotheses remain unresolved — review their
+    evidence status before reporting" while get_hypothesis_status returned []
+    (0 of 2 questions, 0 of 2 facts).
+  - After: right after the reset it gave "count":18 from parse_prefetch, as
+    a new server does in the PoC's first call, and at the same step the FSM
+    was in REPORT and advised register_finding ("Register at least one
+    finding before generating the report") (2 of 2 questions, 2 of 2 facts).
+    The reset's answer (one hypothesis cleared), get_hypothesis_status ([])
+    and the evidence_type disk-linux that mount_evidence gives when the
+    image is mounted again are the same on both versions.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 초기화 뒤 suggest_next_action의 권고에 앞 조사의 증거 유형과 열린 가설이 남지 않습니다.
+
+  - 수정 전: 초기화 직후 아무것도 연결하지 않았는데 suggest_next_action이 remaining_steps "count":8, parse_auth_log부터(Linux 기준선)를 주었고, 새 조사가 CORRELATE에 이르자 get_hypothesis_status는 []인데도 "1 hypotheses remain unresolved — review their evidence status before reporting"와 함께 get_hypothesis_status를 권했습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 초기화 직후 PoC의 첫 호출에서 새 서버가 준 것과 같은 "count":18, parse_prefetch부터를 주었고, 같은 단계에서 상태 기계는 REPORT에 있으며 register_finding("Register at least one finding before generating the report")을 권했습니다(질문 2/2, 사실 2/2). 초기화 응답(가설 하나를 지움), get_hypothesis_status([]), 이미지를 다시 연결할 때 mount_evidence가 주는 evidence_type disk-linux는 두 버전에서 같습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

@@ -1,0 +1,213 @@
+diff --git a/handlers/database_handlers.py b/handlers/database_handlers.py
+index d79d96a..17a79ed 100644
+--- a/handlers/database_handlers.py
++++ b/handlers/database_handlers.py
+@@ -104,6 +104,11 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+             logger.error(f"Database validation error: {e}")
+             return [TextContent(type="text", text=f"ERROR: {e}\n\nThis may indicate a corrupted database or unsupported file format.")]
+         
++        # Place the -wal and -journal from the image next to the copy; list those not reflected
++        from utils.forensic_file_access import extract_sqlite_companions
++        companion_notes = extract_sqlite_companions(db_path, physical_db_path)
++        companion_notice = "".join(f"NOT INCLUDED: {note}\n" for note in companion_notes)
++        
+         try:
+             conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+             cursor = conn.cursor()
+@@ -117,6 +122,7 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                 objects = cursor.fetchall()
+                 
+                 result = f"SQLITE DATABASE ANALYSIS\nDatabase: {db_file.name}\nSource: {source_image['drive']}\nSize: {db_file.stat().st_size:,} bytes\nObjects Found: {len(objects)}\n\n"
++                result += companion_notice
+                 
+                 if objects:
+                     result += "TABLES AND VIEWS:\n"
+@@ -142,7 +148,9 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                 cursor.execute(f"SELECT COUNT(*) FROM [{table_name}]")
+                 row_count = cursor.fetchone()[0]
+                 
+-                result = f"TABLE SCHEMA: {table_name}\nRow Count: {row_count:,}\nColumn Count: {len(columns)}\n\nCOLUMNS:\n"
++                result = f"TABLE SCHEMA: {table_name}\nRow Count: {row_count:,}\nColumn Count: {len(columns)}\n"
++                result += companion_notice
++                result += "\nCOLUMNS:\n"
+                 
+                 for col in columns:
+                     cid, name, dtype, not_null, default_val, pk = col
+@@ -173,6 +181,7 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                     results = results[:max_rows]
+                 
+                 result = f"QUERY RESULTS\nQuery: {sql_query[:100]}{'...' if len(sql_query) > 100 else ''}\nRows: {len(results)}\n"
++                result += companion_notice
+                 
+                 if results:
+                     csv_filename = f"query_{hash(sql_query) & 0x7FFFFFFF}.csv"
+@@ -221,11 +230,14 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                         writer.writerows(results)
+                     
+                     result = f"TABLE EXPORT\nTable: {table_name}\nRows Exported: {len(results)}\nCSV File: {csv_path}\n"
++                    result += companion_notice
+                     
+                     if truncated:
+                         result += f"\nExport limited to {max_rows} rows\nTo export more, increase max_rows parameter\n"
+                 else:
+-                    result = f"TABLE EXPORT\nTable: {table_name}\nRows Exported: 0\n\nTable is empty - no CSV file created.\n"
++                    result = f"TABLE EXPORT\nTable: {table_name}\nRows Exported: 0\n"
++                    result += companion_notice
++                    result += "\nTable is empty - no CSV file created.\n"
+                 
+                 return [TextContent(type="text", text=result)]
+             
+diff --git a/utils/forensic_file_access.py b/utils/forensic_file_access.py
+index 3119667..f8d70ad 100644
+--- a/utils/forensic_file_access.py
++++ b/utils/forensic_file_access.py
+@@ -11,9 +11,11 @@ System handles extraction and mapping transparently
+ 
+ import json
+ import shutil
++import sqlite3
++import subprocess
+ import tempfile
+ from pathlib import Path
+-from typing import Optional, Dict, Tuple
++from typing import Optional, Dict, List, Tuple
+ import logging
+ 
+ from utils.path_mapper import get_mapper
+@@ -586,6 +588,136 @@ def extract_sqlite_database(db_path: str) -> Optional[str]:
+     return extract_file_to_physical_disk(db_path, purpose="SQLite database access")
+ 
+ 
++# Files SQLite reads next to a database: the write-ahead log and the rollback journal
++SQLITE_COMPANION_SUFFIXES = ("-wal", "-journal")
++
++
++def _find_in_image(file_path: str) -> Tuple[Optional[bool], Optional[int]]:
++    """
++    Look a file up in its prepared image without extracting it.
++
++    Returns (found, size in the image). found is None when the server cannot
++    list files for the image's access type.
++    """
++    from models.prepared_images import PREPARED_IMAGES
++    from core.security import get_prepared_image_for_path
++
++    prep_info = get_prepared_image_for_path(file_path, PREPARED_IMAGES)
++    access_type = prep_info.get('mount_type', '').lower()
++
++    if 'arsenal' in access_type or 'direct' in access_type:
++        path = Path(file_path)
++        return (True, path.stat().st_size) if path.is_file() else (False, None)
++
++    if 'sleuthkit' not in access_type and 'ondemand' not in access_type:
++        return None, None
++
++    linux_path = normalize_path_for_image(file_path, {
++        'access_point': prep_info.get('access_point', ''),
++        'unique_image_id': prep_info.get('unique_image_id', ''),
++    })
++    access_point = prep_info.get('access_point')
++    if access_point:
++        wsl_path = Path(access_point) / linux_path.lstrip('/')
++        if wsl_path.is_file():
++            return True, wsl_path.stat().st_size
++
++    from mounters.sleuthkit_mounter import SleuthKitForensicAccess
++    offset = prep_info.get('partition_offset', 0)
++    sleuth = SleuthKitForensicAccess(prep_info.get('image_path'))
++    sleuth.is_prepared = True
++    sleuth.primary_partition = {'offset': offset}
++
++    parent_path, _, name = linux_path.rstrip('/').rpartition('/')
++    parent = sleuth.resolve_path_to_inode(parent_path or '/')
++    if not parent.get('success'):
++        raise RuntimeError(parent.get('error', 'parent folder not found'))
++
++    # fls -l lists each entry as: type inode, name, 4 times, size, uid, gid (tab separated)
++    cmd = [sleuth.sleuthkit_tools.get('fls', 'fls'), '-l', '-o', str(offset), str(sleuth.image_path)]
++    if parent.get('inode') is not None:
++        cmd.append(str(parent['inode']))
++    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
++    if result.returncode != 0:
++        raise RuntimeError(f"fls failed: {result.stderr.strip() or result.returncode}")
++
++    for line in result.stdout.splitlines():
++        fields = line.split('\t')
++        if len(fields) < 7 or '*' in fields[0]:
++            continue
++        if fields[1].lower() == name.lower():
++            return True, int(fields[6])
++    return False, None
++
++
++def extract_sqlite_companions(db_path: str, extracted_db_path: str) -> List[str]:
++    """
++    Extract the -wal and -journal that sit next to a SQLite database in the
++    image and place them next to its extracted copy, under the copy's name,
++    so that SQLite reads them with the copy.
++
++    Each extracted file is compared with the size of the file in the image.
++    A file that cannot be extracted, whose size differs, or with which SQLite
++    cannot open the copy read-only is not left next to the copy.
++
++    Args:
++        db_path: Path to SQLite database in forensic image
++        extracted_db_path: Path returned by extract_sqlite_database
++
++    Returns:
++        One note per companion file that the extracted copy does not reflect
++    """
++    dest_db = Path(extracted_db_path)
++    for suffix in SQLITE_COMPANION_SUFFIXES + ("-shm",):
++        dest_db.with_name(dest_db.name + suffix).unlink(missing_ok=True)
++
++    notes = []
++    placed = []
++    for suffix in SQLITE_COMPANION_SUFFIXES:
++        source = db_path + suffix
++        dest = dest_db.with_name(dest_db.name + suffix)
++        try:
++            found, image_size = _find_in_image(source)
++        except Exception as e:
++            notes.append(f"{source} could not be looked up in the image ({e}); these results do not include it if it exists.")
++            continue
++        if found is None:
++            notes.append(f"{source} was not looked for: files of this image type cannot be listed; these results do not include it if it exists.")
++            continue
++        if not found:
++            continue
++
++        try:
++            shutil.copy2(get_readable_file_path(source), dest)
++        except Exception as e:
++            dest.unlink(missing_ok=True)
++            notes.append(f"{source} is in the image ({image_size:,} bytes) but could not be extracted ({e}); these results do not include it.")
++            continue
++
++        copy_size = dest.stat().st_size
++        if copy_size != image_size:
++            dest.unlink()
++            notes.append(f"{source} was not used: the extracted copy is {copy_size:,} bytes but the file in the image is {image_size:,} bytes; these results do not include it.")
++            continue
++        logger.info(f"[EXTRACT] Placed {source} as {dest} ({copy_size:,} bytes, same size as in the image)")
++        placed.append((source, dest))
++
++    if placed:
++        try:
++            conn = sqlite3.connect(f"file:{dest_db}?mode=ro", uri=True)
++            try:
++                conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
++            finally:
++                conn.close()
++        except sqlite3.Error as e:
++            for source, dest in placed:
++                dest.unlink(missing_ok=True)
++                notes.append(f"{source} was not used: SQLite cannot open the database read-only with it ({e}); these results do not include it.")
++            dest_db.with_name(dest_db.name + "-shm").unlink(missing_ok=True)
++
++    return notes
++
++
+ def cleanup_extracted_files(image_id: Optional[str] = None):
+     """
+     Clean up extracted files from physical disk.

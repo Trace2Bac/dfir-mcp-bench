@@ -1,0 +1,98 @@
+diff --git a/tools/hashing.py b/tools/hashing.py
+index ca896b8..134c920 100644
+--- a/tools/hashing.py
++++ b/tools/hashing.py
+@@ -137,29 +137,53 @@ def hash_file(file_path: str) -> dict:
+ _CACHED_ALGOS = ("md5", "sha1", "sha256")
+ 
+ 
++def _skip_reason(path: str, name: str) -> Optional[str]:
++    """Why the walk does not hash this file, or None if it is hashed."""
++    if name.startswith("."):
++        return "hidden_name"
++    if os.path.islink(path):
++        return "symlink_not_followed"
++    if not os.path.isfile(path):
++        return "not_regular_file"
++    return None
++
++
+ def _iter_files(directory: str, recursive: bool, start_after: str = ""):
+     """Deterministic (sorted) walk so a capped run can be resumed from
+-    `next_start_path`. Yields absolute file paths; symlinks are not followed."""
++    `next_start_path`. Yields (path, kind, reason) with kind "file" or
++    "folder"; reason is None for a file to hash, otherwise the entry is not
++    hashed. Symlinks are not followed and hidden folders are not entered."""
+     root = os.path.abspath(directory)
+-    # Hidden entries are skipped, as the previous glob("**/*") walk did.
++    # Hidden entries are skipped, as the previous glob("**/*") walk did,
++    # and reported with their reason.
+     if not recursive:
+         try:
+-            names = sorted(n for n in os.listdir(root) if not n.startswith("."))
++            names = sorted(os.listdir(root))
+         except OSError:
+             return
+         for n in names:
+             p = os.path.join(root, n)
+-            if os.path.isfile(p) and not os.path.islink(p) and p > start_after:
+-                yield p
++            if p <= start_after or os.path.isdir(p):
++                continue
++            yield p, "file", _skip_reason(p, n)
+         return
+     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+-        for n in sorted(f for f in filenames if not f.startswith(".")):
++        entries, walked = [], []
++        for d in dirnames:
++            p = os.path.join(dirpath, d)
++            if d.startswith("."):
++                entries.append((d, p, "folder", "hidden_name"))
++            elif os.path.islink(p):
++                entries.append((d, p, "folder", "symlink_not_followed"))
++            else:
++                walked.append(d)
++        dirnames[:] = sorted(walked)
++        for n in filenames:
+             p = os.path.join(dirpath, n)
+-            if p <= start_after:
+-                continue
+-            if os.path.isfile(p) and not os.path.islink(p):
+-                yield p
++            entries.append((n, p, "file", _skip_reason(p, n)))
++        for _, p, kind, reason in sorted(entries, key=lambda e: e[0]):
++            if p > start_after:
++                yield p, kind, reason
+ 
+ 
+ @mcp.tool()
+@@ -184,6 +208,9 @@ def hash_directory(
+         and `next_start_path` — call again with `start_after=<that path>` to
+         continue. max_seconds defaults to HASH_TIMEOUT-5.
+     skip_larger_than_mb: files above this size are listed in `skipped`, not read.
++    Names starting with "." (a hidden folder is not entered), symlinks and
++        files that are not regular files are not hashed either; each is
++        listed in `skipped` with its reason.
+     output_manifest: optional CSV under analysis/exports (partial runs append).
+ 
+     Why bounded: a recursive hash of a whole user profile (AppData, browser
+@@ -231,7 +258,7 @@ def hash_directory(
+     cache_dirty = False
+     cache = _load_hash_cache() if algorithm in _CACHED_ALGOS else None
+ 
+-    for fpath in _iter_files(directory, recursive, start_after):
++    for fpath, kind, reason in _iter_files(directory, recursive, start_after):
+         # Caps are checked BEFORE a file is touched; `next_start_path` is the
+         # last path completed, so `start_after=next_start_path` resumes
+         # exactly where this run stopped (nothing skipped, nothing repeated).
+@@ -245,6 +272,9 @@ def hash_directory(
+             truncation_reason = "max_bytes"
+             break
+         last_done = fpath
++        if reason:
++            skipped.append({kind: fpath, "reason": reason})
++            continue
+         try:
+             st = os.stat(fpath)
+         except OSError as e:

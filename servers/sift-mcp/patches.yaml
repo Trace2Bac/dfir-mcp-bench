@@ -1,0 +1,405 @@
+# Changes to sift-mcp that the experiments test, one entry each: what it
+# changes and why. Shown on the site's patch pages next to the diff. Same
+# format as servers/mulder/patches.yaml.
+
+refuse-existing-output.patch:
+  title: "run_command refuses an output path that already holds a file"
+  title_ko: "run_command가 이미 파일이 있는 출력 경로를 거부함"
+  summary: |
+    run_command runs a tool in the case's extractions/<audit_id>/ folder.
+    A path a command names as where it writes outside that folder (an
+    output flag's value such as sort -o, or dd's of=) is checked to be in
+    the case, its files are read just before the run, and the files new or
+    changed there afterwards are recorded as this call's outputs.
+
+    - Before: an output path that already held a file was let through. The
+      tool replaced the file, this call recorded the new bytes as its output,
+      and the response said nothing. An earlier call's entry that recorded
+      the file as its output kept the earlier hash for a file that no longer
+      held those bytes.
+    - After: just before the run, when an output path outside the run's own
+      folder is already a file, the call is refused: the command does not
+      run, the file is left unchanged, and the response's error says that
+      path already exists and asks for a new one. The refusal is recorded in
+      the call record as the call's error.
+    - Output paths that hold nothing, folders given as an output path, paths
+      in the run's own folder, and device paths (dd of=/dev/null) do not
+      change. The tool's description says an existing file is refused.
+    - A rerun that would write the same bytes is refused too: the file is
+      written by the tool and does not say what made it, so the server does
+      not tell a rerun of the same input from another input.
+  summary_ko: |
+    run_command는 사건의 extractions/<audit_id>/ 폴더에서 도구를 실행합니다. 명령이 그 폴더 밖에 쓴다고 가리키는 경로(sort -o 같은 출력 플래그의 값, 또는 dd의 of=)는 사건 안인지 검사하고, 실행 직전에 그 자리의 파일을 읽어 두었다가 실행 뒤 새로 생기거나 바뀐 파일을 이 호출의 출력으로 기록합니다.
+
+    - 수정 전: 출력 경로에 이미 파일이 있어도 그대로 실행했습니다. 도구가 그 파일을 덮어썼고, 이 호출은 바뀐 내용을 자기 출력으로 기록했으며, 응답에는 아무 말도 없었습니다. 그 파일을 출력으로 적은 앞 호출의 기록은 더는 그 내용이 아닌 파일을 앞 해시로 가리켰습니다.
+    - 수정 후: 실행 직전에 실행의 자기 폴더 밖 출력 경로에 이미 파일이 있으면 호출을 거부합니다. 명령은 실행하지 않고 파일은 그대로 두며, 응답의 error에 그 경로가 이미 있다고 적고 새 경로를 달라고 합니다. 거부는 호출 기록에 그 호출의 error로 남습니다.
+    - 아무것도 없는 출력 경로, 출력 경로로 준 폴더, 실행의 자기 폴더 안 경로, 장치 경로(dd of=/dev/null)는 바뀌지 않습니다. 도구 설명에 기존 파일은 거부한다고 적었습니다.
+    - 같은 내용을 다시 쓸 재실행도 거부합니다. 파일은 도구가 쓰고 무엇이 만들었는지 담고 있지 않아, 서버가 같은 입력의 재실행과 다른 입력을 가리지 않습니다.
+  changes:
+    - "run_command: refuse the call before the run when an output path outside its own folder is already a file"
+    - "run_command: say in the tool's description that an existing output file is refused"
+  changes_ko:
+    - "run_command: 자기 폴더 밖 출력 경로에 이미 파일이 있으면 실행 전에 호출을 거부함"
+    - "run_command: 도구 설명에 기존 출력 파일은 거부한다고 적음"
+  known_issues: |
+    A folder given as an output path (unzip -d, an EZ tool's --csv) is not
+    checked, so a run can still add files next to an earlier run's there.
+    The check runs before the tool opens the path, so two calls run at the
+    same time with the same new path both pass it. Sorting a file into
+    itself (sort -o X X) is refused as well.
+  known_issues_ko: |
+    출력 경로로 준 폴더(unzip -d, EZ 도구의 --csv)는 검사하지 않아, 실행이 그 안의 앞 실행 파일 옆에 파일을 더할 수 있습니다. 검사는 도구가 경로를 열기 전에 하므로, 같은 새 경로를 준 두 호출이 동시에 실행되면 둘 다 통과합니다. 파일을 자기 자신에 정렬하는 것(sort -o X X)도 거부됩니다.
+
+protect-registered-evidence.patch:
+  title: "run_command protects registered evidence wherever it is in the case"
+  title_ko: "run_command가 사건 폴더 어디에 있든 등록 증거를 보호함"
+  summary: |
+    Before run_command runs rm, shred, unlink, truncate or tee, or mv, cp,
+    install or ln, a check refuses the command when a path it would delete
+    or overwrite is case data. The paths are compared by real path, with
+    links and .. resolved, before anything runs, so no file or folder is
+    made first.
+
+    - Before: evidence was known only by the folder name evidence/: an
+      existing file under the case's evidence/ was protected, and the case's
+      evidence registry (evidence.json) was not consulted. A file registered
+      as evidence elsewhere in the case (raw/disk.img) was emptied by
+      truncate -s 0 with a success answer, and evidence_verify then reported
+      it MODIFIED.
+    - After: the check also reads the evidence.json of the active case and
+      of the case the path is in. A path is refused when it is a registered
+      file or folder, is inside the folder that holds one (new files there
+      too), or holds either. A registered path that is a link outside the
+      case is protected at the file it points to. When evidence.json is
+      there but cannot be read, every command the check covers is refused.
+    - Unchanged: evidence/ keeps its rules (an existing file is protected,
+      a new file may be filed there), the case's own records and audit/
+      stay protected, and a case with no evidence.json still has evidence/
+      protected. The case root is not protected as the folder of a file
+      registered directly in it; that file itself is.
+  summary_ko: |
+    run_command는 rm, shred, unlink, truncate, tee나 mv, cp, install, ln을 실행하기 전에, 그 명령이 지우거나 덮어쓸 경로가 사건 자료이면 명령을 거부합니다. 경로는 링크와 ..를 해석한 실제 경로로, 아무것도 실행하기 전에 대조하므로 파일이나 폴더가 먼저 생기지 않습니다.
+
+    - 수정 전: 증거를 evidence/ 폴더 이름으로만 알아, 사건 폴더의 evidence/ 안에 있는 기존 파일만 보호했고 사건의 증거 등록 목록(evidence.json)은 보지 않았습니다. 사건 폴더의 다른 곳(raw/disk.img)에 두고 증거로 등록한 파일은 truncate -s 0으로 비워지고 응답은 성공이었으며, 뒤의 evidence_verify가 그 증거를 MODIFIED로 냈습니다.
+    - 수정 후: 검사가 열린 사건과 그 경로가 들어 있는 사건의 evidence.json도 읽습니다. 등록된 파일이나 폴더, 등록 증거가 놓인 폴더 안의 경로(새 파일도 포함), 그 둘을 안에 둔 폴더를 가리키면 거부합니다. 등록 경로가 사건 밖을 가리키는 링크이면 링크가 가리키는 파일을 보호합니다. evidence.json이 있는데 읽을 수 없으면 이 검사가 보는 명령을 모두 거부합니다.
+    - 그대로인 것: evidence/의 규칙(기존 파일은 보호하고 새 파일은 둘 수 있음), 사건 기록 파일과 audit/의 보호는 그대로이고, evidence.json이 없는 사건도 evidence/는 보호합니다. 사건 폴더 바로 아래에 등록한 파일은 그 파일만 보호하고, 사건 폴더 전체를 그 파일이 놓인 폴더로 보호하지는 않습니다.
+  changes:
+    - "run_command: refuse deleting or overwriting a file or folder the case's evidence.json registers, by real path"
+    - "run_command: refuse writing into the folder that holds registered evidence, outside evidence/ and the case root"
+    - "run_command: refuse the commands the check covers when evidence.json cannot be read"
+  changes_ko:
+    - "run_command: 사건의 evidence.json에 등록된 파일이나 폴더를 지우거나 덮어쓰는 것을 실제 경로로 대조해 거부함"
+    - "run_command: evidence/와 사건 폴더 바로 아래가 아닌, 등록 증거가 놓인 폴더에 쓰는 것을 거부함"
+    - "run_command: evidence.json을 읽을 수 없으면 이 검사가 보는 명령을 거부함"
+  known_issues: |
+    Only the listed commands are checked: a tool's own output option
+    (sort -o, an EZ tool's --csv), dd of=, mkdir, bash -c and python -c can
+    still write to registered evidence or into its folder (case P1034-017).
+    A file that is neither registered nor under evidence/ is not known as
+    evidence and is not protected. A file registered directly in the case root protects only itself; files
+    next to it in the case root are not protected.
+  known_issues_ko: |
+    검사는 정해 둔 명령만 봅니다. 도구 자체의 출력 옵션(sort -o, EZ 도구의 --csv), dd of=, mkdir, bash -c, python -c는 여전히 등록 증거나 그 폴더에 쓸 수 있습니다(사례 P1034-017). 등록하지도 않았고 evidence/ 안에도 없는 파일은 증거로 알지 못해 보호하지 않습니다. 사건 폴더 바로 아래에 등록한 파일은 그 파일만 보호하고, 사건 폴더 바로 아래의 옆 파일은 보호하지 않습니다.
+
+refuse-copied-output.patch:
+  title: "evidence_register refuses a copy of an output this case recorded"
+  title_ko: "evidence_register가 이 사건이 기록한 출력의 사본을 거부함"
+  summary: |
+    evidence_register adds a file in the case to the evidence registry
+    (evidence.json) with its SHA-256, which evidence_verify later compares
+    against. A file this case recorded as an operation's output is refused
+    before that: the registry is for original evidence.
+
+    - Before: a recorded output was found by its path only. run_command
+      records the files in its own folder and under an output flag's value
+      as outputs, but not cp's destination, so the same bytes copied to
+      another path (evidence/, say) registered as original evidence, and
+      their hash became the baseline for that file with no mark of where it
+      came from.
+    - After: before registering, the file's hash is also compared with the
+      outputs this case recorded at other paths. A file with the bytes of one
+      is refused as a copy of that output: nothing is registered, and the
+      error names the output and the call that wrote it.
+    - Not counted: an acquisition's output (registered as acquired evidence,
+      as before), an output with the same bytes as one of its run's inputs
+      (a run that copied its input made no new bytes, so the original still
+      registers), the empty file, and an output whose hash is still pending.
+      A file at the output's own path keeps the registry's own refusal. The
+      file is hashed for this only when a recorded output has its size.
+  summary_ko: |
+    evidence_register는 사건 안의 파일을 SHA-256과 함께 증거 등록부(evidence.json)에 넣고, evidence_verify는 나중에 그 값과 대조합니다. 그 전에 이 사건이 작업의 출력으로 기록한 파일은 거부합니다. 등록부는 원본 증거를 위한 것이기 때문입니다.
+
+    - 수정 전: 기록된 출력을 경로로만 찾았습니다. run_command는 자기 폴더 안의 파일과 출력 플래그 값 아래의 파일은 출력으로 기록하지만 cp의 대상은 기록하지 않아, 다른 경로(예: evidence/)로 복사한 같은 바이트가 원본 증거로 등록되었고, 그 해시가 어디서 왔는지 표시 없이 그 파일의 기준값이 되었습니다.
+    - 수정 후: 등록하기 전에 파일의 해시를 이 사건이 다른 경로에서 기록한 출력의 해시와도 대조합니다. 그중 하나와 같은 바이트인 파일은 그 출력의 사본으로 보고 거부합니다. 아무것도 등록하지 않고, error에 그 출력과 그것을 쓴 호출을 적습니다.
+    - 대조에 넣지 않는 것: 획득 출력(전처럼 획득한 증거로 등록됨), 그 실행의 입력 가운데 하나와 같은 바이트인 출력(입력을 복사한 실행은 새 바이트를 만들지 않았으므로 원본은 그대로 등록됨), 빈 파일, 해시가 아직 계산 중인 출력. 출력 자신의 경로에 있는 파일은 등록부의 기존 거부를 그대로 받습니다. 기록된 출력 가운데 크기가 같은 것이 있을 때만 이 대조를 위해 파일을 해시합니다.
+  changes:
+    - "evidence_register: refuse a file in the case whose hash is that of an output this case recorded at another path"
+    - "evidence_register: say in the tool's description that a copy of a recorded output is refused"
+  changes_ko:
+    - "evidence_register: 이 사건이 다른 경로에서 기록한 출력과 해시가 같은 사건 안 파일을 거부함"
+    - "evidence_register: 도구 설명에 기록된 출력의 사본은 거부한다고 적음"
+  known_issues: |
+    The check is in case-mcp's evidence_register, so `vhir evidence register`
+    (the CLI, which calls Valhuntir directly) still registers such a copy; the
+    path-only match itself is in Valhuntir (_made_here). A folder root's
+    member files are not compared. The case's call record is read a second
+    time on each registration, and a file of the same size as a recorded
+    output is hashed twice. A copy whose output's hash is still pending
+    registers, and a file whose bytes a run wrote without reading them as an
+    input (an original that happens to equal an output) is refused.
+  known_issues_ko: |
+    대조는 case-mcp의 evidence_register에 있으므로 `vhir evidence register`(Valhuntir를 바로 부르는 CLI)는 이런 사본을 여전히 등록합니다. 경로로만 찾는 판정 자체는 Valhuntir(_made_here)에 있습니다. 폴더 루트의 안쪽 파일은 대조하지 않습니다. 등록할 때마다 사건의 호출 기록을 한 번 더 읽고, 기록된 출력과 크기가 같은 파일은 두 번 해시합니다. 출력의 해시가 아직 계산 중이면 그 사본은 등록되고, 어떤 실행이 입력으로 읽지 않고 같은 바이트를 써 낸 경우(우연히 출력과 같은 원본)는 거부됩니다.
+
+reference-data-age.patch:
+  title: "check_hash says when its UNKNOWN came from LOLDrivers data that is older than the source or could not be compared with it"
+  title_ko: "check_hash가 원천보다 낡았거나 원천과 대조하지 못한 LOLDrivers 자료로 UNKNOWN을 냈으면 알림"
+  summary: |
+    windows-triage judges check_hash against the LOLDrivers rows of
+    context.db, a SQLite database the installer downloads once from a
+    GitHub release. context.db records, per data source, the sync time and
+    the source commit it was built from (table sources, last_sync_time and
+    last_sync_commit). Every tool response passes through _wrap_response,
+    which adds the tool's caveats and interpretation_constraint.
+
+    - Before: check_hash answered UNKNOWN "Hash not found in local
+      databases" without reading the sources row or comparing it with the
+      source, so "absent because the data is old" could not be told from
+      "absent". Only scripts/update_sources.py, outside the server, compared
+      last_sync_commit with the source.
+    - After: when a tool whose metadata names a reference_source (here
+      check_hash, loldrivers_vulnerable) answers UNKNOWN, _wrap_response
+      reads that sources row and asks the GitHub API for the source
+      repository's current commit. When the sync is at another commit, or
+      before that commit's time, it adds reference_data_check with status
+      older_than_source, the sync time and commit, the source's commit and
+      time, and a note; when it cannot compare (the source cannot be
+      reached, or no sync commit is recorded) it adds reference_data_check
+      with status not_compared, the sync time and commit, the reason and a
+      note. A sync at the source's current commit gets no
+      reference_data_check. The result is reused for an hour.
+    - The judgment does not change: the local data is still the one read.
+      SUSPICIOUS answers, errors and the other tools are unchanged.
+  summary_ko: |
+    windows-triage는 check_hash를 context.db의 LOLDrivers 행으로 판정합니다. context.db는 설치 스크립트가 GitHub 릴리스에서 한 번 받는 SQLite 데이터베이스이고, 자료 원천마다 동기화 시각과 만들 때 쓴 원천 커밋을 기록합니다(sources 테이블의 last_sync_time, last_sync_commit). 모든 도구 응답은 _wrap_response를 거치며, 여기서 도구별 caveats와 interpretation_constraint가 붙습니다.
+
+    - 수정 전: check_hash는 sources 행을 읽지 않고 원천과 대조하지도 않은 채 "Hash not found in local databases" UNKNOWN으로 답해, 자료가 낡아서 없는 것인지 정말 없는 것인지 응답으로 가릴 수 없었습니다. last_sync_commit을 원천과 대조하는 코드는 서버 밖의 scripts/update_sources.py에만 있었습니다.
+    - 수정 후: 메타데이터에 reference_source가 있는 도구(여기서는 check_hash, loldrivers_vulnerable)가 UNKNOWN으로 답하면, _wrap_response가 그 sources 행을 읽고 GitHub API로 원천 저장소의 지금 커밋을 묻습니다. 동기화 커밋이 다르거나 동기화 시각이 그 커밋의 시각보다 앞서면 status older_than_source와 동기화 시각과 커밋, 원천의 커밋과 시각, 안내 문구를 reference_data_check에 넣고, 대조할 수 없으면(원천에 접근하지 못함, 동기화 커밋이 기록되지 않음) status not_compared와 동기화 시각과 커밋, 까닭, 안내 문구를 넣습니다. 원천의 지금 커밋으로 동기화된 자료에는 reference_data_check를 붙이지 않습니다. 대조 결과는 한 시간 동안 다시 씁니다.
+    - 판정은 바뀌지 않습니다. 읽는 자료는 여전히 로컬 자료입니다. SUSPICIOUS 응답, 오류 응답, 다른 도구는 그대로입니다.
+  changes:
+    - "tool_metadata: check_hash names reference_source loldrivers_vulnerable, the sources row its UNKNOWN is judged from"
+    - "ContextDB.get_source: read one sources row (url, last_sync_time, last_sync_commit)"
+    - "server._latest_source_commit: the GitHub API's current commit and time of a source repository, GITHUB_TOKEN when set, 5 second time limit"
+    - "_wrap_response: on UNKNOWN from a tool with a reference_source, add reference_data_check when the data is older than the source or could not be compared"
+  changes_ko:
+    - "tool_metadata: check_hash에 UNKNOWN 판정의 바탕인 sources 행 reference_source loldrivers_vulnerable을 적음"
+    - "ContextDB.get_source: sources 행 하나(url, last_sync_time, last_sync_commit)를 읽음"
+    - "server._latest_source_commit: GitHub API로 원천 저장소의 지금 커밋과 시각을 물음, GITHUB_TOKEN이 있으면 씀, 시간 제한 5초"
+    - "_wrap_response: reference_source가 있는 도구의 UNKNOWN에, 자료가 원천보다 낡았거나 대조하지 못했으면 reference_data_check를 더함"
+  known_issues: |
+    Only check_hash names a reference_source. check_hijackable_dll also
+    answers UNKNOWN from context.db (the hijacklibs row) and does not report
+    the comparison; check_file and the other known_good.db tools neither.
+    The release tag of the downloaded database is not stored anywhere, so
+    the comparison is with the source repository, not with the latest
+    triage-db release. A differing commit is taken as older without asking
+    whether it is an ancestor. The source request runs in the response step
+    and holds the tool's answer for up to 5 seconds once an hour. On a host
+    with no network every UNKNOWN from check_hash carries not_compared. The
+    unit tests were not run (pytest is not in the image).
+  known_issues_ko: |
+    reference_source는 check_hash에만 적었습니다. check_hijackable_dll도 context.db(hijacklibs 행)로 UNKNOWN을 내지만 대조 결과를 알리지 않고, check_file과 known_good.db를 쓰는 다른 도구도 알리지 않습니다. 받은 데이터베이스의 릴리스 태그는 어디에도 저장되지 않아, 대조 상대는 최신 triage-db 릴리스가 아니라 원천 저장소입니다. 커밋이 다르면 조상 관계를 묻지 않고 낡은 것으로 봅니다. 원천 요청은 응답 단계에서 실행되어 한 시간에 한 번 도구 응답을 최대 5초 늦춥니다. 네트워크 없는 호스트에서는 check_hash의 모든 UNKNOWN에 not_compared가 붙습니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).
+
+report-audit-read-case.patch:
+  title: "generate_report records its call in the case it read the report from"
+  title_ko: "generate_report가 보고서를 읽어 온 사건에 호출을 기록함"
+  summary: |
+    report-mcp's generate_report takes an optional case_id and reads that
+    case's data (CASE.yaml, findings, timeline, IOCs) for the report, or the
+    active case's when none is given. The shared audit writer (sift_common
+    AuditWriter.log) takes the case its caller resolved as case_dir and then
+    writes the entry to that case's audit/ with that case's id, as
+    run_command already does.
+
+    - Before: generate_report resolved the case to read from its case_id
+      argument but called audit.log without case_dir, so the writer went to
+      the active case. A report of case B made while case A was active was
+      recorded in A's audit/report-mcp.jsonl with A's id, and B had no
+      record of it.
+    - After: generate_report passes the case it read from as case_dir. The
+      entry is written to that case's audit/report-mcp.jsonl with that case's
+      id, whether the case came from case_id or from the active case. Nothing
+      is written to the active case for another case's report.
+    - The report and the response do not change, and a case_id is not
+      refused: reading another case than the active one is what the argument
+      is for.
+  summary_ko: |
+    report-mcp의 generate_report는 case_id를 선택으로 받아 그 사건의 자료(CASE.yaml, 발견 내용, 타임라인, IOC)로 보고서를 만들고, case_id가 없으면 활성 사건의 자료를 씁니다. 공통 기록기(sift_common AuditWriter.log)는 도구가 정한 사건을 case_dir로 받으면 그 사건의 audit/에 그 사건 번호로 항목을 씁니다. run_command는 이미 이렇게 씁니다.
+
+    - 수정 전: generate_report는 읽을 사건을 case_id 인자로 정하면서 audit.log에는 case_dir를 넘기지 않아, 기록기가 활성 사건으로 갔습니다. 사건 A가 활성인 상태에서 만든 사건 B의 보고서는 A의 audit/report-mcp.jsonl에 A의 사건 번호로 기록되었고, B에는 기록이 없었습니다.
+    - 수정 후: generate_report가 읽은 사건을 case_dir로 넘깁니다. 항목은 그 사건의 audit/report-mcp.jsonl에 그 사건 번호로 남습니다. 사건이 case_id에서 왔든 활성 사건에서 왔든 같습니다. 다른 사건의 보고서가 활성 사건에 기록되지 않습니다.
+    - 보고서와 응답은 바뀌지 않고, case_id를 거부하지 않습니다. 활성 사건이 아닌 사건을 읽는 것이 이 인자를 둔 까닭이기 때문입니다.
+  changes:
+    - "generate_report: pass the case it read from to audit.log as case_dir"
+  changes_ko:
+    - "generate_report: 읽은 사건을 audit.log에 case_dir로 넘김"
+  known_issues: |
+    In report-mcp only generate_report takes a case. set_case_metadata and save_report
+    write to the active case they resolve and still call audit.log without
+    case_dir; their case is found from the active_case file before
+    VHIR_CASE_DIR, while the writer looks at VHIR_CASE_DIR first, so the two
+    can differ when both are set. The entry's params still do not include
+    case_id; the case is the entry's case_id and the file it is in.
+  known_issues_ko: |
+    report-mcp에서 사건을 받는 도구는 generate_report뿐입니다. set_case_metadata와 save_report는 정한 활성 사건에 쓰면서 여전히 case_dir 없이 audit.log를 부릅니다. 이 두 도구는 사건을 active_case 파일에서 먼저 찾고 VHIR_CASE_DIR는 그 뒤에 보지만, 기록기는 VHIR_CASE_DIR를 먼저 보므로 둘이 모두 정해져 있으면 서로 다른 사건을 가리킬 수 있습니다. 항목의 params에는 여전히 case_id가 없습니다. 사건은 항목의 case_id와 그 항목이 들어간 파일로 나타납니다.
+
+register-audit-same-case.patch:
+  title: "evidence_register records its call in the case it registered the evidence in"
+  title_ko: "evidence_register가 증거를 등록한 사건에 호출 기록을 남김"
+  summary: |
+    case-mcp's tools act on the active case, which they read from the
+    machine-wide pointer ~/.vhir/active_case; `vhir case activate` in a
+    terminal, or another session, changes it. The call record writer
+    (sift_common AuditWriter) takes a case_dir, the case the caller resolved
+    when its operation started, and when it is not given resolves the active
+    case again as it writes the entry. run_command and log_external_action
+    pass it.
+
+    - Before: evidence_register resolved the active case as it started,
+      hashed the file and registered it in that case's evidence.json, and
+      called the writer with no case_dir. When the active case was switched
+      while a large file hashed, the evidence was registered in the first
+      case and the call's entry, with the second case's case_id, went to the
+      second case's audit/case-mcp.jsonl: the first case's call record had
+      no entry for the registration.
+    - After: evidence_register passes the case it resolved as it started, so
+      the entry goes to that case's audit/case-mcp.jsonl with that case's
+      case_id, whatever the active case is when the hash ends.
+    - Unchanged: the registration, the response and the host list hint (it
+      already used the case resolved at the start). With no switch, the entry
+      is written where it was.
+  summary_ko: |
+    case-mcp의 도구는 활성 사건을 대상으로 하며, 활성 사건은 기계 전체가 함께 쓰는 표시 파일 ~/.vhir/active_case에서 읽습니다. 터미널의 `vhir case activate`나 다른 세션이 이 파일을 바꿉니다. 호출 기록기(sift_common AuditWriter)는 호출한 쪽이 작업을 시작할 때 정한 사건을 case_dir로 받고, 받지 않으면 항목을 쓰는 순간 활성 사건을 다시 정합니다. run_command와 log_external_action은 이 값을 넘깁니다.
+
+    - 수정 전: evidence_register는 시작할 때 활성 사건을 정해 파일을 해시하고 그 사건의 evidence.json에 등록했지만, 기록기를 부를 때 case_dir를 넘기지 않았습니다. 큰 파일을 해시하는 동안 활성 사건이 바뀌면 증거는 첫 사건에 등록되고, 그 호출의 기록은 둘째 사건의 case_id로 둘째 사건의 audit/case-mcp.jsonl에 남았습니다. 첫 사건의 호출 기록에는 그 등록이 없었습니다.
+    - 수정 후: evidence_register가 시작할 때 정한 사건을 넘기므로, 해시가 끝날 때 활성 사건이 무엇이든 그 사건의 audit/case-mcp.jsonl에 그 사건의 case_id로 기록합니다.
+    - 그대로인 것: 등록, 응답, host_list_hint(이미 시작 때 정한 사건을 씀)는 바뀌지 않습니다. 사건이 바뀌지 않으면 기록은 전과 같은 곳에 남습니다.
+  changes:
+    - "evidence_register: pass the case it resolved as it started to audit.log (case_dir)"
+  changes_ko:
+    - "evidence_register: 시작할 때 정한 사건을 audit.log에 넘김(case_dir)"
+  known_issues: |
+    Only evidence_register is changed. export_bundle, import_bundle,
+    record_action, backup_case and prepare_host_list in case-mcp also
+    resolve the case as they start and call audit.log with no case_dir, so a
+    switch while they run still sends their entry to the case switched to.
+    The response does not say that the active case changed while the call
+    ran, and the next call acts on the new active case without saying so.
+    If the case's CASE.yaml is gone by the time the entry is written, the
+    writer records nothing and the response carries its warning, where it
+    used to write to the active case.
+  known_issues_ko: |
+    evidence_register만 고쳤습니다. case-mcp의 export_bundle, import_bundle, record_action, backup_case, prepare_host_list도 시작할 때 사건을 정하고 case_dir 없이 audit.log를 불러, 실행 중에 사건이 바뀌면 기록이 여전히 바뀐 사건으로 갑니다. 호출 도중 활성 사건이 바뀌었다는 것은 응답에 나오지 않고, 다음 호출은 알리지 않고 새 활성 사건을 대상으로 합니다. 기록하는 순간 그 사건의 CASE.yaml이 없어졌으면, 전에는 활성 사건에 기록했지만 이제는 기록하지 않고 응답에 기록기의 경고가 실립니다.
+
+refuse-other-case-read.patch:
+  title: "run_command refuses reading another case's folder"
+  title_ko: "run_command가 다른 사건 폴더를 읽는 것을 거부함"
+  summary: |
+    run_command resolves one case as it starts (the active case) and keeps
+    the run's output and call record in it. Before the command runs, each
+    argument that looks like a path is checked: an output path must be in
+    that case, and an input path (validate_input_path) must not be in the
+    system folders or the install's own. Each case has its own folder in the
+    cases dir (VHIR_CASES_DIR, ~/cases by default).
+
+    - Before: the input check looked only at its list of blocked folders. The
+      call's case reached run_command but the input check did not use it, so
+      while one case was active the command read another case's evidence,
+      call records and reports, and their content came back in the response.
+    - After: given the call's case, the input check also refuses a path in a
+      folder of the cases dir other than the call's case. Paths are compared
+      by real path, with links and .. resolved, so a link in the call's case
+      to another case's file, a relative path out of the run's folder, and a
+      case folder that is a link to a folder elsewhere (refused at that
+      folder too) are caught. The command does not run, the error names the
+      other case's folder, and the refusal is recorded in the call's case as
+      before.
+    - Unchanged: reading the call's own case, and anything outside the cases
+      dir (an evidence folder, a mount), is allowed as before, and the
+      blocked folders keep their refusal. With no case the check is not made.
+  summary_ko: |
+    run_command는 시작할 때 사건 하나(활성 사건)를 정하고 실행의 출력과 호출 기록을 그 사건에 둡니다. 명령을 실행하기 전에 경로처럼 보이는 인자마다 검사합니다. 출력 경로는 그 사건 안이어야 하고, 입력 경로(validate_input_path)는 시스템 폴더나 설치 설정 폴더 안이 아니어야 합니다. 사건마다 사건 폴더의 뿌리(VHIR_CASES_DIR, 기본은 ~/cases) 안에 자기 폴더가 있습니다.
+
+    - 수정 전: 입력 검사는 막을 폴더 목록만 보았습니다. 호출의 사건이 run_command까지 전달되었지만 입력 검사는 그 사건을 쓰지 않아, 한 사건이 활성인 상태에서 명령이 다른 사건의 증거, 호출 기록, 보고서를 읽었고 그 내용이 응답에 실렸습니다.
+    - 수정 후: 호출의 사건이 있으면 입력 검사가 사건 폴더의 뿌리 안에서 호출의 사건이 아닌 폴더에 있는 경로도 거부합니다. 경로는 링크와 ..를 해석한 실제 경로로 대조하므로, 호출의 사건 안에서 다른 사건 파일을 가리키는 링크, 실행 폴더에서 밖으로 나가는 상대 경로, 다른 곳의 폴더를 가리키는 링크인 사건 폴더(그 폴더를 직접 가리켜도 거부)도 걸립니다. 명령은 실행하지 않고, error에 다른 사건 폴더를 적으며, 거부는 전처럼 호출의 사건에 기록됩니다.
+    - 그대로인 것: 호출의 사건 자신의 자료와 사건 폴더의 뿌리 밖 자료(증거 폴더, 마운트 위치)는 전처럼 읽을 수 있고, 막을 폴더의 거부도 그대로입니다. 사건이 없으면 이 검사를 하지 않습니다.
+  changes:
+    - "validate_input_path: given the call's case_dir, refuse a path whose real path is in a folder of the cases dir other than that case's"
+    - "run_command (generic): pass the case it resolved as it started to validate_input_path"
+  changes_ko:
+    - "validate_input_path: 호출의 case_dir를 받으면, 실제 경로가 사건 폴더의 뿌리 안에서 그 사건이 아닌 폴더에 있는 경로를 거부함"
+    - "run_command(generic): 시작할 때 정한 사건을 validate_input_path에 넘김"
+  known_issues: |
+    Each argument is checked as one path, so a folder that holds other cases
+    (the cases dir itself or a folder above it, given to grep -r or find),
+    a path inside a bash -c or python -c string, and a dd if= value (checked
+    as a name in the run's folder) still read another case. Only
+    VHIR_CASES_DIR is taken as the cases dir: cases kept in ~/.vhir/cases
+    or /cases are not told apart. Before the checks, run_command hashes the
+    files the command names for its input record; a refused call does not
+    record that hash, but a file over the inline limit (1 GB) is hashed by
+    a background job that writes to the call's case's
+    audit/file-identity.jsonl. A hard link to another case's file, in the
+    call's case or outside the cases dir, is not caught. With no case, every case's
+    folder can still be read. The tool's description does not say that
+    another case's folder is refused.
+  known_issues_ko: |
+    인자 하나를 경로 하나로 검사하므로, 다른 사건을 안에 둔 폴더(사건 폴더의 뿌리 자체나 그 위 폴더를 grep -r, find에 준 경우), bash -c나 python -c 문자열 안의 경로, dd if= 값(실행 폴더 안의 이름으로 검사됨)으로는 여전히 다른 사건을 읽습니다. 사건 폴더의 뿌리로는 VHIR_CASES_DIR만 보아, ~/.vhir/cases나 /cases에 둔 사건은 가리지 못합니다. run_command는 검사 전에 명령이 가리키는 파일을 입력 기록용으로 해시합니다. 거부한 호출은 그 해시를 기록하지 않지만, 한 번에 해시하는 한도(1GB)보다 큰 파일은 백그라운드 작업이 해시해 호출의 사건 audit/file-identity.jsonl에 씁니다. 호출의 사건 안이나 사건 폴더의 뿌리 밖에 만든, 다른 사건 파일의 하드 링크는 걸리지 않습니다. 사건이 없으면 모든 사건 폴더를 여전히 읽을 수 있습니다. 도구 설명에는 다른 사건 폴더를 거부한다는 말을 적지 않았습니다.
+
+denylist-wrapped-program.patch:
+  title: "run_command refuses a denylisted program behind timeout, nice and the like"
+  title_ko: "run_command가 timeout, nice 같은 감싸는 명령 뒤의 거부 목록 프로그램도 거부함"
+  summary: |
+    run_command has a hard denylist (security.yaml denied_binaries: mkfs,
+    shutdown, kill, env, printenv, nc, ...) that it checks before a command
+    runs, and refuses with "This restriction cannot be overridden". The same
+    server already finds the program a command runs behind a wrapper
+    (mounts.tool_of: sudo, nice, nohup, time, timeout, stdbuf, with their
+    options and option values) to record mounts and acquisitions.
+
+    - Before: the denylist was checked only against the command's first
+      name. timeout 5 printenv and nice printenv ran printenv and returned
+      the backend's environment, while printenv alone was refused.
+    - After: run_command also checks the program tool_of finds behind the
+      wrappers. A denylisted one is refused before anything runs, with the
+      policy error naming the program and the wrapper, and the refusal is
+      recorded in the call record as before. tool_of now also skips the
+      values of sudo's long options (--user root), sudo's VAR=value
+      settings, and the values of time -f and -o.
+    - Unchanged: a program not on the denylist runs behind a wrapper as
+      before (timeout -s KILL 5 uname -s, nice -n 10 uname -s), and the
+      first-name check and its message stay the same.
+  summary_ko: |
+    run_command는 명령을 실행하기 전에 강제 거부 목록(security.yaml denied_binaries: mkfs, shutdown, kill, env, printenv, nc 등)을 대조하고, "This restriction cannot be overridden"이라며 거부합니다. 같은 서버는 마운트와 수집 기록을 위해, 감싸는 명령(sudo, nice, nohup, time, timeout, stdbuf와 그 옵션, 옵션 값) 뒤에서 실제로 실행될 프로그램을 이미 찾습니다(mounts.tool_of).
+
+    - 수정 전: 거부 목록을 명령의 첫 이름에만 대조했습니다. printenv만 주면 거부됐지만, timeout 5 printenv와 nice printenv는 printenv를 실행해 백엔드 환경 변수를 돌려주었습니다.
+    - 수정 후: run_command가 tool_of로 찾은 감싸는 명령 안쪽 프로그램도 거부 목록과 대조합니다. 거부 목록에 있으면 아무것도 실행하기 전에 거부하고, 보안 정책 오류에 그 프로그램과 감싸는 명령의 이름을 적으며, 거부는 전처럼 호출 기록에 남습니다. tool_of는 이제 sudo의 긴 옵션 값(--user root), sudo의 VAR=value 설정, time -f와 -o의 값도 건너뜁니다.
+    - 그대로인 것: 거부 목록에 없는 프로그램은 감싸는 명령 뒤에서도 전처럼 실행되고(timeout -s KILL 5 uname -s, nice -n 10 uname -s), 첫 이름 검사와 그 문구도 그대로입니다.
+  changes:
+    - "run_command (generic): check the denylist on the program behind the wrappers (mounts.tool_of) as well as on the first name"
+    - "mounts.tool_of: skip the values of sudo's long options, sudo's VAR=value settings, and the values of time -f and -o"
+  changes_ko:
+    - "run_command(generic): 첫 이름뿐 아니라 감싸는 명령 안쪽 프로그램(mounts.tool_of)도 거부 목록과 대조함"
+    - "mounts.tool_of: sudo의 긴 옵션 값, sudo의 VAR=value 설정, time -f와 -o의 값을 건너뜀"
+  known_issues: |
+    Only the server's own wrapper list is stripped. Other programs in this
+    image that run a program (setsid, chrt, taskset, ionice, flock,
+    setarch, chroot, nsenter, runuser, su, xargs) are not: setsid -w
+    printenv, chrt -o 0 printenv and taskset 1 printenv returned the
+    environment after the patch (the others were not run). Shell strings (bash -c
+    printenv) and interpreter code (python -c) are not looked into and were
+    not dealt with here. The refusal still says the restriction cannot be
+    overridden, and the tool's description still lists only some of the
+    denied programs. The tool_of change also makes the mount and acquisition
+    records see the tool behind sudo --user and time -o.
+  known_issues_ko: |
+    서버가 이미 정한 감싸는 명령 목록만 벗깁니다. 이 이미지에 있는, 다른 프로그램을 실행하는 다른 명령(setsid, chrt, taskset, ionice, flock, setarch, chroot, nsenter, runuser, su, xargs)은 벗기지 않습니다. patch 뒤에도 setsid -w printenv, chrt -o 0 printenv, taskset 1 printenv가 환경 변수를 돌려주었습니다(나머지는 실행하지 않았습니다). 셸 문자열(bash -c printenv)과 인터프리터 코드(python -c)는 들여다보지 않으며, 이번에 다루지 않았습니다. 거부 응답은 여전히 이 제한은 풀 수 없다고 적고, 도구 설명은 여전히 거부 대상 가운데 일부만 적습니다. tool_of를 고쳐 마운트와 수집 기록도 sudo --user와 time -o 뒤의 도구를 알아봅니다.

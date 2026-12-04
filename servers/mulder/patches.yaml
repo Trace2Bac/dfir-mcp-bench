@@ -174,3 +174,116 @@ record-call-outcome.patch:
     status for run_volatility stays success.
   known_issues_ko: |
     error_response와 tool_response로 쓰는 항목만 바뀝니다. log_tool_call을 직접 부르는 77곳(scan_evidence, audit_tool_coverage 등)과 windowed_response, audited_tool 데코레이터는 여전히 결과를 적지 않고, 데코레이터의 예외 길은 여전히 output_hash "error"만 적고 문구를 남기지 않습니다. tool_response는 error_type과 error_message만 옮겨, 이유를 다른 키에 두는 결과(run_volatility의 header_only는 message에 둠)는 status만 남고 이유가 빠집니다. run_volatility는 Volatility stderr의 앞 300자를 error_message로 삼는데, 이 PoC에서는 그 300자가 진행 표시 줄이라 기록에도 응답과 같은 글이 남고 이유는 error_type에만 있습니다. run_volatility 응답의 최상위 status는 여전히 success입니다.
+
+sqlite-open-copy.patch:
+  title: "Reading an evidence SQLite database leaves its folder as it was"
+  title_ko: "증거 SQLite DB를 읽어도 그 폴더가 그대로 남음"
+  summary: |
+    mulder opens SQLite databases through readonly_sqlite_uri, which builds
+    file:<escaped path>?mode=ro. parse_android_artifacts and
+    parse_ios_artifacts query the databases they find through
+    _query_sqlite_safe.
+
+    - Before: _query_sqlite_safe opened the database in the evidence folder
+      in place, with mode=ro alone. mode=ro does not stop SQLite from creating
+      the -shm of a database in WAL mode, so reading an Android mmssms.db with
+      its -wal created mmssms.db-shm next to it in the evidence folder.
+      immutable=1 would create no file but skips what is only in -wal (here
+      the sixth SMS).
+    - After: a new helper, evidence_sqlite_copy, copies the database and any
+      -wal, -shm and -journal into a new temporary folder, checks each copy
+      against its original by size and SHA-256, and removes the folder
+      afterwards. _query_sqlite_safe runs its query on that copy, so SQLite
+      still reads -wal (all six SMS) and its -shm is made in the temporary
+      folder. A copy that cannot be made or differs is not used: the query
+      returns no rows, as it already did for a database that would not open.
+    - Nothing else changes: the response and the indexed text are the same.
+  summary_ko: |
+    mulder는 SQLite DB를 readonly_sqlite_uri로 엽니다. 이 함수는 file:<이스케이프한 경로>?mode=ro를 만듭니다. parse_android_artifacts와 parse_ios_artifacts는 찾은 DB를 _query_sqlite_safe로 조회합니다.
+
+    - 수정 전: _query_sqlite_safe가 증거 폴더의 DB를 사본 없이 mode=ro만 주어 열었습니다. mode=ro는 WAL 모드 DB의 -shm을 SQLite가 만드는 것을 막지 않아, -wal이 함께 있는 안드로이드 mmssms.db를 읽으면 증거 폴더의 DB 옆에 mmssms.db-shm이 생겼습니다. immutable=1이면 파일은 생기지 않지만 -wal에만 있는 내용(여기서는 6번째 SMS)을 읽지 않습니다.
+    - 수정 후: 새 도우미 evidence_sqlite_copy가 DB와 있는 -wal, -shm, -journal을 새 임시 폴더에 복사하고, 사본마다 원래 파일과 크기와 SHA-256으로 대조하며, 조회가 끝나면 그 폴더를 지웁니다. _query_sqlite_safe는 그 사본에서 조회하므로 SQLite는 여전히 -wal을 읽고(SMS 6건 모두), -shm은 임시 폴더에 생깁니다. 복사하지 못했거나 원래 파일과 다른 사본은 쓰지 않습니다. 그때 조회는 열리지 않는 DB에서 전부터 그랬듯 빈 결과를 돌려줍니다.
+    - 응답과 색인되는 글은 바뀌지 않습니다.
+  changes:
+    - "evidence_sqlite_copy: copies a database and its -wal, -shm and -journal into a new temporary folder, checks each copy against its original by size and SHA-256, and removes the folder afterwards"
+    - "_query_sqlite_safe (parse_android_artifacts, parse_ios_artifacts): queries that copy instead of the file in the evidence folder"
+  changes_ko:
+    - "evidence_sqlite_copy: DB와 그 -wal, -shm, -journal을 새 임시 폴더에 복사하고, 사본마다 원래 파일과 크기와 SHA-256으로 대조하며, 끝나면 그 폴더를 지움"
+    - "_query_sqlite_safe(parse_android_artifacts, parse_ios_artifacts): 증거 폴더의 파일 대신 그 사본에서 조회"
+  known_issues: |
+    Only _query_sqlite_safe changes. Two other places still open a database
+    in the evidence folder in place with mode=ro alone: _resolve_ios_manifest
+    (Manifest.db of an iOS backup) and decrypt_app_data (each .db, .sqlite
+    and .sqlitedb under the folder), as does _try_sqlcipher with no read-only
+    setting at all. A copy that fails or differs is dropped without a word in
+    the response, as a database that would not open already was. The
+    docstring of readonly_sqlite_uri still says nothing is written into the
+    evidence tree. The copy takes the database's size again on disk and the
+    time to read it twice.
+  known_issues_ko: |
+    _query_sqlite_safe만 바뀝니다. _resolve_ios_manifest(iOS 백업의 Manifest.db)와 decrypt_app_data(폴더 아래의 .db, .sqlite, .sqlitedb)는 여전히 증거 폴더의 DB를 사본 없이 mode=ro만 주어 열고, _try_sqlcipher는 읽기 전용 지정 없이 엽니다. 복사에 실패했거나 원래 파일과 다른 사본은 응답에 아무 말 없이 빠집니다. 열리지 않는 DB가 전부터 그렇게 빠지던 것과 같습니다. readonly_sqlite_uri의 docstring은 여전히 증거 폴더에 아무것도 쓰지 않는다고 적습니다. 사본은 DB 크기만큼 디스크를 더 쓰고, 원래 파일을 두 번 읽는 시간이 듭니다.
+
+job-state-in-composite.patch:
+  title: "Composite tools say which background jobs had not finished"
+  title_ko: "합성 도구가 끝나지 않은 백그라운드 작업을 알림"
+  summary: |
+    start_extraction_batch runs slow extraction tools (run_fls,
+    run_volatility_batch and others) in the server's background job store
+    (JobStore), which indexes their output into the case database as sources
+    (tsk.filelist and others). Its answer says to continue with fast
+    analysis, composite tools included. The composite tools read those
+    sources and end through the shared helpers _check_missing_sources and
+    finalize_composite_result.
+
+    - Before: no composite tool looked at the job store. Called while a job
+      that fills a source it reads was still running, find_file_staging
+      answered success with 0 results and listed tsk.filelist as missing
+      with the suggestion run_fls, the same answer as for a case where
+      run_fls was never run. The cached source list was cleared only by a
+      composite call that indexed results, so after the job had finished a
+      second call, of the same or another composite tool, still answered
+      from the list taken while the job ran.
+    - After: JobStore.job_snapshots() gives each job's ID, batch, tool,
+      status, error and end time. finalize_composite_result lists under
+      background_jobs the jobs that fill a source the tool reads (by
+      TOOL_SOURCE_PREFIXES, or by the tool its missing-source suggestion
+      names) and had not ended when the tool started (its t0): pending,
+      running or deferred jobs, and jobs that ended while the call was
+      reading, marked ended_during_call. It then adds complete false and a
+      warning, and a missing source such a job will fill gives its job_id,
+      batch_id and job_status and suggests check_extraction_status(batch_id)
+      instead of a new run. The cached source list is read again when a job
+      has ended since it was taken.
+    - Nothing else changes: status, results and the coverage fields stay as
+      they were, and a call with no such job answers as before.
+  summary_ko: |
+    start_extraction_batch는 느린 추출 도구(run_fls, run_volatility_batch 등)를 서버의 백그라운드 작업 저장소(JobStore)에서 돌리고, 저장소는 그 출력을 사건 DB의 출처(tsk.filelist 등)로 적재합니다. 이 도구의 응답은 합성 도구를 포함한 빠른 분석을 이어 가라고 안내합니다. 합성 도구는 그 출처를 읽고 공통 함수 _check_missing_sources와 finalize_composite_result를 거쳐 응답을 만듭니다.
+
+    - 수정 전: 어느 합성 도구도 작업 저장소를 보지 않았습니다. 읽는 출처를 채우는 작업이 아직 도는 동안 부른 find_file_staging은 success와 0건을 돌려주고 tsk.filelist를 빠진 출처로 들며 run_fls를 권했습니다. run_fls를 한 번도 돌리지 않은 사건과 같은 응답이었습니다. 캐시한 출처 목록은 결과를 적재한 합성 호출만 비웠기 때문에, 작업이 끝난 뒤 같은 합성 도구나 다른 합성 도구를 다시 불러도 작업이 돌던 때의 목록으로 답했습니다.
+    - 수정 후: JobStore.job_snapshots()가 작업마다 ID, 묶음, 도구, 상태, 오류, 끝난 시각을 줍니다. finalize_composite_result는 도구가 읽는 출처를 채우는 작업(TOOL_SOURCE_PREFIXES로, 또는 빠진 출처의 suggestion이 가리키는 도구로 판단) 가운데 도구가 읽기 시작할 때(t0) 끝나지 않은 작업을 background_jobs에 싣습니다. 대기, 실행 중, 미룸 상태의 작업과, 호출이 읽는 동안 끝난 작업(ended_during_call 표시)입니다. 그러면 complete false와 warning을 붙이고, 그런 작업이 채울 빠진 출처에는 job_id, batch_id, job_status를 싣고 새 실행 대신 check_extraction_status(batch_id)를 권합니다. 출처 목록을 캐시한 뒤 끝난 작업이 있으면 목록을 다시 읽습니다.
+    - status, results, 출처 범위 칸은 그대로이고, 그런 작업이 없는 호출은 전과 같은 응답을 돌려줍니다.
+  changes:
+    - "JobStore.job_snapshots: returns each job's job_id, batch_id, tool, status, error and end time"
+    - "finalize_composite_result (all composite tools): lists the background jobs that fill a source the tool reads and had not ended when it started, with complete false and a warning"
+    - "finalize_composite_result: a missing source such a job will fill names the job and suggests check_extraction_status(batch_id) instead of a new run"
+    - "_get_cached_sources: reads the source list again when a background job has ended since it was taken"
+  changes_ko:
+    - "JobStore.job_snapshots: 작업마다 job_id, batch_id, tool, status, error, 끝난 시각을 돌려줌"
+    - "finalize_composite_result(모든 합성 도구): 도구가 읽는 출처를 채우는 백그라운드 작업 가운데 읽기 시작할 때 끝나지 않은 작업을 싣고, complete false와 warning을 붙임"
+    - "finalize_composite_result: 그런 작업이 채울 빠진 출처에 그 작업을 싣고, 새 실행 대신 check_extraction_status(batch_id)를 권함"
+    - "_get_cached_sources: 목록을 캐시한 뒤 끝난 백그라운드 작업이 있으면 출처 목록을 다시 읽음"
+  known_issues: |
+    A job that failed before the composite call is not listed: the job store
+    keeps finished batches of earlier cases and does not record a batch's
+    case, so its source is still shown as missing with the suggestion to
+    run the tool, as before. Unfinished jobs need no case: the server
+    refuses to switch cases while a batch has active jobs. A job is matched
+    to a source only through TOOL_SOURCE_PREFIXES or the tool named in a
+    missing-source suggestion, so a job of a tool absent from both (for
+    example run_plaso refilling a plaso.timeline that already exists) is
+    not listed. The start_extraction_batch hint, the progress answers
+    without job_id (start_extraction_batch, check_extraction_status) and
+    get_investigation_summary are unchanged. A composite result indexed
+    under composite.* while a job ran is stored without the job state.
+  known_issues_ko: |
+    합성 도구 호출 전에 실패로 끝난 작업은 싣지 않습니다. 작업 저장소는 앞선 사건의 끝난 묶음도 남기는데 묶음의 사건을 기록하지 않아서, 그 출처는 전처럼 빠진 출처로 나오고 도구를 실행하라고 권합니다. 끝나지 않은 작업은 사건을 따질 필요가 없습니다. 묶음에 끝나지 않은 작업이 있으면 서버가 사건 전환을 거부하기 때문입니다. 작업과 출처는 TOOL_SOURCE_PREFIXES나 빠진 출처의 suggestion이 가리키는 도구로만 짝지으므로, 둘 다에 없는 도구의 작업(예: 이미 있는 plaso.timeline을 다시 채우는 run_plaso)은 싣지 않습니다. start_extraction_batch의 안내, job_id가 없는 진행 응답(start_extraction_batch, check_extraction_status), get_investigation_summary는 바뀌지 않습니다. 작업이 도는 동안 composite.*로 적재된 합성 결과에는 작업 상태가 남지 않습니다.

@@ -1,0 +1,182 @@
+diff --git a/packages/windows-triage/src/windows_triage/db/context.py b/packages/windows-triage/src/windows_triage/db/context.py
+index 68fd092..3713b3f 100644
+--- a/packages/windows-triage/src/windows_triage/db/context.py
++++ b/packages/windows-triage/src/windows_triage/db/context.py
+@@ -573,6 +573,17 @@ class ContextDB:
+ 
+     # ==================== Statistics ====================
+ 
++    def get_source(self, name: str) -> dict | None:
++        """The sources row of one data source: its URL, sync time and sync commit."""
++        conn = self.connect()
++        try:
++            row = conn.execute(
++                "SELECT * FROM sources WHERE name = ?", (name,)
++            ).fetchone()
++        except sqlite3.OperationalError:
++            return None
++        return dict(row) if row else None
++
+     def get_stats(self) -> dict:
+         """Get database statistics."""
+         conn = self.connect()
+diff --git a/packages/windows-triage/src/windows_triage/server.py b/packages/windows-triage/src/windows_triage/server.py
+index b1c85d0..cb507f9 100644
+--- a/packages/windows-triage/src/windows_triage/server.py
++++ b/packages/windows-triage/src/windows_triage/server.py
+@@ -44,8 +44,11 @@ from __future__ import annotations
+ import atexit
+ import json
+ import logging
++import os
+ import re
+ import time
++import urllib.request
++from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any
+ 
+@@ -80,6 +83,46 @@ from .tool_metadata import DEFAULT_METADATA, TOOL_METADATA
+ 
+ logger = logging.getLogger(__name__)
+ 
++# How long a source comparison is reused, and how long one GitHub request may take.
++SOURCE_CHECK_TTL = 3600
++SOURCE_CHECK_TIMEOUT = 5
++
++
++def _latest_source_commit(url: str) -> tuple[str, str | None]:
++    """The SHA and commit time of the default branch's head of a GitHub repository."""
++    m = re.match(r"https://github\.com/([^/]+/[^/.]+)", url or "")
++    if not m:
++        raise ValueError(f"not a GitHub repository: {url}")
++    headers = {"Accept": "application/vnd.github+json"}
++    token = os.environ.get("GITHUB_TOKEN")
++    if token:
++        headers["Authorization"] = f"Bearer {token}"
++    req = urllib.request.Request(
++        f"https://api.github.com/repos/{m.group(1)}/commits/HEAD", headers=headers
++    )
++    with urllib.request.urlopen(req, timeout=SOURCE_CHECK_TIMEOUT) as resp:
++        data = json.loads(resp.read())
++    return data["sha"], data.get("commit", {}).get("committer", {}).get("date")
++
++
++def _as_utc(value: str | None) -> datetime | None:
++    """A sync time (UTC, as SQLite writes it) or an ISO 8601 commit time, in UTC."""
++    try:
++        t = datetime.fromisoformat(value.replace("Z", "+00:00"))
++    except (AttributeError, ValueError):
++        return None
++    return t.astimezone(timezone.utc) if t.tzinfo else t.replace(tzinfo=timezone.utc)
++
++
++def _older_than_source(
++    commit: str, synced: str | None, source_commit: str, source_time: str | None
++) -> bool:
++    """The sync is at another commit than the source's head, or before that commit's time."""
++    if commit != source_commit:
++        return True
++    synced_at, source_at = _as_utc(synced), _as_utc(source_time)
++    return bool(synced_at and source_at and synced_at < source_at)
++
+ 
+ def _is_path(name: str) -> bool:
+     """A process name given with its folder (a separator), not just in another case."""
+@@ -409,6 +452,7 @@ class WindowsTriageServer:
+             raise DatabaseError(f"Failed to initialize databases: {e}") from e
+ 
+         self._audit = AuditWriter("windows-triage-mcp")
++        self._source_checks: dict[str, tuple[float, dict | None]] = {}
+         self._register_tools()
+ 
+     def close_databases(self) -> None:
+@@ -458,8 +502,75 @@ class WindowsTriageServer:
+         if "error" not in result:
+             result["caveats"] = meta["caveats"]
+             result["interpretation_constraint"] = meta["interpretation_constraint"]
++            source = meta.get("reference_source")
++            if source and result.get("verdict") == "UNKNOWN":
++                check = self._reference_data_check(source)
++                if check:
++                    result["reference_data_check"] = check
+         return result
+ 
++    def _reference_data_check(self, source: str) -> dict | None:
++        """Compare a context.db source's sync commit and time with its source repository.
++
++        None when the sync is at the source's current commit and not before its time;
++        otherwise the status, the local sync point and a note.
++        """
++        cached = self._source_checks.get(source)
++        if cached and time.monotonic() - cached[0] < SOURCE_CHECK_TTL:
++            return cached[1]
++
++        row = self.context_db.get_source(source) or {}
++        local = {
++            "source": source,
++            "source_url": row.get("url"),
++            "last_sync_time": row.get("last_sync_time"),
++            "last_sync_commit": row.get("last_sync_commit"),
++        }
++        synced = (
++            f"the local {source} data in context.db, synced "
++            f"{local['last_sync_time'] or '(no time recorded)'} from commit "
++            f"{local['last_sync_commit'] or '(none recorded)'}"
++        )
++        check: dict | None
++        latest = latest_time = None
++        if not row or not local["last_sync_commit"]:
++            reason = "context.db records no sync commit for this source"
++        else:
++            reason = None
++            try:
++                latest, latest_time = _latest_source_commit(local["source_url"])
++            except Exception as e:
++                reason = f"could not reach the source: {e}"
++        if reason:
++            check = {
++                "status": "not_compared",
++                **local,
++                "reason": reason,
++                "note": (
++                    f"This UNKNOWN came from {synced}. It could not be compared "
++                    f"with the source ({reason}), so entries the source listed "
++                    "after that sync would not be found."
++                ),
++            }
++        elif not _older_than_source(
++            local["last_sync_commit"], local["last_sync_time"], latest, latest_time
++        ):
++            check = None
++        else:
++            check = {
++                "status": "older_than_source",
++                **local,
++                "source_commit": latest,
++                "source_commit_time": latest_time,
++                "note": (
++                    f"This UNKNOWN came from {synced}, older than the source's "
++                    f"current commit {latest} ({latest_time}); it may be "
++                    "listed in the current data."
++                ),
++            }
++        self._source_checks[source] = (time.monotonic(), check)
++        return check
++
+     def _validate_databases(self) -> None:
+         """Validate that databases are accessible and have expected tables.
+ 
+diff --git a/packages/windows-triage/src/windows_triage/tool_metadata.py b/packages/windows-triage/src/windows_triage/tool_metadata.py
+index 0fa2a22..dfd6f62 100644
+--- a/packages/windows-triage/src/windows_triage/tool_metadata.py
++++ b/packages/windows-triage/src/windows_triage/tool_metadata.py
+@@ -49,6 +49,8 @@ TOOL_METADATA: dict[str, dict[str, list[str] | str]] = {
+             "Does not check general malware — use threat intel for that",
+         ],
+         "interpretation_constraint": "Not found does not mean safe",
++        # context.db sources row an UNKNOWN verdict is judged from
++        "reference_source": "loldrivers_vulnerable",
+     },
+     "analyze_filename": {
+         "caveats": [

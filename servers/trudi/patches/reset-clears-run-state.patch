@@ -1,0 +1,146 @@
+diff --git a/core/execution_log.py b/core/execution_log.py
+index 8b04e04..84e31fc 100644
+--- a/core/execution_log.py
++++ b/core/execution_log.py
+@@ -574,6 +574,9 @@ class ExecutionLog:
+         self._owns_beacon: bool = False
+         self._flush_count: int = 0
+         self._trace_missing_noted: bool = False
++        # Bumped whenever the in-memory state starts to belong to another
++        # investigation run, so per-run state kept elsewhere can drop itself.
++        self._run_gen: int = 0
+ 
+     @contextmanager
+     def transaction(self):
+@@ -868,6 +871,8 @@ class ExecutionLog:
+                 existing_id = data.get("case_id")
+                 if existing_id == case_id:
+                     entries = data.get("entries", [])
++                    if (case_id, path) != (self._case_id, self._path):
++                        self._run_gen += 1
+                     self._entries = entries
+                     self._seq = max((e.get("call_id", 0) for e in entries), default=0)
+                     self._case_id = case_id
+@@ -892,25 +897,10 @@ class ExecutionLog:
+                 pass  # file doesn't exist — normal for a new case
+             except (json.JSONDecodeError, ValueError) as e:
+                 _warn(f"trace file corrupted at {path}, starting fresh: {e}")
+-            self._entries = []
+             self._seq = 0
+-            self._last_dair_cid = 0
+             self._case_id = case_id
+             self._path = path
+-            # Default to Triage — the DAIR spec says every investigation starts
+-            # there ("with a confirmed positive detection already in hand"),
+-            # so every entry from session start should be stamped with a phase.
+-            # The first dair_assess will reconcile if the agent's declared
+-            # current_phase differs.
+-            self._dair_seen = False
+-            self._current_phase = "Triage"
+-            self._phase_stack = [{
+-                "phase": "Triage",
+-                "entry_reason": "session_start_default",
+-                "depth": 0,
+-            }]
+-            self._index_version += 1
+-            self._cached_index = None
++            self._start_run()
+             self._sync_shared_counter()
+             self._owns_beacon = bool(save_session)
+             self._flush_count = 0
+@@ -920,6 +910,34 @@ class ExecutionLog:
+                 self._save_session()
+             return 0
+ 
++    def _start_run(self) -> None:
++        """Empty in-memory state for a new investigation run. Must be called
++        under self._lock."""
++        self._entries = []
++        self._last_dair_cid = 0
++        # Default to Triage — the DAIR spec says every investigation starts
++        # there ("with a confirmed positive detection already in hand"),
++        # so every entry from session start should be stamped with a phase.
++        # The first dair_assess will reconcile if the agent's declared
++        # current_phase differs.
++        self._dair_seen = False
++        self._current_phase = "Triage"
++        self._phase_stack = [{
++            "phase": "Triage",
++            "entry_reason": "session_start_default",
++            "depth": 0,
++        }]
++        self._index_version += 1
++        self._cached_index = None
++        self._run_gen += 1
++
++    def clear_run(self) -> None:
++        """Drop the in-memory run after its trace file was deleted by a case
++        reset. The path stays bound so the reset call itself is recorded, and
++        call ids keep counting up."""
++        with self._lock:
++            self._start_run()
++
+     def _sync_shared_counter(self) -> None:
+         """Write the shared counter file to match self._seq + 1.
+ 
+diff --git a/core/middleware.py b/core/middleware.py
+index 2c6b125..2b269dc 100644
+--- a/core/middleware.py
++++ b/core/middleware.py
+@@ -233,6 +233,21 @@ REPEAT_BLOCK_AFTER = int(os.environ.get("TRUDI_REPEAT_BLOCK_AFTER") or "4")
+ _REPEAT_MAX_KEYS = 512
+ # key -> {"result_hash": str, "identical": int}
+ _repeat_state: dict = {}
++# The execution log's run the counts above belong to.
++_repeat_run = {"gen": None}
++
++
++def _repeat_sync() -> None:
++    """Drop counts left by an earlier investigation run."""
++    try:
++        from core.execution_log import log
++        gen = log._run_gen
++    except Exception:
++        return
++    if _repeat_run["gen"] != gen:
++        _repeat_state.clear()
++        _repeat_run["gen"] = gen
++
+ 
+ # Volatile result keys that differ on every run of an otherwise identical call.
+ # enrich()'s interpretive fields now live under the `_metadata` sub-object,
+@@ -263,6 +278,7 @@ def _repeat_precheck(key: str, tool_name: str) -> str:
+     same result REPEAT_BLOCK_AFTER times; else ''. Fail-open."""
+     if not REPEAT_GATE_ENABLED or REPEAT_BLOCK_AFTER <= 0:
+         return ""
++    _repeat_sync()
+     st = _repeat_state.get(key)
+     if st and st["identical"] >= REPEAT_BLOCK_AFTER:
+         n = st["identical"] + 1
+@@ -285,6 +301,7 @@ def _repeat_update(key: str, tool_name: str, payload: dict) -> str:
+     if not REPEAT_GATE_ENABLED:
+         return ""
+     try:
++        _repeat_sync()
+         h = _result_hash(payload)
+         st = _repeat_state.get(key)
+         if st is None or st["result_hash"] != h:
+diff --git a/tools/misc.py b/tools/misc.py
+index 0c13bae..616ef0e 100644
+--- a/tools/misc.py
++++ b/tools/misc.py
+@@ -2407,6 +2407,14 @@ def clear_case_run(case_dir: str) -> dict:
+             except OSError as e:
+                 errors.append(str(e))
+ 
++    # The live trace was in this case and is gone: drop its in-memory run too,
++    # or the next record writes the earlier entries back and readers see them.
++    from core.execution_log import log
++    trace = os.path.abspath(log._path) if log._path else ""
++    root = os.path.abspath(case_dir)
++    if trace and trace.startswith(root + os.sep) and not os.path.exists(trace):
++        log.clear_run()
++
+     session = os.path.join(trudi_cache_dir(), "session.json")
+     if os.path.exists(session):
+         try:

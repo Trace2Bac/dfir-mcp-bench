@@ -363,6 +363,7 @@ async def _session(
     env: dict[str, str],
     errlog: TextIO,
     extra_env: dict[str, str] | None = None,
+    saved: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     argv = shlex.split(command)
     # The server gets the container's environment (the image's ENV such as tool
@@ -447,6 +448,9 @@ async def _session(
         if not restart:
             break
         stopped = time.monotonic()
+    if saved is not None:
+        # The env with the steps' saved values (${JOB} and the like), for paths read after the run.
+        saved.update(env)
     return {"model_given": given, "steps": calls}
 
 
@@ -763,11 +767,12 @@ def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=nt) as tmp:
         with _prepared(tmp, poc, cond, server_cmd) as prep:
             env = prep["env"]
+            after: dict[str, str] = {}
             before = _pids()
             with open(Path(tmp, "server.log"), "w", **({"encoding": "utf-8"} if nt else {})) as errlog:
                 try:
                     record = asyncio.run(
-                        _session(prep["command"], poc["steps"], env, errlog, prep["extra"] if nt else None)
+                        _session(prep["command"], poc["steps"], env, errlog, prep["extra"] if nt else None, after)
                     )
                 finally:
                     _reap(before)
@@ -782,10 +787,11 @@ def _run_condition(poc: dict[str, Any], cond: dict[str, Any], server_cmd: str) -
             if key and key not in texts:
                 texts[key] = _read_after(Path(_fill(key, env)))
         # Files an experiment keeps (BENCH_KEEP_FILES, one path a line, ${DB_DIR}
-        # and the like filled in), such as the server's call record.
+        # and the like filled in, and the steps' saved values such as ${JOB}),
+        # such as the server's call record.
         kept: dict[str, bytes | None] = {}
         for key in filter(None, (k.strip() for k in os.environ.get("BENCH_KEEP_FILES", "").splitlines())):
-            path = Path(_fill(key, env))
+            path = Path(_fill(key, after or env))
             kept[key] = path.read_bytes() if path.is_file() else None
         log = Path(tmp, "server.log").read_text(errors="replace", **({"encoding": "utf-8"} if nt else {}))
     run = {
@@ -1624,6 +1630,19 @@ def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
     return result
 
 
+def _kept_names(keys: list[str]) -> dict[str, Path]:
+    """The name each kept file is stored under: its file name, or, when files kept in one run
+    share a file name, as many of its last path parts as tell them apart (${VAR} as VAR)."""
+    parts = {k: [p for p in Path(re.sub(r"\$\{(\w+)\}", r"\1", k)).parts if p not in ("/", ".", "..")] for k in keys}
+    names = {}
+    for key, own in parts.items():
+        n = 1
+        while n < len(own) and sum(other[-n:] == own[-n:] for other in parts.values()) > 1:
+            n += 1
+        names[key] = Path(*own[-n:])
+    return names
+
+
 def run_poc(poc_file: str, out_dir: str, with_model: bool = True, models: list[str] | None = None) -> dict[str, Any]:
     poc = yaml.safe_load(Path(poc_file).read_text())
     server_cmd = os.environ["BENCH_SERVER_CMD"]
@@ -1674,8 +1693,9 @@ def run_poc(poc_file: str, out_dir: str, with_model: bool = True, models: list[s
         # The last attempt's kept files, under files/ (files/<condition>/ with more than one condition).
         result["kept_files"] = {}
         for name, files in kept.items():
+            stored = _kept_names([key for key, data in files.items() if data is not None])
             for key, data in files.items():
-                rel = Path("files", *([name] if len(kept) > 1 else []), Path(key).name)
+                rel = Path("files", *([name] if len(kept) > 1 else []), stored.get(key, Path(key).name))
                 if data is not None:
                     (out / rel).parent.mkdir(parents=True, exist_ok=True)
                     (out / rel).write_bytes(data)

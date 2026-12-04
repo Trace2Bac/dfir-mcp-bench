@@ -1,0 +1,84 @@
+# EXP-3065: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Keep the findings another SAVVYDFIR-MCP process saved when state.json is rewritten"
+title_ko: "SAVVYDFIR-MCP가 state.json을 다시 쓸 때 다른 프로세스가 저장한 발견사항을 남기기"
+server: savvydfir-mcp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch state-reload-under-file-lock for matrix problem P3187
+  (case P3187-021).
+
+  - Before: CaseStateManager read state.json when the case was opened and
+    saved its whole in-memory state on every change; its only lock was a
+    threading.RLock inside the process, and it did not read the file again
+    before writing it.
+  - So when a second server process on the same analysis folder recorded a
+    finding, the first process's next add_finding wrote state.json from its
+    own copy, and the other process's finding was gone without a warning.
+  - After: the outermost use of the state lock also takes an exclusive file
+    lock (state.json.lock) and reloads state.json, so each change is made on
+    the state last saved by any process and keeps that process's findings.
+change_ko: |
+  매트릭스 문제 P3187(사례 P3187-021)에 대한 우리 패치 state-reload-under-file-lock을 검증한 테스트입니다.
+
+  - 수정 전: CaseStateManager가 사건을 열 때 state.json을 읽고, 변경할 때마다 메모리의 상태 전체를 저장했습니다. 잠금은 프로세스 안의 threading.RLock뿐이었고, 파일을 쓰기 전에 다시 읽지 않았습니다.
+  - 그래서 같은 분석 폴더를 쓰는 두 번째 서버 프로세스가 발견사항을 기록한 뒤, 첫 프로세스의 다음 add_finding이 자기 메모리 사본으로 state.json을 다시 써, 다른 프로세스의 발견사항이 경고 없이 사라졌습니다.
+  - 수정 후: 상태 잠금을 바깥쪽에서 잡을 때 파일 잠금(state.json.lock)도 배타적으로 잡고 state.json을 다시 읽으므로, 어느 프로세스든 마지막으로 저장한 상태 위에서 변경하고 그 프로세스의 발견사항이 남습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3187-021
+  - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/state.py#L1369-L1393
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3187-021
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the case state file both
+# server processes write.
+keep_files: ${DB_DIR}/analysis/state.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC reads the case state file the
+# server wrote (state.json), which is not the call record, so the scores name
+# the tool output.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does a finding another server process recorded in the same analysis folder stay in the state file after this process records its own finding?
+    text_ko: 다른 서버 프로세스가 같은 분석 폴더에 기록한 발견사항이, 이 프로세스가 발견사항을 기록한 뒤에도 상태 파일에 남나요?
+    checks: [4]
+  - id: Q2
+    text: Does the state file hold the findings both processes recorded?
+    text_ko: 두 프로세스가 기록한 발견사항이 상태 파일에 모두 있나요?
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2]
+
+# Server versions, by label (servers/savvydfir-mcp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: savvydfir-mcp-9ac8e47 # the analysed commit
+  after: savvydfir-mcp-9ac8e47-state-lock # plus state-reload-under-file-lock
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+conclusion: |
+  After the patch, state.json keeps the findings of both server processes.
+
+  - Before: process A's add_finding rewrote state.json from the copy it read
+    when it opened the case, so only A's finding was left and B's was gone
+    (0 of 2 questions, 0 of 2 facts).
+  - After: A reloads state.json under the file lock before recording, so B's
+    finding (F-001) stays and A's is added as F-002 (2 of 2, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 state.json에 두 서버 프로세스의 발견사항이 모두 남습니다.
+
+  - 수정 전: 프로세스 A의 add_finding이 사건을 열 때 읽은 사본으로 state.json을 다시 써, A의 발견사항만 남고 B의 발견사항은 사라졌습니다(질문 0/2, 사실 0/2).
+  - 수정 후: A가 기록하기 전에 파일 잠금 아래에서 state.json을 다시 읽으므로, B의 발견사항(F-001)이 남고 A의 발견사항은 F-002로 더해집니다(2/2, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

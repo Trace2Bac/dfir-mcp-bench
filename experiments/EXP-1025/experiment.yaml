@@ -1,0 +1,97 @@
+# EXP-1025: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Have mulder's composite tools say which background jobs had not finished"
+title_ko: "mulder 합성 도구가 끝나지 않은 백그라운드 작업을 알리게 하기"
+server: mulder
+status: done # planned | in-progress | done
+change: |
+  Tests our patch job-state-in-composite for matrix problem P1022 (case
+  P1022-002).
+
+  - Before: the composite tools read the sources in the case database
+    through the shared helpers _check_missing_sources and
+    finalize_composite_result, and none of them looked at the background
+    job store (JobStore) that start_extraction_batch fills them from.
+  - So find_file_staging, called while the run_fls job of a batch was still
+    running, answered success with 0 results and listed tsk.filelist as a
+    missing source with the suggestion run_fls, the same answer as for a
+    case where run_fls was never run, with no word of the job.
+  - After: finalize_composite_result lists the background jobs that fill
+    the sources the tool reads and had not ended when the tool started
+    reading (job_id, batch_id, tool, status), with complete false and a
+    warning; a missing source such a job will fill points to
+    check_extraction_status(batch_id) instead of a new run. The cached
+    source list is read again once a job has ended. Results and success
+    stay as they were.
+change_ko: |
+  매트릭스 문제 P1022(사례 P1022-002)에 대한 우리 패치 job-state-in-composite를 검증한 테스트입니다.
+
+  - 수정 전: 합성 도구는 공통 함수 _check_missing_sources와 finalize_composite_result를 거쳐 사건 DB의 출처를 읽었고, start_extraction_batch가 그 출처를 채우는 백그라운드 작업 저장소(JobStore)는 어느 도구도 보지 않았습니다.
+  - 그래서 묶음의 run_fls 작업이 아직 도는 동안 부른 find_file_staging이 success와 0건을 돌려주고 tsk.filelist를 빠진 출처로 들며 run_fls를 권했습니다. run_fls를 한 번도 돌리지 않은 사건과 같은 응답이었고, 작업에 대한 말은 없었습니다.
+  - 수정 후: finalize_composite_result가 도구가 읽는 출처를 채우는 백그라운드 작업 가운데 도구가 읽기 시작할 때 끝나지 않은 작업을 job_id, batch_id, tool, status로 싣고, complete false와 warning을 붙입니다. 그런 작업이 채울 빠진 출처는 새 실행 대신 check_extraction_status(batch_id)를 가리킵니다. 작업이 끝나면 캐시한 출처 목록을 다시 읽습니다. 결과와 success는 그대로입니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1022-002
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/composite/core.py#L182-L201
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/composite/core.py#L407-L486
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/jobs.py#L190-L194
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1022-002
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of find_file_staging
+# itself, called while the run_fls job of the batch is still running.
+# Check 2 (success with empty results and result_count 0) is not asked: the
+# patch keeps the results the tool read and marks them with the job state,
+# so a correct fix still answers success with 0 results while the job runs.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Can you tell from the answer of find_file_staging, called while the batch runs, that the job that fills the file listing it needs is still running?
+    text_ko: 묶음이 도는 동안 부른 find_file_staging의 응답으로, 그 도구에 필요한 파일 목록을 채울 작업이 아직 돌고 있다는 것을 알 수 있나요?
+    checks: [4]
+  - id: Q2
+    text: Does find_file_staging recommend running run_fls to fill the missing file listing while that run_fls job is already running?
+    text_ko: run_fls 작업이 이미 돌고 있는데, find_file_staging이 빠진 파일 목록을 채우려면 run_fls를 실행하라고 권하나요?
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. Check 1 is the batch hint, which the
+# patch does not change.
+normal_checks: [1, 5]
+
+# Server versions, by label (servers/mulder/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mulder-3164843 # the analysed commit
+  after: mulder-3164843-job-state # plus job-state-in-composite
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+conclusion: |
+  After the patch, a composite tool called while the batch runs says which
+  job that fills the source it needs is still running.
+
+  - Before: called right after start_extraction_batch([run_fls]),
+    find_file_staging answered success with 0 results and listed
+    tsk.filelist as missing with the suggestion run_fls('<image_path>'),
+    with no word of the running job (0 of 2 questions, 0 of 2 facts).
+  - After: the same call answered with complete false, background_jobs
+    [{job_id, batch_id, tool run_fls, status running, sources
+    [tsk.filelist]}] and a warning, and the missing tsk.filelist names that
+    job and suggests check_extraction_status(batch_id) (2 of 2, 2 of 2).
+    success and the empty results do not change, and once the job had
+    finished both versions had q4_payroll.7z in the indexed tsk.filelist.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 묶음이 도는 동안 부른 합성 도구가 자기에게 필요한 출처를 채우는 작업이 아직 돌고 있다는 것을 알립니다.
+
+  - 수정 전: start_extraction_batch([run_fls]) 바로 뒤에 부른 find_file_staging이 success와 0건을 돌려주고 tsk.filelist를 빠진 출처로 들며 run_fls('<image_path>')를 권했고, 도는 작업에 대한 말은 없었습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 같은 호출이 complete false, background_jobs([{job_id, batch_id, tool run_fls, status running, sources [tsk.filelist]}]), warning을 함께 돌려주었고, 빠진 tsk.filelist 항목은 그 작업을 싣고 check_extraction_status(batch_id)를 권했습니다(2/2, 2/2). success와 빈 결과는 그대로이고, 작업이 끝난 뒤 적재된 tsk.filelist에는 두 버전 모두 q4_payroll.7z가 있었습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

@@ -1,0 +1,82 @@
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..e118c5f 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -10782,10 +10782,12 @@ def load_memory(
+     dict
+         ToolResult with raw_dump_path, file_size, was_extracted.
+     """
++    import shlex as _shlex
+     import subprocess as _sp
+     import time as _time
+ 
+     _start = _time.monotonic()
++    execution_id: Optional[str] = None
+ 
+     try:
+         if not validate_path(dump_path, write=False):
+@@ -10813,8 +10815,9 @@ def load_memory(
+         if "zip" in file_type or dump.suffix.lower() == ".zip":
+             # Extract ZIP
+             Path(output_dir).mkdir(parents=True, exist_ok=True)
++            extract_cmd = ["/usr/bin/7z", "x", str(dump), f"-o{output_dir}", "-y"]
+             proc = _sp.run(
+-                ["/usr/bin/7z", "x", str(dump), f"-o{output_dir}", "-y"],
++                extract_cmd,
+                 capture_output=True, text=True, timeout=600
+             )
+             if proc.returncode != 0:
+@@ -10825,6 +10828,37 @@ def load_memory(
+ 
+             data["was_extracted"] = True
+ 
++            # The files this extraction wrote: the archive's members, under output_dir.
++            out_root = Path(output_dir).resolve()
++            listing = _sp.run(
++                ["/usr/bin/7z", "l", "-slt", str(dump)],
++                capture_output=True, text=True, timeout=120
++            )
++            extracted: list[str] = []
++            if listing.returncode == 0 and "\n----------\n" in listing.stdout:
++                for line in listing.stdout.split("\n----------\n", 1)[1].splitlines():
++                    if line.startswith("Path = "):
++                        target = (out_root / line[len("Path = "):]).resolve()
++                        if target.is_relative_to(out_root) and target.is_file():
++                            extracted.append(str(target))
++
++            # Link the archive and the files extracted from it to one execution.
++            try:
++                execution_id = _record_tool_success_audit(
++                    tool_name="memory.load_memory",
++                    outputs_summary=(
++                        f"extracted {dump} to {out_root}: "
++                        + (", ".join(extracted) or "member list unavailable")
++                    ),
++                    parameters={"dump_path": dump_path, "output_dir": output_dir},
++                    command_line=_shlex.join(extract_cmd),
++                    start_time=_start,
++                    raw_evidence_refs=[{"path": str(dump), "role": "input"}]
++                    + [{"path": path, "role": "derived"} for path in extracted],
++                )
++            except Exception as exc:
++                data["record_warning"] = f"extraction not recorded in case state: {exc}"
++
+             # Find the extracted raw file
+             raw_path = None
+             for ext in (".raw", ".mem", ".vmem", ".lime", ".dmp"):
+@@ -10843,6 +10877,7 @@ def load_memory(
+             if not raw_path:
+                 return ToolResult(
+                     status="error", tool="load_memory",
++                    execution_id=execution_id,
+                     error="No memory dump found after extraction",
+                     data={"extracted_files": [
+                         str(f) for f in Path(output_dir).iterdir()]},
+@@ -10858,6 +10893,7 @@ def load_memory(
+         _mark_evidence_access_lane("load_memory", f"Memory dump ready at {data['raw_dump_path']}")
+         return ToolResult(
+             status="ok", tool="load_memory",
++            execution_id=execution_id,
+             message=f"Memory dump ready at {data['raw_dump_path']}",
+             data=data,
+             duration_seconds=round(_time.monotonic() - _start, 3),

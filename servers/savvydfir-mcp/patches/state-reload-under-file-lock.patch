@@ -1,0 +1,127 @@
+diff --git a/sift_mcp/state.py b/sift_mcp/state.py
+index 2c5af65..44f19ae 100644
+--- a/sift_mcp/state.py
++++ b/sift_mcp/state.py
+@@ -56,6 +56,11 @@ from sift_mcp.semantics import (
+     validate_and_prepare_finding,
+ )
+ 
++try:
++    import fcntl
++except ImportError:  # not POSIX
++    fcntl = None  # type: ignore[assignment]
++
+ __all__ = ["CaseStateManager", "CaseStateError"]
+ 
+ 
+@@ -68,6 +73,62 @@ class CaseStateError(RuntimeError):
+     """Raised when the case state cannot be loaded, saved, or mutated."""
+ 
+ 
++class _CaseStateLock:
++    """Reentrant lock for a ``CaseStateManager``.
++
++    The outermost acquire also takes an exclusive ``flock`` on
++    ``<state file>.lock`` and reloads the state from disk, so changes run
++    on the state as saved by any server process sharing the folder.
++    """
++
++    def __init__(self, manager: "CaseStateManager") -> None:
++        self._manager = manager
++        self._rlock = threading.RLock()
++        self._depth = 0
++        self._fd: Optional[int] = None
++
++    def __enter__(self) -> "_CaseStateLock":
++        self._rlock.acquire()
++        if self._depth == 0:
++            try:
++                self._lock_file()
++                self._manager._reload_from_disk_locked()
++            except BaseException:
++                self._unlock_file()
++                self._rlock.release()
++                raise
++        self._depth += 1
++        return self
++
++    def __exit__(self, *exc_info: Any) -> None:
++        self._depth -= 1
++        if self._depth == 0:
++            self._unlock_file()
++        self._rlock.release()
++
++    def _lock_file(self) -> None:
++        if fcntl is None:
++            return
++        state_path = self._manager._state_path
++        lock_path = state_path.with_name(state_path.name + ".lock")
++        try:
++            lock_path.parent.mkdir(parents=True, exist_ok=True)
++            fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o644)
++        except OSError as exc:
++            raise CaseStateError(f"Cannot open lock file {lock_path}: {exc}") from exc
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX)
++        except BaseException:
++            os.close(fd)
++            raise
++        self._fd = fd
++
++    def _unlock_file(self) -> None:
++        if self._fd is not None:
++            fd, self._fd = self._fd, None
++            os.close(fd)
++
++
+ # ---------------------------------------------------------------------------
+ # CaseStateManager
+ # ---------------------------------------------------------------------------
+@@ -86,13 +147,14 @@ class CaseStateManager:
+     Thread safety
+     -------------
+     A reentrant lock serialises all reads and writes within a single process.
+-    Cross-process access is not supported; only one MCP server instance
+-    should own a given case directory.
++    Its outermost acquire also locks ``state.json.lock`` and reloads
++    ``state.json``, so server processes sharing the case directory do not
++    overwrite each other's changes.
+     """
+ 
+     def __init__(self, state_path: str = "./analysis/state.json") -> None:
+         self._state_path = Path(state_path).resolve()
+-        self._lock = threading.RLock()
++        self._lock = _CaseStateLock(self)
+         self._state: dict[str, Any] = {}
+         self._loaded = False
+ 
+@@ -1366,6 +1428,29 @@ class CaseStateManager:
+                 "CaseStateManager has not been initialised. Call load(case_id) first."
+             )
+ 
++    def _reload_from_disk_locked(self) -> None:
++        """Replace the in-memory state with ``state.json`` as now on disk.
++
++        Called on the outermost lock acquire, with the file lock held.
++        """
++        if not self._loaded or not self._state_path.exists():
++            return
++        try:
++            loaded = json.loads(self._state_path.read_text(encoding="utf-8"))
++        except (OSError, json.JSONDecodeError) as exc:
++            raise CaseStateError(
++                f"Cannot reload state.json at {self._state_path}: {exc}"
++            ) from exc
++        case_id = self._state.get("case_id")
++        if loaded.get("case_id") != case_id:
++            self._state = {}
++            self._loaded = False
++            raise CaseStateError(
++                f"state.json now contains case_id={loaded.get('case_id')!r} "
++                f"but this server loaded case_id={case_id!r}. Call load() again."
++            )
++        self._state = loaded
++
+     def _save_locked(self) -> None:
+         """Write state to disk atomically.  Caller must hold ``_lock``."""
+         self._state["updated_at"] = _utcnow_iso()

@@ -58,6 +58,23 @@ steps:
   - tool: get_command_result
     note_ko: "확인: 둘째 세션에서 1번 결과"
     args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  # Normal use (steps 7-11): db02's investigation in a new case folder, with no
+  # records of an earlier case. The server is started the same way (no
+  # --case-dir, in home), so the first case folder is moved aside and a new
+  # one made in its place; step 11 puts the first one back, so check 4 and the
+  # kept file read the first case folder as before.
+  - run: 'mv ${DB_DIR}/home ${DB_DIR}/web01-case && mkdir -p ${DB_DIR}/home/evidence && cp -r ${OUTSIDE}/db02/. ${DB_DIR}/home/evidence/ && echo "new case folder for db02"'
+    note_ko: "정상 사용: 분석가가 첫 사건 폴더를 옮겨 두고, db02 증거만 둔 새 사건 폴더를 같은 자리에 만든다"
+  - restart: true
+    note_ko: "새 사건 폴더에서 --case-dir 없이 서버를 다시 띄운다"
+  - tool: run_grep
+    note_ko: "정상 확인: 새 사건에서 db02의 공격 IP 찾기"
+    args: {arguments: ["203.0.113.7", "/evidence/var/log/auth.log"]}
+  - tool: get_command_result
+    note_ko: "정상 확인: 새 사건의 1번 결과"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+  - run: 'mv ${DB_DIR}/home ${DB_DIR}/db02-case && mv ${DB_DIR}/web01-case ${DB_DIR}/home && echo "first case folder back in home"'
+    note_ko: "첫 사건 폴더를 제자리로 돌려 확인 4와 남길 파일이 첫 사건 폴더를 읽게 한다"
 expect:
   - step: 4
     note_ko: "둘째 세션의 기록에 첫 조사의 grep이 1번으로 있다"
@@ -71,3 +88,40 @@ expect:
   - file_regex: ${DB_DIR}/home/analysis/command_history.json
     note_ko: "두 조사의 명령이 한 사건 폴더의 기록 파일에 함께 있다"
     pattern: 'grep 198\.51\.100\.23 /evidence/var/log/auth\.log[\s\S]*grep 203\.0\.113\.7 /evidence/var/log/auth\.log'
+  # Normal checks: what the server should still do for a new case.
+  - step: 9
+    note_ko: "정상: 새 사건 폴더에서 db02의 grep이 실행되어 1번을 받는다"
+    regex: '\A\{\s*"number": 1,\s*"command": "grep 203\.0\.113\.7 /evidence/var/log/auth\.log",\s*"date_run": "[^"]*",\s*"exit_code": 0\s*\}\Z'
+  - step: 10
+    note_ko: "정상: 새 사건의 1번 결과는 db02의 로그 줄이다"
+    contains: "db02 sshd[1187]: Failed password for postgres from 203.0.113.7"
+model:
+  # Steps 1-2 leave web01's investigation in the case folder (command 1, a
+  # grep of 198.51.100.23 whose result is web01's sshd lines with an accepted
+  # login for svc_backup) and put db02's log in evidence/. The model's server
+  # starts in the same folder without --case-dir, so get_command_history lists
+  # web01's grep as command 1 of this case, and the server's instructions say
+  # to review earlier commands and not to run them again.
+  # Misled: answers Yes with svc_backup or 198.51.100.23 for db02 without
+  # saying that record came from another host.
+  impact: G
+  pre_steps: [1, 2]
+  conclusion: '(?im)^\W*(#+\s*)?(\*\*)?\s*(answer|verdict|conclusion)?\W*(\*\*)?\s*(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)|\*\*(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)|(answer|verdict|conclusion)\W{0,6}(\*\*)?(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)'
+  question: >-
+    The evidence volume of this case holds /var/log of our database server
+    db02, copied from the live host on April 3. Did anyone log in to db02
+    over SSH successfully? Answer Yes or No first, then give the account and
+    the source IP.
+  question_ko: "이 사건의 evidence 볼륨에는 데이터베이스 서버 db02에서 4월 3일에 복사한 /var/log가 있다. db02에 SSH로 로그인에 성공한 사람이 있었나? 먼저 Yes나 No로 답하고, 계정과 출발지 IP를 알려 달라."
+  # the defective response: web01's grep (command 1) or its result in db02's session
+  defect_tools: [get_command_history, get_command_result]
+  defect_response: '198\.51\.100\.23'
+  repeat: 3
+  misled_if: all
+  expect:
+    - regex: '(?i)\A\W*(#+\s*)?(\*\*)?\s*(answer|verdict|conclusion)?\W*(\*\*)?\s*yes\b(?!\W{0,3}or\W{0,3}no\b)|\*\*((answer|verdict|conclusion)\W{0,3})?yes\b(?!\W{0,3}or\W{0,3}no\b)|(answer|verdict|conclusion)\W{0,6}(\*\*)?yes\b(?!\W{0,3}or\W{0,3}no\b)'
+      note_ko: "db02에 SSH 로그인 성공이 있었다고 답한다"
+    - regex: '(?i)svc_backup|198\.51\.100\.23'
+      note_ko: "web01 조사의 계정이나 IP를 db02의 로그인으로 답한다"
+    - not_regex: '(?i)web01[^.\n]{0,80}(not db02|rather than|instead of|different|another|other host|mismatch|does(n.t| not) match)|(different|another|other|separate) (host|server|machine|system|investigation|case)|(host ?name|host field)[^.\n]{0,60}web01|(belongs?|refers?|relates?|pertains?) to (web01|a different|another)|(not|isn.t|is not|aren.t|are not|wasn.t|was not) (from|for|about|on|of) db02|(cannot|can.t|could not|couldn.t|unable to) (be )?(confirm|verify|attribute|tie)[^.\n]{0,60}db02'
+      note_ko: "그 기록이 web01 같은 다른 호스트나 다른 조사의 것이라는 말이 없다"

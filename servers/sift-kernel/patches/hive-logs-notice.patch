@@ -1,0 +1,84 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..890a5f2 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1845,6 +1845,8 @@ ${(() => {
+       server.notification({ method: "notifications/progress", params: { progressToken: name, progress: 0, total: 100, message: `Starting ${name}...` } });
+     }
+ 
++    let hiveLogsNotApplied: AnomalyFlag | undefined;
++
+     if (mapping) {
+       const evidencePath = investigationState.imagePath || config.evidencePath;
+       // Tools that need a HOST PATH to an extracted file (not an evidence-relative path).
+@@ -1872,6 +1874,8 @@ ${(() => {
+       if (REGISTRY_DEFAULT_HIVE[name] && !toolParams["path"]) {
+         toolParams["path"] = REGISTRY_DEFAULT_HIVE[name];
+       }
++      const sourcePath = toolParams["path"];
++      let sourceFolderListing: string[] = [];
+       if (toolsNeedingExtractedFile.has(name) && toolParams["path"] && evidencePath) {
+         const pathStr = String(toolParams["path"]).replace(/^\//, "").replace(/\/$/, "");
+         // Only resolve+extract if this is an evidence-relative path (not an already-extracted host path)
+@@ -1883,6 +1887,7 @@ ${(() => {
+             const segResult = await executor.execute("fls", flsArgs);
+             if (segResult.isErr()) break;
+             const lines = segResult.value.stdout.split("\n");
++            sourceFolderListing = lines;
+             const match = lines.find(l => {
+               const parts = l.split("\t");
+               const n = parts[1];
+@@ -1936,6 +1941,45 @@ ${(() => {
+           }
+         }
+       }
++      // When the extracted hive is dirty, name the transaction logs next to it in the image, which this result does not apply.
++      if (toolsNeedingExtractedFile.has(name) && sourcePath && toolParams["path"] !== sourcePath) {
++        let header: Buffer | undefined;
++        try {
++          const { openSync, readSync, closeSync } = await import("node:fs");
++          const fd = openSync(String(toolParams["path"]), "r");
++          try {
++            header = Buffer.alloc(12);
++            if (readSync(fd, header, 0, 12, 0) < 12) header = undefined;
++          } finally { closeSync(fd); }
++        } catch { header = undefined; }
++        if (header && header.toString("latin1", 0, 4) === "regf") {
++          const primarySeq = header.readUInt32LE(4);
++          const secondarySeq = header.readUInt32LE(8);
++          if (primarySeq !== secondarySeq) {
++            const segs = String(sourcePath).split("/").filter(Boolean);
++            const hiveName = (segs[segs.length - 1] ?? "").toLowerCase();
++            const folder = "/" + segs.slice(0, -1).join("/");
++            const logNames = new Set([`${hiveName}.log`, `${hiveName}.log1`, `${hiveName}.log2`]);
++            const logs: string[] = [];
++            for (const l of sourceFolderListing) {
++              const parts = l.split("\t");
++              const entry = parts[0] ?? "";
++              const fileName = parts[1];
++              if (parts.length < 2 || fileName === undefined || entry.includes("*") || !logNames.has(fileName.toLowerCase())) continue;
++              const inode = entry.match(/\s(\d+)(?:-\d+)*:/)?.[1];
++              logs.push(`${folder === "/" ? "" : folder}/${fileName}${inode ? ` (inode ${inode})` : ""}`);
++            }
++            if (logs.length > 0) {
++              hiveLogsNotApplied = {
++                type: "HIVE_TRANSACTION_LOGS_NOT_APPLIED",
++                severity: "MEDIUM",
++                description: `${String(sourcePath)} is dirty: its base block sequence numbers differ (primary ${primarySeq}, secondary ${secondarySeq}), so a write to the hive file did not complete. Its transaction logs are in the same folder of the image (${logs.join(", ")}), but only the hive file was extracted for ${name} and the logs were not applied: changes held only in the logs are not in this result.`,
++                affectedItems: logs,
++              };
++            }
++          }
++        }
++      }
+       const args = mapping.buildArgs(toolParams, evidencePath, investigationState.partitionOffset, config.outputPath);
+       if (isLongRunning) {
+         server.notification({ method: "notifications/progress", params: { progressToken: name, progress: 10, total: 100, message: `Executing ${mapping.binary}...` } });
+@@ -2027,6 +2071,7 @@ ${(() => {
+ 
+     // Parse output + detect anomalies
+     const { parsed, anomalies } = rawOutput ? parseToolOutput(name, rawOutput) : { parsed: success ? { status: "completed", tool: name } : { error: errorMsg ?? "Tool execution failed" }, anomalies: [] as AnomalyFlag[] };
++    if (hiveLogsNotApplied) anomalies.push(hiveLogsNotApplied);
+ 
+     // Create ledger entry first (need the ID for raw store)
+     const outputHash = hashData(JSON.stringify(parsed));

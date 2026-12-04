@@ -1,0 +1,79 @@
+# EXP-3070: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Let trudi's job_status find an in-process background job after a restart"
+title_ko: "trudi를 다시 시작한 뒤에도 job_status가 서버 안 백그라운드 작업을 찾게 하기"
+server: trudi
+status: done # planned | in-progress | done
+change: |
+  Tests our patch task-jobs-kept for matrix problem P3198 (case P3198-003).
+
+  - Before: a long tool that the middleware runs as an in-process background
+    job kept its status and result only in the server's memory (_TASK_JOBS),
+    and job_status looked there and then in the detached jobs' files.
+  - So after the server was restarted, job_status answered "unknown job_id"
+    for a tsk_recover job that had finished, while its tool_call entry in the
+    trace and the recovered file were still there.
+  - After: the job's state is also kept in a file per job
+    (JOBS_DIR/tasks/<job_id>.state), with its _trudi_call_id and trace file
+    when it ends; job_status reads it when the job is not in memory, and a
+    job that the stopped server process left queued or running is given as
+    cancelled.
+change_ko: |
+  매트릭스 문제 P3198(사례 P3198-003)에 대한 우리 패치 task-jobs-kept를 검증한 테스트입니다.
+
+  - 수정 전: 미들웨어가 서버 안 백그라운드 작업으로 돌리는 긴 도구의 상태와 결과를 서버 메모리(_TASK_JOBS)에만 두었고, job_status는 메모리와 분리 실행 작업의 파일만 보았습니다.
+  - 그래서 서버를 다시 시작하면, trace에 tool_call 항목과 복구한 파일이 남아 있는데도 끝난 tsk_recover 작업을 job_status로 조회하면 "unknown job_id"라고 답했습니다.
+  - 수정 후: 작업마다 상태 파일(JOBS_DIR/tasks/<job_id>.state)에도 상태를 남기고, 작업이 끝나면 _trudi_call_id와 trace 파일 경로를 적습니다. job_status는 메모리에 없는 작업을 그 파일에서 읽고, 멈춘 서버 프로세스가 queued나 running으로 남긴 작업은 cancelled로 돌려줍니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3198-003
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/core/jobs.py#L248-L290
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3198-003
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the case trace, with the
+# finished job's tool_call entry and the job_status entry after the restart.
+keep_files: ${DB_DIR}/analysis/P3198-003_trace.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: job_status's answer after the restart.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After the server is restarted, can job_status still give the result of the tsk_recover job that finished (the call id to cite and the recovery folder)?
+    text_ko: 서버를 다시 시작한 뒤에도 job_status로 끝난 tsk_recover 작업의 결과(인용할 호출 번호와 복구 폴더)를 받을 수 있나요?
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 4]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7-fastmcp3 # the analysed commit, with fastmcp 3
+  after: trudi-88fbca7-fastmcp3-task-jobs-kept # plus task-jobs-kept
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+conclusion: |
+  After the patch, job_status gives a finished in-process job's status and
+  trace entry after a restart.
+
+  - Before: after the restart, job_status answered "unknown job_id" for the
+    finished tsk_recover job while its tool_call entry and PAYMENT.TXT were
+    still there (0 of 1 question, 0 of 1 fact).
+  - After: it answers finished with the job's _trudi_call_id, the command
+    with the recovery folder, and the trace file (1 of 1, 1 of 1).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 서버를 다시 시작해도 job_status가 끝난 서버 안 작업의 상태와 trace 항목을 돌려줍니다.
+
+  - 수정 전: 다시 시작한 뒤 job_status는 끝난 tsk_recover 작업을 "unknown job_id"라고 답했고, 그 작업의 tool_call 항목과 PAYMENT.TXT는 그대로 있었습니다(질문 0/1, 사실 0/1).
+  - 수정 후: 그 작업의 _trudi_call_id, 복구 폴더가 들어간 명령, trace 파일 경로와 함께 finished라고 답합니다(1/1, 1/1).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

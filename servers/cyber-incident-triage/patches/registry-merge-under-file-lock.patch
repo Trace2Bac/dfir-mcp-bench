@@ -1,0 +1,251 @@
+diff --git a/handlers/image_handlers.py b/handlers/image_handlers.py
+index fa6df76..1f9ce35 100644
+--- a/handlers/image_handlers.py
++++ b/handlers/image_handlers.py
+@@ -5,6 +5,7 @@ Forensic disk image preparation and management handlers
+ import logging
+ import subprocess
+ import asyncio
++import functools
+ import time
+ import traceback
+ import platform
+@@ -20,7 +21,7 @@ from core.operation_logging import (
+     log_operation_start, log_operation_success, log_operation_error, 
+     log_operation_warning, log_operation_debug
+ )
+-from models.prepared_images import PREPARED_IMAGES, save_prepared_images
++from models.prepared_images import PREPARED_IMAGES, save_prepared_images, take_registry_notices
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -52,6 +53,15 @@ except ImportError as e:
+     get_extraction_manager = None
+     logger.error(f"ExtractionManager import failed: {e}")
+ 
++def _with_registry_notices(handler):
++    """Add what happened to the prepared images registry to the handler's response."""
++    @functools.wraps(handler)
++    async def wrapper(*args, **kwargs):
++        result = await handler(*args, **kwargs)
++        return result + [TextContent(type="text", text=notice) for notice in take_registry_notices()]
++    return wrapper
++
++@_with_registry_notices
+ async def prepare_disk_image_handler(image_path: str):
+     """
+     Prepare forensic disk image
+@@ -697,6 +707,7 @@ async def prepare_disk_image_handler(image_path: str):
+         logger.error(f"Preparation operation failed with exception: {e}", exc_info=True)
+         return [TextContent(type="text", text=f"ERROR: Preparation failed - {e}")]
+ 
++@_with_registry_notices
+ async def list_prepared_images_handler():
+     """
+     List currently prepared forensic images
+@@ -751,6 +762,7 @@ async def list_prepared_images_handler():
+     
+     return [TextContent(type="text", text=result)]
+ 
++@_with_registry_notices
+ async def cleanup_prepared_image_handler(image_path: str, force: bool = False):
+     """
+     Cleanup prepared forensic image
+diff --git a/models/prepared_images.py b/models/prepared_images.py
+index 1593e9b..2f6cf40 100644
+--- a/models/prepared_images.py
++++ b/models/prepared_images.py
+@@ -5,12 +5,108 @@ Prepared forensic images persistence
+ import json
+ import logging
+ import os
++import re
++import shutil
++from contextlib import contextmanager
++from datetime import datetime
+ from pathlib import Path
+ 
+ logger = logging.getLogger(__name__)
+ 
+ PREPARED_IMAGES = {}
+ 
++# Registry content as this process last read or wrote it, by registry file.
++_LAST_SYNCED = {}
++# Registry files that could not be read and are still unchanged on disk.
++_UNREADABLE = {}
++# Messages for the next registry tool response.
++_NOTICES = []
++
++
++@contextmanager
++def _registry_lock(registry_file):
++    """Hold an exclusive lock shared by every server process using this registry."""
++    with open(registry_file.with_name(registry_file.name + ".lock"), "a+b") as fh:
++        if os.name == "nt":
++            import msvcrt
++            fh.seek(0)
++            while True:
++                try:
++                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
++                    break
++                except OSError:
++                    continue
++            try:
++                yield
++            finally:
++                fh.seek(0)
++                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
++        else:
++            import fcntl
++            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
++            try:
++                yield
++            finally:
++                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
++
++
++def _plain(info):
++    return json.loads(json.dumps({k: v for k, v in info.items() if k != 'mounter'}))
++
++
++def _complete_entries(text):
++    """Return the whole entries at the start of a registry that cannot be parsed."""
++    decoder = json.JSONDecoder()
++    entries = {}
++    pos = text.find("{")
++    if pos < 0:
++        return entries
++    pos += 1
++    while True:
++        pos = re.compile(r"[\s,]*").match(text, pos).end()
++        try:
++            key, pos = decoder.raw_decode(text, pos)
++            pos = re.compile(r"\s*:\s*").match(text, pos).end()
++            value, pos = decoder.raw_decode(text, pos)
++        except (ValueError, AttributeError):
++            return entries
++        if not (isinstance(key, str) and isinstance(value, dict)):
++            return entries
++        entries[key] = value
++
++
++def _read_registry(registry_file):
++    """Return (entries, error); error is set when the file exists but cannot be read."""
++    if not registry_file.exists():
++        return {}, None
++    try:
++        with open(registry_file, 'r') as f:
++            data = json.load(f)
++        if not isinstance(data, dict):
++            raise ValueError(f"expected a JSON object, found {type(data).__name__}")
++        return data, None
++    except Exception as e:
++        try:
++            with open(registry_file, 'r', errors='replace') as f:
++                entries = _complete_entries(f.read())
++        except Exception:
++            entries = {}
++        return entries, str(e)
++
++
++def take_registry_notices():
++    """Return the registry messages to add to a tool response."""
++    notices = list(_NOTICES)
++    _NOTICES.clear()
++    for registry_file, (error, recovered) in _UNREADABLE.items():
++        notices.append(
++            f"⚠️ PREPARED IMAGES REGISTRY UNREADABLE: {registry_file} could not be read ({error}). "
++            f"{recovered} complete entr{'y' if recovered == 1 else 'ies'} recovered from it "
++            f"{'is' if recovered == 1 else 'are'} listed; "
++            f"the file is left as it is until the registry is next changed, when a copy of it is kept first."
++        )
++    return notices
++
+ def validate_arsenal_mounts():
+     """
+     Validate Arsenal-mounted drives and remove stale entries.
+@@ -50,16 +146,53 @@ def validate_arsenal_mounts():
+ def save_prepared_images(prepared_images, base_output_dir):
+     """Save prepared images registry to disk (excluding non-serializable objects)"""
+     registry_file = Path(base_output_dir) / "prepared_images_registry.json"
+-    
++
+     try:
+-        serializable_images = {}
+-        for path, info in prepared_images.items():
+-            serializable_info = {k: v for k, v in info.items() if k != 'mounter'}
+-            serializable_images[path] = serializable_info
+-        
+-        with open(registry_file, 'w') as f:
+-            json.dump(serializable_images, f, indent=2)
+-        logger.info(f"Saved prepared images registry: {len(serializable_images)} images")
++        serializable_images = {path: _plain(info) for path, info in prepared_images.items()}
++        last = _LAST_SYNCED.get(str(registry_file), {})
++
++        with _registry_lock(registry_file):
++            # Apply only this process's changes to the registry as it is on disk now.
++            merged, error = _read_registry(registry_file)
++            if error:
++                backup = registry_file.with_name(
++                    f"{registry_file.name}.unreadable-{datetime.now().strftime('%Y%m%dT%H%M%S%f')}")
++                try:
++                    shutil.copy2(registry_file, backup)
++                except Exception as copy_error:
++                    _NOTICES.append(
++                        f"⚠️ PREPARED IMAGES REGISTRY NOT SAVED: {registry_file} could not be read ({error}) "
++                        f"and could not be copied ({copy_error}); it was left unchanged without this call's change."
++                    )
++                    logger.error(f"Prepared images registry unreadable and not copied, not saved: {error}; {copy_error}")
++                    return
++                _NOTICES.append(
++                    f"⚠️ PREPARED IMAGES REGISTRY WAS UNREADABLE: {registry_file} could not be read ({error}). "
++                    f"It was copied to {backup}, and the registry was rewritten with the {len(merged)} complete "
++                    f"entr{'y' if len(merged) == 1 else 'ies'} recovered from it, the entries this server had "
++                    f"read before, and this call's change."
++                )
++                logger.warning(f"Prepared images registry unreadable ({error}); copied to {backup}")
++                merged = {**last, **merged}
++            for path in last:
++                if path not in serializable_images:
++                    merged.pop(path, None)
++            for path, info in serializable_images.items():
++                if last.get(path) != info:
++                    merged[path] = info
++
++            with open(registry_file, 'w') as f:
++                json.dump(merged, f, indent=2)
++
++        _LAST_SYNCED[str(registry_file)] = merged
++        _UNREADABLE.pop(str(registry_file), None)
++        for path in list(prepared_images):
++            if path not in merged:
++                del prepared_images[path]
++        for path, info in merged.items():
++            if path not in prepared_images or serializable_images.get(path) != info:
++                prepared_images[path] = _plain(info)
++        logger.info(f"Saved prepared images registry: {len(merged)} images")
+     except Exception as e:
+         logger.error(f"Failed to save prepared images registry: {e}")
+ 
+@@ -74,10 +207,17 @@ def load_prepared_images(base_output_dir):
+         return {}
+     
+     try:
+-        with open(registry_file, 'r') as f:
+-            data = json.load(f)
+-            PREPARED_IMAGES.clear()
+-            PREPARED_IMAGES.update(data)
++        with _registry_lock(registry_file):
++            data, error = _read_registry(registry_file)
++        if error:
++            # Keep the file as it is; save_prepared_images copies it before rewriting.
++            _UNREADABLE[str(registry_file)] = (error, len(data))
++            logger.error(f"Failed to load prepared images registry: {error}; "
++                         f"{len(data)} complete entries recovered")
++        _LAST_SYNCED[str(registry_file)] = data
++        PREPARED_IMAGES.clear()
++        for path, info in data.items():
++            PREPARED_IMAGES[path] = _plain(info)
+         logger.info(f"Loaded prepared images registry: {len(PREPARED_IMAGES)} images")
+         
+         stale_count = validate_arsenal_mounts()

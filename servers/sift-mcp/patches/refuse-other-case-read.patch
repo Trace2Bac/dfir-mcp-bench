@@ -1,0 +1,91 @@
+diff --git a/packages/sift-mcp/src/sift_mcp/security.py b/packages/sift-mcp/src/sift_mcp/security.py
+index 470f97b..4596b7a 100644
+--- a/packages/sift-mcp/src/sift_mcp/security.py
++++ b/packages/sift-mcp/src/sift_mcp/security.py
+@@ -337,18 +337,43 @@ def validate_output_path(path: str, base: str | None = None) -> str:
+     )
+ 
+ 
+-def validate_input_path(path: str, base: str | None = None) -> str:
++def _other_case_folder(real: str, case_dir: str) -> str | None:
++    """The folder in the cases dir that holds ``real`` when it is not the
++    folder of ``case_dir``, by real path (a case folder that is a link is
++    its target); None when ``real`` is in ``case_dir`` or in no case folder."""
++    current = os.path.realpath(case_dir)
++    if real == current or real.startswith(current + "/"):
++        return None
++    try:
++        entries = list(os.scandir(_get_protected_dirs()[0]))
++    except OSError:
++        return None
++    for entry in entries:
++        if not entry.is_dir():
++            continue
++        folder = os.path.realpath(entry.path)
++        if folder == current or current.startswith(folder.rstrip("/") + "/"):
++            continue
++        if real == folder or real.startswith(folder + "/"):
++            return folder
++    return None
++
++
++def validate_input_path(
++    path: str, base: str | None = None, case_dir: str | None = None
++) -> str:
+     """Validate that an input file path is not under a protected path.
+ 
+     Resolves symlinks, then checks against a blocklist of sensitive system
+     directories. Also parses flag=value arguments and validates the value
+     portion as a path. Raises ValueError if the resolved path falls within
+-    a blocked directory. Returns the resolved path string if valid.
++    a blocked directory, or, given the call's ``case_dir``, within another
++    case's folder in the cases dir. Returns the resolved path string if valid.
+     """
+     # Handle flag=value arguments: validate the value portion as a path
+     if "=" in path and path.startswith("-"):
+         value = path.split("=", 1)[1]
+-        return validate_input_path(value, base) if value else path
++        return validate_input_path(value, base, case_dir) if value else path
+ 
+     resolved = str(Path(_at(path, base)).resolve())
+     for blocked in _BLOCKED_DIRECTORIES:
+@@ -367,4 +392,10 @@ def validate_input_path(path: str, base: str | None = None) -> str:
+                 f"Access denied: path '{path}' resolves to '{resolved}' "
+                 f"which is under protected path '{blocked}'"
+             )
++    if case_dir and (other := _other_case_folder(resolved, case_dir)):
++        raise ValueError(
++            f"Access denied: path '{path}' resolves to '{resolved}' which is in "
++            f"another case's folder '{other}', not in this call's case "
++            f"'{os.path.realpath(case_dir)}'"
++        )
+     return resolved
+diff --git a/packages/sift-mcp/src/sift_mcp/tools/generic.py b/packages/sift-mcp/src/sift_mcp/tools/generic.py
+index ecab6a4..8778c9a 100644
+--- a/packages/sift-mcp/src/sift_mcp/tools/generic.py
++++ b/packages/sift-mcp/src/sift_mcp/tools/generic.py
+@@ -125,9 +125,9 @@ def run_command(
+                 elif flag_part in output_flags:
+                     validate_output_path(value, base=cwd)
+                 else:
+-                    validate_input_path(value, base=cwd)
++                    validate_input_path(value, base=cwd, case_dir=case_dir)
+             elif value:  # a bare name, resolved against the working folder
+-                validate_input_path(value, base=cwd)
++                validate_input_path(value, base=cwd, case_dir=case_dir)
+             prev_was_output_flag = False
+             continue
+         if arg.startswith("-") and "=" not in arg:
+@@ -143,10 +143,10 @@ def run_command(
+             elif prev_was_output_flag:
+                 validate_output_path(arg, base=cwd)
+             else:
+-                validate_input_path(arg, base=cwd)
++                validate_input_path(arg, base=cwd, case_dir=case_dir)
+         elif arg:
+             # a bare name (.ssh, .claude.json), resolved against the working folder
+-            validate_input_path(arg, base=cwd)
++            validate_input_path(arg, base=cwd, case_dir=case_dir)
+         prev_was_output_flag = False
+ 
+     # Resolve binary via find_binary to prevent absolute path bypass

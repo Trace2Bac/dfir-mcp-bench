@@ -1,0 +1,79 @@
+diff --git a/mcp_dfir/docker_manager.py b/mcp_dfir/docker_manager.py
+index 464d2c2..19f7ce9 100644
+--- a/mcp_dfir/docker_manager.py
++++ b/mcp_dfir/docker_manager.py
+@@ -1,5 +1,8 @@
+ """Defines all functions to run commands on the docker container"""
+ 
++# Standard libraries
++import os
++
+ # Third-party libraries
+ from attrs import define, field, validators
+ from loguru import logger
+@@ -13,6 +16,31 @@ from mcp_dfir.data_manager import command_history_manager
+ from mcp_dfir.tools.models import CommandRecord, CommandRecordSummary
+ 
+ 
++def _container_differences(container: Container) -> list[str]:
++    """Returns how the container's volumes and image differ from this case's settings, empty if they match"""
++
++    def describe(mount):
++        return "none" if mount is None else f"{mount[0]} ({'rw' if mount[1] else 'ro'})"
++
++    expected = {
++        volume.internal_path: (os.path.realpath(volume.external_path), volume.permissions != "ro")
++        for volume in config.docker_volumes
++    }
++    found = {
++        mount.destination: (os.path.realpath(mount.source) if mount.source else None, bool(mount.rw))
++        for mount in container.mounts or []
++    }
++    differences = [
++        f"{path}: {describe(found.get(path))} instead of {describe(expected.get(path))}"
++        for path in sorted(expected.keys() | found.keys(), key=str)
++        if found.get(path) != expected.get(path)
++    ]
++    image = container.config.image if container.config is not None else None
++    if image != config.docker_config.image_name:
++        differences.append(f"image: {image} instead of {config.docker_config.image_name}")
++    return differences
++
++
+ @define
+ class DockerManager:
+     docker: DockerClient = field(validator=validators.instance_of(DockerClient), init=False)
+@@ -27,14 +55,30 @@ class DockerManager:
+ 
+         try:
+             self.container = self.docker.container.inspect(config.docker_config.container_name)
++            differences = _container_differences(self.container)
+ 
+             if self.container.state.running:
++                if differences:
++                    # It may be in use by another session: leave it, and do not run this case's commands in it
++                    logger.error(
++                        f"Forensics container {config.docker_config.container_name} is running with other "
++                        f"settings than this case ({'; '.join(differences)}), not using it"
++                    )
++                    self.container = None
++                    return
+                 logger.info("Forensics container already running")
+                 return
+ 
+-            logger.info("Forensics container exists but is stopped, starting it")
+-            self.docker.container.start(config.docker_config.container_name)
+-            return
++            if differences:
++                logger.info(
++                    f"Forensics container exists but has other settings than this case ({'; '.join(differences)}), "
++                    "removing it"
++                )
++                self.container.remove()
++            else:
++                logger.info("Forensics container exists but is stopped, starting it")
++                self.docker.container.start(config.docker_config.container_name)
++                return
+ 
+         except NoSuchContainer:
+             logger.info("Forensics container does not exist, creating one")

@@ -1,0 +1,75 @@
+diff --git a/packages/case-mcp/src/case_mcp/server.py b/packages/case-mcp/src/case_mcp/server.py
+index bf8f840..425679e 100644
+--- a/packages/case-mcp/src/case_mcp/server.py
++++ b/packages/case-mcp/src/case_mcp/server.py
+@@ -37,6 +37,8 @@ from vhir_cli.case_io import (
+ )
+ from vhir_cli.commands.audit_cmd import audit_summary_data
+ from vhir_cli.commands.evidence import (
++    _EMPTY_SHA256,
++    _recorded_outputs,
+     list_evidence_data,
+     register_evidence_data,
+     verify_evidence_data,
+@@ -191,6 +193,45 @@ def _folder_hashes(case_dir, paths: list[str]) -> tuple[dict[str, str], str, dic
+     return hashes, batch.job_id, errors
+ 
+ 
++def _copy_of_output(case_dir: Path, path: str) -> str:
++    """Why a file in the case can't register as an original: it holds the
++    bytes of a file this case recorded as an operation's output at another
++    path. "" when it doesn't. An acquisition's output, and an output with the
++    same bytes as one of its run's inputs (a copy of that input), don't count."""
++    p = Path(path) if os.path.isabs(path) else Path(case_dir) / path
++    real = os.path.realpath(p)
++    if not real.startswith(os.path.realpath(case_dir) + os.sep) or not os.path.isfile(real):
++        return ""
++    size = os.path.getsize(real)
++    index, _, _ = _recorded_outputs(Path(case_dir))
++    made = []  # (output path, sha256, audit id, its run's input hashes)
++    for out, items in index.items():
++        if out == real:  # the registry's own check: this path
++            continue
++        for h, e in items:
++            if h.startswith("pending:") or h == _EMPTY_SHA256 or e.get("acquisition") is True:
++                continue
++            sizes = [o.get("size") for o in e.get("outputs") or []
++                     if isinstance(o, dict) and o.get("realpath") == out]  # fmt: skip
++            if sizes and sizes[0] is not None and sizes[0] != size:
++                continue
++            ins = {i.get("sha256") for i in e.get("inputs") or [] if isinstance(i, dict)}
++            ins.update(e.get("input_sha256s") or [])
++            made.append((out, h, str(e.get("audit_id", "?")), ins))
++    if not made:
++        return ""
++    sha = fi.hash_file(real).sha256
++    hits = [(out, a) for out, h, a, ins in made if h == sha and sha not in ins]
++    if not hits:
++        return ""
++    ids = ", ".join(sorted({a for _, a in hits}))
++    return (
++        f"{real} has the same bytes as {hits[0][0]}, an output this case recorded "
++        f"({ids}): it is a copy of that output, not original evidence. Register "
++        "the original evidence it was made from."
++    )
++
++
+ def _validate_str_length(
+     value: str | None, field: str, max_len: int, *, free_text: bool = False
+ ) -> None:
+@@ -491,10 +532,15 @@ def create_server() -> FastMCP:
+         by the AI, and the examiner sees that root when approving a finding.
+         Files the case's tools made (under extractions/, or recorded as an
+         operation's output) are refused: register the original they came from.
++        So is a file at another path with the bytes of a recorded output (a
++        copy of it).
+         """
+         try:
+             _validate_str_length(description, "description", _MAX_TEXT, free_text=True)
+             case_dir = _resolve_case_dir()
++            why = _copy_of_output(case_dir, path)
++            if why:
++                return {"error": why}
+             examiner = resolve_examiner()
+             result = register_evidence_data(
+                 case_dir=case_dir,

@@ -1,0 +1,106 @@
+diff --git a/src/findevil/tools/autonomy.py b/src/findevil/tools/autonomy.py
+index da7aba2..9417043 100644
+--- a/src/findevil/tools/autonomy.py
++++ b/src/findevil/tools/autonomy.py
+@@ -399,6 +399,51 @@ def assess_coverage(findings_json: str = "") -> str:
+ 
+ _VALID_CONFIDENCE = {"confirmed", "inference", "uncertain"}
+ 
++# The memory tools write these result_summary values only on the ways out
++# where Volatility failed (no kernel symbols, or a non-zero exit code).
++_MEMORY_TOOLS = {
++    "analyze_memory_summary",
++    "analyze_memory_processes",
++    "analyze_memory_network",
++    "analyze_memory_modules",
++    "analyze_memory_bash_history",
++    "analyze_memory_malfind",
++}
++_MEMORY_FAILURE_PREFIXES = ("rc=", "lsmod rc=", "check_modules rc=")
++
++
++def _failed_runs(entries: list[dict]) -> list[dict]:
++    """Audit entries of runs that did not complete their analysis."""
++    failed = []
++    for e in entries:
++        summary = str(e.get("result_summary", ""))
++        if e.get("failed") is True or (
++            e.get("tool") in _MEMORY_TOOLS
++            and (summary == "no symbols" or summary.startswith(_MEMORY_FAILURE_PREFIXES))
++        ):
++            failed.append(e)
++    return failed
++
++
++def _failed_runs_section(failed_runs: list[dict]) -> list[str]:
++    """Report lines listing the failed runs as audit.json records them."""
++    if not failed_runs:
++        return []
++    lines = [
++        f"## Failed runs on record ({len(failed_runs)})",
++        "",
++        "These runs did not complete their analysis (audit.json). The findings "
++        "above do not cover what they were run on.",
++        "",
++    ]
++    for e in failed_runs:
++        lines.append(
++            f"- `{e.get('tool', '?')}` {json.dumps(e.get('params', {}))} → "
++            f"{e.get('result_summary', '')} ({e.get('timestamp', '?')})"
++        )
++    lines.append("")
++    return lines
++
+ 
+ @mcp.tool()
+ def finalize_report(claims_json: str) -> str:
+@@ -443,7 +488,9 @@ def finalize_report(claims_json: str) -> str:
+ 
+     Returns:
+         Markdown: ❌ REJECTED with the specific blocking claims, or
+-        ✅ ACCEPTED with the verified, finalized findings.
++        ✅ ACCEPTED with the verified, finalized findings. When audit.json
++        records runs that failed, the accepted report is marked INCOMPLETE
++        and lists them.
+     """
+     claims, err = _parse_claims(claims_json)
+     if err:
+@@ -500,11 +547,13 @@ def finalize_report(claims_json: str) -> str:
+                 )
+ 
+     blocked = bool(rejections or contradictions)
++    failed_runs = _failed_runs(_audited_tool_calls())
+     _audit(
+         "finalize_report",
+         {"claim_count": len(claims)},
+         ("REJECTED: " if blocked else "ACCEPTED: ")
+-        + f"{len(rejections)} rejected, {len(contradictions)} contradictions",
++        + f"{len(rejections)} rejected, {len(contradictions)} contradictions"
++        + (f", {len(failed_runs)} failed runs on record" if failed_runs else ""),
+     )
+ 
+     if blocked:
+@@ -527,14 +576,22 @@ def finalize_report(claims_json: str) -> str:
+         return "\n".join(out)
+ 
+     out = [
+-        f"# ✅ Finalization ACCEPTED — {len(claims)} claim(s)",
++        f"# ✅ Finalization ACCEPTED — {len(claims)} claim(s)"
++        if not failed_runs
++        else f"# ⚠ Finalization ACCEPTED (INCOMPLETE) — {len(claims)} claim(s), "
++        f"{len(failed_runs)} failed run(s) on record",
+         "",
+         "Every CONFIRMED claim passed an independent re-check and no "
+         "contradictions were found. Finalized findings:",
+         "",
+         *verified_lines,
+         "",
++        *_failed_runs_section(failed_runs),
+         "These claims are cleared to appear in the IR report at the stated "
+         "confidence levels.",
+     ]
++    if failed_runs:
++        out.append(
++            "The investigation is incomplete: report the failed runs above with them."
++        )
+     return "\n".join(out)

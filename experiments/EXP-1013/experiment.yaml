@@ -1,0 +1,89 @@
+# EXP-1013: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Remove only the monitoring-table items trudi's watcher added"
+title_ko: "trudi 감시가 더한 감시 표 항목만 지우기"
+server: trudi
+status: done # planned | in-progress | done
+change: |
+  Tests our patch watcher-own-table-items for matrix problem P1048 (case
+  P1048-002).
+
+  - Before: monitor_start_watcher and monitor_stop_watcher rewrote
+    Velociraptor's global client monitoring table to Generic.Client.Stats
+    plus the given names, removing every other item by its position, and
+    kept no record of which items the watcher had added.
+  - So an item an operator had put on the table was removed as soon as the
+    watcher started and did not come back after it stopped.
+  - After: start_watcher adds only the detectors not yet on the table,
+    reads the table back, and keeps the names it added in the case folder;
+    stop_watcher removes only those names, each guarded by a check of the
+    name at that position, and leaves every other item.
+change_ko: |
+  매트릭스 문제 P1048(사례 P1048-002)에 대한 우리 패치 watcher-own-table-items를 검증한 테스트입니다.
+
+  - 수정 전: monitor_start_watcher와 monitor_stop_watcher가 Velociraptor 전역 감시 표를 Generic.Client.Stats와 넘긴 이름만 남게 다시 쓰면서 나머지 항목을 위치로 골라 지웠고, 감시가 어느 항목을 더했는지 남기지 않았습니다.
+  - 그래서 운영자가 표에 둔 항목이 감시를 켜는 순간 지워지고, 감시를 끈 뒤에도 돌아오지 않았습니다.
+  - 수정 후: start_watcher는 표에 없는 탐지 항목만 더하고 표를 다시 읽어, 더한 이름을 사건 폴더에 남깁니다. stop_watcher는 그 이름만 지우되, 지울 위치에 그 이름이 있는지 확인하는 연산을 앞에 붙이고, 다른 항목은 그대로 둡니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1048-002
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/velo.py#L398-L419
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1048-002
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record,
+# with the VQL each version sent to change the table.
+keep_files: ${OUTSIDE}/cases/LIVE-WEB01/analysis/LIVE-WEB01_trace.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: velo_get_client_event_table reads the
+# real Velociraptor server's monitoring table before and after each step.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: When trudi's watcher starts, does the item the operator put on the global monitoring table disappear from it?
+    text_ko: trudi 감시를 켜면 운영자가 전역 감시 표에 둔 항목이 표에서 사라지나요?
+    checks: [4]
+  - id: Q2
+    text: After trudi's watcher stops, is Generic.Client.Stats the only item left on the global monitoring table, without the operator's item?
+    text_ko: trudi 감시를 끈 뒤 전역 감시 표에 Generic.Client.Stats 하나만 남고 운영자가 둔 항목은 없나요?
+    checks: [7]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 3, 5]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-watcher-own-items # plus watcher-own-table-items
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+conclusion: |
+  After the patch, trudi's watcher leaves the operator's item on the global
+  monitoring table and removes only the detector it added.
+
+  - Before: starting the watcher turned the table from Generic.Client.Stats
+    and Linux.Events.SSHLogin into Generic.Client.Stats and
+    Custom.TRUDI.NewProcess, and stopping it left Generic.Client.Stats alone;
+    the operator's Linux.Events.SSHLogin did not come back (0 of 2
+    questions, 0 of 2 facts).
+  - After: starting the watcher left the operator's item and added
+    Custom.TRUDI.NewProcess after it, and stopping it removed only
+    Custom.TRUDI.NewProcess, leaving Generic.Client.Stats and
+    Linux.Events.SSHLogin (2 of 2, 2 of 2). stop_watcher still answers
+    event_table_cleared true.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 trudi 감시가 운영자의 항목을 전역 감시 표에 그대로 두고, 자기가 더한 탐지 항목만 지웁니다.
+
+  - 수정 전: 감시를 켜자 표가 Generic.Client.Stats와 Linux.Events.SSHLogin에서 Generic.Client.Stats와 Custom.TRUDI.NewProcess로 바뀌었고, 감시를 끄자 Generic.Client.Stats 하나만 남았습니다. 운영자의 Linux.Events.SSHLogin은 돌아오지 않았습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 감시를 켜도 운영자 항목은 남고 그 뒤에 Custom.TRUDI.NewProcess가 더해졌으며, 감시를 끄자 Custom.TRUDI.NewProcess만 지워져 Generic.Client.Stats와 Linux.Events.SSHLogin이 남았습니다(2/2, 2/2). stop_watcher는 여전히 event_table_cleared true로 답합니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

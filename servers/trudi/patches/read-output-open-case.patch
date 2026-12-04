@@ -1,0 +1,65 @@
+diff --git a/core/paths.py b/core/paths.py
+index 09803f5..f4a51da 100644
+--- a/core/paths.py
++++ b/core/paths.py
+@@ -77,6 +77,46 @@ def assert_output_safe(path: str) -> None:
+ READABLE_OUTPUT_SEGMENTS = ("analysis", "exports", "reports")
+ 
+ 
++def _within(path: str, folder: str) -> bool:
++    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
++
++
++def _other_case_folder(real: str):
++    """(other case folder, open case folder) when the real path `real` lies in
++    a case folder next to the case of the open trace (<case>/analysis/,
++    exports/ or reports/<trace>.json), else None. Case folders are the folders
++    beside it, as real paths, skipping dot folders and _dashboard."""
++    try:
++        from core.execution_log import log
++        from core.evidence_kinds import case_dir_from_log
++        trace = log._path
++        case_dir = case_dir_from_log() if trace else None
++    except Exception:
++        return None
++    if not case_dir or os.path.basename(os.path.dirname(os.path.abspath(trace))) not in READABLE_OUTPUT_SEGMENTS:
++        return None
++    case_real = os.path.realpath(case_dir)
++    if _within(real, case_real):
++        return None
++    roots = {os.path.realpath(os.path.dirname(os.path.abspath(case_dir))),
++             os.path.dirname(case_real)}
++    for root in roots:
++        try:
++            names = os.listdir(root)
++        except OSError:
++            continue
++        for name in names:
++            if name.startswith(".") or name == "_dashboard":
++                continue
++            other = os.path.realpath(os.path.join(root, name))
++            # A folder holding the open case (a link to an upper folder) is not another case.
++            if not os.path.isdir(other) or _within(case_real, other):
++                continue
++            if _within(real, other):
++                return other, case_real
++    return None
++
++
+ def assert_readable_output(path: str) -> str:
+     """Resolve `path` and assert it is a PRODUCED-OUTPUT file under analysis/,
+     exports/, or reports/ — never raw evidence, /mnt, /media, or an arbitrary
+@@ -99,6 +139,13 @@ def assert_readable_output(path: str) -> str:
+             f"'{path}' is not under analysis/ exports/ reports/. Read tools may "
+             "only read produced output in those directories."
+         )
++    other = _other_case_folder(resolved)
++    if other:
++        raise ValueError(
++            f"'{path}' is in another case's folder '{other[0]}', not in the open "
++            f"case '{other[1]}'. Read tools only read produced output of the case "
++            "whose trace is open."
++        )
+     return resolved
+ 
+ 

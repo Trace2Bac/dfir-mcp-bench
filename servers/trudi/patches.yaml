@@ -138,3 +138,617 @@ trace-full-stdout-size.patch:
     only for valid UTF-8 output.
   known_issues_ko: |
     실행기의 두 경로만 바뀝니다. 끝난 백그라운드 job(core/jobs.py)은 여전히 출력 파일의 앞 8 MiB만 읽어 넘기고, SSH 실행(core/ssh.py)은 응답용으로 자른 표준 출력만 넘기므로, 그 항목은 여전히 일부로 셉니다. stdout_chars는 프로그램이 쓴 바이트 수가 아니라, 잘못된 바이트를 바꿔 넣으며 UTF-8로 디코딩한 글의 글자 수입니다. 둘은 출력이 올바른 UTF-8일 때만 같습니다.
+
+plaso-incomplete-storage.patch:
+  title: "A plaso storage file log2timeline did not finish does not stay at the requested name"
+  title_ko: "log2timeline이 끝내지 못한 plaso 저장 파일을 요청한 이름에 남기지 않음"
+  summary: |
+    plaso_create_timeline and plaso_create_targeted run log2timeline with
+    --storage-file <storage_file> through the common executor run, which
+    kills it at the timeout and returns the failure. log2timeline creates
+    the storage file as soon as it starts, and adds a session to a storage
+    file that is already there.
+
+    - Before: on a timeout or an error exit the tool returned the failure
+      and left whatever log2timeline had written at the storage_file name.
+      A timed-out run left a storage file of tens of MB with no session and
+      no events, which pinfo opens as a plaso storage file; the result did
+      not say it was there.
+    - After: the tool notes the state of the storage file (inode, size,
+      mtime) before the run. When the run did not succeed and the file is
+      new or changed, it removes a file this call created, and moves a file
+      that was there before to <storage_file>.incomplete-<UTC time> in the
+      same folder, so that the sessions it held are kept. A new field after the
+      existing ones, incomplete_storage_file, gives the path and what was done
+      (removed, moved with moved_to, or left with the error). A file the
+      run did not touch is left as it is, and a successful run's result
+      does not change.
+  summary_ko: |
+    plaso_create_timeline과 plaso_create_targeted는 log2timeline을 --storage-file <storage_file>로 공통 실행기 run에 넘겨 돌립니다. run은 시간 제한에서 log2timeline을 멈추고 실패를 돌려줍니다. log2timeline은 시작하자마자 저장 파일을 만들고, 이미 있는 저장 파일에는 세션을 덧붙입니다.
+
+    - 수정 전: 시간 제한이나 오류 종료에서 도구는 실패만 돌려주고, log2timeline이 쓴 것을 storage_file 이름에 그대로 두었습니다. 시간 제한에 걸린 실행은 세션도 이벤트도 없는 수십 MB의 저장 파일을 남겼고, pinfo는 그 파일을 plaso 저장 파일로 엽니다. 결과는 그 파일이 남았다는 것을 알리지 않았습니다.
+    - 수정 후: 도구가 실행 전에 저장 파일의 상태(inode, 크기, mtime)를 적어 둡니다. 실행이 성공하지 못했고 파일이 새로 생겼거나 바뀌었으면, 이 호출이 만든 파일은 지우고, 호출 전부터 있던 파일은 그 안의 세션을 잃지 않도록 같은 폴더의 <storage_file>.incomplete-<UTC 시각>으로 옮깁니다. 기존 칸 뒤에 더한 incomplete_storage_file이 그 경로와 처리한 방법(removed, moved와 moved_to, 처리하지 못했으면 left와 오류)을 밝힙니다. 실행이 건드리지 않은 파일은 그대로 두고, 성공한 실행의 결과는 바뀌지 않습니다.
+  changes:
+    - "plaso_create_timeline, plaso_create_targeted: when log2timeline does not succeed, remove the storage file this call created, or move a storage file this call added to aside to <storage_file>.incomplete-<UTC time>"
+    - "plaso_create_timeline, plaso_create_targeted: a failed result gets incomplete_storage_file after the existing fields (path, action, moved_to or error)"
+  changes_ko:
+    - "plaso_create_timeline, plaso_create_targeted: log2timeline이 성공하지 못하면 이 호출이 만든 저장 파일은 지우고, 이 호출이 덧붙인 저장 파일은 <storage_file>.incomplete-<UTC 시각>으로 옮김"
+    - "plaso_create_timeline, plaso_create_targeted: 실패한 결과의 기존 칸 뒤에 incomplete_storage_file(path, action, moved_to 또는 error)을 더함"
+  known_issues: |
+    The trace entry is written inside run before the tool sets the file
+    aside, so it records the failed call (success false, timed_out) but not
+    what was done with the file or where a moved file went; only the
+    result says that. A file that was there before is no longer at its name
+    after a failed run that added to it: the earlier sessions are in the
+    moved file, not restored at the name. If the server ends during the
+    run, nothing sets the file aside. Other tools that hand an output path
+    to an external program (plaso_export_csv and plaso_export_json with
+    psort, and run_with_output_file in core/executor.py) are not changed.
+  known_issues_ko: |
+    trace 항목은 도구가 파일을 치우기 전에 run 안에서 쓰이므로, 실패한 호출(success false, timed_out)은 남지만 파일을 어떻게 했는지와 옮긴 곳은 남지 않습니다. 이것은 결과에만 나옵니다. 호출 전부터 있던 파일에 실패한 실행이 덧붙였으면 그 파일은 더 이상 원래 이름에 없습니다. 앞 세션들은 옮긴 파일 안에 있고, 원래 이름으로 되살리지는 않습니다. 실행 도중 서버가 끝나면 파일을 치우는 일은 일어나지 않습니다. 외부 프로그램에 출력 경로를 넘기는 다른 도구(psort를 쓰는 plaso_export_csv와 plaso_export_json, core/executor.py의 run_with_output_file)는 바꾸지 않았습니다.
+
+watcher-own-table-items.patch:
+  title: "trudi's watcher removes only the monitoring-table items it added"
+  title_ko: "trudi 감시가 자기가 더한 감시 표 항목만 지움"
+  summary: |
+    monitor_start_watcher puts trudi's detector artifacts on Velociraptor's
+    client monitoring table, which is one table for the whole Velociraptor
+    server, and monitor_stop_watcher takes them off. Both went through
+    update_client_event_table, which rewrites the table to
+    Generic.Client.Stats plus the names it is given and removes every other
+    item by its position.
+
+    - Before: starting the watcher removed every item that was not
+      Generic.Client.Stats or one of its detectors, such as an item the
+      operator had put there, and stopping it removed everything but
+      Generic.Client.Stats. Nothing kept which items the watcher had added.
+    - After: start_watcher adds only the detectors not already on the table,
+      reads the table back, and writes the names it added (on the table
+      after, absent before) to monitoring/watchers/<client_id>.table.json in
+      the case folder. stop_watcher removes only those names. Each remove is
+      preceded by a JSON Patch test of the name at that position, so nothing
+      is removed if the table changed after it was read. A name that was on
+      the table before start_watcher, or that the read-back did not show, is
+      not recorded and is not removed.
+    - Tool names, descriptions, parameters and answer fields do not change;
+      event_table_cleared now says whether the recorded items were removed.
+  summary_ko: |
+    monitor_start_watcher는 trudi의 탐지 artifact를 Velociraptor의 클라이언트 감시 표에 넣고, monitor_stop_watcher는 그것을 뺍니다. 이 표는 Velociraptor 서버 전체에 하나입니다. 두 도구 모두 update_client_event_table을 거쳤고, 이 함수는 표를 Generic.Client.Stats와 넘긴 이름만 남게 다시 쓰면서 나머지 항목을 위치로 골라 지웁니다.
+
+    - 수정 전: 감시를 켜면 Generic.Client.Stats와 탐지 항목이 아닌 항목(예: 운영자가 둔 항목)이 모두 지워졌고, 끄면 Generic.Client.Stats 말고는 모두 지워졌습니다. 감시가 어느 항목을 더했는지는 어디에도 남지 않았습니다.
+    - 수정 후: start_watcher는 표에 없는 탐지 항목만 더하고 표를 다시 읽어, 더한 이름(켜기 전에는 없고 켠 뒤에는 있는 이름)을 사건 폴더의 monitoring/watchers/<client_id>.table.json에 씁니다. stop_watcher는 그 이름만 지웁니다. 지우기 연산마다 그 위치에 그 이름이 있는지 확인하는 JSON Patch test 연산을 앞에 붙여, 읽은 뒤 표가 바뀌었으면 아무것도 지우지 않습니다. start_watcher 전부터 표에 있던 이름과 다시 읽은 표에 보이지 않은 이름은 남기지 않으므로 지우지 않습니다.
+    - 도구 이름, 설명, 인자, 응답 칸은 바뀌지 않습니다. event_table_cleared는 이제 남겨 둔 항목을 지웠는지를 알립니다.
+  changes:
+    - "velo: add add_client_event_artifacts and remove_client_event_artifacts, helpers that are not MCP tools; they add or remove named items and read the table back"
+    - "start_watcher: add only the detectors not on the table and keep the names it added in monitoring/watchers/<client_id>.table.json"
+    - "stop_watcher: remove only the kept names, each after a JSON Patch test of the name at its position"
+  changes_ko:
+    - "velo: MCP 도구가 아닌 도우미 add_client_event_artifacts, remove_client_event_artifacts를 더함. 이름으로 항목을 더하거나 지우고 표를 다시 읽음"
+    - "start_watcher: 표에 없는 탐지 항목만 더하고, 더한 이름을 monitoring/watchers/<client_id>.table.json에 남김"
+    - "stop_watcher: 남긴 이름만 지우고, 지울 때마다 그 위치의 이름을 JSON Patch test로 확인함"
+  known_issues: |
+    Detector names are fixed per template, not per case, so two cases on one
+    Velociraptor server use the same name: the case that added it removes it
+    when it stops, even if the other case still watches. If start_watcher
+    fails after the table changed (a detector missing on read-back, or the
+    sidecar failing to start), no pid file is written and stop_watcher
+    returns before it reads the kept names, so the added items stay. The
+    model-facing velo_update_client_event_table still rewrites the whole
+    table as before.
+  known_issues_ko: |
+    탐지 이름은 사건마다가 아니라 템플릿마다 고정이라, 한 Velociraptor 서버의 두 사건이 같은 이름을 씁니다. 그 이름을 더한 사건이 감시를 끄면 다른 사건이 아직 감시 중이어도 지웁니다. 표를 바꾼 뒤 start_watcher가 실패하면(다시 읽은 표에 탐지 항목이 없거나 사이드카를 띄우지 못하면) pid 파일이 없어, stop_watcher가 남긴 이름을 읽기 전에 돌아오므로 더한 항목이 남습니다. 모델에게 보이는 velo_update_client_event_table은 전처럼 표 전체를 다시 씁니다.
+
+trace-verify-result.patch:
+  title: "verify_evidence_hash records a verified result in the trace only when the hashes matched"
+  title_ko: "verify_evidence_hash가 해시가 일치했을 때만 trace에 검증 성공을 기록함"
+  summary: |
+    verify_evidence_hash hashes an evidence file, compares the hashes with
+    the expected MD5 and SHA-1 it is given, and answers md5_match,
+    sha1_match and integrity_verified. It also writes a
+    hash_verify_evidence_hash reason_call to the trace, which the trace
+    report prints and has_evidence_been_verified reads as the evidence's
+    verification state.
+
+    - Before: that reason_call always had success true and a conclusion
+      starting with "VERIFIED:", whatever the comparison found and even when
+      no expected hash was given. A file whose MD5 did not match was
+      answered with integrity_verified false, while the trace said it was
+      verified.
+    - After: success is true and the conclusion "VERIFIED: <path>
+      sha256=..." only when an expected hash was given and every given hash
+      matched. A mismatch is recorded as "MISMATCH: <path> sha256=...;"
+      followed by the expected and computed value of each hash that
+      differed, and a call with no expected hash as "NOT COMPARED: <path>
+      sha256=...; no expected hash was given", both with success false.
+    - The answer of verify_evidence_hash does not change. The expected hash
+      is not replaced by the computed one.
+  summary_ko: |
+    verify_evidence_hash는 증거 파일의 해시를 계산해 받은 기대 MD5, SHA-1과 대조하고 md5_match, sha1_match, integrity_verified를 응답합니다. 또 trace에 hash_verify_evidence_hash reason_call을 남기며, trace 보고서는 이것을 그대로 찍고 has_evidence_been_verified는 이것을 그 증거의 검증 상태로 읽습니다.
+
+    - 수정 전: 그 reason_call은 대조 결과와 상관없이, 기대 해시 없이 부른 경우에도 늘 success가 true였고 결론이 "VERIFIED:"로 시작했습니다. MD5가 맞지 않는 파일은 응답이 integrity_verified: false인데 trace에는 검증된 것으로 남았습니다.
+    - 수정 후: 기대 해시를 받았고 받은 해시가 모두 일치했을 때만 success가 true이고 결론이 "VERIFIED: <경로> sha256=..."입니다. 불일치는 "MISMATCH: <경로> sha256=...;" 뒤에 맞지 않은 해시마다 기대 값과 계산한 값을 적고, 기대 해시 없이 부른 호출은 "NOT COMPARED: <경로> sha256=...; no expected hash was given"으로 남기며, 둘 다 success는 false입니다.
+    - verify_evidence_hash의 응답은 바뀌지 않습니다. 기대 해시를 계산한 값으로 바꾸지 않습니다.
+  changes:
+    - "verify_evidence_hash: the reason_call's success is integrity_verified, true only when an expected hash was given and every given hash matched"
+    - "verify_evidence_hash: the conclusion is VERIFIED, MISMATCH (with the expected and computed values) or NOT COMPARED (no expected hash)"
+  changes_ko:
+    - "verify_evidence_hash: reason_call의 success를 integrity_verified로 정함. 기대 해시를 받았고 모두 일치했을 때만 true"
+    - "verify_evidence_hash: 결론을 VERIFIED, MISMATCH(기대 값과 계산한 값), NOT COMPARED(기대 해시 없음) 가운데 하나로 씀"
+  known_issues: |
+    has_evidence_been_verified still returns true when any earlier entry for
+    the path is VERIFIED, so a later MISMATCH for the same file does not
+    undo it; it has no caller at this commit. It also matches the path as a
+    substring of the conclusion. A call whose hashing fails (a missing file,
+    a file changed while hashing, a timeout) still writes no reason_call.
+    hash_file returns cached hashes when the file's path, size, times and
+    inode are unchanged, so a repeated verification may not read the
+    content again. The server's own tests that call verify_evidence_hash
+    without an expected hash and expect "VERIFIED:"
+    (tests/tools/test_hashing.py) no longer hold.
+  known_issues_ko: |
+    has_evidence_been_verified는 그 경로의 앞선 항목 가운데 VERIFIED가 하나라도 있으면 여전히 true를 돌려주므로, 같은 파일의 뒤 MISMATCH가 그것을 되돌리지 않습니다. 이 커밋에는 이 함수를 부르는 곳이 없습니다. 경로도 결론 안의 부분 문자열로 찾습니다. 해시 계산이 실패한 호출(파일 없음, 계산 중 파일이 바뀜, 시간 제한)은 여전히 reason_call을 남기지 않습니다. hash_file은 파일의 경로, 크기, 시각, inode가 그대로면 캐시한 해시를 돌려주므로, 다시 한 검증이 내용을 다시 읽지 않을 수 있습니다. 기대 해시 없이 verify_evidence_hash를 부르고 "VERIFIED:"를 기대하는 서버 자체 테스트(tests/tools/test_hashing.py)는 더 이상 맞지 않습니다.
+
+hash-directory-report-skipped.patch:
+  title: "hash_directory lists the entries its walk leaves out of the hash list"
+  title_ko: "hash_directory가 순회에서 해시 목록에 넣지 않은 항목을 알림"
+  summary: |
+    hash_directory walks the folder with _iter_files, which only
+    hash_directory uses, and returns the hashes with errors, skipped
+    (files above skip_larger_than_mb) and truncated (a cap was reached).
+    The walk leaves out names starting with a dot, as the glob walk it
+    replaced did, and also symlinks and files that are not regular files.
+
+    - Before: those entries were dropped inside the walk and went to neither
+      skipped nor errors. A home folder holding .bash_history,
+      .ssh/authorized_keys and notes.txt came back with file_count 1,
+      skipped and errors empty and truncated false, as if notes.txt were the
+      whole folder.
+    - After: the walk still does not hash them, so the hash list is the same,
+      but it hands each one to hash_directory, which lists it in skipped
+      with its reason: hidden_name, symlink_not_followed or
+      not_regular_file. A folder that is not entered (a hidden folder or a
+      symlink to a folder) is listed once under the key folder. The tool
+      description says so.
+    - Entries in skipped go through the same max_files check and resume
+      point (start_after) as the others.
+  summary_ko: |
+    hash_directory는 _iter_files로 폴더를 순회하고(_iter_files를 쓰는 곳은 hash_directory뿐입니다), 해시 목록과 함께 errors, skipped(skip_larger_than_mb보다 큰 파일), truncated(상한에 이름)를 돌려줍니다. 이 순회는 이전 glob 순회처럼 점으로 시작하는 이름을 빼고, 링크와 일반 파일이 아닌 파일도 뺍니다.
+
+    - 수정 전: 그 항목들은 순회 안에서 버려져 skipped에도 errors에도 들어가지 않았습니다. .bash_history, .ssh/authorized_keys, notes.txt가 들어간 홈 폴더가 file_count 1에 skipped와 errors가 비고 truncated가 false인 응답으로 나와, notes.txt가 폴더 전체인 것처럼 보였습니다.
+    - 수정 후: 순회는 여전히 그 항목들을 해시하지 않으므로 해시 목록은 같습니다. 대신 하나하나를 hash_directory에 넘기고, hash_directory가 까닭(hidden_name, symlink_not_followed, not_regular_file)과 함께 skipped에 적습니다. 들어가지 않은 폴더(숨김 폴더, 폴더를 가리키는 링크)는 folder 키로 한 번 적습니다. 도구 설명에도 이것을 적었습니다.
+    - skipped에 적는 항목도 다른 항목과 같이 max_files 검사와 재개 지점(start_after)을 거칩니다.
+  changes:
+    - "_iter_files: yield each entry with its kind and the reason it is not hashed, instead of dropping hidden names, symlinks and non-regular files"
+    - "hash_directory: list those entries in skipped with the reason; describe this in the tool description"
+  changes_ko:
+    - "_iter_files: 숨김 이름, 링크, 일반 파일이 아닌 파일을 버리지 않고 종류와 해시하지 않는 까닭을 함께 넘김"
+    - "hash_directory: 그 항목들을 까닭과 함께 skipped에 적고, 도구 설명에 이것을 적음"
+  known_issues: |
+    A folder os.walk cannot list is still left out without a word (os.walk
+    has no onerror). Entries listed in skipped count toward max_files, as
+    files above skip_larger_than_mb already did, so a folder with many hidden
+    names or links stops sooner than before and is continued with
+    start_after. The CSV written to output_manifest still holds only the
+    hashed files.
+  known_issues_ko: |
+    os.walk가 목록을 읽지 못한 폴더는 여전히 아무 말 없이 빠집니다(os.walk에 onerror가 없음). skipped에 적는 항목은 skip_larger_than_mb보다 큰 파일처럼 max_files에 들어가므로, 숨김 이름이나 링크가 많은 폴더는 전보다 일찍 멈추고 start_after로 이어서 해시합니다. output_manifest로 쓰는 CSV에는 여전히 해시한 파일만 들어갑니다.
+
+icat-copy-size-check.patch:
+  title: "tsk_icat compares its copy with the inode's size and does not leave a copy that does not match"
+  title_ko: "tsk_icat이 사본을 inode 크기와 대조하고, 맞지 않는 사본을 남기지 않음"
+  summary: |
+    tsk_icat runs icat through the common executor run_with_output_file,
+    which opens output_path, hands it to icat as stdout, and judges the call
+    by the exit code alone. The executor does not see what was written and
+    does not know which inode it came from; tsk_icat has the image, the
+    inode and the offset.
+
+    - Before: when the output drive filled up, icat could not write the end
+      of the file and still exited 0. tsk_icat returned success with "Output
+      written to <output_path>", and a copy shorter than the inode stayed at
+      that name, where the next call (hash_file, a parser) reads it as the
+      file. A failed icat run (exit 1) also left what it had written there.
+    - After: when icat succeeds, tsk_icat reads the inode's size with istat
+      (the size line for FAT, exFAT and ext; the matching $DATA attribute
+      for NTFS, the unnamed one for a bare inode number) and compares it with
+      the copy's size. A copy whose size differs, one whose inode size istat
+      does not give, and one a failed icat run wrote are removed from
+      output_path, and the call returns success false. A new field after the
+      existing ones, size_comparison, gives inode_size, copy_size, match,
+      the istat call id, the reason and what was done with the copy (kept,
+      removed, or left with the error); stdout says the same in one line.
+    - A copy whose size matches is kept and the answer is as before, with
+      size_comparison added. Only the size is compared, not the content.
+  summary_ko: |
+    tsk_icat은 icat을 공통 실행기 run_with_output_file로 돌립니다. 이 실행기는 output_path를 열어 icat의 표준 출력으로 넘기고, 종료 코드로만 호출을 판정합니다. 실행기는 무엇이 쓰였는지 보지 못하고 어느 inode에서 나온 것인지도 모릅니다. 이미지, inode, 오프셋은 tsk_icat이 갖고 있습니다.
+
+    - 수정 전: 출력 디스크가 차면 icat이 파일의 뒷부분을 쓰지 못하고도 종료 코드 0으로 끝났습니다. tsk_icat은 "Output written to <output_path>"와 함께 성공을 돌려주었고, inode보다 짧은 사본이 그 이름에 남아 다음 호출(hash_file, 파서)이 원래 파일처럼 읽었습니다. 실패한 icat 실행(종료 코드 1)도 쓰다 만 것을 그 이름에 남겼습니다.
+    - 수정 후: icat이 성공하면 tsk_icat이 istat으로 inode의 크기를 읽어(FAT, exFAT, ext는 크기 줄, NTFS는 해당 $DATA 속성 줄, inode 번호만 주면 이름 없는 $DATA) 사본의 크기와 대조합니다. 크기가 다른 사본, istat이 inode 크기를 주지 않은 사본, 실패한 icat 실행이 쓴 사본은 output_path에서 지우고 success false를 돌려줍니다. 기존 칸 뒤에 더한 size_comparison이 inode_size, copy_size, match, istat 호출 번호, 까닭, 사본을 어떻게 했는지(kept, removed, 처리하지 못했으면 left와 오류)를 밝히고, stdout도 같은 내용을 한 줄로 알립니다.
+    - 크기가 맞는 사본은 그대로 두고 응답도 전과 같으며 size_comparison만 더해집니다. 대조하는 것은 크기뿐이고 내용은 대조하지 않습니다.
+  changes:
+    - "tsk_icat: after a successful icat run, read the inode's size with istat and compare it with the copy's size"
+    - "tsk_icat: remove a copy that does not match, cannot be compared, or comes from a failed icat run, and return success false"
+    - "tsk_icat: add size_comparison after the existing fields (inode_size, copy_size, match, istat_call_id, reason, copy)"
+  changes_ko:
+    - "tsk_icat: icat이 성공하면 istat으로 inode 크기를 읽어 사본 크기와 대조함"
+    - "tsk_icat: 크기가 맞지 않거나, 대조할 수 없거나, 실패한 icat 실행이 쓴 사본은 지우고 success false를 돌려줌"
+    - "tsk_icat: 기존 칸 뒤에 size_comparison(inode_size, copy_size, match, istat_call_id, reason, copy)을 더함"
+  known_issues: |
+    The trace entry of the icat run is written inside run_with_output_file
+    before tsk_icat compares, so it still records success true (or the
+    failure) with output_path; only the answer says the copy was removed.
+    The istat run is a trace entry of its own. With slack_space the copy
+    includes slack that the inode size does not count: it is not compared
+    and is kept, with size_comparison saying so. A file system whose istat
+    output has no size line or $DATA attribute line in these forms (HFS and
+    others were not tried) gets every copy removed. A copy of the right size
+    with different content is not caught. The other tools on
+    run_with_output_file (tsk_blkls, tsk_mactime, and those in misc and
+    network) are not changed.
+  known_issues_ko: |
+    icat 실행의 trace 항목은 tsk_icat이 대조하기 전에 run_with_output_file 안에서 쓰이므로, 여전히 success true(또는 실패)와 output_path를 적습니다. 사본을 지웠다는 것은 응답에만 나옵니다. istat 실행은 따로 trace 항목이 됩니다. slack_space를 주면 사본에 inode 크기가 세지 않는 슬랙이 들어가므로 대조하지 않고 그대로 두며, size_comparison이 그렇다고 밝힙니다. istat 출력에 이 꼴의 크기 줄이나 $DATA 속성 줄이 없는 파일 시스템(HFS 등은 해 보지 않음)에서는 모든 사본이 지워집니다. 크기가 같고 내용이 다른 사본은 가려내지 못합니다. run_with_output_file을 쓰는 다른 도구(tsk_blkls, tsk_mactime, misc와 network의 도구)는 바꾸지 않았습니다.
+
+correlate-read-vol-json.patch:
+  title: "correlate_network_to_process reads the server's own vol JSON as JSON and says which outputs it could not read in full"
+  title_ko: "correlate_network_to_process가 서버 자신의 vol JSON을 JSON으로 읽고, 전부 읽지 못한 출력을 밝힘"
+  summary: |
+    correlate_network_to_process joins the netscan and netstat outputs in
+    the trace to the pslist and psscan outputs by PID. trudi's own vol tools
+    always run Volatility with -r json (tools/volatility.py), so those
+    outputs are JSON.
+
+    - Before: the tool read every output line by line with regular
+      expressions for a text table, without checking that the output was in
+      that form. On JSON, no pslist line matched, so no PID was indexed;
+      every line holding an address ("LocalAddr", "ForeignAddr") became a
+      connection of its own with pid null and no port; and a port filter
+      never matched. The answer was success true in every case.
+    - After: an output whose first character is [ or { is read as JSON
+      records (PID, Owner, LocalAddr, LocalPort, ForeignAddr, ForeignPort,
+      ImageFileName or COMM, with __children), from the full stdout file
+      (stdout_path) when the trace kept one, else from the stdout_excerpt.
+      A JSON array cut before its end gives the records before the cut.
+      An output cut before its end, records without the expected fields,
+      and an output read as neither JSON nor a table line are listed in
+      read_in_part or not_read, the answer gets complete false and a
+      warning that connections and processes from them may be missing, and
+      success is false when no netscan or netstat output could be read.
+    - Outputs that are not JSON are read as a text table, as before, and
+      give the same connections and pids_indexed; complete is added.
+  summary_ko: |
+    correlate_network_to_process는 trace의 netscan, netstat 출력을 pslist, psscan 출력과 PID로 연결합니다. trudi의 vol 도구는 늘 Volatility를 -r json으로 돌리므로(tools/volatility.py) 이 출력은 JSON입니다.
+
+    - 수정 전: 도구가 출력이 글 표 꼴인지 확인하지 않고 모든 출력을 글 표를 가정한 정규식으로 한 줄씩 읽었습니다. JSON에서는 pslist 줄이 하나도 맞지 않아 PID를 하나도 색인하지 못했고, 주소가 들어간 줄("LocalAddr", "ForeignAddr")마다 pid null, 포트 없는 연결이 되었으며, 포트로 거르면 늘 맞는 것이 없었습니다. 응답은 언제나 success true였습니다.
+    - 수정 후: 첫 글자가 [나 {인 출력은 JSON 레코드(PID, Owner, LocalAddr, LocalPort, ForeignAddr, ForeignPort, ImageFileName 또는 COMM, __children 포함)로 읽습니다. trace가 표준 출력 전체 파일(stdout_path)을 남겼으면 그 파일에서, 아니면 stdout_excerpt에서 읽습니다. 뒷부분이 잘린 JSON 배열에서는 잘리기 전의 레코드를 읽습니다. 뒷부분이 잘린 출력, 기대한 칸이 없는 레코드, JSON으로도 표 줄로도 읽지 못한 출력은 read_in_part나 not_read에 적고, 응답에 complete false와 그 출력의 연결과 프로세스가 빠졌을 수 있다는 warning을 붙이며, netscan이나 netstat 출력을 하나도 읽지 못했으면 success false를 돌려줍니다.
+    - JSON이 아닌 출력은 전처럼 글 표로 읽고 connections와 pids_indexed도 전과 같습니다. complete만 더해집니다.
+  changes:
+    - "_recent_tool_stdouts: also return the entry's stdout_path"
+    - "network_to_process: read JSON outputs as Volatility JSON records, from the full stdout file when kept"
+    - "network_to_process: add complete, and read_in_part, not_read and warning for outputs cut before their end or not read"
+    - "network_to_process: return success false when no netscan or netstat output could be read"
+  changes_ko:
+    - "_recent_tool_stdouts: 항목의 stdout_path도 돌려줌"
+    - "network_to_process: JSON 출력을 Volatility JSON 레코드로 읽고, 표준 출력 전체 파일이 남아 있으면 그 파일에서 읽음"
+    - "network_to_process: complete를 더하고, 뒷부분이 잘렸거나 읽지 못한 출력이 있으면 read_in_part, not_read, warning을 더함"
+    - "network_to_process: netscan이나 netstat 출력을 하나도 읽지 못했으면 success false를 돌려줌"
+  known_issues: |
+    Only network_to_process changes. process_to_file reads the same vol
+    outputs with text regular expressions and is not changed. The text
+    table path is the one the tool had (an address:port form); whether it
+    reads Volatility 3's own text renderer, where ports are columns of their
+    own, was not tried, and a text output cut at the excerpt is not
+    reported. A text output with a header line and no row is now counted as
+    not read.
+  known_issues_ko: |
+    network_to_process만 바뀝니다. process_to_file은 같은 vol 출력을 글 정규식으로 읽으며 바꾸지 않았습니다. 글 표 경로는 도구에 있던 그대로(주소:포트 꼴)이고, 포트가 따로 열인 Volatility 3 자체의 글 출력을 읽는지는 해 보지 않았으며, 발췌에서 잘린 글 출력은 밝히지 않습니다. 머리 줄만 있고 행이 없는 글 출력은 이제 읽지 못한 출력으로 셉니다.
+
+dair-nudge-engagement.patch:
+  title: "The DAIR engagement nudge applies until a dair_call is in the trace"
+  title_ko: "DAIR 개입 안내와 차단을 trace에 dair_call 항목이 생길 때까지 적용함"
+  summary: |
+    Every MCP call passes through one middleware (NarrationMiddleware), which
+    asks _nudge_decision before the tool runs. Until DAIR is engaged, the
+    nudge adds a dair_notice to the answer telling the model to start the
+    Triage ritual, and once reason_plan is recorded it blocks evidence tools
+    until dair_assess is called. The dair_required gate of the same server
+    takes DAIR as engaged when a dair_call is in the trace.
+
+    - Before: the nudge took any phase value as DAIR engaged. Opening a
+      trace (misc_start_execution_log) and resuming one set the phase to
+      Triage before any dair_call, so after the trace was opened every call
+      was allowed without the notice, and evidence tools ran after
+      reason_plan although DAIR had not been called. The phase was empty
+      only before the trace was opened.
+    - After: the nudge takes DAIR as engaged when a dair_call is in the
+      trace's entries, the same entries the dair_required gate reads. An
+      opened trace with no dair_call gets the notice, and after reason_plan
+      an evidence tool is refused and recorded as tool_blocked with
+      dair_engagement_gate.
+    - Once a dair_call is in the trace, the answers are the same as before.
+      The phase itself is not changed.
+  summary_ko: |
+    모든 MCP 호출은 미들웨어(NarrationMiddleware) 하나를 지나고, 이 미들웨어가 도구 실행 전에 _nudge_decision을 부릅니다. 이 장치는 DAIR가 개입하기 전까지 Triage 절차를 시작하라는 dair_notice를 응답에 붙이고, reason_plan이 기록된 뒤에는 dair_assess가 호출될 때까지 증거 도구를 막습니다. 같은 서버의 dair_required 관문은 trace에 dair_call 항목이 있을 때 DAIR가 개입한 것으로 봅니다.
+
+    - 수정 전: 이 장치는 단계 값이 있으면 DAIR가 개입한 것으로 보았습니다. 기록을 열거나(misc_start_execution_log) 다시 열면 dair_call이 없어도 단계가 Triage로 정해지므로, 기록을 연 뒤에는 모든 호출이 안내 없이 허용되었고, reason_plan 뒤에도 DAIR가 호출되지 않았는데 증거 도구가 실행되었습니다. 단계 값이 비는 것은 기록을 열기 전뿐이었습니다.
+    - 수정 후: 이 장치는 trace 항목에 dair_call이 있을 때 DAIR가 개입한 것으로 봅니다. dair_required 관문이 읽는 것과 같은 항목입니다. dair_call이 없는 연 기록에는 안내가 붙고, reason_plan 뒤의 증거 도구는 거부되어 dair_engagement_gate와 함께 tool_blocked 항목으로 기록됩니다.
+    - trace에 dair_call이 생긴 뒤의 응답은 전과 같습니다. 단계 값 자체는 바꾸지 않았습니다.
+  changes:
+    - "_nudge_decision: take DAIR as engaged when a dair_call entry is in the trace, not when the phase is set"
+    - "comments on the nudge: name the dair_call entry as the engagement condition"
+  changes_ko:
+    - "_nudge_decision: 단계 값이 아니라 trace에 dair_call 항목이 있는지로 DAIR 개입을 판정함"
+    - "장치 설명 주석: 개입 조건을 dair_call 항목으로 고쳐 적음"
+  known_issues: |
+    tests/core/test_dair_nudge.py is not changed and fails in two places.
+    test_engaged_phases_allow_regardless_of_ritual_history (all four phases)
+    expects an allow from a fake log with a phase and reason_plan but no
+    dair_call; a started server does not reach Collect, Analyze or Scan
+    without a dair_call, and its Triage without a dair_call is the case this
+    patch fixes. test_fail_open_on_log_error raises its error from
+    _current_phase, which the nudge no longer reads, so the error path is
+    not reached; the nudge still allows on an internal error. The cold-start
+    reason of _gate_decision still reads the empty phase; it allows either
+    way, so nothing changes there. Reading the entries is a scan of the
+    trace on every gated call.
+  known_issues_ko: |
+    tests/core/test_dair_nudge.py는 고치지 않았고 두 곳에서 실패합니다. test_engaged_phases_allow_regardless_of_ritual_history(네 단계 모두)는 단계 값과 reason_plan은 있고 dair_call은 없는 가짜 기록에서 허용을 기대합니다. 기록을 연 서버는 dair_call 없이 Collect, Analyze, Scan에 이르지 않고, dair_call 없는 Triage는 이 패치가 고치는 상태입니다. test_fail_open_on_log_error는 _current_phase를 읽을 때 오류를 내게 만드는데, 이 장치는 이제 그 값을 읽지 않으므로 오류 경로에 이르지 않습니다. 내부 오류에서 허용으로 돌아가는 동작은 그대로입니다. _gate_decision의 cold start 판정은 여전히 빈 단계 값을 읽지만, 어느 쪽이든 허용이라 달라지는 것이 없습니다. 항목을 읽는 것은 관문을 지나는 호출마다 trace 전체를 훑는 일입니다.
+
+flow-state-before-rows.patch:
+  title: "Collection results come with the flow's state"
+  title_ko: "수집 결과와 함께 flow 상태를 돌려줌"
+  summary: |
+    velo_get_collection_results reads the rows of a Velociraptor flow with
+    source(). The flow runs on the Velociraptor server and its client, and
+    source() returns whatever rows the client has sent so far.
+
+    - Before: the tool returned those rows with success true and never read
+      the flow's state; that the flow must be FINISHED first was said only
+      in the docstring. A flow still running, asked before its first batch
+      of rows, came back as success true with empty rows, the same answer
+      as a finished collection that found nothing; a flow that ended in
+      ERROR came back the same way as one that succeeded.
+    - After: the tool first reads the flow's state from flows(), with the
+      same query wait_for_flow uses, and then the rows. It returns the
+      state under flow (flow_id, state, complete, total_collected_rows,
+      status). complete is true only when the flow was FINISHED before the
+      rows were read. Any other state, a flow not found, or a state that
+      could not be read adds a warning that the rows are only what the flow
+      had produced so far. The state is read first because a flow that is
+      FINISHED or ERROR then does not change before the rows are read.
+    - The rows, success and the other answer fields do not change. The
+      extra query adds one more trace entry for each call.
+  summary_ko: |
+    velo_get_collection_results는 Velociraptor flow의 행을 source()로 읽습니다. flow는 Velociraptor 서버와 그 client에서 돌고, source()는 client가 그때까지 보낸 행만 돌려줍니다.
+
+    - 수정 전: 도구가 flow 상태를 읽지 않고 그 행을 success true로 돌려주었습니다. flow가 먼저 FINISHED여야 한다는 말은 docstring에만 있었습니다. 아직 도는 flow를 첫 행 묶음이 오기 전에 물으면, 수집이 끝나 맞는 파일이 없을 때와 같은 success true와 빈 rows가 왔습니다. ERROR로 끝난 flow도 성공한 flow와 같은 모양으로 왔습니다.
+    - 수정 후: 도구가 wait_for_flow와 같은 질의로 flows()에서 flow 상태를 먼저 읽고, 그다음 행을 읽습니다. 상태는 flow 칸(flow_id, state, complete, total_collected_rows, status)으로 돌려줍니다. complete는 행을 읽기 전에 FINISHED였던 flow에서만 true입니다. 다른 상태이거나, flow를 찾지 못했거나, 상태를 읽지 못했으면 행이 그때까지 나온 것뿐이라는 warning을 붙입니다. 상태를 먼저 읽는 것은, 그때 FINISHED나 ERROR였던 flow는 행을 읽기 전까지 바뀌지 않기 때문입니다.
+    - 행, success, 다른 응답 칸은 바뀌지 않습니다. 질의가 하나 늘어 호출마다 trace 항목이 하나 더 생깁니다.
+  changes:
+    - "velo.get_collection_results: read the flow's state from flows() before the rows, and return it under flow with complete and a warning when the flow is not FINISHED"
+  changes_ko:
+    - "velo.get_collection_results: 행보다 먼저 flows()에서 flow 상태를 읽어 flow 칸으로 돌려주고, FINISHED가 아니면 complete false와 warning을 붙임"
+
+reset-clears-run-state.patch:
+  title: "A fresh investigation run starts without the earlier run's repeat counts and entries"
+  title_ko: "새 조사 실행을 앞 실행의 반복 횟수와 기록 항목 없이 시작함"
+  summary: |
+    trudi keeps an investigation's state in two places in the server process:
+    the execution log object (its entries, from which list_iocs and the
+    other readers take IOCs, findings and phases), and module variables of
+    the middleware every MCP call passes through, among them the repeat-call
+    gate's counts. misc_start_execution_log opens a trace with configure,
+    and misc_clear_case_run resets a case "for a fresh investigation run" by
+    deleting its analysis/, exports/ and reports/ contents and session.json.
+
+    - Before: the repeat-call gate's counts were keyed only by tool name and
+      arguments and no new trace or case reset cleared them, so a search
+      refused after five identical runs was refused on its first call in a
+      fresh run. misc_clear_case_run deleted the trace file but left the
+      execution log's entries and path in memory, so list_iocs still
+      returned the IOC recorded before the reset, and the next record (the
+      reset call itself) wrote the earlier entries back to the deleted
+      path.
+    - After: the execution log counts its runs (_run_gen). A run starts when
+      configure opens a new trace or another case's trace, or when
+      misc_clear_case_run finds that the trace the log writes to was under
+      the reset case and is gone; then the log empties its in-memory
+      entries and phase state (clear_run, the same code configure uses for a
+      new trace). The repeat-call gate keeps the run its counts belong to
+      and drops them when the log's run changes.
+    - The trace path stays bound after the reset, so the reset call is still
+      recorded; the trace is recreated with it and a
+      trace_file_missing_at_flush entry, as before. Call ids keep counting
+      up. Reopening the same case's trace in the same run keeps the counts.
+  summary_ko: |
+    trudi는 조사 상태를 서버 프로세스 안의 두 곳에 둡니다. 하나는 기록 객체의 항목(list_iocs 같은 도구가 IOC, 발견 내용, 단계를 여기서 읽습니다)이고, 다른 하나는 모든 MCP 호출이 지나는 미들웨어의 모듈 변수이며 반복 호출 게이트의 횟수가 여기에 있습니다. misc_start_execution_log는 configure로 기록을 열고, misc_clear_case_run은 analysis/, exports/, reports/의 내용과 session.json을 지워 사건을 "새 조사 실행"용으로 초기화합니다.
+
+    - 수정 전: 반복 호출 게이트의 횟수는 도구 이름과 인자만으로 키를 만들었고, 새 기록을 열어도 사건을 초기화해도 지워지지 않았습니다. 그래서 다섯 번 같은 결과 뒤 막힌 검색이 새 조사의 첫 호출부터 막혔습니다. misc_clear_case_run은 기록 파일을 지우면서 기록 객체의 메모리 항목과 경로는 그대로 두어, 초기화 뒤에도 list_iocs가 초기화 전에 기록한 IOC를 돌려주었고, 다음 기록(초기화 호출 자신의 기록)이 앞 항목을 지운 경로에 다시 썼습니다.
+    - 수정 후: 기록 객체가 조사 실행의 번호(_run_gen)를 셉니다. configure가 새 기록이나 다른 사건의 기록을 열 때, 그리고 misc_clear_case_run이 기록 객체가 쓰는 기록 파일이 초기화한 사건 안에 있었고 지워진 것을 확인할 때 새 실행이 시작됩니다. 이때 기록 객체는 메모리의 항목과 단계 상태를 비웁니다(clear_run, configure가 새 기록에 쓰는 코드와 같은 코드). 반복 호출 게이트는 횟수가 어느 실행의 것인지 함께 두고, 기록 객체의 실행이 바뀌면 그 횟수를 버립니다.
+    - 초기화 뒤에도 기록 경로는 그대로라 초기화 호출 자신은 기록됩니다. 기록 파일은 그 항목과 trace_file_missing_at_flush 항목으로 다시 만들어지며, 이것은 전과 같습니다. call id는 이어서 커집니다. 같은 실행에서 같은 사건의 기록을 다시 열면 횟수는 유지됩니다.
+  changes:
+    - "ExecutionLog: count investigation runs in _run_gen; _start_run empties the in-memory entries and phase state for a new trace, and clear_run does the same for a reset case"
+    - "ExecutionLog.configure: a new trace starts a run with _start_run; resuming another case's trace also starts a run"
+    - "misc.clear_case_run: when the log's trace was under the reset case and is gone, call log.clear_run()"
+    - "middleware repeat-call gate: keep the run the counts belong to and drop them when the log's run changes"
+  changes_ko:
+    - "ExecutionLog: 조사 실행의 번호를 _run_gen으로 셈. _start_run이 새 기록을 열 때 메모리의 항목과 단계 상태를 비우고, clear_run이 초기화한 사건에 같은 일을 함"
+    - "ExecutionLog.configure: 새 기록은 _start_run으로 실행을 시작하고, 다른 사건의 기록을 이어 열 때도 새 실행으로 봄"
+    - "misc.clear_case_run: 기록 객체의 기록 파일이 초기화한 사건 안에 있었고 지워졌으면 log.clear_run()을 부름"
+    - "미들웨어 반복 호출 게이트: 횟수가 어느 실행의 것인지 함께 두고, 기록 객체의 실행이 바뀌면 버림"
+  known_issues: |
+    The middleware's other module state is not tied to the run: the Triage
+    ritual state (_ritual) still resets only when the trace has fewer
+    entries than it last scanned, and the job_status poll count (_poll_run)
+    is not reset. A reset of a case other than the one the log writes to
+    leaves the log and the counts as they are. The unit tests were not run
+    (pytest is not in the image).
+  known_issues_ko: |
+    미들웨어의 다른 모듈 상태는 실행과 연결하지 않았습니다. Triage 절차 상태(_ritual)는 여전히 기록 항목 수가 마지막으로 훑은 수보다 적을 때만 비워지고, job_status 연속 조회 횟수(_poll_run)는 비우지 않습니다. 기록 객체가 쓰지 않는 다른 사건을 초기화하면 기록 객체와 횟수는 그대로 둡니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).
+
+mitre-table-staleness.patch:
+  title: "correlate_mitre_validate says when its exists false came from a table older than the one the server ships"
+  title_ko: "correlate_mitre_validate가 서버가 함께 배포하는 표보다 낡은 표로 exists false를 냈으면 알림"
+  summary: |
+    trudi checks ATT&CK technique IDs against a table at
+    ~/cases/.common/mitre_techniques.json (or TRUDI_MITRE_TABLE). install.sh
+    copies the table shipped in the server's checkout
+    (cases/.common/mitre_techniques.json) there only when no file is there
+    yet, so a reinstall keeps the table an earlier install left. Each table
+    carries _meta.version (v14, v15) and, from v15, _meta.built_at.
+
+    - Before: correlate_mitre_validate answered exists false with
+      available_count only. It did not read the table's _meta or compare it
+      with the shipped table, so "absent because the table is old" could not
+      be told from "absent".
+    - After: on exists false the tool compares the table's _meta with the
+      shipped table's: the version number when both have one and they
+      differ, else built_at. When the table is older it adds table_check
+      with status older_than_shipped, both versions and built_at values and
+      a note; when they cannot be compared (no table, no shipped table, no
+      usable version or built_at) it adds table_check with status
+      not_compared and the reason. A table as new as or newer than the
+      shipped one (for example one rebuilt with build_mitre_cache) gets no
+      table_check.
+    - The judgment does not change: the old table is still the one read.
+      Answers with exists true are unchanged.
+  summary_ko: |
+    trudi는 ATT&CK 기법 ID를 ~/cases/.common/mitre_techniques.json(또는 TRUDI_MITRE_TABLE)의 표로 검증합니다. install.sh는 서버 체크아웃에 함께 배포된 표(cases/.common/mitre_techniques.json)를 그 자리에 파일이 없을 때만 복사하므로, 다시 설치해도 앞 설치가 남긴 표가 그대로 쓰입니다. 표마다 _meta.version(v14, v15)이 있고, v15부터는 _meta.built_at도 있습니다.
+
+    - 수정 전: correlate_mitre_validate는 available_count만 붙여 exists false로 답했습니다. 표의 _meta를 읽지 않고 배포된 표와 대조하지도 않아, 표가 낡아서 없는 것인지 정말 없는 것인지 응답으로 가릴 수 없었습니다.
+    - 수정 후: exists false일 때 표의 _meta를 배포된 표의 _meta와 대조합니다. 두 표에 버전 번호가 있고 다르면 버전 번호로, 아니면 built_at으로 대조합니다. 표가 낡았으면 status older_than_shipped와 두 표의 버전과 built_at, 안내 문구를 table_check에 넣고, 대조할 수 없으면(표가 없음, 배포된 표가 없음, 쓸 수 있는 버전이나 built_at이 없음) status not_compared와 까닭을 넣습니다. 배포된 표와 같거나 더 새로운 표(build_mitre_cache로 다시 만든 표 등)에는 table_check를 붙이지 않습니다.
+    - 판정은 바뀌지 않습니다. 읽는 표는 여전히 옛 표입니다. exists true 응답도 그대로입니다.
+  changes:
+    - "tools.mitre: SHIPPED_TECHNIQUES_PATH, the table in the server's checkout"
+    - "tools.mitre.techniques_staleness: compare a table's _meta version and built_at with the shipped table's; return older_than_shipped or not_compared, or None"
+    - "correlate.mitre_validate: on exists false, add table_check when the table is older or could not be compared"
+  changes_ko:
+    - "tools.mitre: 서버 체크아웃의 표를 가리키는 SHIPPED_TECHNIQUES_PATH"
+    - "tools.mitre.techniques_staleness: 표 _meta의 버전과 built_at을 배포된 표의 것과 대조해 older_than_shipped나 not_compared를 돌려주고, 낡지 않았으면 None을 돌려줌"
+    - "correlate.mitre_validate: exists false일 때 표가 낡았거나 대조하지 못했으면 table_check를 더함"
+  known_issues: |
+    Only correlate_mitre_validate reports the comparison. The other users of
+    the same table (correlate_mitre_map, record_ioc and list_iocs through
+    tools.mitre.validate, the technique gate of record_finding, attribution,
+    coverage) do not; record_ioc still rejects a technique ID the old table
+    lacks without saying the table is old. The comparison is with the table
+    shipped in the same checkout, not with MITRE CTI; a checkout that is
+    itself old is not detected. A version string that is not v<number>
+    falls back to built_at, which the v14 table lacks. The unit tests were
+    not run (pytest is not in the image).
+  known_issues_ko: |
+    대조 결과는 correlate_mitre_validate만 알립니다. 같은 표를 쓰는 다른 도구(correlate_mitre_map, tools.mitre.validate를 거치는 record_ioc와 list_iocs, record_finding의 기법 검증 단계, attribution, coverage)는 알리지 않습니다. record_ioc는 옛 표에 없는 기법 ID를 여전히 표가 낡았다는 말 없이 거부합니다. 대조 상대는 같은 체크아웃에 함께 배포된 표이고 MITRE CTI 원천이 아니므로, 체크아웃 자체가 낡은 것은 알 수 없습니다. 버전이 v<숫자> 꼴이 아니면 built_at으로 대조하는데, v14 표에는 built_at이 없습니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).
+
+read-output-open-case.patch:
+  title: "read_output and read_mail do not read another case's produced output"
+  title_ko: "read_output과 read_mail이 다른 사건의 산출물을 읽지 않음"
+  summary: |
+    trudi keeps each case in its own folder (<cases>/<case>/analysis,
+    exports, reports), and the open case is the one whose trace
+    start_execution_log opened (<case>/analysis/<case>_trace.json);
+    case_dir_from_log already derives that case folder from the trace path.
+    read_output and read_mail check a path with assert_readable_output,
+    which allows any path with an analysis, exports or reports segment.
+
+    - Before: with the trace open for CASE-A, read_output read a produced
+      CSV in CASE-B's folder beside it, returned CASE-B's event rows and a
+      call id to cite in record_finding, and the rows reached the model.
+      CASE-B's trace, reports and exported mail were readable the same way.
+    - After: when the trace is open at <case>/analysis/, exports/ or
+      reports/, assert_readable_output takes the folders beside that case
+      folder (dot folders and _dashboard skipped) as the other cases, each
+      by its real path, and refuses a path whose real path lies in one of
+      them, before the file is read. Links and .. are resolved first, so a
+      link inside the open case to another case's file, a case folder that
+      is a link, and a path through a link to the upper folder are refused
+      too. Produced output of the open case and output outside the case
+      folders read as before.
+  summary_ko: |
+    trudi는 사건마다 폴더를 따로 두고(<사건 폴더의 뿌리>/<사건>/analysis, exports, reports), 지금 사건은 start_execution_log가 연 trace(<사건>/analysis/<사건>_trace.json)의 사건입니다. case_dir_from_log가 trace 경로에서 그 사건 폴더를 이미 구합니다. read_output과 read_mail은 assert_readable_output으로 경로를 검사하는데, 이 함수는 경로에 analysis, exports, reports 조각이 있으면 허용합니다.
+
+    - 수정 전: 사건 A의 trace를 연 상태에서 read_output이 옆의 사건 B 폴더에 있는 CSV 산출물을 읽어, 사건 B의 이벤트 행과 record_finding에 인용할 호출 번호를 돌려주었고 그 행이 모델에게 넘어갔습니다. 사건 B의 trace, 보고서, 내보낸 메일도 같은 방식으로 읽혔습니다.
+    - 수정 후: trace가 <사건>/analysis/, exports/, reports/ 아래에 열려 있으면, assert_readable_output이 그 사건 폴더 옆의 폴더(점으로 시작하는 폴더와 _dashboard는 뺌)를 다른 사건으로 보고 각각 실제 경로로 바꾸어, 읽을 경로의 실제 경로가 그 안에 있으면 파일을 읽기 전에 거부합니다. 링크와 ..을 먼저 해석하므로, 지금 사건 안에서 다른 사건 파일을 가리키는 링크, 링크인 사건 폴더, 위쪽 폴더를 가리키는 링크를 거친 경로도 거부합니다. 지금 사건의 산출물과 사건 폴더 밖의 산출물은 전과 같이 읽습니다.
+  changes:
+    - "core.paths._other_case_folder: the other case folder a real path lies in, from the case folder of the open trace and the folders beside it"
+    - "core.paths.assert_readable_output: refuse a path in another case's folder"
+  changes_ko:
+    - "core.paths._other_case_folder: 열린 trace의 사건 폴더와 그 옆 폴더로, 실제 경로가 들어 있는 다른 사건 폴더를 구함"
+    - "core.paths.assert_readable_output: 다른 사건 폴더 안의 경로를 거부함"
+  known_issues: |
+    With no trace open, or a trace not directly under the case's analysis/,
+    exports/ or reports/ (for example analysis/sub/), nothing is checked and
+    every case folder reads as before. A failed start_execution_log still
+    moves the open trace path, so the case is then taken from that path.
+    Every folder beside the open case counts as a case, so a case folder put
+    directly in the home folder makes the home folder's other folders
+    unreadable to these two tools. TRUDI_CASES_ROOT is not consulted. The
+    refusal keeps _guard's hint about extracting through a typed wrapper.
+    A hard link to another case's file is not detected. Other tools that
+    read files (hash_file and the like) are not changed.
+  known_issues_ko: |
+    trace를 열지 않았거나, trace가 사건의 analysis/, exports/, reports/ 바로 아래가 아니면(예: analysis/sub/) 검사하지 않아 모든 사건 폴더를 전처럼 읽습니다. 실패한 start_execution_log도 열린 trace 경로를 바꾸므로, 그 뒤에는 그 경로에서 사건을 구합니다. 지금 사건 옆의 폴더를 모두 사건으로 보므로, 사건 폴더를 홈 폴더 바로 아래에 두면 홈 폴더의 다른 폴더를 이 두 도구로 읽을 수 없습니다. TRUDI_CASES_ROOT는 보지 않습니다. 거부 응답의 hint는 _guard의 것("typed wrapper로 먼저 추출하라") 그대로입니다. 다른 사건 파일의 하드 링크는 가려내지 못합니다. 파일을 읽는 다른 도구(hash_file 등)는 바뀌지 않습니다.
+
+task-jobs-kept.patch:
+  title: "An in-process background job can still be looked up after the server restarts"
+  title_ko: "서버를 다시 시작한 뒤에도 서버 안 백그라운드 작업을 조회할 수 있음"
+  summary: |
+    The middleware over every tool runs a long tool (BACKGROUND_ALWAYS, or
+    BACKGROUND_IF_SLOW past INLINE_WAIT) as an asyncio task inside the
+    server and returns a job handle that tells the model to poll
+    misc.job_status. The detached jobs of start_job keep their state in
+    JOBS_DIR/<job_id>.json; these in-process jobs were kept only in
+    _TASK_JOBS, in the server's memory.
+
+    - Before: after a server restart job_status answered "unknown job_id"
+      for an in-process job, even one that had finished and whose tool_call
+      entry and output were in the case folder. The tool description told
+      the model to re-run the tool.
+    - After: each in-process job also has a state file,
+      JOBS_DIR/tasks/<job_id>.state (not .json, so the detached jobs'
+      job_status never reads it), written to a temporary name and renamed.
+      It holds the job's status and the server process that runs it (pid and
+      the process start time from /proc); when the job ends it also holds
+      success, the error text, the trace file and case id, and from the
+      result only _trudi_call_id, cmd, output_path, output_dir, exit_code and
+      timed_out. The tool's output stays in the trace entry and its
+      sidecar. When a job is not in memory, job_status reads this file
+      (only for an id of the form the server makes): a finished job gives
+      its status, _trudi_call_id, command and trace file; a job left queued
+      or running gives running while the process that runs it is alive, and
+      cancelled with "job did not finish" once that process is gone.
+    - A job the server is still holding answers as before, and the job
+      handle does not change.
+  summary_ko: |
+    모든 도구를 감싸는 미들웨어는 긴 도구(BACKGROUND_ALWAYS, 또는 INLINE_WAIT를 넘긴 BACKGROUND_IF_SLOW)를 서버 안의 asyncio 작업으로 돌리고, misc.job_status로 조회하라는 작업 handle을 돌려줍니다. start_job의 분리 실행 작업은 상태를 JOBS_DIR/<job_id>.json에 두지만, 이 서버 안 작업은 서버 메모리의 _TASK_JOBS에만 두었습니다.
+
+    - 수정 전: 서버를 다시 시작하면 job_status는 서버 안 작업을 "unknown job_id"라고 답했습니다. 이미 끝나 tool_call 항목과 결과가 사건 폴더에 남은 작업도 같았습니다. 도구 설명은 이때 도구를 다시 실행하라고 안내했습니다.
+    - 수정 후: 서버 안 작업마다 상태 파일 JOBS_DIR/tasks/<job_id>.state를 임시 이름에 쓴 뒤 이름을 바꿔 남깁니다. 확장자를 .json으로 두지 않아 분리 실행 작업의 job_status가 이 파일을 읽지 않습니다. 파일에는 작업 상태와 그 작업을 돌리는 서버 프로세스(pid와 /proc의 프로세스 시작 시각)를 적고, 작업이 끝나면 성공 여부, 오류 문구, trace 파일 경로와 사건 ID, 결과 가운데 _trudi_call_id, cmd, output_path, output_dir, exit_code, timed_out만 더 적습니다. 도구 출력은 trace 항목과 그 사이드카 파일에만 남습니다. job_status는 메모리에 없는 작업을 서버가 만드는 꼴의 ID일 때만 이 파일에서 읽습니다. 끝난 작업은 상태, _trudi_call_id, 명령, trace 파일 경로를 돌려주고, queued나 running으로 남은 작업은 그 작업을 돌리는 프로세스가 살아 있으면 running, 그 프로세스가 없으면 "job did not finish"와 함께 cancelled로 돌려줍니다.
+    - 서버가 아직 들고 있는 작업의 응답과 작업 handle은 바뀌지 않습니다.
+  changes:
+    - "core.jobs: register_task and mark_state write the job's state file JOBS_DIR/tasks/<job_id>.state; a done callback writes its outcome, trace file and result location"
+    - "core.jobs.task_job_status: a job not in memory is read from its state file; a queued or running job whose server process is gone is given as cancelled"
+    - "misc.job_status: the description says what a job_id gives after a restart"
+  changes_ko:
+    - "core.jobs: register_task와 mark_state가 작업 상태 파일 JOBS_DIR/tasks/<job_id>.state를 쓰고, 작업이 끝나면 완료 콜백이 결과 여부, trace 파일 경로, 결과 위치를 적음"
+    - "core.jobs.task_job_status: 메모리에 없는 작업을 상태 파일에서 읽고, 서버 프로세스가 없어진 queued나 running 작업은 cancelled로 돌려줌"
+    - "misc.job_status: 다시 시작한 뒤 job_id로 무엇을 받는지 도구 설명에 적음"
+  known_issues: |
+    After a restart job_status gives where the output is (the trace entry
+    _trudi_call_id, the trace file, cmd, output_path or output_dir), not
+    the output itself as it did before the restart. The state file is in the
+    machine-wide cache folder (JOBS_DIR, ~/.cache/trudi/jobs by default),
+    next to the detached jobs' files, not in the case folder; it holds no
+    tool output, but cmd, the paths and the error text can name files of the
+    case. Nothing removes old state files. A job that ends on a server
+    shutdown that cancels its task is recorded as cancelled with "job was
+    cancelled"; a process that is killed is told apart by its pid and start
+    time, which needs /proc (without it a job left running by another live
+    server process is given as cancelled). A tool started by a job can
+    outlive the server and still write to its output folder after the job
+    is given as cancelled. A state file that cannot be written is reported
+    on stderr and the job goes on; that job is then not found after a
+    restart. Whether the file at the result location is still whole is not
+    checked. The file-based job_status still builds its path from job_id
+    without checking it. The unit tests were not run (pytest is not in the
+    image).
+  known_issues_ko: |
+    다시 시작한 뒤 job_status는 결과 위치(trace 항목 _trudi_call_id, trace 파일 경로, cmd, output_path나 output_dir)를 돌려주고, 다시 시작하기 전처럼 도구 출력 자체를 돌려주지는 않습니다. 상태 파일은 사건 폴더가 아니라 기계 전체가 함께 쓰는 캐시 폴더(JOBS_DIR, 기본값 ~/.cache/trudi/jobs)에 분리 실행 작업의 파일과 함께 있습니다. 도구 출력은 넣지 않지만 cmd, 경로, 오류 문구에 사건의 파일 이름이 들어갈 수 있습니다. 옛 상태 파일을 지우는 곳은 없습니다. 서버가 끝나며 작업을 취소하면 그 작업은 "job was cancelled"와 함께 cancelled로 적힙니다. 강제로 끝난 프로세스는 pid와 프로세스 시작 시각으로 가리므로 /proc가 있어야 합니다(없으면 살아 있는 다른 서버 프로세스가 돌리는 작업도 cancelled로 돌려줍니다). 작업이 띄운 도구는 서버보다 오래 남아, 작업이 cancelled로 조회된 뒤에도 출력 폴더에 쓸 수 있습니다. 상태 파일을 쓰지 못하면 stderr에 알리고 작업은 계속되며, 그 작업은 다시 시작한 뒤 찾지 못합니다. 결과 위치의 파일이 그때도 온전한지는 확인하지 않습니다. 파일 기반 job_status는 여전히 job_id를 검사하지 않고 경로를 만듭니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).

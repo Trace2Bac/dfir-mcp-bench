@@ -51,7 +51,7 @@ experiment (EXP-001), with these fields in place of `case`. Numbering:
 | `questions` | what the test answers, as a case's questions: `id`, `text` (and `text_ko`) and `checks`, the PoC checks (its `expect` entries, counted from 1) that show the defect. A question passes when all of them fail, that is when the defect's scene is gone; those checks are its facts |
 | `normal_checks` | PoC checks of what the tools should still do; `./bench.sh check` fails when one of them fails on any label. They are not scored or shown |
 | `variants`, `scripted_expect` | as for a scripted case: label to variant, and the questions and facts each label must reach |
-| `keep_files` | optional: paths, separated by spaces as for a PoC's `data`, of files to keep after each run, with `${DB_DIR}` and the like as in the PoC, for example `${DB_DIR}/audit.json` for a server's call record. Each run keeps them under `files/` in its run folder, and the site shows them side by side by version |
+| `keep_files` | optional: paths, separated by spaces as for a PoC's `data`, of files to keep after each run, with `${DB_DIR}` and the like as in the PoC, for example `${DB_DIR}/audit.json` for a server's call record, and the values the PoC's steps saved such as `${JOB}`. Each run keeps them under `files/` in its run folder (by file name, or with as many parent folders as tell apart two kept files of the same name), and the site shows them side by side by version |
 
 `./bench.sh run EXP-nnnn` keeps each run under `results/<label>/poc/run-<n>/`
 (result.json, transcript.json and the kept files, as for any PoC run) and writes

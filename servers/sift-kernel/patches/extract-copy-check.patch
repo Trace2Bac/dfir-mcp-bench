@@ -1,0 +1,88 @@
+diff --git a/src/adapters/process-executor.ts b/src/adapters/process-executor.ts
+index b9796b5..574960a 100644
+--- a/src/adapters/process-executor.ts
++++ b/src/adapters/process-executor.ts
+@@ -312,7 +312,7 @@ export class ProcessExecutor implements ToolExecutor {
+           settled = true;
+           const durationMs = Date.now() - startTime;
+           if (killed) { resolve(err(executionError(binary, code, "Process killed (timeout)", true))); return; }
+-          if (code !== 0 && code !== null && bytes === 0) { resolve(err(executionError(binary, code, Buffer.concat(errChunks).toString("utf-8"), false))); return; }
++          if (code !== 0) { resolve(err(executionError(binary, code, Buffer.concat(errChunks).toString("utf-8"), false))); return; }
+           if (bytes === 0) { resolve(err(executionError(binary, code, "No data extracted", false))); return; }
+           resolve(ok({ path: outPath, bytes, durationMs }));
+         });
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..a7bc6e3 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1801,6 +1801,8 @@ ${(() => {
+     let rawOutput: string;
+     let success: boolean;
+     let errorMsg: string | undefined;
++    let copyRejected: string | undefined;
++    let extractedCopy: Record<string, unknown> | undefined;
+ 
+     // Async tools (minutes-long) return job_id immediately and run in background
+     if (ASYNC_TOOLS.has(name) && mapping) {
+@@ -1902,8 +1904,37 @@ ${(() => {
+               ["-o", String(investigationState.partitionOffset), evidencePath, currentInode],
+               extractedPath,
+             );
+-            if (exResult.isOk()) {
++            // Compare the copy's size with the inode's data size from istat before the tool reads it.
++            const { statSync, unlinkSync } = await import("node:fs");
++            let copySize: number | null = null;
++            try { copySize = statSync(extractedPath).size; } catch { /* no file */ }
++            let inodeSize: number | null = null;
++            const istatResult = await executor.execute("istat", ["-o", String(investigationState.partitionOffset), evidencePath, currentInode]);
++            if (istatResult.isOk()) {
++              const out = istatResult.value.stdout;
++              // NTFS: the unnamed $DATA attribute; FAT, exFAT, ext: the "Size:" line.
++              const m = out.match(/^Type: \$DATA \(\d+-\d+\)\s+Name: N\/A\s+(?:Non-)?Resident\s+size: (\d+)/m) ?? out.match(/^size:\s*(\d+)/im);
++              if (m && m[1]) inodeSize = Number(m[1]);
++            }
++            const sourcePath = String(toolParams["path"]);
++            const sizesMatch = exResult.isOk() && inodeSize !== null && copySize === inodeSize;
++            extractedCopy = { source_path: sourcePath, inode: currentInode, inode_size: inodeSize, inode_size_from: "istat", copy_size: copySize, sizes_match: sizesMatch };
++            if (sizesMatch) {
+               toolParams["path"] = extractedPath;
++              extractedCopy["copy"] = extractedPath;
++            } else {
++              const reason = exResult.isErr()
++                ? `icat failed (${exResult.error.message}${exResult.error.stderr.trim() ? `: ${exResult.error.stderr.trim()}` : ""})`
++                : inodeSize === null
++                  ? "istat gave no size for the inode, so the copy could not be compared"
++                  : "copy size differs from the inode size";
++              let copyState = copySize === null ? "none written" : `removed from ${extractedPath}`;
++              if (copySize !== null) {
++                try { unlinkSync(extractedPath); } catch (e) { copyState = `left at ${extractedPath} (remove failed: ${(e as Error).message})`; }
++              }
++              extractedCopy["copy"] = copyState;
++              extractedCopy["reason"] = reason;
++              copyRejected = `Copy of ${sourcePath} (inode ${currentInode}) not used: ${reason} (copy ${copySize ?? "none"} bytes, inode ${inodeSize ?? "unknown"} bytes by istat); copy ${copyState}; ${name} was not run`;
+             }
+           }
+         }
+@@ -1952,8 +1983,12 @@ ${(() => {
+         // logons (4624/4625), process creation (4688) — without flooding LLM context.
+         Object.assign(execOpts, { timeoutMs: 35_000, maxLines: 3_000 });
+       }
+-      const execResult = await executor.execute(mapping.binary, args, execOpts);
+-      if (execResult.isErr()) {
++      const execResult = copyRejected ? null : await executor.execute(mapping.binary, args, execOpts);
++      if (execResult === null) {
++        rawOutput = "";
++        success = false;
++        errorMsg = copyRejected;
++      } else if (execResult.isErr()) {
+         rawOutput = "";
+         success = false;
+         errorMsg = execResult.error.message;
+@@ -2087,6 +2122,7 @@ ${(() => {
+ 
+     const response = {
+       result: resultObj,
++      ...(extractedCopy ? { extracted_copy: extractedCopy } : {}),
+       anomalies: anomalies.map((a) => ({ type: a.type, severity: a.severity, description: a.description, affected_items: a.affectedItems })),
+       forensic_context: forensicContext,
+       suggested_next_actions: suggestion ? [{

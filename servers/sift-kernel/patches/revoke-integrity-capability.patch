@@ -1,0 +1,63 @@
+diff --git a/src/domain/capability-graph.ts b/src/domain/capability-graph.ts
+index 44cad27..680483f 100644
+--- a/src/domain/capability-graph.ts
++++ b/src/domain/capability-graph.ts
+@@ -273,6 +273,11 @@ export class CapabilityGraph {
+     return true;
+   }
+ 
++  /** Remove a held capability */
++  revoke(capability: Capability): boolean {
++    return this.held.delete(capability);
++  }
++
+   /** Get current held capabilities */
+   getHeld(): readonly Capability[] {
+     return [...this.held];
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..2a9f2fa 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1589,6 +1589,8 @@ ${(() => {
+       if (!imagePath) {
+         return { content: [{ type: "text" as const, text: JSON.stringify({ error: "image_path is required" }) }], isError: true };
+       }
++      // A verification holds only for the image it was run on
++      const prevImagePath = investigationState.imagePath;
+ 
+       // Detect format from extension (verified approach from SIFT docs)
+       const ext = imagePath.toLowerCase().split(".").pop() ?? "";
+@@ -1607,6 +1609,7 @@ ${(() => {
+           investigationState.evidenceType = "memory";
+           investigationState.imageFormat = ext;
+           investigationState.accessMode = "raw";
++          if (investigationState.imagePath !== prevImagePath) capabilityGraph.revoke("integrity_verified");
+           capabilityGraph.produce("mount_evidence");
+           capabilityGraph.grant("memory_profiled" as Capability);
+           methodology.recordExecution("mount_evidence");
+@@ -1628,6 +1631,7 @@ ${(() => {
+         investigationState.evidenceType = "pcap";
+         investigationState.imageFormat = ext;
+         investigationState.accessMode = "raw";
++        if (investigationState.imagePath !== prevImagePath) capabilityGraph.revoke("integrity_verified");
+         capabilityGraph.produce("mount_evidence");
+         capabilityGraph.grant("network_capture_loaded" as Capability);
+         methodology.recordExecution("mount_evidence");
+@@ -1720,6 +1724,8 @@ ${(() => {
+         }
+       }
+ 
++      if (investigationState.imagePath !== prevImagePath) capabilityGraph.revoke("integrity_verified");
++
+       // Record in ledger regardless of outcome
+       const outputHash = hashData(rawOutput);
+       const lastEntry = ledgerStore.getLastEntry();
+@@ -2065,6 +2071,8 @@ ${(() => {
+        }
+      } else {
+        methodology.recordFailure(name);
++       // A failed verification withdraws any earlier one
++       if (name === "verify_integrity") capabilityGraph.revoke("integrity_verified");
+      }
+ 
+      // FARE: Process tool output through reasoning engine (DSmT/PCR5 + EFE + convergence)

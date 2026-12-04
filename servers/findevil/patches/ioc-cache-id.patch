@@ -1,0 +1,112 @@
+diff --git a/src/findevil/server.py b/src/findevil/server.py
+index 515efeb..a25aedf 100644
+--- a/src/findevil/server.py
++++ b/src/findevil/server.py
+@@ -45,14 +45,21 @@ if not audit_logger.handlers:
+     audit_logger.addHandler(_handler)
+ 
+ 
+-def _audit(tool: str, params: dict, result_summary: str) -> None:
+-    """Write a structured audit log entry for every tool invocation."""
++def _audit(
++    tool: str, params: dict, result_summary: str, reference_data: list[dict] | None = None
++) -> None:
++    """Write a structured audit log entry for every tool invocation.
++
++    reference_data identifies the reference data the call judged against.
++    """
+     entry = {
+         "timestamp": datetime.now(timezone.utc).isoformat(),
+         "tool": tool,
+         "params": params,
+         "result_summary": result_summary[:500],
+     }
++    if reference_data is not None:
++        entry["reference_data"] = reference_data
+     audit_logger.info(json.dumps(entry))
+ 
+ 
+diff --git a/src/findevil/tools/threat_intel.py b/src/findevil/tools/threat_intel.py
+index d610ce3..d7074e3 100644
+--- a/src/findevil/tools/threat_intel.py
++++ b/src/findevil/tools/threat_intel.py
+@@ -28,9 +28,11 @@ table.
+ 
+ from __future__ import annotations
+ 
++import hashlib
+ import json
+ import re
+ from dataclasses import dataclass
++from datetime import datetime, timezone
+ from functools import lru_cache
+ from pathlib import Path
+ from typing import Any
+@@ -47,13 +49,42 @@ _DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "threat_intel.jso
+ 
+ 
+ @lru_cache(maxsize=1)
+-def _load_cache() -> dict[str, Any]:
+-    """Load the bundled IOC cache once."""
++def _load_cache_with_id() -> tuple[dict[str, Any], dict[str, Any]]:
++    """Load the bundled IOC cache once, with an identifier of the bytes read."""
++    ident: dict[str, Any] = {
++        "path": str(_DATA_FILE),
++        "loaded_at": datetime.now(timezone.utc).isoformat(),
++    }
+     try:
+-        return json.loads(_DATA_FILE.read_text())
++        raw = _DATA_FILE.read_bytes()
++        ident["sha256"] = hashlib.sha256(raw).hexdigest()
++        cache = json.loads(raw)
+     except (OSError, json.JSONDecodeError) as e:
++        ident["error"] = str(e)
+         # Fail closed — an unusable cache is still usable (all lookups miss)
+-        return {"_error": str(e), "ips": {}, "hashes": {}, "domains": {}}
++        return {"_error": str(e), "ips": {}, "hashes": {}, "domains": {}}, ident
++    meta = cache.get("_metadata")
++    if isinstance(meta, dict) and "last_updated" in meta:
++        ident["last_updated"] = meta["last_updated"]
++    return cache, ident
++
++
++def _load_cache() -> dict[str, Any]:
++    """Load the bundled IOC cache once."""
++    return _load_cache_with_id()[0]
++
++
++def _describe_cache(ident: dict[str, Any]) -> str:
++    """One line naming the cache a lookup used."""
++    parts = [f"`{ident['path']}`"]
++    if "sha256" in ident:
++        parts.append(f"sha256 `{ident['sha256']}`")
++    if "last_updated" in ident:
++        parts.append(f"last_updated {ident['last_updated']}")
++    parts.append(f"loaded {ident['loaded_at']}")
++    if "error" in ident:
++        parts.append(f"not usable, no entry looked up in it ({ident['error']})")
++    return ", ".join(parts)
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -358,10 +389,20 @@ def bulk_ioc_lookup(text: str) -> str:
+ 
+     lines.append(f"**Known-bad / known-legitimate hits: {known_count}**")
+ 
++    # The cache the lookups above used, as loaded (not the file as it is now)
++    looked_up = any(iocs[k] for k in ("ipv4_public", "domains", "md5", "sha1", "sha256"))
++    reference_data = None
++    if looked_up:
++        ident = _load_cache_with_id()[1]
++        reference_data = [ident]
++        lines.append("")
++        lines.append(f"**IOC cache judged against:** {_describe_cache(ident)}")
++
+     total = sum(len(v) for v in iocs.values())
+     _audit(
+         "bulk_ioc_lookup",
+         {"text_len": len(text)},
+         f"{total} extracted, {known_count} matched cache",
++        reference_data=reference_data,
+     )
+     return "\n".join(lines)

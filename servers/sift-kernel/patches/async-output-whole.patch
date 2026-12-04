@@ -1,0 +1,34 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..9f2c086 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -23,7 +23,7 @@ import { ForensicReasoningEngine, computeCorrelationGraph } from "./reasoning/in
+ import type { FindingForCorrelation } from "./reasoning/index.js";
+ import type { LedgerEntryId, Finding, Hypothesis, ArtifactCategory, Capability } from "./domain/types.js";
+ import { join } from "node:path";
+-import { mkdirSync, writeFileSync } from "node:fs";
++import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+ import { parseToolOutput as parseToolRaw } from "./parsers/index.js";
+ import type { AnomalyFlag } from "./parsers/index.js";
+ import { hasInProcessHandler, executeInProcess, type HandlerContext } from "./handlers/in-process.js";
+@@ -1814,7 +1814,19 @@ ${(() => {
+           const output = result.value.stdout;
+           // Write async output to a file in the output directory
+           const outputPath = `${config.outputPath}/async-${jobId}.txt`;
+-          try { writeFileSync(outputPath, output); } catch { /* best-effort */ }
++          // Write to a temporary name and rename once the whole output is written
++          const tmpPath = `${config.outputPath}/.tmp-async-${jobId}.txt`;
++          try {
++            writeFileSync(tmpPath, output);
++            renameSync(tmpPath, outputPath);
++          } catch (e) {
++            // Remove the partial file; the job fails and gives no outputPath
++            let left = "";
++            try { rmSync(tmpPath, { force: true }); } catch { left = `; partial output left at ${tmpPath}`; }
++            const reason = e instanceof Error ? e.message : String(e);
++            asyncJobs.set(jobId, { status: "failed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, result: output.slice(0, 2000), error: `Output file not written (${reason}); nothing saved at ${outputPath}${left}` });
++            return;
++          }
+           asyncJobs.set(jobId, { status: "completed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, result: output.slice(0, 2000), outputPath });
+         } else {
+           asyncJobs.set(jobId, { status: "failed", tool: name, startedAt: asyncJobs.get(jobId)!.startedAt, error: result.error.message });

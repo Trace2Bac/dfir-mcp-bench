@@ -1,0 +1,71 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..f7ad2e2 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -411,8 +411,19 @@ export function createSiftKernelServer(config: ServerConfig) {
+     }
+ 
+     if (name === "list_workflows") {
+-      const workflows = disclosure.listWorkflows(capabilityGraph.getHeld());
+-      return { content: [{ type: "text" as const, text: JSON.stringify({ hint: "Each workflow is a callable category tool. Call category(operation='...') to use any operation within it.", workflows, total_tools: TOOL_SPECS.length }) }] };
++      // Each workflow's tools as registered: operations of a category tool, or tools called by their own names
++      const workflows = disclosure.listWorkflows(capabilityGraph.getHeld()).map((wf) => {
++        const isCategoryTool = (FORENSIC_CATEGORIES as readonly string[]).includes(wf.category);
++        return {
++          ...wf,
++          call_as: {
++            category_tool: isCategoryTool ? wf.category : null,
++            operations: isCategoryTool ? getCategoryOperations(wf.category) : [],
++            direct_tools: TOOL_SPECS.filter((s) => s.category === wf.category && KERNEL_TOOL_NAMES.includes(s.tool)).map((s) => s.tool),
++          },
++        };
++      });
++      return { content: [{ type: "text" as const, text: JSON.stringify({ hint: "Call a workflow's operations through its category tool, category_tool(operation='...'), and its direct_tools by their own names (call_as of each workflow).", workflows, total_tools: TOOL_SPECS.length }) }] };
+     }
+ 
+     // ── Investigation Protocol (the "skill" — CALL THIS FIRST) ──
+@@ -667,7 +678,7 @@ Example: anti_forensics(operation="detect_timestomping", path="/Windows")
+       const finding = findings.get(findingId);
+       if (!finding) return { content: [{ type: "text" as const, text: JSON.stringify({ error: `Finding ${findingId} not found` }) }] };
+       const challenges = suggestChallenge(finding);
+-      return { content: [{ type: "text" as const, text: JSON.stringify({ finding_id: findingId, challenge_strategies: challenges }) }] };
++      return { content: [{ type: "text" as const, text: JSON.stringify({ finding_id: findingId, challenge_strategies: challenges.strategies, blocked_strategies: challenges.blocked }) }] };
+     }
+ 
+     if (name === "export_audit_log") {
+@@ -2264,12 +2275,32 @@ ${(() => {
+     return suggestions.slice(0, 3);
+   }
+ 
+-  function suggestChallenge(finding: Finding): Array<{ strategy: string; tool: string; reason: string }> {
+-    return [
++  function suggestChallenge(finding: Finding): { strategies: Array<Record<string, unknown>>; blocked: Array<Record<string, unknown>> } {
++    const candidates = [
+       { strategy: "temporal_verification", tool: "get_timeline_context", reason: "Verify the timing claims match the super timeline" },
+-      { strategy: "alternative_explanation", tool: "detect_anti_forensics_summary", reason: "Check if anti-forensics could explain the evidence differently" },
++      { strategy: "alternative_explanation", tool: "get_anti_forensics_summary", reason: "Check if anti-forensics could explain the evidence differently" },
+       { strategy: "scope_check", tool: "search_events", reason: "Search for events that would be expected IF this finding were false" },
+     ];
++    const strategies: Array<Record<string, unknown>> = [];
++    const blocked: Array<Record<string, unknown>> = [];
++    for (const c of candidates) {
++      // Offer a strategy only when its tool is registered and its capabilities are held now
++      const category = capabilityGraph.getSpec(c.tool)?.category;
++      const callAs = KERNEL_TOOL_NAMES.includes(c.tool)
++        ? { tool: c.tool, params: {} }
++        : category && (FORENSIC_CATEGORIES as readonly string[]).includes(category) && resolveDispatch(category, c.tool)
++          ? { tool: category, params: { operation: c.tool } }
++          : null;
++      const canExec = capabilityGraph.canExecute(c.tool);
++      if (callAs && canExec.isOk()) {
++        strategies.push({ ...c, call_as: callAs });
++      } else if (canExec.isErr()) {
++        blocked.push({ ...c, missing_capabilities: canExec.error.missing, guidance: canExec.error.guidance });
++      } else {
++        blocked.push({ ...c, missing_capabilities: [], guidance: `Tool "${c.tool}" is not registered as a tool or a category operation.` });
++      }
++    }
++    return { strategies, blocked };
+   }
+ 
+   function getHealthRecommendations(coverage: number, unsupported: number, conflicts: number): string[] {

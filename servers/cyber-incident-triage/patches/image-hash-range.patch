@@ -1,0 +1,187 @@
+diff --git a/handlers/image_handlers.py b/handlers/image_handlers.py
+index fa6df76..098264f 100644
+--- a/handlers/image_handlers.py
++++ b/handlers/image_handlers.py
+@@ -128,7 +128,7 @@ async def prepare_disk_image_handler(image_path: str):
+                 result_text = f"✅ IMAGE ALREADY MOUNTED AND ACTIVE\n\n"
+                 result_text += f"Image: {existing.get('name')}\n"
+                 result_text += f"Access Point: {existing.get('access_point')}\n"
+-                result_text += f"Hash: {existing.get('hash')}\n"
++                result_text += f"Hash: {existing.get('hash')} (range: {existing.get('hash_range') or 'not recorded'})\n"
+                 result_text += f"Filesystem: {existing.get('fs_type', 'unknown').upper()}\n"
+                 result_text += f"Case Directory: {existing.get('case_dir')}\n"
+                 result_text += f"\n⚡ Reusing existing active mount!\n"
+@@ -145,7 +145,7 @@ async def prepare_disk_image_handler(image_path: str):
+                 sleuthkit_bin_dir=str(CONFIG.get('sleuthkit', {}).get('bin_directory', '')),
+                 extraction_base_dir=str(BASE_OUTPUT_DIR / 'extract')
+             )
+-            image_hash_full = extraction_manager.calculate_image_hash(str(image_file))
++            image_hash_full, image_hash_range = extraction_manager.calculate_image_hash(str(image_file))
+             image_name = image_file.stem
+             
+             logger.info(f"Image name: {image_name}")
+@@ -200,6 +200,7 @@ async def prepare_disk_image_handler(image_path: str):
+                                 PREPARED_IMAGES[image_path_normalized] = {
+                                     'image_path': str(image_file),
+                                     'hash': image_hash_full,
++                                    'hash_range': image_hash_range,
+                                     'name': image_name,
+                                     'unique_image_id': unique_image_id,
+                                     'mount_type': 'wsl_apfs_fuse',
+@@ -227,7 +228,7 @@ async def prepare_disk_image_handler(image_path: str):
+                                 result_text += f"Image: {image_name}\n"
+                                 result_text += f"Path: {image_path}\n"
+                                 result_text += f"Size: {file_size:,} bytes ({file_size / (1024**3):.2f} GB)\n"
+-                                result_text += f"Hash: {image_hash_full}\n"
++                                result_text += f"Hash: {image_hash_full} (range: {image_hash_range or 'not recorded'})\n"
+                                 result_text += f"Filesystem: APFS\n"
+                                 result_text += f"OS Type: MACOS\n"
+                                 result_text += f"\n{'='*70}\n"
+@@ -369,6 +370,7 @@ async def prepare_disk_image_handler(image_path: str):
+                             PREPARED_IMAGES[image_path_normalized] = {
+                                 'image_path': str(image_file),
+                                 'hash': image_hash_full,
++                                'hash_range': image_hash_range,
+                                 'name': image_name,
+                                 'unique_image_id': unique_image_id,
+                                 'mount_type': 'wsl_lvm',
+@@ -398,7 +400,7 @@ async def prepare_disk_image_handler(image_path: str):
+                             result_text += f"Image: {image_name}\n"
+                             result_text += f"Path: {image_path}\n"
+                             result_text += f"Size: {file_size:,} bytes ({file_size / (1024**3):.2f} GB)\n"
+-                            result_text += f"Hash: {image_hash_full}\n"
++                            result_text += f"Hash: {image_hash_full} (range: {image_hash_range or 'not recorded'})\n"
+                             result_text += f"Filesystem: EXT4 (via LVM2)\n"
+                             result_text += f"OS Type: LINUX\n"
+                             result_text += f"\n{'='*70}\n"
+@@ -499,6 +501,7 @@ async def prepare_disk_image_handler(image_path: str):
+             'unique_image_id': unique_image_id,
+             'status': 'prepared',
+             'hash': image_hash_full,
++            'hash_range': image_hash_range,
+             'name': image_name,
+             'case_dir': str(case_dir),
+             'fs_type': fs_type,
+@@ -528,7 +531,7 @@ async def prepare_disk_image_handler(image_path: str):
+         result_text += f"Image: {image_name}\n"
+         result_text += f"Path: {image_path}\n"
+         result_text += f"Size: {file_size:,} bytes ({file_size / (1024**3):.2f} GB)\n"
+-        result_text += f"Hash: {image_hash_full}\n"
++        result_text += f"Hash: {image_hash_full} (range: {image_hash_range or 'not recorded'})\n"
+         result_text += f"Filesystem: {fs_type.upper()}\n"
+         result_text += f"OS Type: {os_family.upper()}\n"
+         
+@@ -715,13 +718,14 @@ async def list_prepared_images_handler():
+         os_family = info.get('os_family', 'Unknown')
+         
+         image_hash = info.get('hash', 'HASH_NOT_AVAILABLE')
++        image_hash_range = info.get('hash_range') or 'not recorded'
+         image_name = info.get('name', Path(image_path).stem)
+         case_dir = info.get('case_dir', 'N/A')
+         
+         result += f"{'='*70}\\n"
+         result += f"[{idx}] {image_name}\\n"
+         result += f"{'='*70}\\n"
+-        result += f"SHA256 Hash: {image_hash}\\n"
++        result += f"SHA256 Hash: {image_hash} (range: {image_hash_range})\\n"
+         result += f"Filesystem: {fs_type.upper()}\\n"
+         result += f"OS Family: {os_family}\\n"
+         result += f"Access Point: {access_point}\\n"
+diff --git a/handlers/kape_handlers.py b/handlers/kape_handlers.py
+index de68a8a..100e9bf 100644
+--- a/handlers/kape_handlers.py
++++ b/handlers/kape_handlers.py
+@@ -36,7 +36,7 @@ async def get_cached_results(mounted_image: dict, module_dir: Path, kape_module:
+         
+         result_text = "CACHED ARTIFACT PARSING RESULTS\\n\\n"
+         result_text += f"Image: {mounted_image['name']}\\n"
+-        result_text += f"Image Hash: {mounted_image['hash']}\\n"
++        result_text += f"Image Hash: {mounted_image['hash']} (range: {mounted_image['hash_range']})\\n"
+         result_text += f"Module: {kape_module}\\n"
+         result_text += f"Original File: {artifact_file_path}\\n"
+         result_text += f"Cache Directory: {module_dir}\\n\\n"
+@@ -135,7 +135,7 @@ async def execute_kape_parsing(mounted_image: dict, artifact_file: Path, module_
+         result_text = "ARTIFACT PARSING COMPLETED\\n\\n"
+         result_text += f"Operation Hash: {operation_hash}\\n"
+         result_text += f"Image: {mounted_image['name']}\\n"
+-        result_text += f"Image Hash: {mounted_image['hash']}\\n"
++        result_text += f"Image Hash: {mounted_image['hash']} (range: {mounted_image['hash_range']})\\n"
+         result_text += f"Module: {kape_module}\\n"
+         result_text += f"Original File: {artifact_file}\\n"
+         result_text += f"Output Directory: {module_dir}\\n"
+@@ -231,6 +231,7 @@ async def kape_parse_artifact_handler(file_path: str, kape_module: str):
+             'path': prepared_info.get('image_path') if prepared_info else 'local',
+             'drive': prepared_info.get('access_point', '') if prepared_info else '',
+             'hash': prepared_info.get('hash', 'UNKNOWN'),
++            'hash_range': prepared_info.get('hash_range') or 'not recorded',
+             'name': Path(prepared_info.get('image_path', 'unknown')).stem
+         }
+         
+diff --git a/utils/extraction_manager.py b/utils/extraction_manager.py
+index 25cb0e4..c957ed7 100644
+--- a/utils/extraction_manager.py
++++ b/utils/extraction_manager.py
+@@ -65,7 +65,7 @@ class ExtractionManager:
+         except Exception as e:
+             logger.error(f"Failed to save extraction registry: {e}")
+     
+-    def calculate_image_hash(self, image_path: str, sample_size_mb: int = 10) -> str:
++    def calculate_image_hash(self, image_path: str, sample_size_mb: int = 10) -> Tuple[str, Optional[str]]:
+         """
+         Calculate SHA256 hash of disk image (first N MB for performance)
+         
+@@ -74,7 +74,7 @@ class ExtractionManager:
+             sample_size_mb: Sample size in MB (default 10MB)
+         
+         Returns:
+-            Full SHA256 hash (64 characters)
++            (hash, the part of the image the hash covers or None)
+         """
+         try:
+             if not os.path.exists(image_path):
+@@ -83,7 +83,7 @@ class ExtractionManager:
+             file_size = os.path.getsize(image_path)
+             if file_size == 0:
+                 logger.warning(f"Image file is empty: {image_path}")
+-                return hashlib.md5(image_path.encode()).hexdigest()
++                return hashlib.md5(image_path.encode()).hexdigest(), None
+ 
+             hash_obj = hashlib.sha256()
+             sample_size = min(sample_size_mb * 1024 * 1024, file_size)
+@@ -92,19 +92,24 @@ class ExtractionManager:
+                 chunk = f.read(sample_size)
+                 if not chunk:
+                     logger.warning(f"Could not read from image file: {image_path}")
+-                    return hashlib.md5(image_path.encode()).hexdigest()
++                    return hashlib.md5(image_path.encode()).hexdigest(), None
+                 hash_obj.update(chunk)
+             
+             full_hash = hash_obj.hexdigest()
+             
++            if len(chunk) < file_size:
++                hash_range = f"first {len(chunk):,} of {file_size:,} bytes only, not the whole image"
++            else:
++                hash_range = f"whole image, {file_size:,} bytes"
++            
+             logger.info(f"Image hash calculated: {full_hash} (Sample size: {len(chunk)} bytes)")
+-            return full_hash
++            return full_hash, hash_range
+             
+         except Exception as e:
+             logger.error(f"Failed to calculate image hash: {e}")
+             fallback_hash = hashlib.md5(image_path.encode()).hexdigest()
+             logger.info(f"Using fallback hash: {fallback_hash}")
+-            return fallback_hash
++            return fallback_hash, None
+     
+     def get_unique_image_id(self, image_path: str) -> str:
+         """
+@@ -117,7 +122,7 @@ class ExtractionManager:
+             Unique ID like "Mantooth_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2"
+         """
+         image_name = Path(image_path).stem
+-        image_hash = self.calculate_image_hash(image_path)
++        image_hash, _ = self.calculate_image_hash(image_path)
+         
+         unique_id = f"{image_name}_{image_hash}"
+         logger.info(f"Unique image ID: {unique_id}")

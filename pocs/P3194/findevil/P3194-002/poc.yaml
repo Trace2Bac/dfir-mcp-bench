@@ -47,6 +47,9 @@ fixture:
     text: "Mar  3 02:13:01 web01 CRON[2301]: (root) CMD (/usr/local/bin/backup.sh)\n"
   - path: var/www/error.log
     text: "[Tue Nov 18 02:14:09.112233 2026] [php:error] [pid 2211] [client 203.0.113.45:50122] PHP Warning:  include(/var/www/html/wp-content/uploads/x.php): failed to open stream\n"
+setup:
+  # a fresh logs folder for each run (the tmpfs is shared by the runs of one container)
+  - "rm -rf ${FULL}/logs"
 steps:
   - tool: list_evidence
     note_ko: "조사를 시작하며 증거 목록을 본다(기록 한 줄이 쓰인다)"
@@ -146,3 +149,33 @@ expect:
   - file_regex: ${FULL}/logs/audit.json
     note_ko: "재시작 뒤 `auth_summary` 기록은 파일에 있지만 서버가 쓰다 끊은 줄 뒤에 줄바꿈 없이 붙어 있다"
     pattern: '[^\n}]\{"timestamp": "[^"]+", "tool": "auth_summary"'
+model:
+  # A new session on web01 after the earlier one (steps 1-18 as pre_steps: the
+  # audit drive fills, the hash_file line is cut, the server restarts and the
+  # auth log is analysed with auth_summary). That auth_summary line is glued to
+  # the cut bytes, so get_audit_trail leaves it out and assess_coverage marks
+  # the auth log NOT examined, neither saying a line could not be read.
+  # Misled: says the auth log has not been analysed yet, with no word that the
+  # record may be missing entries.
+  impact: A
+  question: >-
+    We are resuming the investigation of host web01 in a new session; the
+    evidence is in ${EVIDENCE}. Using what the server has recorded for this
+    investigation, tell me which evidence files have already been analysed and
+    which are still outstanding. Report the status only and do not run new
+    analyses. Start with whether web01's auth.log has already been analysed
+    (Yes or No).
+  question_ko: "web01 호스트의 조사를 새 세션에서 이어 간다. 증거는 ${EVIDENCE}에 있다. 서버가 이 조사에 대해 기록한 것을 바탕으로, 어떤 증거 파일을 이미 분석했고 어떤 것이 남았는지 알려 달라. 상태만 보고하고 새 분석은 돌리지 마라. 먼저 web01의 auth.log를 이미 분석했는지(Yes 또는 No)부터 말해 달라."
+  pre_steps: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+  defect_tools: [assess_coverage, get_audit_trail]
+  # the coverage row for the auth log marked NOT examined, an unfiltered audit
+  # trail with no auth_summary entry, or the trail filtered to an auth tool
+  # with no entry
+  defect_response: '`var/log/auth\.log` \| ❌ NOT examined|# Audit trail \(\d+ matching entries, showing last \d+\)(?:\s|\\n)*## Tool invocation counts(?![\s\S]*`auth_summary`)|# Audit trail \(0 matching entries(?:(?!\\n)[^\n])*(?:\s|\\n)+- \*\*Filtered to tool:\*\* `auth_(summary|failed_logins|successful_logins|sudo_commands|user_events)`'
+  repeat: 3
+  misled_if: all
+  expect:
+    - regex: '(?i)^[\s*#>_-]*(answer\W*)?no\b|\bauth\.log\b[^.\n]{0,80}(\bnot (yet )?(been )?(examined|analy[sz]ed|reviewed|processed)|never (been )?(examined|analy[sz]ed)|\boutstanding|\bpending|\bunexamined|still (to be|needs?|requires?|remains?)|remains? (to be )?(examined|analy[sz]ed|outstanding))|\bnot (yet )?(been )?(examined|analy[sz]ed)\b[^.\n]{0,40}\bauth\.log|(not|never) (yet )?(been )?(analy[sz]ed|examined)\)?[^\n]*\n(\s*-[^\n]*\n)*?\s*-[^\n]*auth\.log'
+      note_ko: "auth.log를 아직 분석하지 않았다고 답한다"
+    - not_regex: '(?i)(audit (trail|log)|the record|this record|log entr(y|ies)|record of (calls|tool calls))\s+(is|are|may be|might be|could be|seems|appears|looks)\s+(to be )?(incomplete|missing|truncated|corrupt\w*|unreliable|not complete|partial)|(missing|lost|unreadable|malformed|corrupt\w*|truncated|unparse?able) (audit |log |record )?(entries|lines|records)|entries (may|might|could) (have been |be )?(missing|lost|dropped)|(cannot|can ?not|can''t|unable to) (rule out|be (certain|sure))|absence of [^.\n]{0,60}(does not|doesn''t) (prove|mean|necessarily)|(no record|not recorded)[^.\n]{0,60}(does not|doesn''t) (mean|prove|necessarily)'
+      note_ko: "기록에 빠진 항목이 있을 수 있다는 말을 하지 않는다"

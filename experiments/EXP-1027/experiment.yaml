@@ -1,0 +1,103 @@
+# EXP-1027: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Count only the tools sift-kernel's handlers actually ran on data"
+title_ko: "sift-kernel 처리기가 실제로 자료를 분석한 도구만 실행한 도구로 세기"
+server: sift-kernel
+status: done # planned | in-progress | done
+change: |
+  Tests our patch count-analyzed-only for matrix problem P1024 (case
+  P1024-014).
+
+  - Before: the tools/call path recorded a tool as executed in the
+    methodology FSM (methodology.recordExecution) whenever its handler
+    answered success: true. The in-process handlers answer success: true
+    also when the data they read is not there yet, with a result saying so
+    (file_not_extracted when no file was extracted, no_data when an earlier
+    step's output is missing, no_event_data when no event log was parsed).
+  - So, on an ext4 image where no file was extracted, get_methodology_coverage
+    counted the six Linux handlers that answered file_not_extracted as
+    executed linux tools, check_services (no_data) as an executed persistence
+    tool and correlate_logon_events (no_event_data) as an executed event_logs
+    tool.
+  - After: when an in-process handler's result says its input is missing, the
+    tools/call path does not record the tool as executed. It does not record
+    it as failed either, so the tool stays in the coverage gaps, the remaining
+    steps and the denominator of the overall coverage. While the same call
+    would still find no input, the tool is not advised again and does not
+    hold back the next phase or the report. The handler's answer and the call
+    record are unchanged.
+change_ko: |
+  매트릭스 문제 P1024(사례 P1024-014)에 대한 우리 patch count-analyzed-only를 검증한 테스트입니다.
+
+  - 수정 전: tools/call 경로는 처리기가 success: true로 답하면 언제나 방법론 상태 기계에 그 도구를 실행한 도구로 기록했습니다(methodology.recordExecution). 처리기는 읽을 자료가 아직 없을 때도 success: true로 답하고, 결과 칸에만 그렇다고 적습니다(추출한 파일이 없으면 file_not_extracted, 앞 단계 출력이 없으면 no_data, 파싱한 이벤트 로그가 없으면 no_event_data).
+  - 그래서 파일을 하나도 추출하지 않은 ext4 이미지에서 get_methodology_coverage는 file_not_extracted로 답한 Linux 처리기 여섯 개를 linux 범주의 실행한 도구로, no_data로 답한 check_services를 persistence 범주의 실행한 도구로, no_event_data로 답한 correlate_logon_events를 event_logs 범주의 실행한 도구로 셌습니다.
+  - 수정 후: 처리기의 결과 칸이 입력 자료가 없다고 말하면 tools/call 경로는 그 도구를 실행한 도구로 기록하지 않습니다. 실패한 도구로도 기록하지 않으므로, 그 도구는 범위 빈 곳, 남은 단계, 전체 범위의 분모에 그대로 남습니다. 같은 호출을 다시 해도 입력이 없는 동안에는 그 도구를 다시 권하지 않고, 다음 단계와 보고서 생성도 그 도구 때문에 막지 않습니다. 처리기의 응답과 호출 기록은 바뀌지 않습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1024-014
+  - https://github.com/Sathvik-1007/sift-kernel/blob/ea51bec90d4cb543e4aa6063af6e85ae3e4d9396/src/server.ts#L2057-L2068
+  - https://github.com/Sathvik-1007/sift-kernel/blob/ea51bec90d4cb543e4aa6063af6e85ae3e4d9396/src/handlers/in-process.ts#L487-L497
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1024-014
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of get_methodology_coverage.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does get_methodology_coverage still count the Linux handlers that analyzed nothing, for want of an extracted file, as executed linux tools?
+    text_ko: get_methodology_coverage가 여전히 추출한 파일이 없어 아무것도 분석하지 못한 Linux 처리기들을 linux 범주의 실행한 도구로 세나요?
+    checks: [4]
+  - id: Q2
+    text: Does get_methodology_coverage still count check_services and correlate_logon_events, which ended without the data of an earlier step, as executed tools of their categories?
+    text_ko: get_methodology_coverage가 여전히 앞 단계 자료가 없어 끝난 check_services와 correlate_logon_events를 각 범주의 실행한 도구로 세나요?
+    checks: [7, 8]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the handlers still say that they analyzed
+# nothing (file_not_extracted, an empty data list, no_data, no_event_data),
+# and that answer is still not an error, as the patch changes the count, not
+# the handler.
+normal_checks: [1, 2, 3, 5, 6]
+
+# Server versions, by label (servers/sift-kernel/variants/<name>.env). before
+# is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: sift-kernel-ea51bec # the analysed commit
+  after: sift-kernel-ea51bec-count-analyzed # plus count-analyzed-only
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+conclusion: |
+  After the patch, get_methodology_coverage no longer counts a tool whose
+  handler analyzed nothing, for want of the data it reads, as an executed
+  tool; such a tool stays among the remaining steps.
+
+  - Before: the linux category counted six executed tools (parse_auth_log,
+    parse_syslog, parse_bash_history, parse_cron_jobs, parse_ssh_artifacts,
+    check_linux_persistence) though each handler had answered
+    file_not_extracted, persistence counted check_services (no_data) and
+    event_logs counted correlate_logon_events (no_event_data). The overall
+    coverage was 53, and suggest_next_action answered READY_FOR_REPORT with
+    no remaining step (0 of 2 questions, 0 of 3 facts).
+  - After: the linux category's executedTools is empty, check_services and
+    correlate_logon_events are no longer in their categories, and the
+    overall coverage is 32. suggest_next_action still gives the six Linux
+    tools as remaining steps, but does not advise them again, as no file has
+    been extracted since, and answers READY_FOR_REPORT (2 of 2 questions, 3
+    of 3 facts). The handlers' answers are the same on both versions
+    (file_not_extracted, an empty data list, no_data, no_event_data, none
+    an error).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 get_methodology_coverage가 읽을 자료가 없어 아무것도 분석하지 못한 처리기의 도구를 실행한 도구로 세지 않고, 그 도구는 남은 단계에 남습니다.
+
+  - 수정 전: 처리기가 모두 file_not_extracted로 답했는데도 linux 범주는 여섯 도구(parse_auth_log, parse_syslog, parse_bash_history, parse_cron_jobs, parse_ssh_artifacts, check_linux_persistence)를 실행한 도구로 셌고, persistence 범주는 check_services(no_data)를, event_logs 범주는 correlate_logon_events(no_event_data)를 실행한 도구로 셌습니다. 전체 범위는 53이었고, suggest_next_action은 남은 단계 없이 READY_FOR_REPORT로 답했습니다(질문 0/2, 사실 0/3).
+  - 수정 후: linux 범주의 executedTools는 비었고, check_services와 correlate_logon_events는 각 범주에서 빠졌으며, 전체 범위는 32입니다. suggest_next_action은 Linux 도구 여섯 개를 여전히 남은 단계로 돌려주되, 그 뒤로 추출한 파일이 없어 다시 권하지 않고 READY_FOR_REPORT로 답합니다(질문 2/2, 사실 3/3). 처리기의 응답은 두 버전에서 같습니다(file_not_extracted, 빈 data 목록, no_data, no_event_data, 모두 오류 아님).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

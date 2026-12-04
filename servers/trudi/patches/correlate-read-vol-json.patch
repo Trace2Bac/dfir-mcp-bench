@@ -1,0 +1,215 @@
+diff --git a/tools/correlate.py b/tools/correlate.py
+index ea2c919..213a622 100644
+--- a/tools/correlate.py
++++ b/tools/correlate.py
+@@ -28,7 +28,7 @@ def _recent_tool_stdouts(tool_substring: str, max_entries: int = 50) -> list[dic
+     """Return recent tool_call entries whose cmd contains tool_substring.
+ 
+     Used by correlation tools to look up the actual output the agent collected.
+-    Returns a list of {call_id, cmd, stdout_excerpt, success} dicts.
++    Returns a list of {call_id, cmd, stdout_excerpt, stdout_path, success} dicts.
+     """
+     from core.execution_log import log
+     matches = []
+@@ -42,6 +42,7 @@ def _recent_tool_stdouts(tool_substring: str, max_entries: int = 50) -> list[dic
+             "call_id": e.get("call_id"),
+             "cmd": cmd,
+             "stdout_excerpt": e.get("stdout_excerpt", "") or "",
++            "stdout_path": e.get("stdout_path", "") or "",
+             "success": e.get("success", False),
+         })
+         if len(matches) >= max_entries:
+@@ -164,6 +165,53 @@ _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+ _PORT_RE = re.compile(r":(\d{1,5})\b")
+ 
+ 
++def _vol_json_records(e: dict) -> tuple[Optional[list], bool]:
++    """Read a recorded `vol -r json` output as JSON records.
++
++    Uses the full stdout file when the trace kept one, else the excerpt.
++    Returns (records, complete); records is None when the output is not JSON.
++    When the array is cut, returns the records before the cut, not complete.
++    """
++    text = e["stdout_excerpt"]
++    if e.get("stdout_path"):
++        try:
++            with open(e["stdout_path"], encoding="utf-8", errors="replace") as fh:
++                text = fh.read()
++        except OSError:
++            pass
++    body = text.lstrip()
++    if body[:1] not in ("[", "{"):
++        return None, False
++    try:
++        doc = json.loads(body)
++        return (doc if isinstance(doc, list) else [doc]), True
++    except ValueError:
++        pass
++    records: list = []
++    if body[0] == "[":
++        dec = json.JSONDecoder()
++        pos = 1
++        while True:
++            while pos < len(body) and body[pos] in " \t\r\n,":
++                pos += 1
++            try:
++                rec, pos = dec.raw_decode(body, pos)
++            except ValueError:
++                break
++            records.append(rec)
++    return records, False
++
++
++def _flatten_records(records: list) -> list:
++    """Records plus their __children (tree-shaped Volatility output)."""
++    out = []
++    for r in records:
++        out.append(r)
++        if isinstance(r, dict):
++            out.extend(_flatten_records(r.get("__children") or []))
++    return out
++
++
+ @mcp.tool()
+ def network_to_process(ip: Optional[str] = None, port: Optional[int] = None) -> dict:
+     """
+@@ -173,29 +221,100 @@ def network_to_process(ip: Optional[str] = None, port: Optional[int] = None) ->
+     ip: optional IP filter (substring match).
+     port: optional port filter (exact match).
+ 
++    JSON outputs (vol -r json) are read as JSON records (PID, Owner,
++    LocalAddr, LocalPort, ForeignAddr, ForeignPort, ImageFileName); other
++    outputs are read as a text table.
++
+     Returns:
+-      connections: list of {pid, process_name, local_endpoint, remote_endpoint,
++      connections: list of {pid, process_name, ips, ports,
+                             netscan_call_id, pslist_call_id, excerpt}.
++      complete: False when a recorded output was cut before its end or could
++                not be read; read_in_part and not_read name those calls, and
++                warning says that connections from them may be missing.
+     """
+     netscan_entries = _recent_tool_stdouts("netscan") + _recent_tool_stdouts("netstat")
+     process_entries = _recent_tool_stdouts("pslist") + _recent_tool_stdouts("psscan")
++    read_in_part: list[dict] = []
++    not_read: list[dict] = []
++
++    def _json_usable(e: dict, records: list, complete: bool, usable: list) -> None:
++        if complete and not records:
++            return
++        if not usable:
++            not_read.append({"call_id": e["call_id"],
++                             "reason": "JSON output with no readable record"})
++        elif not complete:
++            read_in_part.append({"call_id": e["call_id"], "records_read": len(usable),
++                                 "reason": "JSON output cut before its end; full output not kept"})
++        elif len(usable) < len(records):
++            read_in_part.append({"call_id": e["call_id"], "records_read": len(usable),
++                                 "reason": f"{len(records) - len(usable)} record(s) without the expected fields"})
+ 
+     # Build pid → process_name from process listings.
+     pid_to_name: dict[int, dict] = {}
+     for e in process_entries:
++        records, complete = _vol_json_records(e)
++        if records is not None:
++            flat = _flatten_records(records)
++            usable = [r for r in flat if isinstance(r, dict) and isinstance(r.get("PID"), int)]
++            _json_usable(e, flat, complete, usable)
++            for r in usable:
++                pid_to_name.setdefault(r["PID"], {
++                    "name": str(r.get("ImageFileName") or r.get("COMM") or ""),
++                    "pslist_call_id": e["call_id"],
++                })
++            continue
++        matched = 0
+         for line in e["stdout_excerpt"].splitlines():
+             m = re.match(r"\s*\*?\s*(\d+)\s+(\S+)", line)
+             if m:
++                matched += 1
+                 p = int(m.group(1))
+                 pid_to_name.setdefault(p, {
+                     "name": m.group(2),
+                     "pslist_call_id": e["call_id"],
+                 })
++        if not matched:
++            not_read.append({"call_id": e["call_id"],
++                             "reason": "neither JSON nor a process table line"})
+ 
+     connections = []
+     for e in netscan_entries:
++        records, complete = _vol_json_records(e)
++        if records is not None:
++            flat = _flatten_records(records)
++            usable = [r for r in flat if isinstance(r, dict)
++                      and ("LocalAddr" in r or "ForeignAddr" in r)]
++            _json_usable(e, flat, complete, usable)
++            for r in usable:
++                ips = [a for a in (r.get("LocalAddr"), r.get("ForeignAddr"))
++                       if isinstance(a, str) and a and a != "*"]
++                ports = [p for p in (r.get("LocalPort"), r.get("ForeignPort"))
++                         if isinstance(p, int) and not isinstance(p, bool)]
++                if ip and not any(ip in i for i in ips):
++                    continue
++                if port and port not in ports:
++                    continue
++                if not ips:
++                    continue
++                rec_pid = r.get("PID") if isinstance(r.get("PID"), int) else None
++                proc_info = pid_to_name.get(rec_pid if rec_pid is not None else -1, {})
++                shown = {k: v for k, v in r.items() if k != "__children"}
++                connections.append({
++                    "pid": rec_pid,
++                    "process_name": proc_info.get("name") or str(r.get("Owner") or ""),
++                    "ips": ips,
++                    "ports": ports,
++                    "netscan_call_id": e["call_id"],
++                    "pslist_call_id": proc_info.get("pslist_call_id"),
++                    "excerpt": json.dumps(shown, default=str)[:200],
++                })
++            continue
++        address_lines = 0
+         for line in e["stdout_excerpt"].splitlines():
+             ips = _IPV4_RE.findall(line)
++            if ips:
++                address_lines += 1
+             ports = [int(p) for p in _PORT_RE.findall(line)]
+             pid_match = re.search(r"\b(\d{2,5})\s+(?:\S+\.exe|\S+)$", line)
+             if ip and not any(ip in i for i in ips):
+@@ -221,12 +340,36 @@ def network_to_process(ip: Optional[str] = None, port: Optional[int] = None) ->
+                 "pslist_call_id": proc_info.get("pslist_call_id"),
+                 "excerpt": line.strip()[:200],
+             })
++        if not address_lines:
++            not_read.append({"call_id": e["call_id"],
++                             "reason": "neither JSON nor a connection table line"})
+ 
+-    return {
++    read_in_part.sort(key=lambda x: x["call_id"] or 0)
++    not_read.sort(key=lambda x: x["call_id"] or 0)
++    result = {
+         "success": True,
+         "connections": connections,
+         "pids_indexed": len(pid_to_name),
++        "complete": not (read_in_part or not_read),
+     }
++    if read_in_part:
++        result["read_in_part"] = read_in_part
++    if not_read:
++        result["not_read"] = not_read
++    if read_in_part or not_read:
++        calls = ", ".join(str(c) for c in sorted(
++            {x["call_id"] for x in read_in_part + not_read}, key=lambda c: c or 0))
++        result["warning"] = (
++            f"Recorded outputs of call(s) {calls} were not read in full. "
++            "Connections or processes in the unread part are missing from this "
++            "result, so a missing connection, PID or process name here does not "
++            "mean it is absent from the evidence.")
++    unread_net = {x["call_id"] for x in not_read}
++    if netscan_entries and all(e["call_id"] in unread_net for e in netscan_entries):
++        result["success"] = False
++        result["error"] = ("No recorded netscan/netstat output could be read as "
++                           "JSON or as a connection table.")
++    return result
+ 
+ 
+ # ── Finding ↔ MITRE ATT&CK mapping ──────────────────────────────────────────

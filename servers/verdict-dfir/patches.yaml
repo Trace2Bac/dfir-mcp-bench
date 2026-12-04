@@ -44,3 +44,69 @@ audit-verify-before-write.patch:
     broken, no tool can append to it until it is repaired.
   known_issues_ko: |
     이어 쓸 때마다 기록 전체를 다시 계산하므로 기록이 길어질수록 이어 쓰기가 느려집니다. 검증은 기록 안의 값만 씁니다. 마지막 줄을 지운 기록이나 처음부터 해시를 다시 계산해 쓴 기록은 여전히 검증을 통과합니다(매트릭스 문제 P3083, 사례 P3084-003). 마지막 해시와 항목 수를 기록 밖에 두는 일은 이 패치에 들지 않습니다. 기록이 한번 끊기면 복구하기 전까지 어떤 도구도 그 기록에 이어 쓸 수 없습니다.
+
+verify-finding-command-check.patch:
+  title: "verify_finding runs only the server's findevil-mcp binary"
+  title_ko: "verify_finding이 서버의 findevil-mcp 실행 파일만 실행함"
+  summary: |
+    verify_finding re-runs the tool call a finding cites by starting
+    findevil-mcp (the Rust DFIR tool server) from the findevil_mcp_command
+    array it receives. The field and the tool description say the array is
+    the argv of findevil-mcp, and scripts/run-mcp-rust.sh names the binary
+    the server runs ($FINDEVIL_MCP_BIN, else target/release/findevil-mcp
+    in the repository).
+
+    - Before: the array was checked only for having one item or more, and
+      _make_mcp_client handed it to StdioMcpClient, which ran it as is when
+      the replay started. Any program the model named ran on the analysis
+      host as the server user, and the tool answered only with a replay
+      error.
+    - After: _make_mcp_client first compares the array with that binary.
+      A leading env prefix (env, then the -i, -u NAME and -- options and
+      NAME=VALUE assignments) is split off, and the one item after it must
+      name the same file (an absolute path, a link to it, or a name the PATH
+      in effect for that run resolves to it). The client then starts env
+      with the same prefix, or nothing in front, and the binary's own path.
+      Any other array (another program, a copy of the binary elsewhere, the
+      binary with arguments, the binary behind cargo, sh or a second env, or
+      env with another option such as -S or -C) is refused with an error
+      that names the binary, and nothing is run.
+    - The field and tool descriptions now name the accepted arrays in place
+      of the `cargo run` example.
+  summary_ko: |
+    verify_finding은 발견사항이 인용한 도구 호출을 다시 실행하려고, 받은 findevil_mcp_command 배열로 findevil-mcp(Rust DFIR 도구 서버)를 띄웁니다. 필드 설명과 도구 설명은 이 배열이 findevil-mcp 실행 배열이라고 적고, scripts/run-mcp-rust.sh는 서버가 실행할 실행 파일을 정합니다($FINDEVIL_MCP_BIN, 없으면 저장소의 target/release/findevil-mcp).
+
+    - 수정 전: 배열은 항목이 하나 이상인지만 확인했고, _make_mcp_client가 배열을 StdioMcpClient에 넘겨 재실행이 시작될 때 그대로 실행했습니다. 모델이 적은 어떤 프로그램이든 분석 호스트에서 서버 사용자 권한으로 실행되었고, 도구는 재실행 오류만 답했습니다.
+    - 수정 후: _make_mcp_client가 먼저 배열을 그 실행 파일과 대조합니다. 앞에 env 앞붙이(env와 -i, -u NAME, -- 옵션, NAME=VALUE 환경 변수 지정)가 있으면 떼어 내고, 그 뒤의 항목 하나가 같은 파일을 가리켜야 합니다(절대 경로, 그 파일을 가리키는 링크, 그 실행에 쓰일 PATH로 그 파일이 되는 이름). 클라이언트는 같은 앞붙이(없으면 앞붙이 없이)와 그 실행 파일의 경로로 실행합니다. 다른 배열(다른 프로그램, 다른 위치에 둔 실행 파일 사본, 인자를 붙인 실행 파일, cargo나 sh나 두 번째 env로 감싼 실행 파일, -S나 -C 같은 다른 옵션을 쓴 env)은 실행 파일 경로를 적은 오류로 거부하고 아무것도 실행하지 않습니다.
+    - 필드 설명과 도구 설명은 `cargo run` 예 대신 받는 배열을 적습니다.
+  changes:
+    - "_findevil_mcp_bin: the binary run-mcp-rust.sh runs ($FINDEVIL_MCP_BIN, else $PROJECT_ROOT or the repository root, then target/release/findevil-mcp)"
+    - "_split_env_prefix: split a leading env prefix (-i, -u NAME, --, NAME=VALUE) off the array, keep the PATH the program would be looked up in, and refuse any other env option or an assignment whose name is not a variable name"
+    - "_check_findevil_mcp_command: the one item after the prefix must be the same file as that binary; return the env prefix plus the binary's own path, raise ValueError otherwise"
+    - "_make_mcp_client: start the checked array, so the check runs before a client is made"
+    - "findevil_mcp_command and verify_finding descriptions: name the accepted arrays"
+  changes_ko:
+    - "_findevil_mcp_bin: run-mcp-rust.sh가 실행하는 실행 파일($FINDEVIL_MCP_BIN, 없으면 $PROJECT_ROOT나 저장소 위치 아래 target/release/findevil-mcp)"
+    - "_split_env_prefix: 배열 앞의 env 앞붙이(-i, -u NAME, --, NAME=VALUE)를 떼어 내고, 프로그램을 찾을 PATH를 구함. 다른 env 옵션과 변수 이름이 아닌 지정은 거부"
+    - "_check_findevil_mcp_command: 앞붙이 뒤의 항목 하나가 그 실행 파일과 같은 파일이어야 함. env 앞붙이와 그 실행 파일의 경로를 돌려주고, 아니면 ValueError"
+    - "_make_mcp_client: 대조한 배열로 실행하므로 클라이언트를 만들기 전에 대조함"
+    - "findevil_mcp_command와 verify_finding 설명: 받는 배열을 적음"
+  known_issues: |
+    The variables an accepted env prefix sets reach findevil-mcp, and some
+    of them choose programs it runs: a replay of an ausearch call with
+    AUSEARCH_BIN set to another program ran that program (the same holds by
+    code for VOLATILITY_BIN, HAYABUSA_BIN, VELOCIRAPTOR_BIN,
+    FINDEVIL_MOUNT_BIN and others), and the dynamic loader reads LD_PRELOAD
+    from it. These variables are needed to accept the arrays the
+    repository's orchestrator (scripts/find_evil_auto.py) passes in its
+    local and VM modes, so they are not checked here. The `cargo run`
+    example the description gave is refused: cargo builds before the binary
+    it runs exists, and which file it runs depends on its arguments and
+    configuration. A checkout where findevil-mcp is not built refuses every
+    array. The refusal comes back as a tool error (kind handler), not as a
+    rejected finding. The test that calls _make_mcp_client with
+    ["findevil-mcp"] passes only where that name on PATH is the server's
+    binary. The check and the start use the same path, but a file replaced
+    at that path between the two is not caught.
+  known_issues_ko: |
+    받은 env 앞붙이가 정한 환경 변수는 findevil-mcp에 그대로 전달되고, 그 가운데 일부는 findevil-mcp가 실행할 프로그램을 정합니다. AUSEARCH_BIN을 다른 프로그램으로 정한 배열로 ausearch 호출을 재실행하자 그 프로그램이 실행되었습니다(VOLATILITY_BIN, HAYABUSA_BIN, VELOCIRAPTOR_BIN, FINDEVIL_MOUNT_BIN 등도 코드로 같음). 동적 로더는 LD_PRELOAD도 읽습니다. 저장소 오케스트레이터(scripts/find_evil_auto.py)가 로컬 모드와 VM 모드에서 넘기는 배열을 받으려면 이 변수들이 필요해 여기서는 확인하지 않습니다. 설명에 있던 `cargo run` 예는 거부됩니다. cargo는 실행할 파일이 생기기 전에 빌드부터 하고, 어느 파일을 실행할지는 cargo의 인자와 설정에 달려 있기 때문입니다. findevil-mcp를 빌드하지 않은 체크아웃에서는 모든 배열을 거부합니다. 거부는 거부된 발견사항이 아니라 도구 오류(kind handler)로 돌아옵니다. _make_mcp_client를 ["findevil-mcp"]로 부르는 테스트는 PATH의 그 이름이 서버의 실행 파일일 때만 통과합니다. 대조와 실행은 같은 경로를 쓰지만, 그 사이에 그 경로의 파일이 바뀌는 경우는 잡지 못합니다.

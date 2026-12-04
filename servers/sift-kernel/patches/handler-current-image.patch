@@ -1,0 +1,38 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..ca89aad 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1990,7 +1990,15 @@ ${(() => {
+       }
+     } else {
+       // Try in-process handler (intelligence detectors, correlation, text parsing)
+-      const entries = ledgerStore.getAllEntries();
++      // Read only the calls recorded for the image the tools read now: a call
++      // belongs to the image of the last successful mount_evidence before it
++      const currentImage = investigationState.imagePath || config.evidencePath;
++      const allEntries = ledgerStore.getAllEntries();
++      let entryImage: unknown;
++      const entries = allEntries.filter((e) => {
++        if (e.tool === "mount_evidence" && e.success) entryImage = e.params["image_path"];
++        return currentImage !== "" && entryImage === currentImage;
++      });
+       const rawOutputMap = new Map<string, string>();
+       for (const e of entries) {
+         const r = rawStore.retrieve(e.id);
+@@ -2006,6 +2014,16 @@ ${(() => {
+       const inProcessResult = executeInProcess(name, toolParams, context);
+       if (inProcessResult) {
+         rawOutput = inProcessResult.output;
++        const notRead = allEntries.length - entries.length;
++        if (notRead > 0) {
++          // Say how many recorded calls were left out as not of this image
++          try {
++            const out: unknown = JSON.parse(rawOutput);
++            if (out !== null && typeof out === "object" && !Array.isArray(out)) {
++              rawOutput = JSON.stringify({ ...out, ledger_scope: { read: "calls recorded while the current image was mounted", calls_read: entries.length, calls_not_read: notRead } });
++            }
++          } catch { /* not JSON: leave as is */ }
++        }
+         success = inProcessResult.success;
+         errorMsg = inProcessResult.success ? undefined : inProcessResult.error;
+       } else {

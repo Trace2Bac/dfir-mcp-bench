@@ -1,0 +1,74 @@
+diff --git a/mcp_dfir/tools/volatility.py b/mcp_dfir/tools/volatility.py
+index 5c1f587..768a228 100644
+--- a/mcp_dfir/tools/volatility.py
++++ b/mcp_dfir/tools/volatility.py
+@@ -3,6 +3,7 @@
+ # Standard libraries
+ import json
+ import lzma
++import posixpath
+ import re
+ from http import HTTPStatus
+ 
+@@ -19,13 +20,60 @@ from mcp_dfir.docker_manager import docker_manager
+ from mcp_dfir.tools.models import CommandRecord, CommandRecordSummary
+ 
+ 
++ARTIFACTS_PATH = "/artifacts"
++_OUTPUT_DIR_SHORT = re.compile(r"^(-[vq]*o)(.*)$", re.DOTALL)
++
++
++def _artifact_output_dir(path: str) -> str:
++    """Returns the container path of an output folder, raises if it is outside /artifacts"""
++    internal_path = posixpath.normpath(posixpath.join(ARTIFACTS_PATH, path))
++    if internal_path != ARTIFACTS_PATH and not internal_path.startswith(f"{ARTIFACTS_PATH}/"):
++        raise RuntimeError(f"Output directory {path} is outside {ARTIFACTS_PATH}, files must be written under it")
++    external_path = config.artifact_directory / posixpath.relpath(internal_path, ARTIFACTS_PATH)
++    if not external_path.resolve().is_relative_to(config.artifact_directory.resolve()):
++        raise RuntimeError(f"Output directory {path} resolves outside {ARTIFACTS_PATH}, files must be written under it")
++    return internal_path
++
++
++def _volatility_arguments(arguments: list[str]) -> list[str]:
++    """Checks the output directory arguments and adds `-o /artifacts` when none is given"""
++    out = list(arguments)
++    has_output_dir = False
++    i = 0
++    while i < len(out):
++        arg = out[i]
++        name, equals, value = arg.partition("=")
++        short = None if arg.startswith("--") else _OUTPUT_DIR_SHORT.match(arg)
++        if arg.startswith("--") and len(name) >= 4 and "--output-dir".startswith(name):
++            has_output_dir = True
++            if equals:
++                out[i] = f"{name}={_artifact_output_dir(value)}"
++            elif i + 1 < len(out):
++                out[i + 1] = _artifact_output_dir(out[i + 1])
++                i += 1
++        elif short is not None:
++            has_output_dir = True
++            if short.group(2):
++                out[i] = short.group(1) + _artifact_output_dir(short.group(2))
++            elif i + 1 < len(out):
++                out[i + 1] = _artifact_output_dir(out[i + 1])
++                i += 1
++        i += 1
++    if not has_output_dir:
++        out = ["-o", ARTIFACTS_PATH, *out]
++    return out
++
++
+ def run_volatility_command(ctx: Context, arguments: list[str]) -> CommandRecordSummary:
+     """Runs volatility3: vol -s /symbols -r jsonl <arguments>
+ 
+     - To analyze a file you must specify the path using `-f /evidence/example.mem`
+     - Volatility3 does not come with many built-in symbols so they may need to be manually downloaded
++    - Files written by plugins go to /artifacts; `-o` may name a folder under /artifacts only
+     """
+-    return docker_manager.exec_stream(command_list=["vol", "-s", "/symbols", "-r", "jsonl", *arguments], ctx=ctx)
++    return docker_manager.exec_stream(
++        command_list=["vol", "-s", "/symbols", "-r", "jsonl", *_volatility_arguments(arguments)], ctx=ctx
++    )
+ 
+ 
+ def _run_volatility_pdbconv_command(ctx: Context, arguments: list[str]) -> CommandRecordSummary:

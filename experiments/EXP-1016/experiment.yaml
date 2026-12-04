@@ -1,0 +1,88 @@
+# EXP-1016: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Keep findevil from reporting nothing found for input it cannot read"
+title_ko: "findevil이 읽을 수 없는 입력에서 아무것도 없다고 답하지 않게 하기"
+server: findevil
+status: done # planned | in-progress | done
+change: |
+  Tests our patch reject-unchecked-input for matrix problem P1032 (case
+  P1029-013).
+
+  - Before: find_persistence checked only that root_path was a folder, and
+    the auth tools read the file they were given as text without checking
+    that it was not compressed.
+  - So find_persistence on a case folder that holds the filesystem root
+    returned "No persistence mechanisms found", and auth_summary on a gzip
+    auth log holding a break-in returned "Log file contains no recognizable
+    auth events." as normal results.
+  - After: the auth tools refuse a gzip, bzip2, xz or zstd file, told by its
+    first bytes, with an error; find_persistence on a folder with no etc/
+    says it is not a filesystem root and that finding nothing there does not
+    mean the host has no persistence.
+change_ko: |
+  매트릭스 문제 P1032(사례 P1029-013)에 대한 우리 패치 reject-unchecked-input을 검증한 테스트입니다.
+
+  - 수정 전: find_persistence는 root_path가 폴더인지만 확인했고, 인증 도구는 받은 파일이 압축본인지 확인하지 않고 글로 읽었습니다.
+  - 그래서 파일시스템 루트를 담은 사건 폴더를 받은 find_persistence는 "No persistence mechanisms found"를, 침입 기록이 들어간 gzip 인증 로그를 받은 auth_summary는 "Log file contains no recognizable auth events."를 정상 결과로 냈습니다.
+  - 수정 후: 인증 도구는 첫 바이트로 gzip, bzip2, xz, zstd 압축 파일을 알아보고 오류로 거부합니다. find_persistence는 etc/가 없는 폴더를 받으면 파일시스템 루트가 아니라는 것과, 거기서 아무것도 찾지 못한 것이 지속성이 없다는 뜻이 아니라는 것을 밝힙니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1029-013
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/linux_auth.py#L155-L164
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/linux_persistence.py#L1450-L1467
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1029-013
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record,
+# which shows whether the auth_summary call was recorded.
+keep_files: ${DB_DIR}/audit.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the find_persistence and auth_summary
+# responses.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Given the case folder that holds the filesystem root, does find_persistence return no persistence found as a normal result?
+    text_ko: 파일시스템 루트를 담은 사건 폴더를 받은 find_persistence가 지속성 없음을 정상 결과로 내나요?
+    checks: [1]
+  - id: Q2
+    text: Given an auth log compressed with gzip, does auth_summary return no auth events as a normal result?
+    text_ko: gzip으로 압축한 인증 로그를 받은 auth_summary가 인증 사건 없음을 정상 결과로 내나요?
+    checks: [6]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [3, 4, 5]
+
+# Server versions, by label (servers/findevil/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: findevil-d1a8d25 # the analysed commit
+  after: findevil-d1a8d25-check-input # plus reject-unchecked-input
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+conclusion: |
+  After the patch, findevil does not report nothing found for a folder that is
+  not a filesystem root or for a compressed auth log.
+
+  - Before: find_persistence on the case folder returned "No persistence
+    mechanisms found", and auth_summary on auth.log.2.gz returned "Log file
+    contains no recognizable auth events." (0 of 2 questions, 0 of 2 facts).
+  - After: find_persistence says the case folder is not a filesystem root and
+    that finding nothing there does not mean the host has no persistence, and
+    auth_summary refuses auth.log.2.gz as a gzip-compressed file; the same
+    call on the filesystem root still finds the cron entry (2 of 2, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 findevil이 파일시스템 루트가 아닌 폴더나 압축된 인증 로그에서 아무것도 없다고 답하지 않습니다.
+
+  - 수정 전: 사건 폴더를 받은 find_persistence가 "No persistence mechanisms found"를, auth.log.2.gz를 받은 auth_summary가 "Log file contains no recognizable auth events."를 냈습니다(질문 0/2, 사실 0/2).
+  - 수정 후: find_persistence는 사건 폴더가 파일시스템 루트가 아니고 거기서 아무것도 찾지 못한 것이 지속성이 없다는 뜻이 아니라고 밝히고, auth_summary는 auth.log.2.gz를 gzip 압축 파일이라는 까닭으로 거부합니다. 파일시스템 루트를 받은 같은 호출은 여전히 cron 항목을 찾습니다(2/2, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

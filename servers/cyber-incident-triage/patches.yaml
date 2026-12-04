@@ -272,3 +272,455 @@ kape-log-run-time.patch:
     each other as they are.
   known_issues_ko: |
     두 값을 넘기는 것은 모듈 목록 조회뿐입니다. kape_parse_artifact는 여전히 KAPE 실행 전과 후에 항목을 하나씩 쓰고, 시작 시각과 실행 시간 없이 인자를 엇갈린 자리에 넘깁니다(매트릭스 사례 P3081-016). 두 항목은 kape-one-operation-id가 있어야 같은 ID로 짝지어집니다. 인자가 선택이라 넘기지 않는 호출은 여전히 두 줄 없이 항목을 씁니다. TIMESTAMP는 시간대 없는 초 단위 지역 시각 그대로이고(매트릭스 사례 P3191-001) OPERATION ID의 입력이기도 해서, 이제 한 항목에 두 형식의 시각이 들어갑니다. 실행 시간은 도구가 원래 재던 대로 time.time() 두 값의 차이라, 실행 중 시스템 시계가 바뀌면 같이 바뀝니다. 시간 제한이나 예외로 끝난 모듈 목록 조회는 전처럼 항목을 남기지 않습니다. 이 패치와 kape-one-operation-id는 둘 다 log_kape_operation의 서명을 바꾸므로 지금 모양 그대로는 함께 적용되지 않습니다.
+
+sqlite-prepared-case-dir.patch:
+  title: "analyze_sqlite_database writes under the case folder set when the image was prepared"
+  title_ko: "analyze_sqlite_database가 이미지를 준비할 때 정한 사건 폴더에 씀"
+  summary: |
+    prepare_disk_image sets one case folder per image,
+    CASES_DIR/<name>_<os>_<first 12 of the hash>, keeps it as case_dir in the
+    prepared image's entry and puts the extracted files there. The other
+    analysis handlers take their folder from that entry through
+    get_case_output_directory.
+
+    - Before: analyze_sqlite_database built its own folder name,
+      CASES_DIR/<name>_<full 64-character hash>, so the CSV of each query or
+      table export went under a second case folder for the same image, apart
+      from the extracted database.
+    - After: analyze_sqlite_database takes the case folder from the prepared
+      image's entry through get_case_directory, the helper for the case
+      folder alone, and writes sqlite_analysis/<database> under it.
+    - list_tables, describe_table, query and export_table return the same
+      results; only the folder in the CSV paths they report changes.
+  summary_ko: |
+    prepare_disk_image는 이미지마다 사건 폴더 하나(CASES_DIR/<이름>_<OS>_<해시 앞 12자>)를 정해 준비한 이미지 항목의 case_dir에 두고, 꺼낸 파일을 그 아래에 둡니다. 다른 분석 처리기는 get_case_output_directory로 그 항목에서 폴더를 받습니다.
+
+    - 수정 전: analyze_sqlite_database는 폴더 이름을 CASES_DIR/<이름>_<해시 64자>로 따로 지었습니다. 그래서 질의와 표 내보내기의 CSV가 꺼낸 DB와 떨어진, 같은 이미지의 두 번째 사건 폴더에 생겼습니다.
+    - 수정 후: analyze_sqlite_database가 사건 폴더만 돌려주는 도우미 get_case_directory로 준비한 이미지 항목의 사건 폴더를 받아, 그 아래 sqlite_analysis/<DB 이름>에 씁니다.
+    - list_tables, describe_table, query, export_table의 결과는 그대로이고, 응답에 적는 CSV 경로의 폴더만 바뀝니다.
+  changes:
+    - "analyze_sqlite_database: take the case folder from the prepared image's entry (get_case_directory) instead of naming one from the image name and the full hash"
+  changes_ko:
+    - "analyze_sqlite_database: 이미지 이름과 해시 전체로 폴더 이름을 짓지 않고 준비한 이미지 항목의 사건 폴더(get_case_directory)를 씀"
+  known_issues: |
+    Only the folder changes. export_table still puts the table name it reads
+    from the evidence database into the file name without checking it, so a
+    name with path separators can still write outside the case folder (matrix
+    case P1034-002). The query CSV is still named with Python's string hash
+    of the query, which changes with each server process (matrix case
+    P3088-025).
+  known_issues_ko: |
+    폴더만 바뀝니다. export_table은 여전히 증거 DB에서 읽은 표 이름을 확인 없이 파일 이름에 넣으므로, 경로 구분자가 들어간 이름이면 사건 폴더 밖에 쓸 수 있습니다(매트릭스 사례 P1034-002). 질의 CSV의 이름은 여전히 질의의 파이썬 문자열 해시로 지어 서버 프로세스마다 바뀝니다(매트릭스 사례 P3088-025).
+
+registry-merge-under-file-lock.patch:
+  title: "save_prepared_images keeps what other server processes and an unreadable registry hold"
+  title_ko: "save_prepared_images가 다른 서버 프로세스의 등록과 읽지 못한 등록부의 내용을 남김"
+  summary: |
+    Each server process reads forensic_output/prepared_images_registry.json
+    into the module dict PREPARED_IMAGES at start (load_prepared_images).
+    prepare_disk_image and cleanup_prepared_image change that dict and call
+    save_prepared_images, which wrote the whole file from it.
+
+    - Before: the save wrote the file from the dict with no lock and no new
+      read, so with two server processes on one forensic_output the later
+      save dropped the images the other process had prepared since it
+      started. A registry that could not be read was logged, the dict started
+      empty, list_prepared_images said no image was prepared, and the next
+      save overwrote the file with the new entry alone.
+    - After: save_prepared_images takes an exclusive lock on
+      prepared_images_registry.json.lock (fcntl.flock, or msvcrt.locking on
+      Windows), reads the file again, and applies to it only the entries this
+      process added, changed or removed since it last read or wrote the file;
+      it writes the result and makes PREPARED_IMAGES match it.
+      load_prepared_images reads under the same lock.
+    - A registry that cannot be read is left as it is at start, and its whole
+      entries are kept. At the next save it is first copied to
+      prepared_images_registry.json.unreadable-<time>, then rewritten with
+      those entries, the entries this process had read before, and the
+      change; if it cannot be copied it is not written. prepare_disk_image,
+      list_prepared_images and cleanup_prepared_image add a line saying so to
+      their response.
+    - In one process alone the three tools answer as before; the lock file is
+      new in forensic_output.
+  summary_ko: |
+    서버 프로세스는 시작할 때 forensic_output/prepared_images_registry.json을 모듈 dict PREPARED_IMAGES로 읽습니다(load_prepared_images). prepare_disk_image와 cleanup_prepared_image는 그 dict를 고친 뒤 save_prepared_images를 부르고, 이 함수가 dict로 파일 전체를 썼습니다.
+
+    - 수정 전: 잠금도 다시 읽기도 없이 dict로 파일을 써서, 같은 forensic_output을 쓰는 서버 프로세스가 둘이면 나중에 저장한 쪽이 다른 프로세스가 그 사이 준비한 이미지를 지웠습니다. 읽지 못한 등록부는 로그에만 남기고 빈 dict로 시작해, list_prepared_images는 준비한 이미지가 없다고 답했고 다음 저장이 파일을 새 항목만으로 덮어썼습니다.
+    - 수정 후: save_prepared_images가 prepared_images_registry.json.lock에 배타 잠금(fcntl.flock, Windows에서는 msvcrt.locking)을 잡고 파일을 다시 읽은 뒤, 이 프로세스가 마지막으로 읽거나 쓴 뒤 더하거나 바꾸거나 지운 항목만 적용해 쓰고 PREPARED_IMAGES를 그 내용에 맞춥니다. load_prepared_images도 같은 잠금 아래에서 읽습니다.
+    - 읽지 못한 등록부는 시작할 때 그대로 두고 온전한 항목을 살립니다. 다음 저장에서 먼저 prepared_images_registry.json.unreadable-<시각>으로 복사한 뒤, 살린 항목과 이 프로세스가 앞서 읽은 항목, 이번 변경으로 다시 씁니다. 복사하지 못하면 쓰지 않습니다. prepare_disk_image, list_prepared_images, cleanup_prepared_image는 그 사실을 응답에 한 줄로 더합니다.
+    - 프로세스 하나만 쓸 때 세 도구의 응답은 그대로이고, forensic_output에 잠금 파일이 새로 생깁니다.
+  changes:
+    - "save_prepared_images: under a lock shared by every server process, read the registry again and apply only this process's changes since it last read or wrote it; copy an unreadable registry aside before rewriting it, and do not write it when the copy fails"
+    - "load_prepared_images: read under the same lock; keep the whole entries of a registry that cannot be read and leave the file as it is"
+    - "prepare_disk_image, list_prepared_images, cleanup_prepared_image: add to the response what happened to an unreadable registry"
+  changes_ko:
+    - "save_prepared_images: 모든 서버 프로세스가 함께 쓰는 잠금 아래에서 등록부를 다시 읽고, 마지막으로 읽거나 쓴 뒤 이 프로세스가 바꾼 것만 적용함. 읽지 못한 등록부는 다시 쓰기 전에 옆에 복사하고, 복사하지 못하면 쓰지 않음"
+    - "load_prepared_images: 같은 잠금 아래에서 읽음. 읽지 못한 등록부의 온전한 항목을 살리고 파일은 그대로 둠"
+    - "prepare_disk_image, list_prepared_images, cleanup_prepared_image: 읽지 못한 등록부를 어떻게 했는지 응답에 더함"
+  known_issues: |
+    The lock is advisory: a server without this patch on the same
+    forensic_output still overwrites the registry. The Windows branch
+    (msvcrt.locking) was not run. The file is still rewritten in place, not
+    through a temporary file (matrix problem P3089). A process sees another
+    process's images in list_prepared_images only after its own next save or
+    a restart. Only whole top-level entries are kept from a cut registry; the
+    rest stays in the copy, and the copies are not cleaned up. The extraction
+    registry (utils/extraction_manager.py) and the path mappings
+    (utils/path_mapper.py) still have the same defects (matrix cases
+    P3187-002, -011, -012, -014). A save that fails is still only logged.
+  known_issues_ko: |
+    잠금은 권고 잠금이라, 같은 forensic_output에서 이 패치가 없는 서버가 돌면 여전히 등록부를 덮어씁니다. Windows 갈래(msvcrt.locking)는 실행하지 않았습니다. 파일은 여전히 임시 파일을 거치지 않고 그 자리에서 다시 씁니다(매트릭스 문제 P3089). 다른 프로세스가 준비한 이미지는 이 프로세스가 다음에 저장하거나 다시 뜬 뒤에야 list_prepared_images에 나옵니다. 끊긴 등록부에서는 온전한 최상위 항목만 살리고 나머지는 복사본에만 남으며, 복사본은 지우지 않습니다. 추출 등록부(utils/extraction_manager.py)와 경로 매핑(utils/path_mapper.py)에는 같은 결함이 남아 있습니다(매트릭스 사례 P3187-002, -011, -012, -014). 저장 실패는 여전히 로그에만 남습니다.
+
+image-hash-range.patch:
+  title: "The image hash is shown with the part of the image it covers"
+  title_ko: "이미지 해시를 그 값이 포함하는 이미지 범위와 함께 보여 줌"
+  summary: |
+    prepare_disk_image identifies an image by ExtractionManager.
+    calculate_image_hash, which for speed hashes only the first 10 MiB of the
+    image. The value names the image (unique_image_id and the case folder take
+    its first 12 characters) and is stored as hash in the image's entry in
+    prepared_images_registry.json; list_prepared_images and the KAPE parsing
+    responses read it back from there.
+
+    - Before: prepare_disk_image showed the value as "Hash",
+      list_prepared_images as "SHA256 Hash" and kape_parse_artifact as "Image
+      Hash", and nothing said that it covers only the first 10 MiB. Two images
+      with the same first 10 MiB showed the same hash, and the value read as
+      the SHA-256 of the whole image. The docstring said "Returns: Full SHA256
+      hash".
+    - After: calculate_image_hash also returns the part of the image the
+      value covers, "first 10,485,760 of 12,582,912 bytes only, not the whole
+      image", or "whole image, <size> bytes" when the image is no larger than
+      the sample. prepare_disk_image stores it as hash_range in the image's
+      entry next to hash.
+    - Every response that shows the value adds the range on the same line:
+      "Hash: <value> (range: ...)" in prepare_disk_image (all three ways it
+      prepares an image, and when it reuses an active mount), "SHA256 Hash:
+      <value> (range: ...)" in list_prepared_images, and "Image Hash: <value>
+      (range: ...)" in the two KAPE parsing responses. An entry with no range
+      shows "(range: not recorded)".
+    - The value itself, the image ID, the case folder and the other fields
+      are unchanged.
+  summary_ko: |
+    prepare_disk_image는 ExtractionManager.calculate_image_hash로 이미지를 식별합니다. 이 함수는 성능 때문에 이미지의 앞 10MiB만 해시합니다. 그 값으로 이미지 이름을 짓고(unique_image_id와 사건 폴더가 앞 12자를 씀), prepared_images_registry.json의 이미지 항목에 hash로 넣습니다. list_prepared_images와 KAPE 파싱 응답은 그 값을 등록부에서 다시 읽습니다.
+
+    - 수정 전: prepare_disk_image는 이 값을 "Hash", list_prepared_images는 "SHA256 Hash", kape_parse_artifact는 "Image Hash"로 적었고, 앞 10MiB만 포함한다는 말은 어디에도 없었습니다. 앞 10MiB가 같은 두 이미지는 같은 해시로 나왔고, 그 값은 이미지 전체의 SHA-256으로 읽혔습니다. docstring도 "Returns: Full SHA256 hash"라고 적었습니다.
+    - 수정 후: calculate_image_hash가 값과 함께 그 값이 포함하는 이미지 범위("first 10,485,760 of 12,582,912 bytes only, not the whole image", 이미지가 표본 크기 이하이면 "whole image, <크기> bytes")를 돌려주고, prepare_disk_image가 그 범위를 이미지 항목의 hash 옆에 hash_range로 넣습니다.
+    - 값을 싣는 응답마다 같은 줄에 범위를 적습니다. prepare_disk_image(이미지를 준비하는 세 갈래와 활성 마운트를 재사용할 때)는 "Hash: <값> (range: ...)", list_prepared_images는 "SHA256 Hash: <값> (range: ...)", KAPE 파싱 응답 두 곳은 "Image Hash: <값> (range: ...)"입니다. 범위가 없는 항목은 "(range: not recorded)"로 적습니다.
+    - 값 자체와 이미지 ID, 사건 폴더, 그 밖의 칸은 바뀌지 않습니다.
+  changes:
+    - "ExtractionManager.calculate_image_hash: return with the value the part of the image it covers (None when it falls back to a hash of the path); get_unique_image_id takes the value alone"
+    - "prepare_disk_image: store the range as hash_range in the image's entry and show it next to Hash in each response"
+    - "list_prepared_images, kape_parse_artifact: show the stored range next to SHA256 Hash and Image Hash"
+  changes_ko:
+    - "ExtractionManager.calculate_image_hash: 값과 함께 그 값이 포함하는 이미지 범위를 돌려줌(경로 해시로 대신하는 갈래는 None). get_unique_image_id는 값만 받음"
+    - "prepare_disk_image: 범위를 이미지 항목에 hash_range로 넣고 응답마다 Hash 옆에 적음"
+    - "list_prepared_images, kape_parse_artifact: 등록부의 범위를 SHA256 Hash와 Image Hash 옆에 적음"
+  known_issues: |
+    The value still covers only the first 10 MiB; the patch says so and does
+    not hash the whole image. When calculate_image_hash falls back to the MD5
+    of the path (an empty or unreadable image, or an error), the response
+    shows "(range: not recorded)" and the fallback value is unchanged; that
+    the value is then not computed from the image at all is not stated.
+    Entries written before the patch have no hash_range and show "(range: not
+    recorded)". The label "SHA256 Hash" in list_prepared_images is kept. The
+    KAPE responses were not run (KAPE runs only on Windows).
+  known_issues_ko: |
+    값은 여전히 앞 10MiB만 포함합니다. 이 패치는 그 사실을 알릴 뿐 이미지 전체를 해시하지 않습니다. calculate_image_hash가 경로의 MD5로 대신하는 갈래(빈 이미지, 읽지 못한 이미지, 오류)에서는 응답에 "(range: not recorded)"가 나오고 대신한 값은 그대로이며, 그 값이 이미지에서 계산한 것이 아니라는 사실은 적지 않습니다. 패치 전에 쓴 등록부 항목에는 hash_range가 없어 "(range: not recorded)"로 나옵니다. list_prepared_images의 "SHA256 Hash" 이름은 그대로입니다. KAPE 응답은 실행하지 않았습니다(KAPE는 Windows에서만 실행됨).
+
+identify-type-by-content.patch:
+  title: "The shared type detection sets a file's type only from its content"
+  title_ko: "공통 유형 판별이 파일 내용으로만 유형을 정함"
+  summary: |
+    analyze_file_signature_and_suggest_tools decides a file's type, category
+    and the tool and KAPE modules to use next. identify_file_type shows its
+    result, and analyze_sqlite_database shows it as "DETECTED FILE TYPE" when
+    it rejects a file that is not a SQLite database. The function compares
+    the first bytes of the file with a list of signatures and then runs a
+    block of name and extension rules (.db, "sqlite" in the name, .evt and
+    .evtx, .pf, hive names, .DS_Store, PkgInfo, .chunklist).
+
+    - Before: the name block ran whatever the header said and replaced the
+      header result. An OLE file named Thumbs.db and a SQLite WAL file named
+      places.sqlite-wal became "SQLite Database" with
+      analyze_sqlite_database, and a legacy .evt log (header "LfLe" at offset
+      4) became "Windows Event Log" with the EVTX-only EvtxECmd modules, while
+      the response printed the header bytes of another format. Two header
+      checks never matched: the SQLite one compared with the literal
+      b'SQLite format 3\\x00' (a backslash and "x00", not a zero byte), and
+      the Prefetch one looked for "SCCA" at offset 0, where a Prefetch file
+      has its version; the name rules hid both, so an extensionless SQLite
+      file such as Edge's History came out Unknown.
+    - After: the result of the header comparison is kept apart from the name
+      block. A name rule's result is used only when the header comparison
+      gave the same category (for example a regf header and the name SYSTEM),
+      so files whose name and content agree get the same response as before.
+    - When no header signature matches, the type stays Unknown, no tool or
+      module is suggested, and Notes says that the name suggests a type the
+      content does not confirm. When the header matched a different category,
+      the header result stays and Notes adds what the name suggested.
+    - The SQLite check compares with "SQLite format 3" and a zero byte; the
+      Prefetch check looks for "SCCA" at offset 4 and also accepts the
+      compressed Windows 10 form ("MAM" and 0x04 at offset 0).
+  summary_ko: |
+    analyze_file_signature_and_suggest_tools는 파일의 유형, 분류, 다음에 쓸 도구와 KAPE 모듈을 정합니다. identify_file_type이 그 결과를 응답에 싣고, analyze_sqlite_database는 SQLite DB가 아닌 파일을 거부할 때 그 결과를 "DETECTED FILE TYPE"으로 싣습니다. 이 함수는 파일의 앞 바이트를 서명 목록과 비교한 뒤, 이름과 확장자 규칙 묶음(.db, 이름의 "sqlite", .evt와 .evtx, .pf, 하이브 이름, .DS_Store, PkgInfo, .chunklist)을 실행합니다.
+
+    - 수정 전: 이름 규칙 묶음이 머리 바이트 결과와 상관없이 실행되어 그 결과를 바꿨습니다. Thumbs.db라는 이름의 OLE 파일과 places.sqlite-wal이라는 이름의 SQLite WAL 파일은 "SQLite Database"가 되어 analyze_sqlite_database가 나왔고, 옛 .evt 로그(오프셋 4의 머리 "LfLe")는 "Windows Event Log"가 되어 EVTX만 읽는 EvtxECmd 모듈이 나왔습니다. 응답은 그 옆에 다른 형식의 머리 바이트를 보여 줬습니다. 머리 비교 두 개는 어떤 파일과도 맞지 않았습니다. SQLite 비교는 0 바이트가 아니라 역슬래시와 "x00" 글자가 들어간 b'SQLite format 3\\x00'과 대조했고, Prefetch 비교는 Prefetch 파일의 버전 값이 있는 오프셋 0에서 "SCCA"를 찾았습니다. 이름 규칙이 둘을 가려, Edge의 History처럼 확장자 없는 SQLite 파일은 Unknown으로 나왔습니다.
+    - 수정 후: 머리 비교의 결과를 이름 규칙 묶음과 따로 둡니다. 이름 규칙의 결과는 머리 비교가 같은 분류를 낸 경우(예: regf 머리와 SYSTEM 이름)에만 씁니다. 그래서 이름과 내용이 맞는 파일의 응답은 전과 같습니다.
+    - 맞는 머리 서명이 없으면 유형을 Unknown으로 두고 도구와 모듈을 권하지 않으며, 이름이 가리키는 유형을 내용이 확인하지 않는다고 Notes에 적습니다. 머리 비교가 다른 분류를 냈으면 그 결과를 두고, 이름이 가리킨 유형을 Notes에 덧붙입니다.
+    - SQLite 비교는 "SQLite format 3"과 0 바이트로 대조합니다. Prefetch 비교는 오프셋 4에서 "SCCA"를 찾고, Windows 10의 압축 형식(오프셋 0의 "MAM"과 0x04)도 Prefetch로 봅니다.
+  changes:
+    - "analyze_file_signature_and_suggest_tools: keep the header result apart from the name and extension rules, use a rule's result only when the header gave the same category, and otherwise keep the header result (Unknown with a note when no signature matched)"
+    - "analyze_file_signature_and_suggest_tools: compare the SQLite header with a real zero byte, and look for the Prefetch signature at offset 4 or the compressed Windows 10 header"
+  changes_ko:
+    - "analyze_file_signature_and_suggest_tools: 머리 비교 결과를 이름과 확장자 규칙과 따로 두고, 규칙의 결과는 머리 비교가 같은 분류를 냈을 때만 씀. 그렇지 않으면 머리 비교 결과를 둠(맞는 서명이 없으면 Unknown과 Notes 설명)"
+    - "analyze_file_signature_and_suggest_tools: SQLite 머리를 실제 0 바이트와 대조하고, Prefetch 서명을 오프셋 4에서 찾거나 Windows 10 압축 머리로 확인함"
+  known_issues: |
+    The patch adds no signature for OLE, SQLite WAL or legacy .evt files, so
+    they are reported as Unknown with a note rather than by their own name.
+    PkgInfo has no header to check and is now Unknown with a note that its
+    name suggests a PkgInfo file. analyze_event_logs and the other KAPE
+    handlers do not use this function and still run on any file they are
+    given (a separate problem, P1032). The EVTX check's second comparison
+    (a 16-character text against 4 bytes) still never matches; the first,
+    "ElfFile", covers it. identify_file_type still prints an empty
+    "RECOMMENDED NEXT STEPS:" when no tool is suggested.
+  known_issues_ko: |
+    OLE, SQLite WAL, 옛 .evt 파일의 서명은 더하지 않아, 이 파일들은 제 이름이 아니라 Unknown과 Notes 설명으로 나옵니다. PkgInfo는 확인할 머리가 없어 이제 Unknown이 되고, 이름이 PkgInfo 파일을 가리킨다는 설명이 Notes에 붙습니다. analyze_event_logs와 다른 KAPE 처리기는 이 함수를 쓰지 않아 받은 파일을 그대로 실행합니다(다른 문제, P1032). EVTX 비교의 두 번째 식(16글자 글과 4바이트 대조)은 여전히 맞지 않지만, 첫 번째 식 "ElfFile"이 그 경우를 포함합니다. 권할 도구가 없으면 identify_file_type은 여전히 빈 "RECOMMENDED NEXT STEPS:"를 싣습니다.
+
+sqlite-companion-files.patch:
+  title: "analyze_sqlite_database reads the extracted database with its -wal and -journal from the image"
+  title_ko: "analyze_sqlite_database가 꺼낸 DB를 이미지의 -wal, -journal과 함께 읽음"
+  summary: |
+    analyze_sqlite_database gets the database through extract_sqlite_database,
+    which calls extract_file_to_physical_disk. On a SleuthKit image that
+    function has the file extracted with icat under the name
+    inode_<number>_<name> and copies it into the case's extracted_files; the
+    tool then opens the copy read-only with sqlite3. SQLite reads the -wal and
+    -journal of a database from <database file name>-wal and -journal in the
+    same folder.
+
+    - Before: only the database file was extracted. The -wal and -journal
+      next to it in the image were not looked for, and the response did not
+      say so. Rows still only in the -wal (the last writes of a browser
+      imaged while it ran) were missing from every result, which read as the
+      whole database. A -wal extracted by another tool (read_text_file) goes
+      under its own inode name into a folder of its own
+      (extracted_files/<path hash>/inode_21_places.sqlite-wal), where SQLite
+      does not read it with the database copy.
+    - After: a new function in the same module, extract_sqlite_companions,
+      looks up <database path>-wal and -journal in the image (on a SleuthKit
+      image in fls -l of the database's folder, which also gives the size;
+      on a directly accessed image on disk), has each one that is there
+      extracted the same way as other files (get_readable_file_path), and
+      copies it next to the extracted database under the database copy's
+      name, inode_20_places.sqlite-wal.
+    - Each copy is kept only when its size is the same as the size of the
+      file in the image and SQLite can open the database copy read-only with
+      it. Otherwise it is removed, and the response names the file with what
+      happened (not extracted, sizes of the copy and of the file in the image,
+      or the SQLite error) and that the results do not include it. Copies
+      left next to the database by an earlier call, and its -shm, are removed
+      first.
+    - analyze_sqlite_database calls it after the SQLite format check, and
+      list_tables, describe_table, query and export_table add a line
+      "NOT INCLUDED: ..." per such file under their header. When every file
+      found is placed, the response is as before and the results include the
+      -wal.
+  summary_ko: |
+    analyze_sqlite_database는 extract_sqlite_database로 DB를 받고, 이 함수는 extract_file_to_physical_disk를 부릅니다. SleuthKit 이미지에서는 icat으로 inode_<번호>_<이름>이라는 이름의 파일을 꺼내 사건 폴더의 extracted_files로 복사하고, 도구는 그 사본을 sqlite3로 읽기 전용으로 엽니다. SQLite는 같은 폴더의 <DB 파일 이름>-wal과 -journal을 그 DB의 -wal, -journal로 읽습니다.
+
+    - 수정 전: DB 파일 하나만 꺼냈습니다. 이미지에서 그 옆에 있는 -wal과 -journal은 찾지 않았고, 응답에도 그런 말이 없었습니다. 그래서 아직 -wal에만 있는 행(브라우저가 열린 채 이미징한 증거의 마지막 쓰기)이 모든 결과에서 빠졌고, 그 결과가 DB 전체로 읽혔습니다. 다른 도구(read_text_file)가 -wal을 꺼내도 자기 inode 이름으로 따로 폴더에 놓여(extracted_files/<경로 해시>/inode_21_places.sqlite-wal) SQLite가 DB 사본과 함께 읽지 않습니다.
+    - 수정 후: 같은 모듈의 새 함수 extract_sqlite_companions가 이미지에서 <DB 경로>-wal과 -journal을 찾고(SleuthKit 이미지는 DB 폴더의 fls -l 목록에서 찾아 크기도 함께 얻고, 직접 접근하는 이미지는 디스크에서 찾음), 있는 파일을 다른 파일과 같은 방식(get_readable_file_path)으로 꺼내 DB 사본 옆에 사본 이름에 맞춰 inode_20_places.sqlite-wal로 복사합니다.
+    - 복사한 파일은 크기가 이미지의 파일과 같고 SQLite가 그 파일과 함께 DB 사본을 읽기 전용으로 열 수 있을 때만 남깁니다. 그렇지 않으면 지우고, 응답에 그 파일과 무슨 일이 있었는지(꺼내지 못함, 사본과 이미지 파일의 크기, SQLite 오류), 결과에 그 파일이 들어가지 않았다는 사실을 적습니다. 앞 호출이 사본 옆에 남긴 파일과 -shm은 먼저 지웁니다.
+    - analyze_sqlite_database는 SQLite 형식 확인 뒤에 이 함수를 부르고, list_tables, describe_table, query, export_table은 그런 파일마다 "NOT INCLUDED: ..." 한 줄을 머리 부분 아래에 더합니다. 찾은 파일을 모두 두면 응답은 전과 같고 결과에 -wal의 내용이 들어갑니다.
+  changes:
+    - "utils/forensic_file_access.py: add extract_sqlite_companions, which looks up a database's -wal and -journal in the image, extracts them next to the extracted copy under the copy's name, keeps each only when its size matches the file in the image and SQLite opens the copy read-only with it, and returns a note for each file it does not keep"
+    - "utils/forensic_file_access.py: add _find_in_image, which gives whether a file is in the image and its size there (fls -l of its folder on a SleuthKit image) without extracting it"
+    - "analyze_sqlite_database: call extract_sqlite_companions after the SQLite format check and add its notes to the list_tables, describe_table, query and export_table responses"
+  changes_ko:
+    - "utils/forensic_file_access.py: extract_sqlite_companions를 더함. 이미지에서 DB의 -wal과 -journal을 찾아 꺼낸 사본 옆에 사본 이름에 맞춰 꺼내고, 크기가 이미지의 파일과 같고 SQLite가 그 파일과 함께 사본을 읽기 전용으로 열 수 있을 때만 남기며, 남기지 않은 파일마다 알림 한 줄을 돌려줌"
+    - "utils/forensic_file_access.py: _find_in_image를 더함. 파일을 꺼내지 않고 이미지에 있는지와 그 크기를 얻음(SleuthKit 이미지는 그 폴더의 fls -l)"
+    - "analyze_sqlite_database: SQLite 형식 확인 뒤 extract_sqlite_companions를 부르고, 그 알림을 list_tables, describe_table, query, export_table 응답에 더함"
+  known_issues: |
+    A -journal that SQLite must roll back (a transaction cut off) cannot be
+    applied, because the tool opens the copy read-only; it is named in the
+    response and not used. The copies are compared by size only; a copy of
+    the same size with other content is not caught, and the database copy
+    itself is still not compared with the file in the image (matrix problem
+    P1041). Only SleuthKit images and images accessed directly are looked
+    up; on the WSL mount types (wsl_apfs_fuse, wsl_lvm) the files are not
+    looked for and the response says so, and that branch was not run (WSL
+    only). Opening the copy read-only still leaves a -shm (and an empty -wal
+    for a database in WAL mode) next to the copy in the case folder, as
+    before; nothing is written next to the evidence. The patch overlaps
+    log-call-outcome in the empty-table branch of export_table, and the two
+    do not apply together in either order.
+  known_issues_ko: |
+    SQLite가 되돌려야 하는 -journal(끊긴 트랜잭션)은 도구가 사본을 읽기 전용으로 열기 때문에 적용할 수 없어, 응답에 그 파일을 적고 쓰지 않습니다. 사본은 크기로만 대조하므로 크기가 같고 내용이 다른 사본은 가려내지 못하고, DB 사본 자체는 여전히 이미지의 파일과 대조하지 않습니다(매트릭스 문제 P1041). 찾는 것은 SleuthKit 이미지와 직접 접근하는 이미지뿐입니다. WSL 마운트 방식(wsl_apfs_fuse, wsl_lvm)에서는 찾지 않고 응답에 그렇다고 적으며, 이 갈래는 실행하지 않았습니다(WSL 전용). 사본을 읽기 전용으로 열면 전과 같이 사건 폴더의 사본 옆에 -shm(WAL 모드 DB면 빈 -wal도)이 생기고, 증거 옆에는 아무것도 쓰지 않습니다. export_table의 빈 표 갈래에서 log-call-outcome과 겹쳐, 두 패치는 어느 차례로도 함께 적용되지 않습니다.
+
+fsevents-configured-icat.patch:
+  title: "analyze_macos_fsevents extracts FSEvents files with the configured icat"
+  title_ko: "analyze_macos_fsevents가 FSEvents 파일을 설정이 가리킨 icat으로 꺼냄"
+  summary: |
+    The config names each SleuthKit program by path (sleuthkit.tools in
+    config/config.yaml), and SleuthKitForensicAccess runs mmls, fsstat, fls
+    and icat from those paths. On a SleuthKit image, analyze_macos_fsevents
+    lists .fseventsd and finds each file's inode with that class.
+
+    - Before: the handler then extracted each FSEvents file with a command of
+      its own, ["icat", "-o", offset, image, inode], so icat was the first
+      one on the search path, not the configured one. One call ran fls from
+      the configured path and icat from another place, and nothing said
+      which icat ran.
+    - After: the handler extracts each file with the class's existing
+      extract_file, which runs the configured icat with the same arguments
+      (partition offset, image, inode), as the other handlers that extract
+      from a SleuthKit image already do.
+    - A file counts as extracted when extract_file reports success, that is
+      when icat exits with 0, as before; a failure is logged with
+      extract_file's error.
+    - When FSEvents files were found but the configured icat path (a value
+      with a folder) is not a file, the handler runs no icat and the
+      response says so before "Extracted 0 FSEvents files": "Configured icat
+      not found: sleuthkit.tools.icat is <path>, which is not a file. No
+      other icat was run, so no FSEvents file was extracted." With the
+      configured icat there, the response is unchanged.
+  summary_ko: |
+    설정(config/config.yaml의 sleuthkit.tools)은 SleuthKit 프로그램마다 경로를 정하고, SleuthKitForensicAccess는 mmls, fsstat, fls, icat을 그 경로로 실행합니다. SleuthKit 이미지에서 analyze_macos_fsevents는 이 클래스로 .fseventsd를 나열하고 각 파일의 inode를 찾습니다.
+
+    - 수정 전: 그다음 처리기가 각 FSEvents 파일을 따로 만든 명령 ["icat", "-o", 오프셋, 이미지, inode]로 꺼내, 설정의 icat이 아니라 검색 경로에서 먼저 찾은 icat이 실행됐습니다. 한 호출 안에서 fls는 설정 경로로, icat은 다른 위치의 프로그램으로 실행됐고, 어느 icat을 실행했는지는 어디에도 나오지 않았습니다.
+    - 수정 후: 처리기가 각 파일을 이 클래스에 이미 있는 extract_file로 꺼냅니다. extract_file은 같은 인자(파티션 오프셋, 이미지, inode)로 설정의 icat을 실행하며, SleuthKit 이미지에서 파일을 꺼내는 다른 처리기들도 이미 이 함수를 씁니다.
+    - 꺼낸 파일로 세는 조건은 전과 같이 icat이 0으로 끝난 경우(extract_file의 success)이고, 실패하면 extract_file의 오류를 로그에 남깁니다.
+    - FSEvents 파일을 찾았는데 설정의 icat 경로(폴더가 들어간 값)가 파일이 아니면, 처리기는 icat을 실행하지 않고 응답의 "Extracted 0 FSEvents files" 앞에 그 사실을 적습니다: "Configured icat not found: sleuthkit.tools.icat is <경로>, which is not a file. No other icat was run, so no FSEvents file was extracted." 설정의 icat이 있으면 응답은 바뀌지 않습니다.
+  changes:
+    - "analyze_macos_fsevents (SleuthKit branch): extract each FSEvents file with SleuthKitForensicAccess.extract_file in place of running \"icat\" by name"
+    - "analyze_macos_fsevents (SleuthKit branch): when FSEvents files were found and the configured icat path is not a file, extract none and say in the response that the configured icat (sleuthkit.tools.icat and its path) is not there"
+  changes_ko:
+    - "analyze_macos_fsevents(SleuthKit 갈래): 이름 \"icat\"으로 직접 실행하지 않고 각 FSEvents 파일을 SleuthKitForensicAccess.extract_file로 꺼냄"
+    - "analyze_macos_fsevents(SleuthKit 갈래): FSEvents 파일을 찾았는데 설정의 icat 경로가 파일이 아니면 아무것도 꺼내지 않고, 설정한 icat(sleuthkit.tools.icat과 그 경로)이 없다는 것을 응답에 적음"
+  known_issues: |
+    extract_file stops icat after 60 seconds, which the handler's own command
+    did not; FSEvents files are small. The check is a file test on the
+    configured value only when it has a folder: a bare name such as "icat"
+    (the class's fallback when the config cannot be read or has no icat
+    entry) is still looked up on the search path, without saying so; that
+    fallback of SleuthKitForensicAccess (_load_sleuthkit_config,
+    .get('icat', 'icat')) is outside this patch. When the configured icat
+    is there but fails (exits with other than 0), the response still says
+    only "Extracted 0 FSEvents files" and "Could not extract FSEvents files
+    for parsing"; extract_file's error goes to the server log only.
+  known_issues_ko: |
+    extract_file은 icat을 60초 뒤에 멈추는데, 처리기의 원래 명령에는 시간 제한이 없었습니다(FSEvents 파일은 작습니다). 확인은 설정 값에 폴더가 들어간 경우에만 파일이 있는지 보는 것입니다. "icat" 같은 이름만 있는 값(설정을 읽지 못하거나 icat 항목이 없을 때 이 클래스가 대신 쓰는 값)은 여전히 알리지 않고 검색 경로에서 찾습니다. SleuthKitForensicAccess의 이 대체(_load_sleuthkit_config, .get('icat', 'icat'))는 이 패치의 범위가 아닙니다. 설정의 icat이 있지만 실패하면(0이 아닌 값으로 끝나면) 응답은 여전히 "Extracted 0 FSEvents files"와 "Could not extract FSEvents files for parsing"만 적고, extract_file의 오류는 서버 로그에만 남습니다.
+
+sleuthkit-disabled-everywhere.patch:
+  title: "Turning SleuthKit off in config stops it for every tool, not only prepare_disk_image"
+  title_ko: "설정에서 SleuthKit을 끄면 prepare_disk_image뿐 아니라 모든 도구에서 실행하지 않음"
+  summary: |
+    The config switch sleuthkit.enabled turns SleuthKit off. prepare_disk_image
+    checks it on entry (verify_tool_requirements, verify_sleuthkit_available)
+    and refuses. The other tools that read an image prepared before run
+    SleuthKit (mmls, fsstat, fls, icat) through SleuthKitForensicAccess: the
+    file tools (read_text_file, identify_file_type and the others that
+    extract through extract_sleuthkit_file), browse_files_and_folders, and
+    the registry and macOS handlers create it before any SleuthKit run.
+
+    - Before: SleuthKitForensicAccess read the switch off as an error of its
+      own, caught it, logged it and returned the bare names mmls, fsstat, fls
+      and icat, which were then run from PATH. With SleuthKit turned off and
+      the server restarted, prepare_disk_image was refused, yet reading a file
+      of an image prepared before ran fls and icat and returned its contents.
+    - After: SleuthKitForensicAccess makes the same check as
+      prepare_disk_image (verify_sleuthkit_available) when it loads its tool
+      paths and lets ToolNotAvailableError ("SleuthKit integration is disabled
+      in configuration") go to the caller; there is no fallback to bare
+      names. The tools that go through it answer with that error and run no
+      SleuthKit program.
+    - The class now reads the switch the way prepare_disk_image does
+      (app_config.SLEUTHKIT_ENABLED, on when the key is missing); before, it
+      read a missing key as off. With the switch on, the tool paths come from
+      sleuthkit.tools as before, and the responses are unchanged.
+  summary_ko: |
+    설정 스위치 sleuthkit.enabled는 SleuthKit을 끕니다. prepare_disk_image는 입구에서 이 스위치를 확인(verify_tool_requirements, verify_sleuthkit_available)해 거부합니다. 앞서 준비한 이미지를 읽는 다른 도구는 SleuthKit(mmls, fsstat, fls, icat)을 SleuthKitForensicAccess로 실행합니다. 파일 도구(read_text_file, identify_file_type처럼 extract_sleuthkit_file로 꺼내는 도구), browse_files_and_folders, 레지스트리와 macOS 처리기는 SleuthKit을 실행하기 전에 이 클래스를 만듭니다.
+
+    - 수정 전: SleuthKitForensicAccess는 꺼진 스위치를 스스로 낸 오류로 잡아 로그에만 남기고, 기본 이름 mmls, fsstat, fls, icat을 돌려줘 PATH에서 찾은 프로그램이 실행됐습니다. SleuthKit을 끄고 서버를 다시 띄우면 prepare_disk_image는 거부됐지만, 앞서 준비한 이미지의 파일을 읽으면 fls와 icat이 실행되어 내용이 나왔습니다.
+    - 수정 후: SleuthKitForensicAccess가 도구 경로를 읽을 때 prepare_disk_image와 같은 확인(verify_sleuthkit_available)을 하고, ToolNotAvailableError("SleuthKit integration is disabled in configuration")를 부른 쪽으로 넘깁니다. 기본 이름으로 대신 실행하는 갈래는 없습니다. 이 클래스를 거치는 도구는 그 오류로 답하고 SleuthKit 프로그램을 실행하지 않습니다.
+    - 클래스는 이제 prepare_disk_image와 같은 값(app_config.SLEUTHKIT_ENABLED, 키가 없으면 켜짐)으로 스위치를 읽습니다. 전에는 키가 없으면 꺼짐으로 읽었습니다. 스위치가 켜져 있으면 전처럼 sleuthkit.tools의 경로로 실행하고 응답은 바뀌지 않습니다.
+  changes:
+    - "SleuthKitForensicAccess._load_sleuthkit_config: call verify_sleuthkit_available, the check prepare_disk_image makes, and return sleuthkit.tools; remove the fallback that returned the bare names mmls, fsstat, fls and icat when the switch was off or the config could not be read"
+  changes_ko:
+    - "SleuthKitForensicAccess._load_sleuthkit_config: prepare_disk_image가 하는 확인 verify_sleuthkit_available을 부르고 sleuthkit.tools를 돌려줌. 스위치가 꺼졌거나 설정을 읽지 못하면 기본 이름 mmls, fsstat, fls, icat을 돌려주던 갈래를 없앰"
+  known_issues: |
+    A file extracted while SleuthKit was on is still read from the extraction
+    folder when it is off (extract_sleuthkit_file returns the mapped copy
+    before it creates the class); no SleuthKit program runs for it. With the
+    switch on, a program missing from sleuthkit.tools is still run by its bare
+    name (.get('icat', 'icat')); that is outside this patch. The refusal
+    reaches the response as each handler words its errors, for example
+    "Failed to extract file from forensic image ... Error: SleuthKit
+    integration is disabled in configuration".
+  known_issues_ko: |
+    SleuthKit이 켜져 있을 때 꺼낸 파일은 꺼진 뒤에도 꺼낸 파일 폴더에서 읽힙니다(extract_sleuthkit_file이 클래스를 만들기 전에 저장된 사본을 돌려줌). 이때 SleuthKit 프로그램은 실행되지 않습니다. 스위치가 켜져 있을 때 sleuthkit.tools에 없는 프로그램은 여전히 기본 이름으로 실행됩니다(.get('icat', 'icat')). 이것은 이 패치의 범위가 아닙니다. 거부는 처리기마다의 오류 문구로 응답에 나옵니다. 예: "Failed to extract file from forensic image ... Error: SleuthKit integration is disabled in configuration".
+
+sqlite-select-only.patch:
+  title: "analyze_sqlite_database queries run only when they read in a SELECT"
+  title_ko: "analyze_sqlite_database 질의는 SELECT 안에서 읽기만 할 때 실행됨"
+  summary: |
+    The query operation of analyze_sqlite_database takes SQL from the model,
+    which the tool's schema describes as "SQL SELECT query". It opens the
+    extracted database copy with mode=ro and passes the SQL to
+    cursor.execute.
+
+    - Before: the SQL ran as it was. The read-only mode covers the opened
+      database only, so ATTACH DATABASE '<path>' created (or opened) another
+      file, and VACUUM INTO '<path>' wrote a copy of the database to any
+      path. The response was an unrelated error ("'NoneType' object is not
+      iterable", from the missing result columns) and did not say a file had
+      been made.
+    - After: for the query operation the handler uses a cursor,
+      SelectOnlyCursor, that sets SQLite's authorizer before it runs the
+      statement. The authorizer allows reading in a SELECT: SELECT, reading a
+      table or view column, WITH RECURSIVE, the built-in functions listed in
+      QUERY_FUNCTIONS (core, aggregate, date, math, JSON, window and
+      full-text search functions), the table-valued pragma functions such as
+      pragma_table_info and the two pragmas SQLite reads for full-text search
+      tables, and the schema check SQLite makes when it connects a virtual
+      table (json_each, full-text search). It denies every other action,
+      among them ATTACH (also used by VACUUM INTO), DETACH, INSERT, UPDATE,
+      DELETE, CREATE, DROP, transactions, other pragmas, load_extension and
+      fts3_tokenizer.
+    - SQLite asks the authorizer while it prepares the statement, so a denied
+      statement does not run. The response is "ERROR: Query refused and not
+      run: <action and its arguments> is not allowed." with the operation's
+      limits.
+    - list_tables, describe_table and export_table, which run SQL the server
+      writes itself, are unchanged. A SELECT using the listed functions
+      returns the same rows as before.
+  summary_ko: |
+    analyze_sqlite_database의 query 동작은 모델에게서 SQL을 받습니다. 도구 스키마는 이 칸을 "SQL SELECT query"라고 밝힙니다. 처리기는 꺼낸 DB 사본을 mode=ro로 열고 SQL을 cursor.execute에 넘깁니다.
+
+    - 수정 전: SQL을 그대로 실행했습니다. 읽기 전용 모드는 연 DB 하나에만 걸려, ATTACH DATABASE '<경로>'가 다른 파일을 만들거나 열었고, VACUUM INTO '<경로>'는 아무 경로에나 DB 사본을 썼습니다. 응답은 결과 열이 없어 생긴 상관없는 오류("'NoneType' object is not iterable")였고, 파일이 생겼다는 말이 없었습니다.
+    - 수정 후: query 동작에서는 처리기가 SelectOnlyCursor라는 cursor를 쓰고, 이 cursor는 문장을 실행하기 전에 SQLite의 authorizer를 겁니다. authorizer는 SELECT 안의 읽기만 허용합니다. SELECT, 표나 뷰 열 읽기, WITH RECURSIVE, QUERY_FUNCTIONS에 적은 내장 함수(core, aggregate, date, math, JSON, window, 전문 검색 함수), pragma_table_info 같은 표 값 pragma 함수와 SQLite가 전문 검색 표에서 읽는 pragma 두 개, SQLite가 가상 표(json_each, 전문 검색)를 연결할 때 하는 스키마 확인입니다. 그 밖의 동작은 모두 거부합니다. ATTACH(VACUUM INTO도 이것을 씀), DETACH, INSERT, UPDATE, DELETE, CREATE, DROP, 트랜잭션, 다른 pragma, load_extension, fts3_tokenizer가 여기에 들어갑니다.
+    - SQLite는 문장을 준비하는 동안 authorizer에 묻기 때문에, 거부된 문장은 실행되지 않습니다. 응답은 "ERROR: Query refused and not run: <동작과 그 인자> is not allowed."와 이 동작이 하는 일의 범위입니다.
+    - 서버가 직접 쓴 SQL을 실행하는 list_tables, describe_table, export_table은 바뀌지 않습니다. 목록의 함수를 쓰는 SELECT는 전과 같은 행을 돌려줍니다.
+  changes:
+    - "handlers/database_handlers.py: add QUERY_FUNCTIONS, QUERY_NAME_PRAGMAS and QUERY_READ_PRAGMAS, the functions and pragmas a query may use"
+    - "handlers/database_handlers.py: add _query_authorizer, a SQLite authorizer that allows reading in a SELECT and denies and records anything else"
+    - "handlers/database_handlers.py: add SelectOnlyCursor, which sets that authorizer in execute and raises QueryRefused naming what was denied"
+    - "analyze_sqlite_database: use SelectOnlyCursor for the query operation"
+  changes_ko:
+    - "handlers/database_handlers.py: 질의가 쓸 수 있는 함수와 pragma인 QUERY_FUNCTIONS, QUERY_NAME_PRAGMAS, QUERY_READ_PRAGMAS를 더함"
+    - "handlers/database_handlers.py: SELECT 안의 읽기만 허용하고 그 밖의 것은 거부하며 적어 두는 SQLite authorizer _query_authorizer를 더함"
+    - "handlers/database_handlers.py: execute에서 그 authorizer를 걸고, 거부된 것을 적은 QueryRefused를 내는 SelectOnlyCursor를 더함"
+    - "analyze_sqlite_database: query 동작에 SelectOnlyCursor를 씀"
+  known_issues: |
+    The function list is that of the SQLite in the image (3.37.2); a function
+    added in a later SQLite (unhex, concat, format) is refused until it is
+    listed. A read-only pragma statement such as PRAGMA journal_mode, which
+    the query operation used to answer, is now refused; table_info and the
+    other table-valued pragma functions still run, also as a PRAGMA
+    statement. A VACUUM INTO is named as the ATTACH SQLite makes for it.
+    The other operations, which this patch does not change, still put the
+    table name they are given into their SQL without checking it.
+  known_issues_ko: |
+    함수 목록은 이미지 안 SQLite(3.37.2)의 것입니다. 뒤 버전 SQLite에서 더한 함수(unhex, concat, format)는 목록에 넣기 전까지 거부됩니다. query 동작이 전에는 답하던 PRAGMA journal_mode 같은 읽기 전용 pragma 문장도 이제 거부됩니다. table_info와 다른 표 값 pragma 함수는 PRAGMA 문장으로도 그대로 실행됩니다. VACUUM INTO는 SQLite가 그것을 위해 하는 ATTACH로 응답에 적힙니다. 이 패치가 바꾸지 않은 다른 동작은 여전히 받은 표 이름을 확인 없이 SQL에 넣습니다.

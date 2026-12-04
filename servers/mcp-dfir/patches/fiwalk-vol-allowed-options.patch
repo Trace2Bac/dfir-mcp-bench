@@ -1,0 +1,188 @@
+diff --git a/mcp_dfir/argument_checks.py b/mcp_dfir/argument_checks.py
+new file mode 100644
+index 0000000..7c6a091
+--- /dev/null
++++ b/mcp_dfir/argument_checks.py
+@@ -0,0 +1,162 @@
++"""Checks the arguments of programs whose options can run other code or open other files"""
++
++# Standard libraries
++import posixpath
++import re
++
++READ_LOCATIONS = ("/evidence", "/artifacts", "/symbols")
++WRITE_LOCATIONS = ("/artifacts",)
++
++# fiwalk's getopt string (Sleuth Kit 4.12.1) is "A:a:C:dfG:gmv1IMX:S:T:VZn:c:b:xOzh". Allowed are the
++# options that only change what it reports on stdout. Not allowed: -c (runs the programs a config file
++# names), -f (runs `file` through a shell), -A, -X, -T, -Z (write or erase files), -a (reads another file)
++# and -b, -V, -h.
++FIWALK_FLAGS = "1dgImMOvxz"
++FIWALK_VALUE_OPTIONS = "CGSn"
++
++# Volatility 3 parses these global options from the whole command line before it loads any plugin
++# (volatility3/cli/__init__.py, parse_known_args), so they take effect after the plugin name too.
++VOLATILITY_GLOBAL_OPTIONS = (
++    "--help",
++    "--config",
++    "--parallelism",
++    "--extend",
++    "--plugin-dirs",
++    "--symbol-dirs",
++    "--verbosity",
++    "--log",
++    "--output-dir",
++    "--quiet",
++    "--file",
++    "--write-config",
++    "--save-config",
++    "--clear-cache",
++    "--cache-path",
++    "--offline",
++    "--remote-isf-url",
++    "--filters",
++    "--hide-columns",
++)
++# The global options allowed, by their long name: the symbol folder and renderer the server sets, the file to
++# analyse, the output folder, the output filters, and -q and -v.
++VOLATILITY_SHORT_OPTIONS = {
++    "-q": "--quiet",
++    "-v": "--verbosity",
++    "-s": "--symbol-dirs",
++    "-r": "--renderer",
++    "-f": "--file",
++    "-o": "--output-dir",
++}
++VOLATILITY_ALLOWED_FLAGS = ("--quiet", "--verbosity")
++VOLATILITY_ALLOWED_VALUE_OPTIONS = ("--symbol-dirs", "--renderer", "--file", "--output-dir", "--filters")
++# Plugin options whose value Volatility opens as a file or URL (URIRequirement in yarascan,
++# windows.strings and isfinfo).
++VOLATILITY_PLUGIN_FILE_OPTIONS = ("--yara-file", "--yara-compiled-file", "--strings-file", "--isf")
++VOLATILITY_PLUGIN = re.compile(r"[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*")
++NEGATIVE_NUMBER = re.compile(r"-\d+|-\d*\.\d+")
++
++
++def _check_location(option: str, path: str, locations: tuple[str, ...]) -> None:
++    normalized = posixpath.normpath(path)
++    if not normalized.startswith("/") or not any(
++        normalized == location or normalized.startswith(f"{location}/") for location in locations
++    ):
++        raise RuntimeError(f"{option} {path} is not allowed, it must be under {' or '.join(locations)}")
++
++
++def check_fiwalk_arguments(arguments: list[str]) -> None:
++    allowed = " ".join([f"-{flag}" for flag in FIWALK_FLAGS] + [f"-{opt} <value>" for opt in FIWALK_VALUE_OPTIONS])
++    i = 0
++    while i < len(arguments):
++        arg = arguments[i]
++        if arg.startswith("--"):
++            raise RuntimeError(f"fiwalk option {arg} is not allowed, allowed options: {allowed}")
++        if arg.startswith("-") and arg != "-":
++            for j, flag in enumerate(arg[1:], start=1):
++                if flag in FIWALK_FLAGS:
++                    continue
++                if flag in FIWALK_VALUE_OPTIONS:
++                    if j == len(arg) - 1:
++                        i += 1
++                    break
++                raise RuntimeError(f"fiwalk option -{flag} is not allowed, allowed options: {allowed}")
++        else:
++            _check_location("fiwalk image", arg, READ_LOCATIONS)
++        i += 1
++
++
++def _volatility_option(arguments: list[str], i: int, option: str, value: str | None) -> int:
++    """Checks the global option at arguments[i] by its long name and returns the index after it"""
++    if option in VOLATILITY_ALLOWED_FLAGS and value is None:
++        return i + 1
++    if option not in VOLATILITY_ALLOWED_VALUE_OPTIONS:
++        raise RuntimeError(
++            f"Volatility option {arguments[i]} is not allowed, the global options allowed are "
++            "-f <file>, -o <folder>, --filters <filter>, -q and -v"
++        )
++    if value is None:
++        if i + 1 >= len(arguments):
++            raise RuntimeError(f"Volatility option {arguments[i]} needs a value")
++        i += 1
++        value = arguments[i]
++    if option == "--symbol-dirs" and value != "/symbols":
++        raise RuntimeError(f"Volatility symbol folder {value} is not allowed, symbols are read from /symbols")
++    if option == "--renderer" and value != "jsonl":
++        raise RuntimeError(f"Volatility renderer {value} is not allowed, results are rendered as jsonl")
++    if option == "--file":
++        _check_location("Volatility file", value, READ_LOCATIONS)
++    if option == "--output-dir":
++        _check_location("Volatility output folder", value, WRITE_LOCATIONS)
++    return i + 1
++
++
++def check_volatility_arguments(arguments: list[str]) -> None:
++    """Checks `vol [global options] <plugin> [plugin options]`"""
++    i = 0
++    while i < len(arguments) and arguments[i].startswith("-") and arguments[i] != "-":
++        arg = arguments[i]
++        name, equals, value = arg.partition("=")
++        if re.fullmatch(r"-[qv]+", arg):
++            i += 1
++        elif arg.startswith("--"):
++            i = _volatility_option(arguments, i, name, value if equals else None)
++        elif arg[:2] in VOLATILITY_SHORT_OPTIONS:
++            attached = value if name == arg[:2] and equals else arg[2:] or None
++            i = _volatility_option(arguments, i, VOLATILITY_SHORT_OPTIONS[arg[:2]], attached)
++        else:
++            i = _volatility_option(arguments, i, arg, None)
++    if i >= len(arguments):
++        return
++    if not VOLATILITY_PLUGIN.fullmatch(arguments[i]):
++        raise RuntimeError(f"Volatility plugin {arguments[i]} is not a plugin name")
++    i += 1
++    while i < len(arguments):
++        arg = arguments[i]
++        if arg.startswith("--"):
++            name, equals, value = arg.partition("=")
++            matches = [name] if name in VOLATILITY_GLOBAL_OPTIONS else [
++                option for option in VOLATILITY_GLOBAL_OPTIONS if option.startswith(name)
++            ]
++            if len(matches) > 1:
++                raise RuntimeError(f"Volatility option {arg} after the plugin name can be read as a global option")
++            if matches:
++                i = _volatility_option(arguments, i, matches[0], value if equals else None)
++                continue
++            if any(option.startswith(name) for option in VOLATILITY_PLUGIN_FILE_OPTIONS):
++                if not equals and i + 1 < len(arguments):
++                    i += 1
++                    value = arguments[i]
++                _check_location(f"Volatility {name}", value, READ_LOCATIONS)
++        elif arg.startswith("-") and arg != "-" and not NEGATIVE_NUMBER.fullmatch(arg):
++            raise RuntimeError(f"Volatility option {arg} is not allowed after the plugin name, only --<plugin option>")
++        i += 1
++
++
++ARGUMENT_CHECKS = {"fiwalk": check_fiwalk_arguments, "vol": check_volatility_arguments}
++
++
++def check_command(command_list: list[str]) -> None:
++    """Refuses a command whose program has an argument check and whose arguments it does not allow"""
++    check = ARGUMENT_CHECKS.get(command_list[0]) if command_list else None
++    if check is not None:
++        check(command_list[1:])
+diff --git a/mcp_dfir/docker_manager.py b/mcp_dfir/docker_manager.py
+index 464d2c2..6fa55ce 100644
+--- a/mcp_dfir/docker_manager.py
++++ b/mcp_dfir/docker_manager.py
+@@ -8,6 +8,7 @@ from python_on_whales import Container, DockerClient
+ from python_on_whales.exceptions import DockerException, NoSuchContainer
+ 
+ # Project libraries
++from mcp_dfir.argument_checks import check_command
+ from mcp_dfir.config import config
+ from mcp_dfir.data_manager import command_history_manager
+ from mcp_dfir.tools.models import CommandRecord, CommandRecordSummary
+@@ -67,6 +68,7 @@ class DockerManager:
+     def exec_stream(self, ctx: Context, command_list: list[str]) -> CommandRecordSummary:
+         if self.container is None:
+             raise RuntimeError("No docker container is currently running")
++        check_command(command_list)
+ 
+         ctx.report_progress(f"Running command {' '.join(command_list)}")
+         output = []

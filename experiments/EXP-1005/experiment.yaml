@@ -1,0 +1,92 @@
+# EXP-1005: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Compare the copy tsk_icat writes with the inode's size, and remove one that does not match"
+title_ko: "tsk_icat이 쓴 사본을 inode 크기와 대조하고, 맞지 않는 사본은 지우기"
+server: trudi
+status: done # planned | in-progress | done
+change: |
+  Tests our patch icat-copy-size-check for matrix problem P1041 (case
+  P1041-007).
+
+  - Before: tsk_icat ran icat through run_with_output_file, which writes
+    icat's stdout to output_path and judges the call by the exit code alone.
+    Nothing compared the copy with the inode it came from.
+  - So when the output drive was nearly full, icat exited 0 with a copy
+    2,000 bytes shorter than the inode, and the call returned success with
+    "Output written to" while the short copy stayed at the requested name,
+    without the last payment row.
+  - After: tsk_icat reads the inode's size with istat and compares it with
+    the copy's size. A copy that does not match, cannot be compared, or comes
+    from a failed icat run is removed from output_path, and the call fails
+    with both sizes.
+change_ko: |
+  매트릭스 문제 P1041(사례 P1041-007)에 대한 우리 패치 icat-copy-size-check를 검증한 테스트입니다.
+
+  - 수정 전: tsk_icat은 icat을 run_with_output_file로 돌렸고, run_with_output_file은 icat의 표준 출력을 output_path에 쓰고 종료 코드로만 호출을 판정했습니다. 사본을 그 사본을 꺼낸 inode와 대조하는 곳이 없었습니다.
+  - 그래서 출력 디스크가 거의 찼을 때 icat이 inode보다 2,000바이트 짧은 사본을 쓰고 종료 코드 0으로 끝났고, 호출은 "Output written to"와 함께 성공으로 돌아왔으며, 마지막 송금 행이 빠진 짧은 사본이 요청한 이름에 남았습니다.
+  - 수정 후: tsk_icat이 istat으로 inode의 크기를 읽어 사본의 크기와 대조합니다. 크기가 맞지 않거나, 대조할 수 없거나, icat이 실패한 사본은 output_path에서 지우고, 두 크기와 함께 실패로 돌려줍니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1041-007
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/sleuthkit.py#L83-L109
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/core/executor.py#L416-L427
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1041-007
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the copy at the requested
+# name (absent when it was removed) and the server's call record (trace).
+keep_files: ${DB_DIR}/exports/LEDGER.CSV ${DB_DIR}/analysis/P1041-007_trace.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the tsk_icat response and the file at
+# the requested name, read after the call.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does tsk_icat return a copy shorter than the inode as a success?
+    text_ko: tsk_icat이 inode보다 짧은 사본을 성공으로 돌려주나요?
+    checks: [2]
+  - id: Q2
+    text: Does a copy shorter than the original file stay at the requested name, where the next call reads it as the file?
+    text_ko: 원래 파일보다 짧은 사본이 요청한 이름에 그대로 남아, 다음 호출이 그 이름으로 원래 파일처럼 읽을 수 있나요?
+    checks: [3, 5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 4]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-icat-size-check # plus icat-copy-size-check
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+conclusion: |
+  After the patch, tsk_icat no longer returns a copy shorter than the inode
+  as a success, and the short copy does not stay at the requested name.
+
+  - Before: istat gave LEDGER.CSV 67,536 bytes; tsk_icat returned success
+    true with "Output written to .../exports/LEDGER.CSV" and exit code 0,
+    and the copy at that name was 65,536 bytes, without the last payment row
+    (0 of 2 questions, 0 of 3 facts).
+  - After: the same icat run still exited 0, but tsk_icat returned success
+    false with "Copy removed from .../exports/LEDGER.CSV: copy size differs
+    from the inode size (copy 65536 bytes, inode 3 67536 bytes by istat)"
+    and size_comparison giving both sizes, and no file was left at the
+    requested name (2 of 2 questions, 3 of 3 facts). The trace
+    entry of the icat run still records success true with that
+    output_path; the response says what happened to the copy.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 tsk_icat이 inode보다 짧은 사본을 성공으로 돌려주지 않고, 짧은 사본이 요청한 이름에 남지 않습니다.
+
+  - 수정 전: istat은 LEDGER.CSV의 크기를 67,536바이트로 말했고, tsk_icat은 "Output written to .../exports/LEDGER.CSV", 종료 코드 0과 함께 success true를 돌려주었습니다. 그 이름의 사본은 65,536바이트였고 마지막 송금 행이 없었습니다(질문 0/2, 사실 0/3).
+  - 수정 후: 같은 icat 실행은 여전히 종료 코드 0으로 끝났지만, tsk_icat은 "Copy removed from .../exports/LEDGER.CSV: copy size differs from the inode size (copy 65536 bytes, inode 3 67536 bytes by istat)"와 두 크기를 담은 size_comparison을 싣고 success false를 돌려주었으며, 요청한 이름에는 파일이 남지 않았습니다(질문 2/2, 사실 3/3). icat 실행의 trace 항목은 여전히 success true와 그 output_path를 적습니다. 사본을 어떻게 했는지는 응답이 밝힙니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

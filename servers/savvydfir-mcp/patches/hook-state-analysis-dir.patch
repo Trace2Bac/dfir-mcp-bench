@@ -1,0 +1,60 @@
+diff --git a/.claude/hooks/workflow-enforce-post.py b/.claude/hooks/workflow-enforce-post.py
+index bc55f2a..4d6cfe1 100644
+--- a/.claude/hooks/workflow-enforce-post.py
++++ b/.claude/hooks/workflow-enforce-post.py
+@@ -2,10 +2,11 @@
+ """PostToolUse workflow-enforcement hook.
+ 
+ Fires after `mcp__savvydfir__start_investigation` and major Phase 2 tools.
+-Reads `analysis/state.json` to determine which mandatory tools are still
+-pending, and emits `additionalContext` to nudge the main agent toward the
+-next required tool. Designed to FAIL OPEN — if state.json doesn't exist or
+-the script errors, the investigation continues uninterrupted.
++Reads the server's `state.json` (SAVVYDFIR_ANALYSIS_DIR, else `analysis/`)
++to determine which mandatory tools are still pending, and emits
++`additionalContext` to nudge the main agent toward the next required tool.
++Designed to FAIL OPEN — if state.json doesn't exist or the script errors,
++the investigation continues uninterrupted.
+ 
+ Schema: https://code.claude.com/docs/en/hooks
+ """
+@@ -98,7 +99,8 @@ def main() -> None:
+ 
+     tool_name = event.get("tool_name") or ""
+     cwd = event.get("cwd") or os.getcwd()
+-    state_path = Path(cwd) / "analysis" / "state.json"
++    # The state the server writes: SAVVYDFIR_ANALYSIS_DIR, else ./analysis (as stop.py).
++    state_path = Path(cwd) / (os.environ.get("SAVVYDFIR_ANALYSIS_DIR") or "analysis") / "state.json"
+ 
+     # After mount_image: if SleuthKit-direct access was detected, the next
+     # disk tool MUST be extract_windows_artifacts — otherwise every other
+diff --git a/.claude/hooks/workflow-enforce-pre.py b/.claude/hooks/workflow-enforce-pre.py
+index ac41ef9..ac0bc3b 100644
+--- a/.claude/hooks/workflow-enforce-pre.py
++++ b/.claude/hooks/workflow-enforce-pre.py
+@@ -291,6 +291,8 @@ def main() -> None:
+     tool_name = event.get("tool_name") or ""
+     cwd = event.get("cwd") or os.getcwd()
+     repo_root = Path(cwd)
++    # The state the server writes: SAVVYDFIR_ANALYSIS_DIR, else ./analysis (as stop.py).
++    state_path = repo_root / (os.environ.get("SAVVYDFIR_ANALYSIS_DIR") or "analysis") / "state.json"
+ 
+     # Phase 3b/3c Path B gate: fires on record_analysis_lane, may deny
+     # if SAVVYDFIR_LEDGER_ENFORCE=1 and no ledger evidence backs Path B.
+@@ -308,7 +310,6 @@ def main() -> None:
+     # Phase 2 disk extraction is incomplete. Fail-soft on missing state.
+     if tool_name in PHASE3_ENTRY_TOOLS:
+         try:
+-            state_path = repo_root / "analysis" / "state.json"
+             if state_path.exists():
+                 state = json.loads(state_path.read_text())
+                 deny_reason = _check_phase3_entry_gate(state)
+@@ -323,8 +324,6 @@ def main() -> None:
+         # Not our target — let the call through.
+         return
+ 
+-    state_path = repo_root / "analysis" / "state.json"
+-
+     try:
+         state = json.loads(state_path.read_text())
+     except Exception:

@@ -311,3 +311,440 @@ audit-append-whole-line.patch:
     other process appends to the same audit.json; there is no file lock.
   known_issues_ko: |
     항목을 쓰지 못한 호출은 이제 오류로 끝나므로 FastMCP가 그 응답을 돌려주지 않습니다. 오류에는 결과 요약만 들어가는데, 결과 요약은 도구에 따라 응답 전체(hash_file)이거나 개수(list_evidence)입니다. 도구가 _audit보다 먼저 쓴 파일(baseline_create의 출력)은 남고, 결과 요약이 그 파일 이름을 적습니다. 앞 프로세스가 남긴 끊긴 줄은 줄을 끝낼 뿐 지우거나 표시하지 않고, get_audit_trail과 assess_coverage는 여전히 그 줄을 알리지 않고 건너뜁니다(매트릭스 문제 P3194). 실패한 쓰기를 잘라 내는 것은 같은 audit.json에 다른 프로세스가 이어 쓰지 않는 동안에만 안전하며, 파일 잠금은 없습니다.
+
+keep-existing-baseline.patch:
+  title: "baseline_create keeps another root's baseline at its output path"
+  title_ko: "baseline_create가 출력 경로에 있는 다른 루트의 기준선을 그대로 둠"
+  summary: |
+    baseline_create writes a file-integrity baseline (JSON) of root_path to
+    output_file, or to LOGS_DIR/baseline.json when output_file is not given,
+    and baseline_diff later compares a root with the baseline file it is given.
+
+    - Before: it wrote the output path without looking at it. The default
+      path is the same for every root, so the baseline of one case replaced
+      the baseline of another with no word in the response, and a later
+      baseline_diff of the first case against that path used the other case's
+      baseline. A given output_file that already held any file was replaced
+      the same way.
+    - After: when the output path already holds a baseline of another root,
+      or a file that is not a baseline, that file is left unchanged. Without
+      output_file the baseline goes to the next free name next to it
+      (baseline-2.json, baseline-3.json, ...); with output_file the call is
+      refused and nothing is written. The response names each file it left
+      unchanged and gives the path it wrote (Output).
+    - A file that holds a baseline of the same root (the same resolved
+      root_path) is replaced, and the response says the previous baseline was
+      overwritten. Without output_file this also finds that root's numbered
+      file, so running the same root again does not add a file.
+    - A free name is created with exclusive create, so two calls do not take
+      the same new name. The evidence folder check and the response for an
+      output path that holds nothing do not change.
+  summary_ko: |
+    baseline_create는 root_path의 파일 무결성 기준선(JSON)을 output_file에, output_file이 없으면 LOGS_DIR/baseline.json에 쓰고, baseline_diff는 나중에 루트를 받은 기준선 파일과 비교합니다.
+
+    - 수정 전: 출력 경로를 확인하지 않고 썼습니다. 기본 경로는 어느 루트든 같아서 한 사건의 기준선이 다른 사건의 기준선을 응답에 아무 말 없이 덮어썼고, 그 뒤 앞 사건을 그 경로와 baseline_diff로 비교하면 다른 사건의 기준선이 쓰였습니다. 받은 output_file에 이미 파일이 있어도 같은 식으로 덮어썼습니다.
+    - 수정 후: 출력 경로에 다른 루트의 기준선이나 기준선이 아닌 파일이 있으면 그 파일을 그대로 둡니다. output_file이 없으면 그 옆의 다음 빈 이름(baseline-2.json, baseline-3.json, ...)에 쓰고, output_file을 주면 거부하고 아무것도 쓰지 않습니다. 응답에는 그대로 둔 파일마다 그 사실을 적고 실제로 쓴 경로(Output)를 적습니다.
+    - 같은 루트(풀어 낸 root_path가 같음)의 기준선이 있는 파일은 덮어쓰고, 응답에 앞 기준선을 덮어썼다고 적습니다. output_file이 없을 때는 그 루트의 번호 붙은 파일도 찾아 덮어쓰므로, 같은 루트를 다시 실행해도 파일이 늘지 않습니다.
+    - 빈 이름은 배타적 생성으로 만들어 두 호출이 같은 새 이름을 받지 않습니다. 증거 폴더 검사와, 출력 경로에 아무것도 없을 때의 응답은 바뀌지 않습니다.
+  changes:
+    - "baseline_create: write through _write_baseline, which leaves a file of another root (or not a baseline) unchanged and either takes the next free name or refuses"
+    - "baseline_create: list the files left unchanged or replaced in the response, under Existing file"
+  changes_ko:
+    - "baseline_create: _write_baseline으로 써서, 다른 루트의 파일(또는 기준선이 아닌 파일)은 그대로 두고 다음 빈 이름에 쓰거나 거부함"
+    - "baseline_create: 그대로 두거나 덮어쓴 파일을 응답의 Existing file 줄에 적음"
+  known_issues: |
+    The same baseline is told by the resolved root_path in the file only, not
+    by the root's content; a new baseline of a root whose files have changed
+    since replaces the earlier one (the response says so). Replacing a
+    same-root baseline reads the file and then writes it, so two calls on the
+    same root at once can both replace it. A baseline_diff given
+    LOGS_DIR/baseline.json still reads that file; the numbered files are
+    reached only through the path the response gives. The refused call
+    writes no audit entry, as for the evidence check before (baseline_create
+    returns before _audit; matrix problem P3075).
+  known_issues_ko: |
+    같은 기준선인지는 파일에 적힌 풀어 낸 root_path로만 가리고 루트의 내용으로는 가리지 않습니다. 그래서 그 사이 파일이 바뀐 루트의 새 기준선도 앞 기준선을 덮어씁니다(응답에 그렇게 적음). 같은 루트의 기준선을 덮어쓸 때는 파일을 읽은 뒤 쓰므로, 같은 루트를 동시에 부른 두 호출이 둘 다 덮어쓸 수 있습니다. baseline_diff에 LOGS_DIR/baseline.json을 주면 여전히 그 파일을 읽고, 번호 붙은 파일은 응답이 알려 준 경로로만 찾을 수 있습니다. 거부된 호출은 증거 폴더 검사 때와 같이 호출 기록 항목을 남기지 않습니다(baseline_create가 _audit 앞에서 돌아감, 매트릭스 문제 P3075).
+
+reject-unchecked-input.patch:
+  title: "The auth tools and find_persistence do not report nothing found for input they cannot read"
+  title_ko: "인증 도구와 find_persistence가 읽을 수 없는 입력에서 아무것도 없다고 답하지 않음"
+  summary: |
+    The five auth tools (auth_summary, auth_failed_logins,
+    auth_successful_logins, auth_sudo_commands, auth_user_events) read an
+    auth.log-format text file through one helper, _read_auth_log.
+    find_persistence scans a Linux filesystem root by reading fixed paths
+    under it (etc/passwd, etc/cron.d, etc/systemd, var/spool/cron, ...).
+
+    - Before: _read_auth_log read any file as text, so a rotated log
+      compressed with gzip parsed to no events, and the tools answered "Log
+      file contains no recognizable auth events." or "No failed login
+      attempts found in the log." find_persistence checked only that
+      root_path was a folder, so on a case folder that holds the root it found
+      nothing and answered "No persistence mechanisms found".
+    - After: _read_auth_log reads the first bytes of the file and refuses a
+      gzip, bzip2, xz or zstd file with an error that says it was not parsed
+      and no events were read from it. All five auth tools return that error.
+      The file is told by its content, not by its name: a plain log named
+      .gz is read as before.
+    - After: find_persistence checks the folder with the server's
+      _is_fs_root (a folder that holds etc/). On a folder that is not a root,
+      an empty scan is answered with that, and with the words that finding
+      nothing there does not mean the host has no persistence, in place of
+      "No persistence mechanisms found"; a scan that found something keeps
+      its findings under a note that the folder is not a root.
+    - A plain auth log, and find_persistence on a root, get the same answers
+      as before.
+  summary_ko: |
+    인증 도구 다섯(auth_summary, auth_failed_logins, auth_successful_logins, auth_sudo_commands, auth_user_events)은 도우미 _read_auth_log 하나로 auth.log 형식의 글 파일을 읽습니다. find_persistence는 Linux 파일시스템 루트 아래의 정해진 경로(etc/passwd, etc/cron.d, etc/systemd, var/spool/cron, ...)를 읽어 검사합니다.
+
+    - 수정 전: _read_auth_log는 어떤 파일이든 글로 읽어서, gzip으로 압축해 둔 지난 로그에서 사건을 하나도 찾지 못하고 도구가 "Log file contains no recognizable auth events."나 "No failed login attempts found in the log."로 답했습니다. find_persistence는 root_path가 폴더인지만 확인해서, 루트를 담은 사건 폴더를 받으면 아무것도 찾지 못하고 "No persistence mechanisms found"로 답했습니다.
+    - 수정 후: _read_auth_log는 파일의 첫 바이트를 읽어 gzip, bzip2, xz, zstd 파일을 거부하고, 해석하지 않아 사건을 하나도 읽지 않았다는 오류를 냅니다. 인증 도구 다섯이 모두 그 오류를 돌려줍니다. 이름이 아닌 내용으로 알아보므로 이름이 .gz인 평문 로그는 전처럼 읽습니다.
+    - 수정 후: find_persistence는 서버에 있는 _is_fs_root(etc/가 있는 폴더)로 폴더를 확인합니다. 루트가 아닌 폴더에서 아무것도 찾지 못하면 "No persistence mechanisms found" 대신 루트가 아니라는 것과, 거기서 찾지 못한 것이 지속성이 없다는 뜻이 아니라는 것을 답합니다. 찾은 것이 있으면 결과는 그대로 두고 루트가 아니라는 안내를 앞에 붙입니다.
+    - 평문 인증 로그와, 루트를 받은 find_persistence의 응답은 전과 같습니다.
+  changes:
+    - "_read_auth_log: refuse a gzip, bzip2, xz or zstd file, told by its first bytes, with a ValueError the five auth tools return"
+    - "find_persistence: on a folder _is_fs_root does not accept, say it is not a filesystem root, and do not answer an empty scan with no persistence found"
+  changes_ko:
+    - "_read_auth_log: 첫 바이트로 gzip, bzip2, xz, zstd 파일을 알아보고 ValueError로 거부함, 인증 도구 다섯이 그 오류를 돌려줌"
+    - "find_persistence: _is_fs_root가 받지 않는 폴더에는 파일시스템 루트가 아니라고 밝히고, 아무것도 찾지 못한 검사를 지속성 없음으로 답하지 않음"
+  known_issues: |
+    A compressed log is refused, not decompressed; reading it by its real kind
+    would be telling the evidence type by content and routing it (matrix
+    problem P1029). The refused call writes no audit entry, as for the other
+    errors of the auth tools (matrix problem P3075), so assess_coverage keeps
+    the file NOT examined; before, the call was recorded as "0 events parsed"
+    and the file counted as examined. find_persistence's audit summary on a
+    folder that is not a root is still "0 findings (0 high)". verify_finding
+    reads auth logs with its own _read_safe_log and runs scan_all on any
+    fs_root, so its sudo and persistence checks are not changed. A partial
+    collection with no etc/ now gets the note even when it is what the
+    analyst meant to scan. The error is returned as text, as the server's
+    other errors are, not as an MCP error.
+  known_issues_ko: |
+    압축 로그는 압축을 풀어 읽지 않고 거부합니다. 실제 종류대로 읽는 것은 증거 유형을 내용으로 판별해 처리에 넘기는 일입니다(매트릭스 문제 P1029). 거부된 호출은 인증 도구의 다른 오류처럼 호출 기록 항목을 남기지 않으므로(매트릭스 문제 P3075) assess_coverage는 그 파일을 NOT examined로 둡니다. 수정 전에는 그 호출이 "0 events parsed"로 기록되어 그 파일을 검사한 것으로 셌습니다. 루트가 아닌 폴더를 받은 find_persistence의 결과 요약은 여전히 "0 findings (0 high)"입니다. verify_finding은 자기 도우미 _read_safe_log로 인증 로그를 읽고 어떤 fs_root에도 scan_all을 실행하므로, sudo와 지속성 검증은 바뀌지 않습니다. etc/가 없는 부분 수집본은 분석가가 그 폴더를 검사하려 한 경우에도 안내를 받습니다. 오류는 서버의 다른 오류처럼 MCP 오류가 아닌 글로 돌려줍니다.
+
+coverage-unclassified-evidence.patch:
+  title: "assess_coverage lists the evidence it cannot classify and does not call coverage clean"
+  title_ko: "assess_coverage가 분류하지 못한 증거를 나열하고 범위에 빈틈이 없다고 하지 않음"
+  summary: |
+    assess_coverage sorts the files in the evidence folder into artifact
+    classes by name rules (_match_artifact), reports for each class whether
+    one of its tools has run, and says COVERAGE CLEAN when nothing is left.
+
+    - Before: only files that matched a class were kept. A file that matched
+      none, such as an E01 disk image, was left out of the inventory, the
+      table and the gaps, and the verdict could be COVERAGE CLEAN with that
+      file never named. Any file with "journal" in its name, such as
+      journald.conf or Chrome's History-journal, was a systemd journal
+      export, and the gap told the agent to run analyze_journal on it.
+    - After: evidence files outside any filesystem root that match no class
+      are listed under "Evidence not assessed" (the first ten names and the
+      count). While there are any, the verdict is COVERAGE INCOMPLETE in
+      place of COVERAGE CLEAN, and a gap verdict also says how many there
+      are. Files inside a filesystem root, or inside an evidence folder that
+      is itself a root, belong to that root and are not listed one by one.
+    - A file whose name suggests a journal export is opened and counts as one
+      only when its first non-empty line is a JSON object with
+      __REALTIME_TIMESTAMP or MESSAGE, as journalctl -o json writes it.
+      Otherwise it matches no class. No other file is opened.
+    - The table rows, the gaps of classified files, and the IOC and
+      verification checks do not change.
+  summary_ko: |
+    assess_coverage는 증거 폴더의 파일을 이름 규칙(_match_artifact)으로 자료 종류에 나누고, 종류마다 그 도구가 실행됐는지 보고하며, 남은 것이 없으면 COVERAGE CLEAN이라고 합니다.
+
+    - 수정 전: 어느 종류에 맞은 파일만 남겼습니다. E01 디스크 이미지처럼 어느 종류에도 맞지 않는 파일은 inventory, 표, 남은 작업에서 모두 빠졌고, 그 파일을 한 번도 언급하지 않은 채 판정이 COVERAGE CLEAN일 수 있었습니다. 이름에 "journal"이 들어간 파일은 journald.conf나 Chrome의 History-journal이라도 모두 systemd journal export가 되었고, 남은 작업은 그 파일에 analyze_journal을 실행하라고 안내했습니다.
+    - 수정 후: 파일 시스템 루트 밖에서 어느 종류에도 맞지 않는 증거 파일을 "Evidence not assessed"에 나열합니다(앞의 10개 이름과 개수). 그런 파일이 있는 동안 판정은 COVERAGE CLEAN 대신 COVERAGE INCOMPLETE이고, 남은 작업이 있을 때의 판정에도 그 개수를 적습니다. 파일 시스템 루트 안의 파일과, 증거 폴더 자체가 루트일 때 그 안의 파일은 그 루트에 속한 것으로 보고 하나하나 나열하지 않습니다.
+    - 이름이 journal export를 가리키는 파일은 열어 보고, 비어 있지 않은 첫 줄이 journalctl -o json이 쓰는 모양(__REALTIME_TIMESTAMP나 MESSAGE가 들어간 JSON 객체)일 때만 journal export로 셉니다. 아니면 어느 종류에도 맞지 않는 파일이 됩니다. 다른 파일은 열지 않습니다.
+    - 표의 행, 분류된 파일의 남은 작업, IOC와 검증 조건은 바뀌지 않습니다.
+  changes:
+    - "_inventory_evidence: list the files outside any filesystem root that match no artifact class under _NO_CLASS"
+    - "assess_coverage: show those files under Evidence not assessed, and say COVERAGE INCOMPLETE (or add their count to the gap verdict) in place of COVERAGE CLEAN"
+    - "_match_artifact: a journal-named file is a journal export only when its first line is a journalctl JSON entry (_is_journal_export)"
+  changes_ko:
+    - "_inventory_evidence: 파일 시스템 루트 밖에서 어느 자료 종류에도 맞지 않는 파일을 _NO_CLASS 아래에 나열"
+    - "assess_coverage: 그 파일을 Evidence not assessed에 보이고, COVERAGE CLEAN 대신 COVERAGE INCOMPLETE라고 하거나 남은 작업 판정에 그 개수를 적음"
+    - "_match_artifact: 이름이 journal을 가리키는 파일은 첫 줄이 journalctl JSON 항목일 때만 journal export로 셈(_is_journal_export)"
+  known_issues: |
+    Only the journal class checks the content. The other classes still go by
+    name or path alone (an auth.log, a .raw memory image, anything under a
+    docker path), and a file that matches one of their rules is never listed
+    as not assessed. Files inside a filesystem root are not listed one by one,
+    so a disk image inside fs/ is still not named. The walk still stops after
+    200,000 entries without saying so. In upstream's samples each scenario
+    folder holds a README.md next to the evidence, so with a scenario or the
+    samples folder as the evidence folder the verdict is now COVERAGE
+    INCOMPLETE where it was COVERAGE CLEAN; the server's instructions still
+    tell the agent to repeat until COVERAGE CLEAN. A journal export whose
+    first line is longer than 64 KiB is not counted as one.
+  known_issues_ko: |
+    내용을 확인하는 것은 journal 종류뿐입니다. 다른 종류는 여전히 이름이나 경로만 보고(auth.log, .raw 메모리 이미지, docker 경로 아래의 모든 파일), 그 규칙에 맞은 파일은 평가하지 않은 증거로 나열되지 않습니다. 파일 시스템 루트 안의 파일은 하나하나 나열하지 않으므로 fs/ 안에 둔 디스크 이미지는 여전히 이름이 나오지 않습니다. 파일 순회는 전과 같이 200,000개에서 아무 말 없이 멈춥니다. upstream 예제는 시나리오 폴더마다 증거 옆에 README.md가 있어, 시나리오 폴더나 samples 폴더를 증거 폴더로 쓰면 COVERAGE CLEAN이던 판정이 이제 COVERAGE INCOMPLETE가 됩니다. 서버 지시문은 여전히 COVERAGE CLEAN이 나올 때까지 되풀이하라고 합니다. 첫 줄이 64 KiB보다 긴 journal export는 journal export로 세지 않습니다.
+
+coverage-failed-runs.patch:
+  title: "assess_coverage does not count a failed memory run as examined"
+  title_ko: "assess_coverage가 실패한 메모리 분석을 검사한 것으로 세지 않음"
+  summary: |
+    assess_coverage reads the audit log (audit.json) and counts an artifact
+    class as examined when one of its tools appears there. The six memory
+    tools (analyze_memory_summary, _processes, _network, _modules,
+    _bash_history, _malfind) write their entry with _audit on every way out,
+    including the ways out where Volatility failed.
+
+    - Before: when vol exited non-zero (including rc 127, vol not installed)
+      or reported missing kernel symbols, the tool answered with the failure
+      but wrote its entry under its own name with the failure only in the
+      free text of result_summary (rc=1, lsmod rc=1, no symbols).
+      assess_coverage looked at the tool name alone, so a memory image whose
+      only run had failed was ✅ examined and the verdict could be COVERAGE
+      CLEAN.
+    - After: _audit takes failed and writes "failed": true in the entry. The
+      twelve failure branches of the six memory tools pass it.
+      assess_coverage does not count an entry marked failed as a run, for the
+      artifact classes, the IOC pivot and the verification count, so the
+      image stays ❌ NOT examined and is listed as a gap.
+    - The marked entries stay in audit.json; "Tool executions recorded"
+      still counts them, and a new line gives how many runs failed and of
+      which tools.
+    - Entries with no mark count as before, and the answers of the tools do
+      not change.
+  summary_ko: |
+    assess_coverage는 호출 기록(audit.json)을 읽어 자료 종류의 도구가 거기 있으면 그 종류를 검사한 것으로 셉니다. 메모리 도구 여섯(analyze_memory_summary, _processes, _network, _modules, _bash_history, _malfind)은 Volatility가 실패한 갈래를 포함해 모든 갈래에서 _audit로 항목을 씁니다.
+
+    - 수정 전: vol이 0이 아닌 종료 코드로 끝나거나(vol이 설치되지 않은 rc 127 포함) 커널 심볼이 없다고 하면, 도구는 응답으로 실패를 알렸지만 항목은 자기 이름으로 쓰고 실패는 result_summary의 자유 글(rc=1, lsmod rc=1, no symbols)로만 남겼습니다. assess_coverage는 도구 이름만 보았으므로, 실패한 실행만 있는 메모리 이미지가 ✅ examined가 되고 판정이 COVERAGE CLEAN일 수 있었습니다.
+    - 수정 후: _audit가 failed를 받아 항목에 "failed": true를 씁니다. 메모리 도구 여섯의 실패 갈래 열두 곳이 이것을 넘깁니다. assess_coverage는 failed가 표시된 항목을 자료 종류, IOC 조회, 검증 수 어디에서도 실행으로 세지 않으므로, 그 이미지는 ❌ NOT examined로 남고 남은 작업에 나옵니다.
+    - 표시된 항목은 audit.json에 그대로 남습니다. "Tool executions recorded"는 여전히 그 항목을 세고, 어느 도구의 실행이 몇 번 실패했는지 새 줄로 적습니다.
+    - 표시가 없는 항목은 전처럼 세고, 도구의 응답은 바뀌지 않습니다.
+  changes:
+    - "_audit: takes failed and writes \"failed\": true in the entry"
+    - "analyze_memory_summary, _processes, _network, _modules, _bash_history, _malfind: pass failed=True on the no-symbols and non-zero exit branches"
+    - "assess_coverage: does not count entries marked failed as runs, and says how many runs failed"
+  changes_ko:
+    - "_audit: failed를 받아 항목에 \"failed\": true를 씀"
+    - "analyze_memory_summary, _processes, _network, _modules, _bash_history, _malfind: 심볼 없음과 0이 아닌 종료 코드 갈래에서 failed=True를 넘김"
+    - "assess_coverage: failed가 표시된 항목을 실행으로 세지 않고, 실패한 실행 수를 적음"
+  known_issues: |
+    analyze_memory_summary goes on when every plugin fails without the symbols
+    message (rc 1, or rc 127 when vol is not installed): it answers that there
+    are no strong memory-resident compromise indicators and that the dump is
+    internally consistent, and writes an unmarked entry, so assess_coverage
+    still counts that run as examined. correlate_memory_and_disk's two failure
+    branches are not marked (no artifact class counts that tool). Entries
+    written before the patch, or by tools that do not pass failed, count as
+    before; audit.json is appended across cases. The record format gets a new
+    field, which overlaps matrix problem P3081 (the call record does
+    not keep what the run actually returned). audit-every-call.patch also changes _audit (is_error) and the
+    first line of assess_coverage, so the two patches do not apply on top of
+    each other as they are.
+  known_issues_ko: |
+    analyze_memory_summary는 심볼 메시지 없이 모든 플러그인이 실패해도(rc 1, vol이 설치되지 않으면 rc 127) 계속 진행해, 메모리에 남은 침해 흔적이 없고 덤프가 내부적으로 일관된다고 답하고 표시 없는 항목을 씁니다. 그래서 assess_coverage는 그 실행을 여전히 검사한 것으로 셉니다. correlate_memory_and_disk의 실패 갈래 두 곳은 표시하지 않았습니다(이 도구를 세는 자료 종류가 없음). 패치 전에 쓰인 항목과 failed를 넘기지 않는 도구의 항목은 전처럼 셉니다. audit.json은 사건을 가리지 않고 이어 쓰입니다. 호출 기록 형식에 칸이 하나 더해지므로 매트릭스 문제 P3081(호출 기록에 실제 실행 결과가 남지 않음)과 겹칩니다. audit-every-call.patch도 _audit(is_error)와 assess_coverage의 첫 줄을 바꾸므로, 두 패치는 지금 그대로는 겹쳐 적용되지 않습니다.
+
+coverage-advice-run-condition.patch:
+  title: "assess_coverage does not advise memory tools that cannot run on the host"
+  title_ko: "assess_coverage가 호스트에서 실행할 수 없는 메모리 도구를 안내하지 않음"
+  summary: |
+    assess_coverage lists each artifact class present in the evidence that
+    none of its tools has examined, with a next step taken from a fixed table
+    (_ARTIFACT_CHECKS). The memory tools call _vol_available (vol --help)
+    before every Volatility plugin and answer "volatility3 (`vol`) not
+    installed on PATH" when it fails.
+
+    - Before: the gap for a memory image always said "run
+      analyze_memory_summary, then the relevant Volatility 3 tools", whether
+      or not Volatility ran on the host. On a host without it,
+      analyze_memory_summary called as advised answered with an empty triage
+      report and "No strong memory-resident compromise indicators".
+    - After: before it gives that step, assess_coverage checks the run
+      condition of the class (_ACTION_BLOCKERS, by match-kind; for memory,
+      _vol_available). When Volatility does not run, the gap stays, with the
+      same row and the same count, and in place of the step it says
+      "blocked:" with the reason: Volatility 3 (`vol`) is unavailable on this
+      host, so the memory tools cannot examine the image here; install it (or
+      set FINDEVIL_VOL to its path) and restart the server, or report the
+      image as not examined.
+    - When Volatility runs, the answer is the same as before, and the other
+      artifact classes do not change.
+  summary_ko: |
+    assess_coverage는 증거에 있는데 그 종류의 도구가 하나도 검사하지 않은 자료 종류를 나열하고, 다음 작업을 고정 표(_ARTIFACT_CHECKS)에서 가져와 붙입니다. 메모리 도구는 Volatility 플러그인을 실행할 때마다 먼저 _vol_available(vol --help)을 부르고, 실패하면 "volatility3 (`vol`) not installed on PATH"라고 답합니다.
+
+    - 수정 전: 메모리 이미지의 빈틈에는 호스트에서 Volatility가 실행되는지와 상관없이 늘 "run analyze_memory_summary, then the relevant Volatility 3 tools"가 붙었습니다. Volatility가 없는 호스트에서 안내대로 부른 analyze_memory_summary는 빈 분류 보고서와 "No strong memory-resident compromise indicators"를 돌려주었습니다.
+    - 수정 후: assess_coverage가 그 작업을 안내하기 전에 그 자료 종류의 실행 조건을 확인합니다(_ACTION_BLOCKERS, 종류별 표, 메모리는 _vol_available). Volatility가 실행되지 않으면 빈틈은 같은 행, 같은 개수로 남고, 작업 대신 "blocked:"와 까닭을 적습니다. 이 호스트에서 Volatility 3(`vol`)를 쓸 수 없어 메모리 도구로 검사할 수 없으니, 설치하고(또는 FINDEVIL_VOL에 경로를 주고) 서버를 다시 시작하거나, 그 이미지를 검사하지 않은 것으로 보고하라는 내용입니다.
+    - Volatility가 실행되면 응답은 전과 같고, 다른 자료 종류도 바뀌지 않습니다.
+  changes:
+    - "_memory_tools_blocked: says why the memory tools cannot run, from linux_memory._vol_available"
+    - "_ACTION_BLOCKERS: run conditions of artifact classes by match-kind (memory only)"
+    - "assess_coverage: an unexamined class whose run condition fails gets \"blocked:\" and the reason in place of its step; the gap stays"
+  changes_ko:
+    - "_memory_tools_blocked: linux_memory._vol_available로 메모리 도구를 실행할 수 없는 까닭을 돌려줌"
+    - "_ACTION_BLOCKERS: 자료 종류별 실행 조건 표(메모리만)"
+    - "assess_coverage: 실행 조건이 맞지 않는 검사하지 않은 자료 종류에는 작업 대신 \"blocked:\"와 까닭을 적고, 빈틈은 그대로 둠"
+  known_issues: |
+    Only whether the vol program runs is checked. Missing kernel symbols,
+    which the memory tools find only by running a plugin on the dump, are
+    not: with vol present and no symbols the advice is the same as before.
+    _vol_available runs vol --help (time limit 10 seconds) on each
+    assess_coverage call that has an unexamined memory image; with vol
+    present this added about 0.5 to 1 second in our runs.
+    analyze_memory_summary itself still answers with an empty report when
+    Volatility is missing, and assess_coverage counts that call as examined
+    (matrix problem P1024; coverage-failed-runs does not mark that branch), so
+    a model that calls it anyway still closes the gap. The verdict line and
+    the server instructions still say to keep going until COVERAGE CLEAN,
+    which a blocked gap cannot reach on this host. coverage-per-location also
+    rewrites the gap line of the same loop, so the two patches do not apply
+    on top of each other as they are.
+  known_issues_ko: |
+    vol 프로그램이 실행되는지만 확인합니다. 커널 심볼이 없는 것은 메모리 도구가 덤프에 플러그인을 실행해 봐야 알 수 있어 확인하지 않습니다. vol이 있고 심볼이 없으면 안내는 전과 같습니다. _vol_available은 검사하지 않은 메모리 이미지가 있는 assess_coverage 호출마다 vol --help를 실행합니다(시간 제한 10초). vol이 있는 환경에서 우리 실행으로는 호출마다 0.5~1초쯤 늘었습니다. analyze_memory_summary 자체는 Volatility가 없어도 여전히 빈 보고서로 답하고, assess_coverage는 그 호출을 검사한 것으로 셉니다(매트릭스 문제 P1024, coverage-failed-runs도 그 갈래는 표시하지 않음). 그래서 모델이 안내와 상관없이 그 도구를 부르면 빈틈은 여전히 닫힙니다. 판정 줄과 서버 지시문은 여전히 COVERAGE CLEAN이 나올 때까지 계속하라고 하는데, 막힌 빈틈은 이 호스트에서 그 상태에 이를 수 없습니다. coverage-per-location도 같은 반복문의 빈틈 줄을 고치므로, 두 패치는 지금 그대로는 겹쳐 적용되지 않습니다.
+
+finalize-report-failed-runs.patch:
+  title: "finalize_report puts the failed runs in the audit log into the accepted report"
+  title_ko: "finalize_report가 호출 기록의 실패한 실행을 확정 보고서에 실음"
+  summary: |
+    finalize_report is the tool that turns the claims it receives into the
+    accepted report. The memory tools write an entry in the audit log
+    (audit.json) on every way out, including the ways out where Volatility
+    failed, with the failure in result_summary (no symbols, rc=1, lsmod rc=1,
+    check_modules rc=1).
+
+    - Before: finalize_report read only the claims it received, not the audit
+      log, so a memory analysis that had failed was in the audit log but not
+      in the accepted report, and the report read like that of a complete
+      investigation.
+    - After: finalize_report reads audit.json and takes the entries of runs
+      that failed: an entry marked "failed": true, or an entry of one of the
+      six memory tools whose result_summary is one their failure branches
+      write. When there are any, the accepted report is headed ⚠
+      Finalization ACCEPTED (INCOMPLETE) with the number of failed runs, a
+      "Failed runs on record" section lists each as recorded (tool,
+      arguments, result_summary, time), and a closing line says the
+      investigation is incomplete. Its own audit entry adds the number of
+      failed runs.
+    - The claims are checked as before, and a finalization with no failed run
+      on record gives the same report as before. A rejected finalization
+      answers as before.
+  summary_ko: |
+    finalize_report는 받은 주장으로 확정 보고서를 만드는 도구입니다. 메모리 도구는 Volatility가 실패한 갈래를 포함해 모든 갈래에서 호출 기록(audit.json)에 항목을 쓰고, 실패는 result_summary(no symbols, rc=1, lsmod rc=1, check_modules rc=1)에 적습니다.
+
+    - 수정 전: finalize_report는 받은 주장만 읽고 호출 기록은 읽지 않았습니다. 그래서 실패한 메모리 분석이 호출 기록에는 있지만 확정 보고서에는 없었고, 보고서는 완료된 조사의 보고서처럼 읽혔습니다.
+    - 수정 후: finalize_report가 audit.json을 읽어 실패한 실행의 항목을 가려냅니다. "failed": true가 표시된 항목, 또는 메모리 도구 여섯 가운데 하나의 항목으로 result_summary가 그 도구의 실패 갈래가 쓰는 값인 항목입니다. 그런 항목이 있으면 확정 보고서 머리에 ⚠ Finalization ACCEPTED (INCOMPLETE)와 실패한 실행 수를 적고, "Failed runs on record" 절에 실행마다 기록된 그대로 도구, 인자, result_summary, 시각을 싣고, 마지막 줄에 조사가 끝나지 않았다고 적습니다. finalize_report 자신의 호출 기록 항목에도 실패한 실행 수를 더합니다.
+    - 주장 검사는 전과 같고, 기록에 실패한 실행이 없는 확정은 전과 같은 보고서를 냅니다. 거부된 확정의 응답도 전과 같습니다.
+  changes:
+    - "autonomy.py: _failed_runs takes the audit entries of runs that failed (marked failed, or a memory tool's failure result_summary)"
+    - "finalize_report: reads audit.json; with failed runs on record, marks the accepted report INCOMPLETE and lists them as recorded"
+    - "finalize_report: its audit entry adds the number of failed runs on record"
+  changes_ko:
+    - "autonomy.py: _failed_runs가 실패한 실행의 호출 기록 항목(failed 표시, 또는 메모리 도구의 실패 result_summary)을 가려냄"
+    - "finalize_report: audit.json을 읽고, 실패한 실행이 기록에 있으면 확정 보고서에 INCOMPLETE를 표시하고 그 실행을 기록된 그대로 실음"
+    - "finalize_report: 자신의 호출 기록 항목에 기록된 실패 실행 수를 더함"
+  known_issues: |
+    Without coverage-failed-runs.patch the audit entries carry no failed
+    mark, so a failure is told by result_summary, for the six memory tools
+    only and only for the values their failure branches write. A failure
+    written in other words (analyze_memory_summary going on when every
+    plugin fails without the symbols message, correlate_memory_and_disk's two
+    failure branches, an error in another tool) is not listed. audit.json is
+    appended across cases and server runs, so failed runs of an earlier case
+    in the same log are listed too. The report lists failed runs only; the
+    artifact classes assess_coverage finds not examined are not listed. The
+    patch changes only finalize_report's part of autonomy.py, so it applies
+    on top of coverage-failed-runs.patch, in either order, with the same
+    result.
+  known_issues_ko: |
+    coverage-failed-runs.patch가 없으면 호출 기록 항목에 failed 표시가 없으므로, 실패를 result_summary로 알아봅니다. 메모리 도구 여섯에서, 그 도구의 실패 갈래가 쓰는 값일 때만 그렇습니다. 다른 말로 적힌 실패(analyze_memory_summary가 심볼 메시지 없이 모든 플러그인이 실패해도 계속 진행하는 경우, correlate_memory_and_disk의 실패 갈래 두 곳, 다른 도구의 오류)는 실리지 않습니다. audit.json은 사건과 서버 실행을 가리지 않고 이어 쓰이므로, 같은 기록에 있는 앞 사건의 실패한 실행도 실립니다. 보고서에는 실패한 실행만 싣고, assess_coverage가 검사하지 않았다고 찾는 자료 종류는 싣지 않습니다. 이 패치는 autonomy.py의 finalize_report 부분만 바꾸므로 coverage-failed-runs.patch와 어느 차례로든 함께 적용되고 결과가 같습니다.
+
+vol-fallback-note.patch:
+  title: "The memory tools say when FINDEVIL_VOL names no file and which vol they run instead"
+  title_ko: "FINDEVIL_VOL이 가리킨 파일이 없으면 메모리 도구가 그 사실과 대신 실행하는 vol을 응답에 적음"
+  summary: |
+    The seven memory tools run Volatility 3 through one path, _VOL_BIN, chosen
+    once when the module loads: FINDEVIL_VOL when it names a file, otherwise
+    `vol` on PATH, then the venv's own bin/.
+
+    - Before: when FINDEVIL_VOL names a file that is not there, the tools run
+      the `vol` found on PATH (or in the venv) and return its output as the
+      result. Nothing in the response says that the configured file was not
+      found or which binary ran.
+    - After: in that case every memory tool's response starts with a note
+      naming the FINDEVIL_VOL value and the path Volatility is run from.
+    - The order of preference does not change: falling back to PATH and the
+      venv stays as the code and its docstring describe. When FINDEVIL_VOL is
+      unset or names an existing file, the responses are the same as before.
+  summary_ko: |
+    메모리 도구 일곱은 모듈을 불러올 때 한 번 정한 경로 _VOL_BIN으로 Volatility 3을 실행합니다. FINDEVIL_VOL이 파일을 가리키면 그 파일, 아니면 PATH의 `vol`, 그다음 venv의 bin/ 순서입니다.
+
+    - 수정 전: FINDEVIL_VOL이 없는 파일을 가리키면 PATH(또는 venv)에서 찾은 `vol`을 실행해 그 출력을 결과로 냅니다. 지정한 파일이 없다는 것도, 어느 실행 파일을 실행했는지도 응답에 없습니다.
+    - 수정 후: 그 경우 모든 메모리 도구의 응답 맨 앞에 FINDEVIL_VOL 값과 Volatility를 실제로 실행하는 경로를 적은 알림이 붙습니다.
+    - 찾는 순서는 바뀌지 않습니다. PATH와 venv로 넘어가는 동작은 코드와 docstring이 적은 대로 둡니다. FINDEVIL_VOL을 두지 않았거나 있는 파일을 가리키면 응답은 전과 같습니다.
+  changes:
+    - "linux_memory.py: _VOL_FALLBACK_NOTE is set when FINDEVIL_VOL names no file and another vol was found"
+    - "linux_memory.py: the seven memory tools put that note at the top of their response (_with_vol_fallback_note)"
+  changes_ko:
+    - "linux_memory.py: FINDEVIL_VOL이 가리킨 파일이 없고 다른 vol을 찾았을 때 _VOL_FALLBACK_NOTE를 정함"
+    - "linux_memory.py: 메모리 도구 일곱이 응답 맨 앞에 그 알림을 붙임(_with_vol_fallback_note)"
+  known_issues: |
+    The note is added to every response of the memory tools while the
+    server runs, including an answer that stops before Volatility runs (a
+    dump path outside the evidence folder). It goes to the response only;
+    the audit log entry does not record the binary. When FINDEVIL_VOL names
+    no file and no other vol is found, no note is added and the tools answer
+    as before (`vol` not installed on PATH). The `vol` to `vol.py` step in
+    the same search is a different name, not a different location, and is
+    left as it is. The patch changes only the module top and the decorator
+    lines of linux_memory.py, so it applies together with
+    coverage-failed-runs.patch in either order.
+  known_issues_ko: |
+    서버가 도는 동안 메모리 도구의 모든 응답에 알림이 붙고, Volatility를 실행하기 전에 멈추는 응답(증거 폴더 밖의 덤프 경로)에도 붙습니다. 알림은 응답에만 넣고, 호출 기록 항목에는 실행 파일을 적지 않습니다. FINDEVIL_VOL이 가리킨 파일이 없고 다른 vol도 찾지 못하면 알림을 붙이지 않고 전처럼 답합니다(`vol` not installed on PATH). 같은 탐색 안의 `vol`에서 `vol.py`로 넘어가는 갈래는 다른 위치가 아니라 다른 이름이라 그대로 둡니다. 이 패치는 linux_memory.py의 모듈 앞부분과 데코레이터 줄만 바꾸므로 coverage-failed-runs.patch와 어느 차례로든 함께 적용됩니다.
+
+ioc-cache-id.patch:
+  title: "bulk_ioc_lookup names the IOC cache it judged against, in its answer and its audit entry"
+  title_ko: "bulk_ioc_lookup이 판정에 쓴 IOC 캐시를 응답과 호출 기록 항목에 적음"
+  summary: |
+    bulk_ioc_lookup judges public IPs, domains and hashes against the bundled
+    IOC cache (data/threat_intel.json), which _load_cache reads once and keeps
+    for the life of the server process (lru_cache).
+
+    - Before: the answer gives each hit's source and the audit log entry
+      (audit.json) keeps text_len and the counts. Neither names the cache, its
+      last_updated date or its content, so once the cache changes nothing
+      shows which cache an earlier verdict came from.
+    - After: the cache is read once as before, and the SHA-256 of the bytes
+      read is computed then, with the path, the cache's _metadata.last_updated
+      and the time it was loaded. When the call looked anything up, the
+      answer ends with a line naming that cache, and the entry keeps the same
+      values in a new reference_data field, apart from params and
+      result_summary.
+    - The hash is of the content the lookups used: a server that loaded the
+      cache before the file changed keeps naming the content it loaded, not
+      the file as it is now.
+    - When the cache could not be read or parsed, the line and the entry say
+      so (error), so a run where every lookup missed because the cache was
+      unusable is told apart from one that found nothing.
+    - The verdicts, params, result_summary and the other tools' entries do not
+      change. A call that looked nothing up (only private IPs, URLs or nothing)
+      gets no line and no reference_data.
+  summary_ko: |
+    bulk_ioc_lookup은 공개 IP, 도메인, 해시를 묶음 IOC 캐시(data/threat_intel.json)로 판정합니다. 이 캐시는 _load_cache가 한 번 읽어 서버 프로세스가 도는 동안 다시 씁니다(lru_cache).
+
+    - 수정 전: 응답에는 일치 항목마다 source만, 호출 기록(audit.json) 항목에는 text_len과 건수만 남습니다. 어느 쪽에도 캐시의 이름, last_updated 날짜, 내용이 없어, 캐시가 바뀐 뒤에는 앞의 판정이 어느 캐시로 나왔는지 알 수 없습니다.
+    - 수정 후: 캐시는 전처럼 한 번 읽고, 그때 읽은 바이트의 SHA-256을 경로, 캐시의 _metadata.last_updated, 불러온 시각과 함께 만듭니다. 조회를 한 호출이면 응답 끝에 그 캐시를 적은 줄이 붙고, 항목에는 같은 값이 params, result_summary와 따로 새 칸 reference_data에 들어갑니다.
+    - 해시는 조회에 쓴 내용의 것입니다. 파일이 바뀌기 전에 캐시를 불러 둔 서버는 지금의 파일이 아니라 불러온 내용을 계속 적습니다.
+    - 캐시를 읽거나 해석하지 못했으면 그 줄과 항목에 그 사실(error)을 적습니다. 그래서 캐시를 쓸 수 없어 모든 조회가 빗나간 실행과 찾은 것이 없는 실행이 구별됩니다.
+    - 판정, params, result_summary, 다른 도구의 항목은 바뀌지 않습니다. 아무것도 조회하지 않은 호출(사설 IP, URL만 있거나 IOC가 없는 글)에는 줄과 reference_data가 붙지 않습니다.
+  changes:
+    - "threat_intel.py: _load_cache_with_id reads the cache once and keeps, with it, the SHA-256 of the bytes read, the path, last_updated and the load time; _load_cache returns its cache"
+    - "bulk_ioc_lookup: names that cache at the end of the answer and passes it to _audit as reference_data when it looked anything up"
+    - "server.py _audit: takes an optional reference_data and writes it to the entry after result_summary"
+  changes_ko:
+    - "threat_intel.py: _load_cache_with_id가 캐시를 한 번 읽고, 읽은 바이트의 SHA-256, 경로, last_updated, 불러온 시각을 함께 둠. _load_cache는 그 캐시를 돌려줌"
+    - "bulk_ioc_lookup: 조회를 했으면 응답 끝에 그 캐시를 적고 _audit에 reference_data로 넘김"
+    - "server.py _audit: reference_data를 선택으로 받아 항목의 result_summary 뒤에 적음"
+  known_issues: |
+    get_audit_trail shows only params and result_summary, so reference_data is
+    in audit.json and not in its listing. The cache is one file, so the patch names
+    one item; it does not report which entries of the cache a verdict used.
+    The patch changes _audit, as audit-every-call, audit-executed-commands,
+    audit-append-whole-line and coverage-failed-runs do, and the _audit call
+    of bulk_ioc_lookup next to the params line audit-received-args changes, so
+    it does not apply on top of those five as it is (in either order); the
+    changes are on neighbouring lines and do not depend on each other. It
+    applies with the other findevil patches in either order.
+  known_issues_ko: |
+    get_audit_trail은 params와 result_summary만 보여 주므로, reference_data는 audit.json에 있고 그 목록에는 나오지 않습니다. 캐시는 파일 하나라서 항목도 하나이며, 판정이 캐시의 어느 항목을 썼는지는 적지 않습니다. 이 패치는 audit-every-call, audit-executed-commands, audit-append-whole-line, coverage-failed-runs처럼 _audit를 바꾸고, audit-received-args가 바꾸는 params 줄 바로 옆의 bulk_ioc_lookup _audit 호출을 바꾸므로, 이 다섯과는 지금 그대로 어느 차례로도 겹쳐 적용되지 않습니다. 바뀌는 곳이 이웃한 줄일 뿐 서로에 기대지는 않습니다. 다른 findevil 패치와는 어느 차례로든 함께 적용됩니다.
