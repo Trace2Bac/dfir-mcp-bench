@@ -1,0 +1,38 @@
+diff --git a/src/findevil/server.py b/src/findevil/server.py
+index 515efeb..98f532b 100644
+--- a/src/findevil/server.py
++++ b/src/findevil/server.py
+@@ -343,13 +343,29 @@ def hexdump(path: str, offset: int = 0, length: int = 512) -> str:
+         return f"File not found: {path}"
+ 
+     length = min(length, 4096)
++    params = {"path": path, "offset": offset, "length": length}
+ 
+-    output = _run_tool(
+-        ["xxd", "-s", str(offset), "-l", str(length), str(validated)],
+-        timeout=30,
++    # Read the region once: the dump and the recorded size come from these bytes.
++    # As xxd -s and -l, a negative offset counts from the end of the file and
++    # a negative length reads to the end.
++    try:
++        with open(validated, "rb") as f:
++            f.seek(offset, os.SEEK_END if offset < 0 else os.SEEK_SET)
++            start = f.tell()
++            data = f.read(length if length >= 0 else -1)
++    except OSError as e:
++        _audit("hexdump", params, f"size unknown: {e}")
++        return f"\n[STDERR]: {e}"
++
++    # _run_tool passes no stdin, so xxd is run here on the bytes read.
++    result = subprocess.run(
++        ["xxd", "-o", str(start)], input=data, capture_output=True, timeout=30
+     )
++    output = result.stdout.decode(errors="replace")
++    if result.returncode != 0:
++        output += f"\n[STDERR]: {result.stderr.decode(errors='replace')}"
+ 
+-    _audit("hexdump", {"path": path, "offset": offset, "length": length}, f"{length} bytes")
++    _audit("hexdump", params, f"{len(data)} bytes")
+     return output
+ 
+ 

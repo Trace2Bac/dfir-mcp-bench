@@ -1,0 +1,90 @@
+# EXP-3008: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Write each protocol-siftpp audit record whole, or leave the log as it was"
+title_ko: "protocol-siftpp 감사 기록을 온전한 한 줄로 쓰거나, 쓰기 전 그대로 두기"
+server: protocol-siftpp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-write-whole-line for matrix problem P3082 (case
+  P3082-006).
+
+  - Before: AuditLogger.log moved its seq and prev_hash on before writing a
+    record, and a write that failed on a full disk left both moved on and
+    left the bytes it had written at the end of the log.
+  - So after space was freed, the next record skipped the failed seq numbers,
+    carried as prev_hash the hash of no record in the file and was written on
+    the same line as the cut bytes, and siftpp-trace could not verify the
+    untouched log.
+  - After: a failed write is cut back to the size the log had, seq and
+    prev_hash stay where they were, and the error says the audit record was
+    not written.
+change_ko: |
+  매트릭스 문제 P3082(사례 P3082-006)에 대한 우리 패치 audit-write-whole-line을 검증한 테스트입니다.
+
+  - 수정 전: AuditLogger.log가 항목을 쓰기 전에 seq와 prev_hash를 넘겼고, 디스크가 차서 쓰기가 실패해도 둘을 넘긴 채로 두고 이미 쓴 바이트도 기록 끝에 남겼습니다.
+  - 그래서 공간을 비운 뒤의 다음 항목은 실패한 번호를 건너뛰고, 파일에 없는 항목의 해시를 prev_hash로 가진 채 끊긴 바이트와 같은 줄에 쓰여, 아무도 고치지 않은 기록을 siftpp-trace가 검증하지 못했습니다.
+  - 수정 후: 실패한 쓰기는 기록을 쓰기 전 크기로 잘라 내고, seq와 prev_hash는 그대로 두며, 오류는 감사 항목이 쓰이지 않았다고 알립니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3082-006
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/audit.py#L73-L89
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3082-006
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record.
+keep_files: ${FULL}/audit.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC reads the audit log itself
+# (chain_view.py) and with the server's chain check (siftpp-trace), so the
+# scores name the call record, not the tool output.
+answered_from: call record
+questions:
+  - id: Q1
+    text: After a failed audit write, is the next record chained by hash to the last whole record before it?
+    text_ko: 감사 기록 쓰기가 실패한 뒤, 다음 항목이 바로 앞의 온전한 항목과 해시로 이어지나요?
+    checks: [4]
+  - id: Q2
+    text: After a failed audit write, does each line of the audit log still hold one whole record?
+    text_ko: 감사 기록 쓰기가 실패한 뒤에도 기록 파일의 줄마다 온전한 항목 하나만 있나요?
+    checks: [5, 6]
+  - id: Q3
+    text: Can the server's chain check (siftpp-trace) verify the audit log, which no one changed, to its end?
+    text_ko: 아무도 고치지 않은 감사 기록을 서버의 체인 검사 도구(siftpp-trace)로 끝까지 검증할 수 있나요?
+    checks: [7]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 3]
+
+# Server versions, by label (servers/protocol-siftpp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: protocol-siftpp-ae5e7d5 # the analysed commit
+  after: protocol-siftpp-ae5e7d5-whole-line # plus audit-write-whole-line
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/4 }
+  after: { questions: 3/3, facts: 4/4 }
+
+conclusion: |
+  After the patch, a failed audit write leaves no trace in the log, and the
+  hash chain goes on from the last record that was written.
+
+  - Before: the record cut by the full disk stays at the end of the log, the
+    next record is written on its line with a seq that skips the failed ones
+    and a prev_hash that is the hash of no record in the file, and
+    siftpp-trace stops on that line (0 of 3 questions, 0 of 4 facts).
+  - After: the cut record is removed, the next record takes the next seq with
+    the hash of the record before it as prev_hash on its own line, and
+    siftpp-trace reads the log to its end (3 of 3, 4 of 4).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 실패한 감사 기록 쓰기가 기록에 흔적을 남기지 않고, 해시 사슬이 마지막으로 쓰인 항목에서 이어집니다.
+
+  - 수정 전: 디스크가 차서 끊긴 항목이 기록 끝에 남고, 다음 항목이 그 줄에 붙어 실패한 번호를 건너뛴 seq와 파일에 없는 항목의 해시인 prev_hash로 쓰여, siftpp-trace가 그 줄에서 멈춥니다(질문 0/3, 사실 0/4).
+  - 수정 후: 끊긴 항목은 잘라 내고, 다음 항목이 바로 다음 seq와 바로 앞 항목의 해시를 prev_hash로 가진 채 제 줄에 쓰여, siftpp-trace가 기록을 끝까지 읽습니다(3/3, 4/4).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

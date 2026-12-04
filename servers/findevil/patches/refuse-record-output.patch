@@ -1,0 +1,54 @@
+diff --git a/src/findevil/server.py b/src/findevil/server.py
+index 515efeb..acf22d4 100644
+--- a/src/findevil/server.py
++++ b/src/findevil/server.py
+@@ -28,6 +28,10 @@ EVIDENCE_DIR = Path(os.environ.get("FINDEVIL_EVIDENCE_DIR", "./evidence")).resol
+ LOGS_DIR = Path(os.environ.get("FINDEVIL_LOGS_DIR", "./logs")).resolve()
+ LOGS_DIR.mkdir(parents=True, exist_ok=True)
+ 
++# Call records the server keeps in LOGS_DIR; tool output must not be written over them.
++AUDIT_FILE = "audit.json"
++RECORD_FILES = (AUDIT_FILE, "get_audit_trail_invocations.jsonl")
++
+ # ---------------------------------------------------------------------------
+ # Logging — every tool call is recorded for the audit trail
+ # ---------------------------------------------------------------------------
+@@ -40,7 +44,7 @@ audit_logger.propagate = False  # don't bubble to root logger
+ # by tool modules). Without this check, the handler is registered twice and
+ # every audit entry gets written twice.
+ if not audit_logger.handlers:
+-    _handler = logging.FileHandler(LOGS_DIR / "audit.json")
++    _handler = logging.FileHandler(LOGS_DIR / AUDIT_FILE)
+     _handler.setFormatter(logging.Formatter("%(message)s"))
+     audit_logger.addHandler(_handler)
+ 
+diff --git a/src/findevil/tools/fim.py b/src/findevil/tools/fim.py
+index 9d9a198..4a33262 100644
+--- a/src/findevil/tools/fim.py
++++ b/src/findevil/tools/fim.py
+@@ -275,6 +275,9 @@ def _resolve_output_path(output_file: str) -> Path:
+     a user (or prompt-injected tool arg) could tell baseline_create to
+     write its JSON output over an evidence file, violating the
+     "no-write-to-evidence" architectural guarantee.
++
++    Also refuses the server's call record files (server.RECORD_FILES in
++    LOGS_DIR), so the baseline cannot replace the audit trail.
+     """
+     from findevil import server
+ 
+@@ -284,6 +287,15 @@ def _resolve_output_path(output_file: str) -> Path:
+     if not p.is_absolute():
+         p = Path.cwd() / p
+     resolved = p.resolve()
++    for name in server.RECORD_FILES:
++        record = server.LOGS_DIR.resolve() / name
++        if resolved == record or (
++            resolved.exists() and record.exists() and resolved.samefile(record)
++        ):
++            raise ValueError(
++                f"baseline output path {output_file} resolves to the server's "
++                f"call record ({record}); refusing to write over it."
++            )
+     evidence_resolved = server.EVIDENCE_DIR.resolve()
+     try:
+         resolved.relative_to(evidence_resolved)

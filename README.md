@@ -34,10 +34,13 @@ checks/<problem>/           a test run the same way on every server, see checks/
 cases/<id>/                 a test: questions, tools, scripted calls, briefing; names its dataset
 datasets/<id>/              where the evidence comes from and how it is fetched or built
 servers/<server>/           mulder, findevil, trudi
-  variants/<name>.env       a server version: base image by digest, commit SHA, patches
+  variants/<name>.env       a server version: base image by digest, commit SHA, patches;
+                            with ON=<variant>, that variant's image plus the patches only
   patches/                  diffs applied on top of the commit
   patches.yaml              what each patch, or change already upstream, does
   Dockerfile                base image + source at the commit + patches + runner
+  overlay.env               where the image runs the server's source, for ON= variants
+servers/overlay.Dockerfile  an ON= variant: patches applied in place to the ON variant's image
 runner/bench/               the bench-runner harness, the Claude Code import and the review tools
 docs/                       how runs are reviewed; docs/ko/ the Korean version
 web/                        the results site (Docusaurus), built from experiments/

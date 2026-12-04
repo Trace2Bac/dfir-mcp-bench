@@ -1,0 +1,91 @@
+# EXP-3002: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Record every tool call protocol-siftpp receives"
+title_ko: "protocol-siftpp가 받은 도구 호출을 모두 호출 기록에 남기기"
+server: protocol-siftpp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-every-call for matrix problem P3075 (case
+  P3075-008).
+
+  - Before: the audit log got an entry only when VolatilityRunner.run had
+    run Volatility and passed its checks, or when verify_integrity ran.
+  - So calls of evidence_metadata, calls refused before a tool function ran,
+    calls ended by the server's own checks and a call ended after Volatility
+    had run left no entry at all.
+  - After: every tool call the server receives leaves a call entry with the
+    tool name, the arguments as received and how the call ended.
+change_ko: |
+  매트릭스 문제 P3075(사례 P3075-008)에 대한 우리 패치 audit-every-call을 검증한 테스트입니다.
+
+  - 수정 전: VolatilityRunner.run이 Volatility를 실행하고 검사를 통과했을 때와 verify_integrity를 실행했을 때만 감사 기록에 항목이 남았습니다.
+  - 그래서 evidence_metadata 호출, 도구 함수에 이르기 전에 거부된 호출, 서버의 검사에서 끝난 호출, Volatility를 실행한 뒤에 끝난 호출은 기록에 항목이 하나도 없었습니다.
+  - 수정 후: 서버가 받은 도구 호출마다 도구 이름, 받은 그대로의 인자, 끝난 결과를 적은 call 항목이 남습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3075-008
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/mcp_server/volatility.py#L189-L192
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3075-008
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record.
+keep_files: ${DB_DIR}/audit.jsonl
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC's steps read the audit log
+# itself, so the scores name the call record, not the tool output.
+# PoC check 25 (windows.pslist is nowhere in the audit log) is a scene of
+# P3199, the command the call ran, which this patch does not change; it is in
+# no question and not a normal check.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Can the call record tell how many times evidence_metadata was called?
+    text_ko: 호출 기록으로 evidence_metadata를 몇 번 불렀는지 알 수 있나요?
+    checks: [3, 4, 5]
+  - id: Q2
+    text: Can the call record tell which calls were refused before a tool function ran (the unknown tool vol_filescan, vol_dlllist with pid "lsass.exe")?
+    text_ko: 호출 기록으로 도구 함수에 이르기 전에 거부된 호출(없는 도구 vol_filescan, pid가 "lsass.exe"인 vol_dlllist)을 알 수 있나요?
+    checks: [9, 10, 11, 12]
+  - id: Q3
+    text: Can the call record tell which calls the server's checks ended (a negative pid, the image changed before the run, a session whose image is missing)?
+    text_ko: 호출 기록으로 서버의 검사에서 끝난 호출(음수 pid, 실행 전 증거 변경, 증거가 없는 세션)을 알 수 있나요?
+    checks: [17, 18, 19]
+  - id: Q4
+    text: Can the call record tell that a vol_pslist call ended at the check after Volatility had run?
+    text_ko: 호출 기록으로 Volatility를 실행한 뒤의 검사에서 끝난 vol_pslist 호출이 있었는지 알 수 있나요?
+    checks: [24]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 6, 7, 8, 13, 14, 15, 16, 20, 21, 22, 23]
+
+# Server versions, by label (servers/protocol-siftpp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: protocol-siftpp-ae5e7d5 # the analysed commit
+  after: protocol-siftpp-ae5e7d5-audit-calls # plus audit-every-call
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/4, facts: 0/11 }
+  after: { questions: 4/4, facts: 11/11 }
+
+conclusion: |
+  After the patch, every tool call the server receives is in the call record.
+
+  - Before: only calls that ran Volatility and passed its checks, and the
+    integrity check, leave an entry; evidence_metadata, refused calls and
+    calls ended by a check are missing (0 of 4 questions, 0 of 11 facts).
+  - After: each call leaves a call entry with its tool name, the arguments as
+    received and how it ended, refused and failed calls included (4 of 4, 11
+    of 11).
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 서버가 받은 도구 호출이 모두 호출 기록에 남습니다.
+
+  - 수정 전: Volatility를 실행하고 검사를 통과한 호출과 무결성 검증만 항목을 남기고, evidence_metadata, 거부된 호출, 검사에서 끝난 호출은 빠집니다(질문 0/4, 사실 0/11).
+  - 수정 후: 거부되거나 실패한 호출을 포함해 호출마다 도구 이름, 받은 그대로의 인자, 끝난 결과를 적은 call 항목이 남습니다(4/4, 11/11).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

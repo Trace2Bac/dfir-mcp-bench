@@ -1,0 +1,49 @@
+diff --git a/src/protocol_siftpp/mcp_server/server.py b/src/protocol_siftpp/mcp_server/server.py
+index 776c0e9..1d75741 100644
+--- a/src/protocol_siftpp/mcp_server/server.py
++++ b/src/protocol_siftpp/mcp_server/server.py
+@@ -23,7 +23,29 @@ from mcp.server.fastmcp import FastMCP
+ from ..audit import AuditLogger
+ from .volatility import READ_ONLY_PLUGINS, EvidenceGuard, VolatilityRunner
+ 
+-mcp = FastMCP("protocol-siftpp-readonly")
++# One audit log from server start, so a call is recorded even when no
++# evidence image could be opened.
++_audit = AuditLogger(os.environ.get("SIFTPP_AUDIT_LOG", "analysis/audit.jsonl"))
++_agent = os.environ.get("SIFTPP_AGENT", "investigator")
++
++
++class _AuditedFastMCP(FastMCP):
++    """Record every tools/call received: the tool name, the arguments as
++    received and how the call ended (unknown names and argument validation
++    errors are raised inside call_tool)."""
++
++    async def call_tool(self, name, arguments):
++        try:
++            result = await super().call_tool(name, arguments)
++        except BaseException as exc:
++            _audit.log("call", agent=_agent, tool=name, arguments=arguments,
++                       ok=False, error=f"{type(exc).__name__}: {exc}")
++            raise
++        _audit.log("call", agent=_agent, tool=name, arguments=arguments, ok=True)
++        return result
++
++
++mcp = _AuditedFastMCP("protocol-siftpp-readonly")
+ 
+ _runner: VolatilityRunner | None = None
+ 
+@@ -32,11 +54,10 @@ def _build_runner() -> VolatilityRunner:
+     evidence = os.environ.get("SIFTPP_EVIDENCE")
+     if not evidence:
+         raise RuntimeError("Set SIFTPP_EVIDENCE to the path of the memory image")
+-    audit = AuditLogger(os.environ.get("SIFTPP_AUDIT_LOG", "analysis/audit.jsonl"))
+     runner = VolatilityRunner(
+         guard=EvidenceGuard.open(evidence),
+-        audit=audit,
+-        agent=os.environ.get("SIFTPP_AGENT", "investigator"),
++        audit=_audit,
++        agent=_agent,
+         offline=os.environ.get("SIFTPP_VOL_OFFLINE") == "1",
+     )
+     runner.session_start()

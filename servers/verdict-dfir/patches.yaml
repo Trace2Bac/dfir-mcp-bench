@@ -1,0 +1,46 @@
+# Changes to verdict-dfir that the experiments test, one entry each: what it
+# changes and why. Shown on the site's patch pages next to the diff. Same
+# format as servers/findevil/patches.yaml.
+
+audit-verify-before-write.patch:
+  title: "The audit log is verified before a record is appended or the log is sealed"
+  title_ko: "감사 기록에 이어 쓰거나 봉인하기 전에 기록을 검증함"
+  summary: |
+    verdict-dfir keeps a hash-chained audit log (audit.jsonl): each line holds
+    the SHA-256 of the line before it. The recording tools (audit_append,
+    pool_handoff and others) open the log on every call through AuditLog, and
+    manifest_finalize seals it into a signed manifest through build_manifest.
+    AuditLog.verify replays the chain, but only audit_verify and
+    manifest_verify called it.
+
+    - Before: opening the log read only the last line's hash and the line
+      count. A record edited in place between calls went unnoticed: new
+      records were appended after it, and manifest_finalize signed the broken
+      chain and answered success.
+    - After: AuditLog.append and build_manifest call AuditLog.verify first.
+      When the chain does not verify, nothing is appended or sealed, and the
+      tool answers with an error that names the log and the first break.
+    - The log is still opened as before, so audit_verify still answers ok
+      false with the break instead of failing. A missing log is still a new,
+      empty log.
+  summary_ko: |
+    verdict-dfir는 해시로 이어진 감사 기록(audit.jsonl)을 둡니다. 각 줄은 앞 줄의 SHA-256을 담습니다. 기록 도구(audit_append, pool_handoff 등)는 호출마다 AuditLog로 기록을 열고, manifest_finalize는 build_manifest로 기록을 서명한 manifest에 봉인합니다. 체인을 다시 계산하는 AuditLog.verify가 있지만 audit_verify와 manifest_verify만 불렀습니다.
+
+    - 수정 전: 기록을 열 때 마지막 줄의 해시와 줄 수만 읽었습니다. 호출 사이에 고친 줄을 알아채지 못해, 그 뒤에 새 기록이 이어 쓰였고 manifest_finalize는 끊긴 체인을 서명하고 성공으로 답했습니다.
+    - 수정 후: AuditLog.append와 build_manifest가 먼저 AuditLog.verify를 부릅니다. 체인이 검증되지 않으면 이어 쓰지도 봉인하지도 않고, 기록 파일과 처음 끊긴 곳을 적은 오류로 답합니다.
+    - 기록을 여는 단계는 그대로라 audit_verify는 실패하지 않고 전처럼 끊긴 곳과 함께 ok false로 답합니다. 없는 기록 파일은 전처럼 새 빈 기록입니다.
+  changes:
+    - "AuditLog.append: verify the existing chain first, and append nothing when it does not verify"
+    - "build_manifest: verify the audit chain first, and seal nothing when it does not verify"
+  changes_ko:
+    - "AuditLog.append: 먼저 지금 체인을 검증하고, 검증되지 않으면 이어 쓰지 않음"
+    - "build_manifest: 먼저 감사 기록 체인을 검증하고, 검증되지 않으면 봉인하지 않음"
+  known_issues: |
+    Every append replays the whole log, so appending takes longer as the log
+    grows. The check uses only what is in the log: a log with its last lines
+    cut off, or rewritten from the start with new hashes, still verifies
+    (matrix problem P3083, case P3084-003); keeping the last hash and the
+    record count outside the log is not part of this patch. Once a log is
+    broken, no tool can append to it until it is repaired.
+  known_issues_ko: |
+    이어 쓸 때마다 기록 전체를 다시 계산하므로 기록이 길어질수록 이어 쓰기가 느려집니다. 검증은 기록 안의 값만 씁니다. 끝 줄을 지운 기록이나 처음부터 해시를 다시 계산해 쓴 기록은 여전히 검증을 통과합니다(매트릭스 문제 P3083, 사례 P3084-003). 마지막 해시와 항목 수를 기록 밖에 두는 일은 이 패치에 들지 않습니다. 기록이 한번 끊기면 복구하기 전까지 어떤 도구도 그 기록에 이어 쓸 수 없습니다.

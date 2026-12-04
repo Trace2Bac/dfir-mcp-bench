@@ -1,0 +1,100 @@
+# Changes to cyber-incident-triage that the experiments test, one entry each:
+# what it changes and why. Shown on the site's patch pages next to the diff.
+# Same format as servers/mulder/patches.yaml.
+
+kape-one-operation-id.patch:
+  title: "kape_parse_artifact gives its log entries and its response one ID"
+  title_ko: "kape_parse_artifact가 기록 항목과 응답에 같은 ID 하나를 씀"
+  summary: |
+    kape_parse_artifact runs a KAPE module, writes an entry to the KAPE log
+    (kape_operations.log) before the run and another after it, and answers
+    with an Operation Hash.
+
+    - Before: the response's Operation Hash was a hash of the module, the
+      file and the current time, made in the tool and kept nowhere. Each log
+      entry got its own OPERATION ID, a hash of the time in whole seconds and
+      the command, made in log_kape_operation. The value in the response was
+      in no entry, and the two entries of one call got different IDs when the
+      run crossed a second, or the same ID as another call with the same
+      command in the same second.
+    - After: kape_parse_artifact makes one random 16-hex-digit ID when the run
+      starts, passes it to log_kape_operation for both entries, and puts the
+      same value in the response's Operation Hash.
+    - log_kape_operation takes the ID as an optional operation_id; a caller
+      that passes none (get_kape_modules_catalog) gets a new random ID per
+      entry in place of the time-and-command hash.
+    - The ID keeps its form (16 lowercase hex digits), and the log entries,
+      the response and audit_kape_operations otherwise stay the same.
+  summary_ko: |
+    kape_parse_artifact는 KAPE 모듈을 실행하고, 실행 전과 후에 KAPE 실행 기록(kape_operations.log)에 항목을 하나씩 적은 뒤 Operation Hash를 담아 응답합니다.
+
+    - 수정 전: 응답의 Operation Hash는 도구가 모듈, 파일, 현재 시각으로 만든 해시였고 어디에도 저장되지 않았습니다. 기록 항목의 OPERATION ID는 log_kape_operation이 항목을 쓸 때마다 초 단위 시각과 명령으로 따로 만들었습니다. 그래서 응답의 값은 어느 항목에도 없었고, 한 호출의 두 항목은 실행이 초를 넘기면 서로 다른 ID를, 같은 초에 같은 명령을 실행한 다른 호출과는 같은 ID를 받았습니다.
+    - 수정 후: kape_parse_artifact가 실행을 시작할 때 16자리 16진수 난수 ID 하나를 정해 두 항목을 쓸 때 log_kape_operation에 넘기고, 응답의 Operation Hash에도 같은 값을 적습니다.
+    - log_kape_operation은 ID를 선택 인자 operation_id로 받습니다. 넘기지 않는 호출(get_kape_modules_catalog)은 시각과 명령의 해시 대신 항목마다 새 난수 ID를 받습니다.
+    - ID의 꼴(소문자 16진수 16자리)은 그대로이고, 기록 항목과 응답, audit_kape_operations는 그 밖에 바뀌지 않습니다.
+  changes:
+    - "kape_parse_artifact: make one random ID per call and use it for both log entries and the response's Operation Hash"
+    - "log_kape_operation: take the call's ID as operation_id; make a random one when none is given, not one from the time and command"
+  changes_ko:
+    - "kape_parse_artifact: 호출마다 난수 ID 하나를 정해 두 기록 항목과 응답의 Operation Hash에 씀"
+    - "log_kape_operation: 호출의 ID를 operation_id로 받고, 없으면 시각과 명령 대신 난수로 만듦"
+  known_issues: |
+    A random 64-bit ID makes a clash between writers of the same log unlikely
+    rather than impossible; nothing checks the log for it. The two entries of
+    a call still carry no mark of which is the start and which the end, and
+    the first entry still passes its arguments in the wrong places
+    (return_code "", error 0); recording the result is matrix problem P3081,
+    not this patch.
+  known_issues_ko: |
+    64비트 난수 ID는 같은 기록을 쓰는 주체 사이의 겹침을 아주 드물게 만들 뿐 없다고 보장하지는 않고, 기록에서 겹침을 확인하지도 않습니다. 한 호출의 두 항목에는 여전히 시작과 끝을 가르는 표시가 없고, 첫 항목은 인자를 엇갈린 자리에 넘깁니다(return_code "", error 0). 결과 기록은 매트릭스 문제 P3081의 몫이고 이 패치의 범위가 아닙니다.
+
+log-call-outcome.patch:
+  title: "analyze_sqlite_database and crack_hash record how each call ended"
+  title_ko: "analyze_sqlite_database와 crack_hash가 호출이 어떻게 끝났는지 기록함"
+  summary: |
+    Every call gets a "Tool called" line in the server log
+    (logs/mcp_server_<start time>.log) before its handler runs. crack_hash
+    also writes a START line to the operations log
+    (operations_logs/operations_<date>.log) before it checks its input.
+
+    - Before: analyze_sqlite_database returned most of its errors ("ERROR:
+      table_name parameter required ...") and all of its results without a
+      log line, so a failed call and a successful one left the same lines in
+      the server log. crack_hash returned from its configuration and input
+      checks (unknown mode name, missing wordlist, missing rules) with no line
+      after its START, so the operations log could not say whether the call
+      had ended or why.
+    - After: each return of analyze_sqlite_database that wrote no line writes
+      one where the result is made: "analyze_sqlite_database failed: <first
+      line of the error it returns>" at ERROR level, or
+      "analyze_sqlite_database <operation> completed". The returns that
+      already logged their reason (access denied, extraction and validation
+      errors, an exception) are unchanged.
+    - Each return of crack_hash after its START line writes "ERROR |
+      crack_hash | <first line of the error, without ERROR:>" to the
+      operations log, with the tool's name in the tool field.
+    - The responses do not change, and crack_hash still stops at the same
+      checks before hashcat would run.
+  summary_ko: |
+    모든 호출은 처리기가 돌기 전에 서버 로그(logs/mcp_server_<시작 시각>.log)에 "Tool called" 줄을 남깁니다. crack_hash는 입력을 검사하기 전에 작업 기록(operations_logs/operations_<날짜>.log)에도 START 줄을 씁니다.
+
+    - 수정 전: analyze_sqlite_database는 오류 대부분("ERROR: table_name parameter required ...")과 모든 결과를 기록 줄 없이 돌려줘, 실패한 호출과 성공한 호출이 서버 로그에 같은 줄만 남겼습니다. crack_hash는 설정과 입력 검사(모르는 모드 이름, 없는 단어 목록, 없는 규칙 파일)에서 START 뒤에 아무 줄도 없이 돌아가, 작업 기록으로는 호출이 끝났는지, 왜 끝났는지 알 수 없었습니다.
+    - 수정 후: analyze_sqlite_database의 반환 가운데 기록 줄이 없던 것은 결과를 만드는 그 자리에서 한 줄을 씁니다. 오류면 ERROR 수준으로 "analyze_sqlite_database failed: <돌려주는 오류의 첫 줄>"을, 결과면 "analyze_sqlite_database <작업> completed"를 적습니다. 이미 이유를 기록하던 반환(접근 거부, 추출 오류와 검사 오류, 예외)은 그대로입니다.
+    - crack_hash는 START 줄 뒤의 반환마다 작업 기록에 "ERROR | crack_hash | <ERROR:를 뺀 오류의 첫 줄>"을 도구 이름 칸에 도구 이름을 넣어 씁니다.
+    - 응답은 바뀌지 않고, crack_hash는 여전히 hashcat을 실행하기 전의 같은 검사에서 멈춥니다.
+  changes:
+    - "analyze_sqlite_database: log the error it returns, or the operation it completed, at each return that had no log line"
+    - "crack_hash: write an ERROR line with the reason to the operations log at each return after its START line"
+  changes_ko:
+    - "analyze_sqlite_database: 기록 줄이 없던 반환마다 돌려주는 오류나 마친 작업을 서버 로그에 적음"
+    - "crack_hash: START 줄 뒤의 반환마다 이유를 담은 ERROR 줄을 작업 기록에 씀"
+  known_issues: |
+    Only these two tools change. The other handlers that return "ERROR: ..."
+    texts without a log line still leave only "Tool called" in the server
+    log. The server-log lines carry no call ID, so a start and an end are
+    paired only by order. crack_hash's own success, timeout and exception
+    lines still pass the START entry (a dict) as the tool name, and its
+    success line is still written whatever hashcat's exit code (matrix case
+    P3081-015); neither is in this patch.
+  known_issues_ko: |
+    이 두 도구만 바뀝니다. 기록 줄 없이 "ERROR: ..." 글을 돌려주는 다른 처리기는 여전히 서버 로그에 "Tool called"만 남깁니다. 서버 로그의 줄에는 호출 ID가 없어 시작과 끝은 순서로만 짝지어집니다. crack_hash가 원래 쓰던 성공, 시간 초과, 예외 줄은 여전히 START 항목(dict)을 도구 이름 자리에 넘기고, 성공 줄은 hashcat의 종료 코드와 관계없이 씁니다(매트릭스 사례 P3081-015). 둘 다 이 패치에 들어 있지 않습니다.

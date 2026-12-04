@@ -1,0 +1,57 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..d777226 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -477,7 +477,19 @@ Example: anti_forensics(operation="detect_timestomping", path="/Windows")
+     if (name === "reset_investigation") {
+       const prevFindings = findings.size;
+       const prevHypotheses = hypotheses.size;
+-      const prevEntries = ledgerStore.getAllEntries().length;
++      const prevLedger = ledgerStore.getAllEntries();
++      const prevEntries = prevLedger.length;
++      // The range of the ledger being cleared, kept in the new ledger's first entry.
++      const firstCleared = prevLedger[0];
++      const lastCleared = prevLedger[prevEntries - 1];
++      const cleared = { findings: prevFindings, hypotheses: prevHypotheses, ledger_entries: prevEntries };
++      const clearedLedger = {
++        first_entry_id: firstCleared?.id ?? null,
++        first_timestamp: firstCleared?.timestamp ?? null,
++        last_entry_id: lastCleared?.id ?? null,
++        last_timestamp: lastCleared?.timestamp ?? null,
++        last_entry_hash: lastCleared ? hashEntry(lastCleared) : null,
++      };
+       capabilityGraph.reset();
+       methodology.reset();
+       disclosure.reset();
+@@ -485,10 +497,29 @@ Example: anti_forensics(operation="detect_timestomping", path="/Windows")
+       findings.clear();
+       hypotheses.clear();
+       ledgerStore.clear();
++      const resetEntry = createLedgerEntry({
++        tool: "reset_investigation",
++        toolParams: { ...toolParams, cleared, cleared_ledger: clearedLedger },
++        outputHash: hashData({ cleared, cleared_ledger: clearedLedger }),
++        rawOutputPath: "",
++        prevHash: getGenesisHash(),
++        capabilitiesHeld: capabilityGraph.getHeld(),
++        findingsProduced: [],
++        anomaliesFlagged: [],
++        durationMs: 0,
++        success: true,
++      });
++      const recorded = ledgerStore.append(resetEntry);
+       return { content: [{ type: "text" as const, text: JSON.stringify({
+         status: "RESET_COMPLETE",
+-        cleared: { findings: prevFindings, hypotheses: prevHypotheses, ledger_entries: prevEntries },
+-        message: "Investigation state reset. All findings, hypotheses, and ledger entries cleared. Ready for a new case.",
++        cleared,
++        cleared_ledger: clearedLedger,
++        ...(recorded.isOk()
++          ? { ledger_entry_id: resetEntry.id }
++          : { ledger_record_error: `The reset was not recorded in the new ledger: ${recorded.error.message}` }),
++        message: recorded.isOk()
++          ? "Investigation state reset. All findings, hypotheses, and ledger entries cleared. The new ledger starts with a reset_investigation entry recording what was cleared. Ready for a new case."
++          : "Investigation state reset. All findings, hypotheses, and ledger entries cleared, but the reset could not be recorded in the new ledger. Ready for a new case.",
+       }) }] };
+     }
+ 

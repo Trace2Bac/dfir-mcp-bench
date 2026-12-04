@@ -97,6 +97,28 @@ variant_image() {
     echo "dfir-mcp-bench/$(variant_server "$1"):$1"
 }
 
+# A variant with ON=<variant>: that variant's image with PATCHES applied to the
+# server's source in place (servers/overlay.Dockerfile, servers/<server>/overlay.env),
+# so the two images differ only by the patched files. The ON variant's image is
+# used as it is (built first only when missing), so building an ON variant never
+# rebuilds the image below it; the new image is labelled with its ID (bench.from).
+build_overlay() {
+    local v=$1 on server from user; shift
+    on=$(sed -n 's/^ON=\([^ #]*\).*/\1/p' "$(variant_file "$v")")
+    server=$(variant_server "$v")
+    [ "$(variant_server "$on")" = "$server" ] || { echo "$v: ON=$on is not a $server variant" >&2; return 1; }
+    [ -f "servers/$server/overlay.env" ] || {
+        echo "$v: $server has no servers/$server/overlay.env, so its variants are built from source (drop ON=)" >&2
+        return 1
+    }
+    docker image inspect "$(variant_image "$on")" >/dev/null 2>&1 || build "$on" -q >/dev/null || return 1
+    from=$(docker image inspect -f '{{.Id}}' "$(variant_image "$on")")
+    user=$(docker image inspect -f '{{.Config.User}}' "$(variant_image "$on")")
+    # shellcheck disable=SC1090,SC1091
+    (set -a; . "servers/$server/overlay.env"; . "$(variant_file "$v")"; set +a
+     docker build "$@" -f servers/overlay.Dockerfile         --build-arg FROM_IMAGE="$(variant_image "$on")" --build-arg SERVER="$server" --build-arg SRC="$SRC"         --build-arg CHECK="${CHECK:-}" --build-arg PATCHES="$PATCHES" --build-arg RUN_USER="${user:-root}"         --label bench.from="$from" --label bench.from_variant="$on" -t "$(variant_image "$v")" .)
+}
+
 # The command the scripted runner starts the variant's MCP server with;
 # ${DB_DIR} and ${EVIDENCE} are filled in by the runner.
 # shellcheck disable=SC2016
@@ -530,6 +552,9 @@ poc_options() {
 
 build() {
     local v=$1; shift
+    # A variant with ON=<variant> is built on that variant's image
+    # (build_overlay); the others from source by the server's Dockerfile.
+    if grep -q '^ON=' "$(variant_file "$v")"; then build_overlay "$v" "$@"; return; fi
     # shellcheck disable=SC1090
     (TARGET=; set -a; . "$(variant_file "$v")"; set +a
      docker build "$@" -f "servers/$(variant_server "$v")/Dockerfile" \

@@ -1,0 +1,193 @@
+diff --git a/handlers/database_handlers.py b/handlers/database_handlers.py
+index d79d96a..2221042 100644
+--- a/handlers/database_handlers.py
++++ b/handlers/database_handlers.py
+@@ -17,6 +17,16 @@ logger = logging.getLogger(__name__)
+ 
+ from .file_handlers import analyze_file_signature_and_suggest_tools
+ 
++def _failed(response):
++    """Log why analyze_sqlite_database failed, then return the response."""
++    logger.error(f"analyze_sqlite_database failed: {response[0].text.splitlines()[0]}")
++    return response
++
++def _completed(operation, response):
++    """Log that analyze_sqlite_database finished the operation, then return the response."""
++    logger.info(f"analyze_sqlite_database {operation} completed")
++    return response
++
+ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_name: str = None, sql_query: str = None, max_rows: int = 1000):
+     """Comprehensive SQLite database analysis for forensic investigations"""
+     
+@@ -36,10 +46,10 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+         try:
+             physical_db_path = extract_sqlite_database(db_path)
+             if not physical_db_path:
+-                return [TextContent(
++                return _failed([TextContent(
+                     type="text", 
+                     text=f"ERROR: Cannot access database file\n\nDatabase: {db_path}\nThe file may be corrupted or inaccessible. Check server logs for details."
+-                )]
++                )])
+             logger.info(f"Database ready for analysis: {physical_db_path}")
+         except Exception as e:
+             logger.error(f"Database access error: {e}")
+@@ -50,10 +60,10 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+         
+         db_file = Path(physical_db_path)
+         if not db_file.exists():
+-            return [TextContent(type="text", text=f"ERROR: Database file not found after extraction: {physical_db_path}")]
++            return _failed([TextContent(type="text", text=f"ERROR: Database file not found after extraction: {physical_db_path}")])
+         
+         if not db_file.is_file():
+-            return [TextContent(type="text", text=f"ERROR: Extracted path is not a file: {physical_db_path}")]
++            return _failed([TextContent(type="text", text=f"ERROR: Extracted path is not a file: {physical_db_path}")])
+         
+         source_image = {
+             "name": Path(prepared_info.get("image_path", "unknown")).stem,
+@@ -98,7 +108,7 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                 else:
+                     error_text += f"This file type requires specialized processing.\n"
+                 
+-                return [TextContent(type="text", text=error_text)]
++                return _failed([TextContent(type="text", text=error_text)])
+                 
+         except Exception as e:
+             logger.error(f"Database validation error: {e}")
+@@ -127,17 +137,17 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                 else:
+                     result += "No tables or views found in database.\n"
+                 
+-                return [TextContent(type="text", text=result)]
++                return _completed(operation, [TextContent(type="text", text=result)])
+             
+             elif operation == "describe_table":
+                 if not table_name:
+-                    return [TextContent(type="text", text="ERROR: table_name parameter required for describe_table operation")]
++                    return _failed([TextContent(type="text", text="ERROR: table_name parameter required for describe_table operation")])
+                 
+                 cursor.execute(f"PRAGMA table_info([{table_name}])")
+                 columns = cursor.fetchall()
+                 
+                 if not columns:
+-                    return [TextContent(type="text", text=f"ERROR: Table {table_name} not found")]
++                    return _failed([TextContent(type="text", text=f"ERROR: Table {table_name} not found")])
+                 
+                 cursor.execute(f"SELECT COUNT(*) FROM [{table_name}]")
+                 row_count = cursor.fetchone()[0]
+@@ -158,11 +168,11 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                     for idx in indexes:
+                         result += f"  {idx[1]}\n"
+                 
+-                return [TextContent(type="text", text=result)]
++                return _completed(operation, [TextContent(type="text", text=result)])
+             
+             elif operation == "query":
+                 if not sql_query:
+-                    return [TextContent(type="text", text="ERROR: sql_query parameter required for query operation")]
++                    return _failed([TextContent(type="text", text="ERROR: sql_query parameter required for query operation")])
+                 
+                 cursor.execute(sql_query)
+                 results = cursor.fetchmany(max_rows + 1)
+@@ -197,11 +207,11 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                 else:
+                     result += "\nNo results returned.\n"
+                 
+-                return [TextContent(type="text", text=result)]
++                return _completed(operation, [TextContent(type="text", text=result)])
+             
+             elif operation == "export_table":
+                 if not table_name:
+-                    return [TextContent(type="text", text="ERROR: table_name parameter required for export_table operation")]
++                    return _failed([TextContent(type="text", text="ERROR: table_name parameter required for export_table operation")])
+                 
+                 cursor.execute(f"SELECT * FROM [{table_name}] LIMIT {max_rows + 1}")
+                 results = cursor.fetchall()
+@@ -227,10 +237,10 @@ async def analyze_sqlite_database_handler(db_path: str, operation: str, table_na
+                 else:
+                     result = f"TABLE EXPORT\nTable: {table_name}\nRows Exported: 0\n\nTable is empty - no CSV file created.\n"
+                 
+-                return [TextContent(type="text", text=result)]
++                return _completed(operation, [TextContent(type="text", text=result)])
+             
+             else:
+-                return [TextContent(type="text", text=f"ERROR: Unknown operation {operation}. Valid operations: list_tables, describe_table, query, export_table")]
++                return _failed([TextContent(type="text", text=f"ERROR: Unknown operation {operation}. Valid operations: list_tables, describe_table, query, export_table")])
+         
+         finally:
+             conn.close()
+diff --git a/handlers/hash_cracking_handler.py b/handlers/hash_cracking_handler.py
+index cc6bb58..3c2fc88 100644
+--- a/handlers/hash_cracking_handler.py
++++ b/handlers/hash_cracking_handler.py
+@@ -138,14 +138,19 @@ async def crack_hash_handler(
+         "show_only": show_only
+     })
+     
++    def failed(response: List[TextContent]) -> List[TextContent]:
++        """Record why the call stopped after its START line, then return the response."""
++        log_operation_error("crack_hash", response[0].text.splitlines()[0].removeprefix("ERROR: "))
++        return response
++
+     try:
+         if not HASHCAT_ENABLED:
+-            return [TextContent(type="text", text="ERROR: Hashcat is not enabled in configuration\n\n"
+-                                                    "Enable it in config/config.yaml under 'hashcat' section.")]
++            return failed([TextContent(type="text", text="ERROR: Hashcat is not enabled in configuration\n\n"
++                                                    "Enable it in config/config.yaml under 'hashcat' section.")])
+         
+         if not os.path.exists(HASHCAT_EXE):
+-            return [TextContent(type="text", text=f"ERROR: Hashcat executable not found: {HASHCAT_EXE}\n\n"
+-                                                    f"Please update the path in config/config.yaml")]
++            return failed([TextContent(type="text", text=f"ERROR: Hashcat executable not found: {HASHCAT_EXE}\n\n"
++                                                    f"Please update the path in config/config.yaml")])
+         
+         result_text = "=" * 70 + "\n"
+         result_text += "HASH CRACKING - HASHCAT\n"
+@@ -155,9 +160,9 @@ async def crack_hash_handler(
+             common_modes = get_hashcat_modes()
+             hash_mode = common_modes.get(hash_mode_name.lower())
+             if not hash_mode:
+-                return [TextContent(type="text", text=f"ERROR: Unknown hash mode name: {hash_mode_name}\n\n"
++                return failed([TextContent(type="text", text=f"ERROR: Unknown hash mode name: {hash_mode_name}\n\n"
+                                                         f"Available modes:\n" + 
+-                                                        "\n".join(f"  - {k}: {v}" for k, v in common_modes.items()))]
++                                                        "\n".join(f"  - {k}: {v}" for k, v in common_modes.items()))])
+         
+         if not hash_mode:
+             detected_mode = detect_hash_mode(hash_value)
+@@ -165,11 +170,11 @@ async def crack_hash_handler(
+                 hash_mode = detected_mode
+                 result_text += f"🔍 Auto-detected hash mode: {hash_mode}\n\n"
+             else:
+-                return [TextContent(type="text", text="ERROR: Could not auto-detect hash mode.\n\n"
++                return failed([TextContent(type="text", text="ERROR: Could not auto-detect hash mode.\n\n"
+                                                         "Please specify hash_mode or hash_mode_name.\n\n"
+                                                         "Common modes:\n" +
+                                                         "\n".join(f"  - {k}: {v}" for k, v in get_hashcat_modes().items()) +
+-                                                        "\n\nRun 'hashcat --help' to see all available modes.")]
++                                                        "\n\nRun 'hashcat --help' to see all available modes.")])
+         
+         result_text += f"Hash Mode: {hash_mode}\n"
+         
+@@ -177,9 +182,9 @@ async def crack_hash_handler(
+             wordlist = DEFAULT_WORDLIST
+         
+         if not show_only and not os.path.exists(wordlist):
+-            return [TextContent(type="text", text=f"ERROR: Wordlist not found: {wordlist}\n\n"
++            return failed([TextContent(type="text", text=f"ERROR: Wordlist not found: {wordlist}\n\n"
+                                                     f"Available wordlists in config:\n" +
+-                                                    "\n".join(f"  - {k}: {v}" for k, v in HASHCAT_CONFIG.get('wordlists', {}).items()))]
++                                                    "\n".join(f"  - {k}: {v}" for k, v in HASHCAT_CONFIG.get('wordlists', {}).items()))])
+         
+         result_text += f"Wordlist: {Path(wordlist).name if not show_only else 'N/A (show only)'}\n"
+         
+@@ -205,7 +210,7 @@ async def crack_hash_handler(
+             cmd.append(wordlist)
+             if rules:
+                 if not os.path.exists(rules):
+-                    return [TextContent(type="text", text=f"ERROR: Rules file not found: {rules}")]
++                    return failed([TextContent(type="text", text=f"ERROR: Rules file not found: {rules}")])
+                 cmd.extend(['-r', rules])
+                 result_text += f"Rules: {Path(rules).name}\n"
+             

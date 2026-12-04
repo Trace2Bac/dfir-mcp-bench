@@ -1,0 +1,69 @@
+diff --git a/src/protocol_siftpp/audit.py b/src/protocol_siftpp/audit.py
+index 9ceda81..85645ec 100644
+--- a/src/protocol_siftpp/audit.py
++++ b/src/protocol_siftpp/audit.py
+@@ -41,6 +41,10 @@ def _canonical(record: dict[str, Any]) -> str:
+     return json.dumps(record, sort_keys=True, default=str, ensure_ascii=False)
+ 
+ 
++class AuditWriteError(OSError):
++    """An audit record could not be written; the log and chain are unchanged."""
++
++
+ class AuditLogger:
+     """Thread-safe append-only JSONL writer with a hash chain."""
+ 
+@@ -72,22 +76,49 @@ class AuditLogger:
+ 
+     def log(self, event: str, **fields: Any) -> dict[str, Any]:
+         with self._lock:
+-            self._seq += 1
++            seq = self._seq + 1
+             record: dict[str, Any] = {
+-                "seq": self._seq,
++                "seq": seq,
+                 "ts": datetime.now(timezone.utc).isoformat(),
+                 "event": event,
+                 **fields,
+                 "prev_hash": self._prev_hash,
+             }
+             record["hash"] = sha256_hex(self._prev_hash + _canonical(record))
++            line = json.dumps(record, default=str, ensure_ascii=False) + "\n"
++            try:
++                self._append(line.encode("utf-8"))
++            except OSError as exc:
++                raise AuditWriteError(
++                    f"audit log write failed, the {event} record was not "
++                    f"written to {self.path}: {exc}"
++                ) from exc
++            # Move the chain on only once the record is in the file.
++            self._seq = seq
+             self._prev_hash = record["hash"]
+-            with self.path.open("a", encoding="utf-8") as fh:
+-                fh.write(json.dumps(record, default=str, ensure_ascii=False) + "\n")
+             if self._echo:
+                 self._echo_line(record)
+             return record
+ 
++    def _append(self, data: bytes) -> None:
++        """Append one whole line, or leave the file as it was."""
++        fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
++        try:
++            size = os.fstat(fd).st_size
++            # End a cut last line first so this record is not joined to it.
++            if size and os.pread(fd, 1, size - 1) != b"\n":
++                data = b"\n" + data
++            try:
++                written = 0
++                while written < len(data):
++                    written += os.write(fd, data[written:])
++            except OSError:
++                # Remove the part of the line that was written.
++                os.ftruncate(fd, size)
++                raise
++        finally:
++            os.close(fd)
++
+     def _echo_line(self, rec: dict[str, Any]) -> None:
+         """One compact line per audit event, streamed to stderr (--echo)."""
+         print(format_event(rec, color=self._color), file=sys.stderr, flush=True)

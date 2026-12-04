@@ -1,0 +1,44 @@
+diff --git a/services/agent/findevil_agent/crypto/audit_log.py b/services/agent/findevil_agent/crypto/audit_log.py
+index 060e817..59cf605 100644
+--- a/services/agent/findevil_agent/crypto/audit_log.py
++++ b/services/agent/findevil_agent/crypto/audit_log.py
+@@ -170,8 +170,18 @@ class AuditLog:
+     # ------------------------------------------------------------------
+ 
+     def append(self, kind: str, payload: dict[str, Any], *, ts: str | None = None) -> AuditRecord:
+-        """Append one record. Thread-safe. fsyncs before returning."""
++        """Append one record. Thread-safe. fsyncs before returning.
++
++        Raises :class:`AuditLogError` without writing when the existing
++        chain does not verify.
++        """
+         with self._lock:
++            try:
++                self.verify()
++            except AuditLogError as exc:
++                raise AuditLogError(
++                    f"audit log {self.path} fails verification; not appending: {exc}"
++                ) from exc
+             record = AuditRecord(
+                 seq=self._next_seq,
+                 ts=ts or _utc_iso(),
+diff --git a/services/agent/findevil_agent/crypto/manifest.py b/services/agent/findevil_agent/crypto/manifest.py
+index 594c65a..454b247 100644
+--- a/services/agent/findevil_agent/crypto/manifest.py
++++ b/services/agent/findevil_agent/crypto/manifest.py
+@@ -194,7 +194,15 @@ def build_manifest(
+     Raises :class:`UncitedFindingError` when the log contains a
+     ``finding_approved`` record without a ``tool_call_id`` recorded
+     earlier in the chain — an uncited finding must never be sealed.
++
++    Raises :class:`AuditLogError` when the audit chain does not verify.
+     """
++    try:
++        audit_log.verify()
++    except AuditLogError as exc:
++        raise AuditLogError(
++            f"audit log {audit_log.path} fails verification; not sealing: {exc}"
++        ) from exc
+     uncited = _uncited_findings(audit_log)
+     if uncited:
+         raise UncitedFindingError(

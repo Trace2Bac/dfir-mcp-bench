@@ -80,3 +80,124 @@ audit-received-args.patch:
     which a pull request might prefer for large inputs.
   known_issues_ko: |
     글이나 주장 목록이 길면 감사 항목도 길어집니다. 매트릭스 정의(P3201)는 본문의 내용 해시와 보관 위치를 적는 것도 받아들이므로, PR로 낸다면 큰 입력에는 그쪽이 나을 수 있습니다.
+
+hexdump-dumped-size.patch:
+  title: "hexdump records the number of bytes it dumped, not the length asked for"
+  title_ko: "hexdump가 요청한 length 대신 실제로 덤프한 바이트 수를 기록함"
+  summary: |
+    hexdump shows a hex dump of a region of a file, and writes one entry to the
+    audit log (audit.json) with its params and a result summary.
+
+    - Before: xxd read the file itself, and the result summary was the
+      requested length ("512 bytes"). xxd stops at the end of the file, so a
+      29-byte file, or the last 88 bytes of a 600-byte file, was recorded as
+      512 bytes dumped.
+    - After: hexdump reads the region once, gives those bytes to xxd on its
+      standard input (-o keeps the offsets shown), and the result summary is
+      the number of bytes read. The dump looks as before.
+    - When the region can't be read, the summary says the size is unknown and
+      gives the error, in place of a length.
+    - The params keep the length as before.
+  summary_ko: |
+    hexdump는 파일 한 구간의 16진 덤프를 보여 주고, 감사 기록(audit.json)에 params와 결과 요약을 담은 항목 하나를 적습니다.
+
+    - 수정 전: xxd가 파일을 직접 읽었고, 결과 요약에는 요청한 length("512 bytes")를 적었습니다. xxd는 파일 끝에서 멈추므로, 29바이트 파일이나 600바이트 파일의 마지막 88바이트도 512바이트를 덤프한 것으로 기록됐습니다.
+    - 수정 후: hexdump가 구간을 한 번 읽어 그 바이트를 xxd의 표준 입력으로 넘기고(-o로 표시 위치를 맞춤), 결과 요약에 읽은 바이트 수를 적습니다. 덤프 모양은 그대로입니다.
+    - 구간을 읽지 못하면 길이 대신 크기를 모른다는 것과 오류를 적습니다.
+    - params의 length는 전과 같습니다.
+  changes:
+    - "hexdump: read the region once and dump those bytes with xxd -o <offset>"
+    - "hexdump: record the number of bytes read in place of the requested length"
+  changes_ko:
+    - "hexdump: 구간을 한 번 읽어 그 바이트를 xxd -o <offset>으로 덤프"
+    - "hexdump: 요청한 length 대신 읽은 바이트 수를 기록"
+  known_issues: |
+    hexdump no longer goes through _run_tool, which passes no standard input,
+    so FINDEVIL_FAULT_RATE's simulated faults do not reach it. When xxd itself
+    fails, the summary still gives the bytes read (the recording of failed
+    calls is matrix problem P3081, not this patch).
+  known_issues_ko: |
+    hexdump는 이제 표준 입력을 넘기지 못하는 _run_tool을 거치지 않으므로, FINDEVIL_FAULT_RATE의 모의 오류가 hexdump에는 걸리지 않습니다. xxd 자체가 실패해도 결과 요약에는 읽은 바이트 수가 남습니다(실패한 호출의 기록은 매트릭스 문제 P3081의 몫이고 이 패치의 범위가 아닙니다).
+
+audit-executed-commands.patch:
+  title: "Each audit entry lists the commands the call ran"
+  title_ko: "감사 기록의 각 항목에 그 호출이 실행한 명령을 적음"
+  summary: |
+    findevil's tools run external programs through _run_tool (file_info runs
+    file and stat, log_search runs grep, and so on) and write one entry per
+    call to the audit log (audit.json) with _audit.
+
+    - Before: _run_tool passed nothing to _audit, and the entry held only the
+      tool, its params, a result summary and a timestamp. The record did not
+      say which programs the call ran or with which arguments.
+    - After: _run_tool keeps each argument list it ran, in the order run, for
+      the current tool call, and _audit writes them to that call's entry as
+      executed, one list per run, right after params. Each argument stays a
+      separate item, so a path with a space or an empty argument keeps its
+      boundaries.
+    - A command is kept only after subprocess.run returns. A simulated fault
+      (FINDEVIL_FAULT_RATE), which runs nothing, adds none.
+    - The params, the answers and the result summaries do not change. An
+      entry of a call that ran nothing through _run_tool has no executed.
+  summary_ko: |
+    findevil의 도구는 _run_tool로 외부 프로그램을 실행하고(file_info는 file과 stat, log_search는 grep 등), 호출마다 _audit로 감사 기록(audit.json)에 항목 하나를 적습니다.
+
+    - 수정 전: _run_tool은 _audit에 아무것도 넘기지 않았고, 항목에는 도구, params, 결과 요약, 시각만 있었습니다. 기록으로는 그 호출이 어떤 프로그램을 어떤 인자로 실행했는지 알 수 없었습니다.
+    - 수정 후: _run_tool이 지금 도구 호출 동안 실행한 인자 목록을 실행한 순서대로 모아 두고, _audit가 그 호출의 항목에 params 바로 뒤 executed 칸으로 실행마다 목록 하나씩 적습니다. 인자는 하나씩 따로 남으므로 공백이 든 경로나 빈 인자도 경계가 남습니다.
+    - 명령은 subprocess.run이 돌아온 뒤에만 남깁니다. 아무것도 실행하지 않는 모의 오류(FINDEVIL_FAULT_RATE)는 남기지 않습니다.
+    - params, 응답, 결과 요약은 바뀌지 않습니다. _run_tool로 아무것도 실행하지 않은 호출의 항목에는 executed가 없습니다.
+  changes:
+    - "_run_tool: keep each argument list it ran for the current tool call"
+    - "_audit: write those lists to the entry as executed, after params"
+  changes_ko:
+    - "_run_tool: 지금 도구 호출 동안 실행한 인자 목록을 모아 둠"
+    - "_audit: 그 목록을 항목의 params 뒤 executed 칸에 적음"
+  known_issues: |
+    The memory tools in tools/linux_memory.py run vol with subprocess.run
+    themselves, not through _run_tool, so their entries still have
+    no executed. A command that raises (a timeout, a missing program) is not
+    kept, and the call then writes no entry at all (matrix problem P3075).
+    get_audit_trail does not show executed; it is in audit.json.
+  known_issues_ko: |
+    tools/linux_memory.py의 메모리 도구는 _run_tool을 거치지 않고 subprocess.run으로 vol을 실행하므로, 그 항목에는 여전히 executed가 없습니다. 예외로 끝난 명령(시간 초과, 프로그램 없음)은 남기지 않고, 이때 그 호출은 항목을 아예 쓰지 않습니다(매트릭스 문제 P3075). get_audit_trail은 executed를 보여 주지 않으며, executed는 audit.json에 있습니다.
+
+refuse-record-output.patch:
+  title: "baseline_create refuses an output path that is the server's call record"
+  title_ko: "baseline_create가 서버의 호출 기록 파일을 출력 경로로 받지 않음"
+  summary: |
+    baseline_create writes a file-integrity baseline (JSON) to output_file, and
+    every findevil tool writes one entry per call to the audit log
+    (LOGS_DIR/audit.json), which get_audit_trail and assess_coverage read back.
+
+    - Before: the output path check refused only paths inside the evidence
+      folder. An output_file naming LOGS_DIR/audit.json was accepted, the
+      baseline JSON replaced the audit log, and the earlier calls' entries
+      were gone from the file and from get_audit_trail.
+    - After: server.py names the call record files it keeps in LOGS_DIR
+      (audit.json and get_audit_trail_invocations.jsonl) in RECORD_FILES, and
+      the audit log handler opens audit.json by that name. The output path
+      check resolves the path (symlinks and ..) and refuses it when it is one
+      of those files, or the same file under another name. baseline_create
+      then answers with an error and writes nothing.
+    - The evidence check, the default output (LOGS_DIR/baseline.json) and any
+      other output path work as before.
+  summary_ko: |
+    baseline_create는 파일 무결성 기준선(JSON)을 output_file에 쓰고, findevil의 도구는 호출마다 감사 기록(LOGS_DIR/audit.json)에 항목 하나를 적습니다. get_audit_trail과 assess_coverage가 그 기록을 다시 읽습니다.
+
+    - 수정 전: 출력 경로 검사가 증거 폴더 안의 경로만 거부했습니다. output_file에 LOGS_DIR/audit.json을 주면 받아들여 기준선 JSON이 감사 기록을 덮어썼고, 앞선 호출의 항목이 파일과 get_audit_trail에서 사라졌습니다.
+    - 수정 후: server.py가 LOGS_DIR에 두는 호출 기록 파일(audit.json, get_audit_trail_invocations.jsonl)을 RECORD_FILES로 적고, 감사 기록 handler도 그 이름으로 audit.json을 엽니다. 출력 경로 검사는 경로를 풀어(심볼릭 링크와 ..) 그 파일들이거나 다른 이름의 같은 파일이면 거부합니다. 이때 baseline_create는 오류로 답하고 아무것도 쓰지 않습니다.
+    - 증거 폴더 검사, 기본 출력(LOGS_DIR/baseline.json), 그 밖의 출력 경로는 전과 같습니다.
+  changes:
+    - "server.py: name the call record files in LOGS_DIR (RECORD_FILES) and open audit.json by that name"
+    - "baseline_create: refuse an output path that resolves to one of those files"
+  changes_ko:
+    - "server.py: LOGS_DIR의 호출 기록 파일을 RECORD_FILES로 적고 audit.json을 그 이름으로 엶"
+    - "baseline_create: 그 파일들로 풀리는 출력 경로를 거부"
+  known_issues: |
+    The refused call writes no audit entry, as for the evidence check before
+    (baseline_create returns before _audit; matrix problem P3075).
+    self_correction.py and autonomy.py still name audit.json and
+    get_audit_trail_invocations.jsonl themselves. baseline_create is the only
+    findevil tool that writes to a path it is given.
+  known_issues_ko: |
+    거부된 호출은 증거 폴더 검사 때와 같이 감사 항목을 남기지 않습니다(baseline_create가 _audit 앞에서 돌아감, 매트릭스 문제 P3075). self_correction.py와 autonomy.py는 audit.json과 get_audit_trail_invocations.jsonl 이름을 여전히 따로 적습니다. 받은 경로에 쓰는 findevil 도구는 baseline_create 하나입니다.
