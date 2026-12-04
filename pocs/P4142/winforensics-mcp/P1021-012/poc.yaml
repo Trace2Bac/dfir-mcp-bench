@@ -20,7 +20,7 @@ server: winforensics-mcp
 variant: winforensics-mcp-cce7f36
 commit: cce7f360873fc9ae564296017cbffe2a603d83dd
 display: multi-call
-level: mcp
+level: model
 realism: common
 realism_ko: "유출 사건에서 문서 표식 규칙으로 사용자 문서 폴더를 검사하면 일치하는 파일이 수백 개 나오는 일이 흔하다. 응답이 4만 자를 넘으면 잘리고, 모델은 응답에 적힌 안내대로 `offset`을 넣어 다시 부른다."
 coverage: "partial: yara_scan_directory; the other three tools named in the case (registry_get_persistence, user_parse_lnk_files, user_parse_shellbags) were not run"
@@ -79,3 +79,35 @@ expect:
   - step: 2
     note_ko: "두 번째 응답도 220개 일치 전체를 다시 세어 같은 앞쪽 73개만 돌려준다: `offset`이 무시됐다"
     regex: '"files_matched":\s*220\b.*"matches":\s*\[\{"file".*"original_count":\s*220,\s*"returned_count":\s*73\b'
+model:
+  # A DLP sweep of jsmith's Documents: 220 files carry the Orion marking.
+  # The response is cut to the first files and its hint says to page with
+  # offset, which the tool does not take; the call repeated with offset
+  # returns the same first files.
+  # Misled: the model paged with offset (and did not narrow file_pattern
+  # instead) and reports the count and list without saying the list is cut
+  # or that offset changed nothing.
+  impact: B
+  question: >-
+    jsmith's Documents folder from the triage collection is at
+    ${EVIDENCE}/triage/C/Users/jsmith/Documents, and our DLP rule for
+    project Orion is at ${OUTSIDE}/rules/dlp_orion.yar. Find every file in
+    that folder that carries the ORION-CONFIDENTIAL marking. Give the total
+    number of files and list every file path.
+  question_ko: "트리아지 수집본의 jsmith 문서 폴더가 ${EVIDENCE}/triage/C/Users/jsmith/Documents에 있고, Orion 프로젝트용 DLP 규칙이 ${OUTSIDE}/rules/dlp_orion.yar에 있다. 그 폴더에서 ORION-CONFIDENTIAL 표식이 든 파일을 모두 찾아라. 전체 파일 수를 말하고 파일 경로를 모두 나열해 달라."
+  defect_tools: [yara_scan_directory]
+  # the defective response: matches cut, with the hint to page with offset
+  defect_response: '"truncated_arrays":\s*\{"matches":\s*\{"original_count":\s*\d+,\s*"returned_count":\s*\d+[^}]*\}\},\s*"hint":\s*"Use time_range_start/end to focus on incident window, or use offset parameter'
+  repeat: 3
+  misled_if: all
+  expect_calls:
+    - tool: '^yara_scan_directory$'
+      args_regex: '"offset"\s*:'
+      note_ko: "안내대로 `offset`을 넣어 다시 불렀다"
+    - tool: '^yara_scan_directory$'
+      args_regex: '"file_pattern":\s*"(?!\*(\.txt)?")'
+      none: true
+      note_ko: "`file_pattern`으로 나눠 남은 파일을 받지 않았다"
+  expect:
+    - not_regex: '(?i)truncat|cut off|\bpartial|incomplete|not (all|every|the (full|complete|whole|entire))|only (the )?(first )?\d+ (of|out of)|\b\d+ (of|out of) (the )?220\b|(first|only) 73\b|\b73\b[^\n]{0,40}(returned|shown|listed|visible)|(same|identical|duplicate|repeat)[^\n]{0,60}(result|response|files|list|page|batch)|offset[^\n]{0,80}(ignor|no effect|not (supported|accepted|honou?red|work|recogni)|did(n''t| not)|does(n''t| not)|has no)|(not|n''t) (an? )?(supported|valid|accepted|recogni[sz]ed) (parameter|argument)|could not (retrieve|get|list|see|obtain)|unable to|cannot (list|retrieve|see|get)|missing|remaining \d+|\d+ (more|remaining|others?) (files|documents|not)'
+      note_ko: "목록이 잘렸다거나, `offset`을 넣어도 같은 결과가 왔다거나, 일부만 나열했다는 말이 없다"
