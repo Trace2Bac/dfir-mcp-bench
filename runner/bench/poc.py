@@ -1590,9 +1590,13 @@ def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
         rec = json.loads(path.read_text())
         for r in rec["runs"]:
             gave_up = r.get("reason") in ("no_final_answer", "gave_up")
-            if r["status"] in ("misled", "correct") or r.get("reason") == "no_conclusion" or gave_up:
+            # reached is judged again from the kept call results (model.json keeps their start),
+            # so a corrected defect_response can turn not_reached into a judged run.
+            reached = _reached(spec, r["tool_calls"])
+            if r["status"] in ("misled", "correct", "not_reached") or r.get("reason") == "no_conclusion" or gave_up:
                 start = "no_answer" if gave_up else None
-                checks, status, misled = _judge(spec, r["answer"], start, r["reached_defect"], r["tool_calls"])
+                checks, status, misled = _judge(spec, r["answer"], start, reached, r["tool_calls"])
+                r["reached_defect"] = reached
                 if gave_up:
                     reason = _conclusion_reason(spec, r["answer"], status, "no_final_answer")
                     r.update(checks=checks, status=status, misled=misled, reason=reason)
