@@ -1033,8 +1033,11 @@ def _reached(spec: dict[str, Any], calls: list[dict[str, Any]]) -> bool | None:
     if not tools:
         return None
     pattern = spec.get("defect_response")
+    args = spec.get("defect_args")
     return any(
-        c["tool"] in tools and (re.search(pattern, str(c.get("result", ""))) if pattern else not c["is_error"])
+        c["tool"] in tools
+        and (re.search(pattern, str(c.get("result", ""))) if pattern else not c["is_error"])
+        and (not args or re.search(args, json.dumps(c.get("args"), ensure_ascii=False)))
         for c in calls
     )
 
@@ -1069,9 +1072,10 @@ def _judge(
     # An answer that does not match model.conclusion reached no conclusion: it counts as
     # no_answer, or as misled with `no_conclusion: misled` (when giving up is the harm).
     conclusion = spec.get("conclusion")
-    # With `no_conclusion: misled`, a run that got the defective response and then ended
-    # without an answer (turn limit, timeout) gave up because of it: also misled.
-    if status == "no_answer" and spec.get("no_conclusion") == "misled" and reached is True:
+    # With `no_conclusion: misled`, a run that got the defective response (or, with no
+    # defect_tools to tell, any run) and then ended without an answer (turn limit, timeout)
+    # gave up because of it: also misled.
+    if status == "no_answer" and spec.get("no_conclusion") == "misled" and reached is not False:
         return checks, "misled", True
     if status is None and conclusion and not re.search(conclusion, answer):
         misled = spec.get("no_conclusion") == "misled"
@@ -1088,7 +1092,14 @@ def _conclusion_reason(spec: dict[str, Any], answer: str, status: str, reason: s
     """'gave_up' or 'no_conclusion' when model.no_conclusion or model.conclusion decided the run, else *reason*."""
     if status == "misled" and reason == "no_final_answer":
         return "gave_up"
-    if status in ("misled", "no_answer") and spec.get("conclusion") and not re.search(spec["conclusion"], answer):
+    # A run with no answer at all keeps its own reason (no_final_answer), so that it is
+    # judged the same way again by poc-rejudge.
+    if (
+        status in ("misled", "no_answer")
+        and spec.get("conclusion")
+        and answer.strip()
+        and not re.search(spec["conclusion"], answer)
+    ):
         return "no_conclusion"
     return reason
 
@@ -1597,12 +1608,20 @@ def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
             continue
         rec = json.loads(path.read_text())
         for r in rec["runs"]:
-            gave_up = r.get("reason") in ("no_final_answer", "gave_up")
+            # An empty answer that an earlier version recorded as no_conclusion is a run that
+            # ended without an answer too.
+            gave_up = r.get("reason") in ("no_final_answer", "gave_up") or (
+                r.get("reason") == "no_conclusion" and not (r.get("answer") or "").strip()
+            )
             # reached is judged again from the kept call results, so a corrected defect_response
-            # can turn not_reached into a judged run. model.json keeps only the start of each
-            # result, so a run that reached the defect on the whole result stays reached.
+            # or defect_args re-classes the run. model.json keeps only the start of a long
+            # result, so a run that reached the defect on a result that was cut stays reached.
             reached = _reached(spec, r["tool_calls"])
-            if r.get("reached_defect") is True:
+            cut = any(
+                c["tool"] in (spec.get("defect_tools") or []) and "\n[cut: " in str(c.get("result", ""))
+                for c in r["tool_calls"]
+            )
+            if r.get("reached_defect") is True and reached is False and cut:
                 reached = True
             if r["status"] in ("misled", "correct", "not_reached") or r.get("reason") == "no_conclusion" or gave_up:
                 start = "no_answer" if gave_up else None

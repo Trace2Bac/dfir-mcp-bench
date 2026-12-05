@@ -208,6 +208,7 @@ each run's class, `reached_defect`, final answer, tool calls (name and arguments
 | `max_turns` | turns per run; 20 by default in Claude Code, 40 for a local model |
 | `defect_tools` | optional: the tools whose successful response carries the defect; runs that never got one are `not_reached` |
 | `defect_response` | optional, with `defect_tools`: a regex the response must match to count as the defective response (a call with other arguments that returns something else does not count) |
+| `defect_args` | optional, with `defect_tools`: a regex the call's arguments (as JSON) must match too, for a defect that only one set of arguments reaches while the response alone looks the same |
 | `options` | Ollama options for a local model, over the defaults above |
 | `expect` | `contains`, `not_contains`, `regex` and `not_regex` rules on the final answer, each with an optional `note_ko` |
 | `expect_calls` | optional: rules on the model's tool calls, judged with `expect` under `misled_if`: `tool` (regex on the tool name) and `args_regex` (regex on the arguments as JSON) hold when some call matches; with `none: true`, when no call matches; each with an optional `note_ko` |
