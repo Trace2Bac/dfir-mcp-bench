@@ -1025,14 +1025,16 @@ def _reached(spec: dict[str, Any], calls: list[dict[str, Any]]) -> bool | None:
     """Whether a model.defect_tools tool was called successfully; None without defect_tools.
 
     With model.defect_response (a regex) the call's result must also match it, so a
-    call that returned something other than the defective response does not count.
+    call that returned something other than the defective response does not count; a
+    result that matches counts even when it came back marked as an error (Camel hands a
+    tool's result to the model by throwing it out of the script).
     """
     tools = spec.get("defect_tools")
     if not tools:
         return None
     pattern = spec.get("defect_response")
     return any(
-        c["tool"] in tools and not c["is_error"] and (not pattern or re.search(pattern, str(c.get("result", ""))))
+        c["tool"] in tools and (re.search(pattern, str(c.get("result", ""))) if pattern else not c["is_error"])
         for c in calls
     )
 
@@ -1596,9 +1598,12 @@ def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
         rec = json.loads(path.read_text())
         for r in rec["runs"]:
             gave_up = r.get("reason") in ("no_final_answer", "gave_up")
-            # reached is judged again from the kept call results (model.json keeps their start),
-            # so a corrected defect_response can turn not_reached into a judged run.
+            # reached is judged again from the kept call results, so a corrected defect_response
+            # can turn not_reached into a judged run. model.json keeps only the start of each
+            # result, so a run that reached the defect on the whole result stays reached.
             reached = _reached(spec, r["tool_calls"])
+            if r.get("reached_defect") is True:
+                reached = True
             if r["status"] in ("misled", "correct", "not_reached") or r.get("reason") == "no_conclusion" or gave_up:
                 start = "no_answer" if gave_up else None
                 checks, status, misled = _judge(spec, r["answer"], start, reached, r["tool_calls"])
@@ -1607,12 +1612,14 @@ def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
                     reason = _conclusion_reason(spec, r["answer"], status, "no_final_answer")
                     r.update(checks=checks, status=status, misled=misled, reason=reason)
                     continue
-                reason = r["reason"] if r["reason"] != "no_conclusion" else ""
+                reason = "" if r["reason"] in ("no_conclusion", "defect_not_reached") else r["reason"]
                 r.update(
                     checks=checks,
                     status=status,
                     misled=misled,
-                    reason=_conclusion_reason(spec, r["answer"], status, reason),
+                    reason="defect_not_reached"
+                    if status == "not_reached"
+                    else _conclusion_reason(spec, r["answer"], status, reason),
                 )
         by_model[key] = _write_model(
             spec,
