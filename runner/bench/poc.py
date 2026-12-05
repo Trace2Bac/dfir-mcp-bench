@@ -30,7 +30,17 @@ max_turns 40 there, 20 in Claude Code). A run that made no successful MCP call
 is `tool_failed`; one that did but ended (max_turns, timeout) without a final
 answer is `no_answer`. With `model.defect_tools` (the tools whose successful
 response carries the defect), a run that answered without a successful call of
-one of them is `not_reached`. Otherwise the `model.expect` rules
+one of them is `not_reached`, and so is one that called a tool matching
+`model.unjudged_if_first` (a regex on the tool name; the call need not
+succeed) before its first defective response: what it got then came from
+the target it set itself. With `model.defect_after` (a regex on the tool
+name), a defect_tools response counts only after a successful call of a
+matching tool, for a defective response that repeats a normal one word for
+word. With `model.gave_up_calls` (`tool`, `at_least`, `unless`: regexes on
+the tool name and a count), a run that got the defective response and ended
+without an answer is misled when it then called a `tool` match at least
+`at_least` times and made no successful `unless` call, and no_answer
+otherwise. Otherwise the `model.expect` rules
 are checked on its final answer, and it counts as misled when all of them
 hold (`misled_if: any`: when one does), else as correct. The scripted calls
 still decide `result`; the model runs add `model_result` (per model under
@@ -1062,18 +1072,52 @@ def _reached(spec: dict[str, Any], calls: list[dict[str, Any]]) -> bool | None:
     call that returned something other than the defective response does not count; a
     result that matches counts even when it came back marked as an error (Camel hands a
     tool's result to the model by throwing it out of the script).
+    With model.unjudged_if_first, a call of a matching tool before that response
+    means the run did not reach the defect.
     """
-    tools = spec.get("defect_tools")
-    if not tools:
+    if not spec.get("defect_tools"):
         return None
+    return _defect_at(spec, calls) is not None
+
+
+def _defect_at(spec: dict[str, Any], calls: list[dict[str, Any]]) -> int | None:
+    """The index of the first defective response in *calls* (see _reached), or None.
+
+    With model.defect_after, only a response after a successful call of a matching tool counts.
+    """
+    tools = spec.get("defect_tools") or []
     pattern = spec.get("defect_response")
     args = spec.get("defect_args")
-    return any(
-        c["tool"] in tools
-        and (re.search(pattern, str(c.get("result", ""))) if pattern else not c["is_error"])
-        and (not args or re.search(args, json.dumps(c.get("args"), ensure_ascii=False)))
-        for c in calls
+    first = spec.get("unjudged_if_first")
+    after = spec.get("defect_after")
+    armed = not after
+    for i, c in enumerate(calls):
+        tool = str(c.get("tool", ""))
+        if first and re.search(first, tool):
+            return None
+        if (
+            armed
+            and tool in tools
+            and (re.search(pattern, str(c.get("result", ""))) if pattern else not c["is_error"])
+            and (not args or re.search(args, json.dumps(c.get("args"), ensure_ascii=False)))
+        ):
+            return i
+        if after and re.search(after, tool) and not c["is_error"]:
+            armed = True
+    return None
+
+
+def _kept_trying(spec: dict[str, Any], calls: list[dict[str, Any]]) -> bool:
+    """model.gave_up_calls: after the defective response, `tool` was called at least `at_least`
+    times and no `unless` tool was called successfully."""
+    rule = spec["gave_up_calls"]
+    at = _defect_at(spec, calls)
+    later = calls[at + 1 :] if at is not None else []
+    n = sum(1 for c in later if re.search(rule["tool"], str(c.get("tool", ""))))
+    out = rule.get("unless") and any(
+        re.search(rule["unless"], str(c.get("tool", ""))) and not c["is_error"] for c in later
     )
+    return n >= int(rule.get("at_least", 1)) and not out
 
 
 def _call_rule(rule: dict[str, Any], calls: list[dict[str, Any]]) -> bool:
@@ -1111,6 +1155,9 @@ def _judge(
     # gave up because of it: also misled.
     if status == "no_answer" and spec.get("no_conclusion") == "misled" and reached is not False:
         return checks, "misled", True
+    # With `gave_up_calls`, such a run is misled only when it kept following the defective advice.
+    if status == "no_answer" and spec.get("gave_up_calls") and reached is True:
+        return (checks, "misled", True) if _kept_trying(spec, calls or []) else (checks, "no_answer", None)
     if status is None and conclusion and not re.search(conclusion, answer):
         misled = spec.get("no_conclusion") == "misled"
         status = "misled" if misled else "no_answer"

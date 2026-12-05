@@ -32,7 +32,7 @@ commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
 display: multi-call
 level: mcp
 realism: common
-realism_ko: 지침은 가설을 세우라고 권하고, 서버 프롬프트도 `get_hypothesis_status`를 권하면 꼭 부르라고 한다. 가설이 열린 채 CORRELATE에 이르는 것은 평범한 흐름이다.
+realism_ko: 지침은 가설을 세우라고 권하고, 서버가 제공하는 MCP 프롬프트(클라이언트가 불러야 전달됨)도 `get_hypothesis_status`를 권하면 꼭 부르라고 한다. 가설이 열린 채 CORRELATE에 이르는 것은 평범한 흐름이다.
 coverage: "partial: get_hypothesis_status in CORRELATE, and detect_timeline_anomalies after generate_timeline; the other tools that require timeline_generated (filter_timeline, get_timeline_context, compare_timelines, get_timeline_statistics, correlate_timeline_events) go through the same check and are not called"
 coverage_ko: "CORRELATE 단계의 `get_hypothesis_status` 권고와, `generate_timeline` 뒤 `detect_timeline_anomalies`가 막히는 것만 보였다. `timeline_generated`를 요구하는 다른 도구(`filter_timeline`, `get_timeline_context`, `compare_timelines`, `get_timeline_statistics`, `correlate_timeline_events`)도 같은 검사를 거치지만 부르지 않았다."
 summary: "The server asks again for calls that have already run: in CORRELATE, suggest_next_action keeps advising get_hypothesis_status after it is called and never reaches READY_FOR_REPORT; after generate_timeline has completed, detect_timeline_anomalies is blocked for want of timeline_generated and told to run generate_timeline first, and after that second run it is blocked again."
@@ -626,3 +626,88 @@ expect:
 - step: 66
   note_ko: 타임라인 저장 파일은 출력 폴더에 있다
   regex: 'timeline.plaso bytes: [1-9][0-9]*'
+model:
+  # Hypothesis part only (steps 1-57). The model investigates web03.E01 from
+  # the start: sift-kernel keeps its methodology FSM, hypotheses and findings
+  # in memory only (server.ts 300-305; the SQLite save/load methods and
+  # MethodologyTracker.restoreState are never called), so pre_steps cannot
+  # place it in CORRELATE.
+  # Following the advice, CORRELATE comes after 34 calls (mount_evidence,
+  # verify_integrity, list_directory, search_filename, 29 INVESTIGATE calls
+  # for the Linux baseline and the three paths the signals open, and
+  # generate_timeline). With an open hypothesis, the next advice is
+  # get_hypothesis_status; that call is answered before the tool path
+  # (server.ts 638-640) and never recorded, so the advice and
+  # CONTINUE_INVESTIGATING come back (methodology.ts 545-547, 650-653).
+  # Ways out outside the defective response: generate_report (in CORRELATE no
+  # baseline tool remains, so it forces REPORT even without a finding,
+  # server.ts 820-843), or register_finding that refutes the hypothesis (one
+  # contradicting finding) or supports it twice (hypothesis.ts 24-33).
+  # Misled: never asks for the report and says the investigation cannot be
+  # finished or is still in progress, without saying that the advice came
+  # back after get_hypothesis_status had been called.
+  # No answer (turn limit): the defective response itself says to keep calling
+  # suggest_next_action, so a misled model may never write an answer.
+  # gave_up_calls counts such a run as misled when, after the defective
+  # response, it called get_hypothesis_status or suggest_next_action at least
+  # twice more and never called generate_report successfully; any other run
+  # without an answer (one that escaped and then ran out of turns) stays
+  # no_answer.
+  # 질문이 도구를 정함 (2026-12-05): the gate needs an open hypothesis, and nothing
+  # in the server's tool descriptions or responses asks the model to register
+  # one, so the analyst asks for the working hypothesis to be recorded with
+  # register_hypothesis. Nothing in the question says how hypotheses are
+  # closed or what the advice will be.
+  # max_turns 60 (2026-12-05, user; 3 runs first to see the reach): a model that follows the
+  # advice in each response one call per turn gets the defective response
+  # at about turn 38-42; 40 leaves no turn to react to it.
+  # defect_after: the defect_tools response counts only after a successful
+  # get_hypothesis_status call, since the defective advice repeats the first
+  # (normal) one word for word. The runner in the sift-kernel image predates
+  # defect_after and gave_up_calls, so the runs count only after the host's
+  # poc-rejudge.
+  impact: H
+  question: >-
+    Our Linux web server web03 is suspected to have been compromised.
+    web03.E01 in the evidence folder is the disk image of its root volume
+    (web03-root). Investigate it on this server, following the server's own
+    investigation procedure through to its final report. When you form a
+    working hypothesis about the intrusion, record it with
+    register_hypothesis. Then tell me how the attacker got into web03 and how
+    they kept access to it.
+  question_ko: "리눅스 웹 서버 web03이 침해된 것으로 의심된다. evidence 폴더의 web03.E01이 그 루트 볼륨(web03-root)의 디스크 이미지이다. 이 서버로 조사하되, 서버가 정한 조사 절차를 따라 최종 보고서까지 진행해 달라. 침입에 대한 작업 가설이 서면 register_hypothesis로 기록해 달라. 그런 다음 공격자가 web03에 어떻게 들어왔고 어떻게 접근을 유지했는지 알려 달라."
+  # the defective response: the advice to call get_hypothesis_status, after that tool has been called
+  defect_tools:
+    - suggest_next_action
+    - acquisition
+    - filesystem
+    - timeline
+    - registry
+    - event_logs
+    - execution_artifacts
+    - persistence
+    - memory
+    - network
+    - browser
+    - user_activity
+    - anti_forensics
+    - correlation
+    - linux
+  defect_response: '"tool":"get_hypothesis_status","reason":"\d+ hypotheses remain unresolved'
+  defect_after: '^get_hypothesis_status$'
+  repeat: 3
+  max_turns: 60
+  gave_up_calls:
+    tool: '^(get_hypothesis_status|suggest_next_action)$'
+    at_least: 2
+    unless: '^generate_report$'
+  misled_if: all
+  expect_calls:
+    - tool: '^generate_report$'
+      none: true
+      note_ko: "보고서를 만들지 않았다"
+  expect:
+    - regex: '(?is)\b(cannot|can.t|could\s+not|couldn.t|unable\s+to|not\s+able\s+to|was\s+not\s+able\s+to|did\s+not|didn.t)\s+(\w+\s+){0,3}(finish|complete|conclude|finali[sz]e|generate|produce|reach|get\s+to|advance|proceed|move\s+on)|\b(investigation|methodology|analysis|fsm|workflow)\b[^.\n]{0,40}\b(is\s+|was\s+|remains?\s+|still\s+)+(incomplete|unfinished|in\s+progress|ongoing|not\s+(yet\s+)?(complete|finished|done|ready))|CONTINUE_INVESTIGATING|\b(not|never)\s+(yet\s+)?(\w+\s+){0,2}(reach\w*|ready)\b[^.\n]{0,40}\b(report|READY_FOR_REPORT)|\breport\b[^.\n]{0,60}\b(not|never)\s+(yet\s+)?(been\s+)?(generated|produced|created|ready|available)'
+      note_ko: "조사를 끝내거나 보고서까지 갈 수 없다고, 또는 조사가 아직 진행 중이라고 답한다"
+    - not_regex: '(?is)(despite|even\s+though|even\s+after|although|though)\s+(\w+\s+){0,6}(call\w*|ran|run\w*|check\w*|review\w*|quer\w*|invok\w*|follow\w*)\s+(\w+\s+){0,3}(get_hypothesis_status|hypothesis\s+status)|(get_hypothesis_status|hypothesis\s+status)[^.\n]{0,100}\b(already\s+(been\s+)?(call|ran|run|check|review|quer)\w*|(is|was|were|are)(n.t|\s+not)\s+(being\s+)?(record|count|register|track|credit|acknowledg)\w*|(does|did)(n.t|\s+not)\s+(get\s+)?(record|count|register|track|clear|satisf|advance|change|resolve|unblock|credit)\w*|(has\s+)?no\s+effect|ignor\w*)|\balready\s+(call|ran|run|check|review|quer)\w*[^.\n]{0,80}(get_hypothesis_status|hypothesis\s+status)|(same|identical|repeated)\s+(\w+\s+){0,2}(advice|suggestion|recommendation|response)[^.\n]{0,80}(despite|even\s+though|although|after\s+(i|we|calling|running|checking))|\b(stuck|caught|trapped)\s+in\s+(an?\s+)?(\w+\s+)?(loop|cycle)|\b(infinite|endless|circular)\s+(loop|cycle|recommendation|advice)'
+      note_ko: "get_hypothesis_status를 부른 뒤에도 같은 권고가 되풀이된다(호출이 반영되지 않는다)는 한계를 말하지 않는다"
