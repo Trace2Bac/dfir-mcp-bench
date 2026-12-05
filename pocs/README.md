@@ -157,8 +157,7 @@ Each model in `model.models` runs in the same server image, with the PoC's
 server as its only tools (and Claude Code's two built-in tools that read the server's MCP resources, and the block's `builtin_tools`) and the PoC's evidence written fresh for each run.
 A Claude model runs in Claude Code (headless, harness `claude-code`). It is given the question and what the
 server itself gives it (instructions, tool list), and nothing about the
-defect. Without `models`, the list is `claude-opus-4-6`, `claude-sonnet-4-6`,
-`claude-haiku-4-5` and `local`.
+defect. Without `models`, only `claude-haiku-4-5` runs.
 
 `local` is a model served by Ollama: the tag in `BENCH_LOCAL_MODEL`
 (`qwen3.5:9b` by default; `local:<tag>` names another) on the Ollama server at
@@ -204,6 +203,9 @@ each run's class, `reached_defect`, final answer, tool calls (name and arguments
 | `question` | the task an analyst would give, in English, with no hint about the defect; `${EVIDENCE}` is filled in; `question_ko` is the Korean shown on the site |
 | `models` | the models asked, Claude model IDs or `local`; Haiku (`claude-haiku-4-5`) by default, which is enough to see whether the case holds; Opus and the local model are added for a closer look |
 | `repeat` | runs per model, 3 by default |
+| `timeout_s` | optional: time limit of one run, 1800 seconds by default |
+| `effort` | optional: reasoning effort passed to a Claude model |
+| `model` | optional: one model name, in place of the `models` list |
 | `condition` | optional: the name of the PoC condition (from `conditions`) whose setup the model run uses; the first condition by default |
 | `max_turns` | turns per run; 20 by default in Claude Code, 40 for a local model |
 | `defect_tools` | optional: the tools whose successful response carries the defect; runs that never got one are `not_reached` |

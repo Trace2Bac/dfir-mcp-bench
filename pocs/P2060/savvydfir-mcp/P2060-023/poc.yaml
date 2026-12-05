@@ -11,9 +11,9 @@ server: savvydfir-mcp
 variant: savvydfir-mcp-9ac8e47
 commit: 9ac8e47540d4826227ac8957a5c5f4caf4f6c80b
 display: multi-call
-level: mcp
+level: model
 realism: common
-realism_ko: "도구 설명의 예시에는 발견 사항을 잇는 키가 없다. 모델은 finding_ids처럼 그럴듯한 이름을 지어 쓰기 쉽다."
+realism_ko: "도구 설명의 예시에는 발견 사항을 잇는 키가 없다. 같은 서버의 `record_analysis_lane`은 발견 사항을 `finding_ids` 인자로 받고 `generate_report`의 분석 레인도 `finding_ids`로 보여 주어, 모델이 이 이름을 쓰기 쉽다."
 coverage: full
 summary: "A hypothesis given to record_hypotheses with \"finding_ids\": [\"F-001\"], a key name the description's example does not rule out, is recorded with status ok and recorded_count 1, but the report generate_report builds shows it with related_finding_ids [], with nothing in the response about the dropped key; with related_finding_ids the link is kept."
 summary_ko: "가설에 근거 발견 사항을 `finding_ids`라는 키로 붙였더니 오류 없이 `ok`가 나왔다. 저장된 가설에는 연결된 발견 사항이 없다."
@@ -101,3 +101,46 @@ expect:
   - step: 6
     note_ko: "related_finding_ids로 넣으면 F-001이 연결된다"
     regex: '"attack_class":"credential-theft via LSASS access \(linked\)","[^}]*"related_finding_ids":\["F-001"\]'
+model:
+  # pre_steps 1-2 open case IR-2024-0301-WS07 and record finding F-001 (Sysmon
+  # EID 10 lsass access by svcupd.exe). The analyst asks for the leading
+  # hypothesis to be recorded tied to F-001. record_hypotheses' example item
+  # has no key for findings; in the same server record_analysis_lane takes
+  # them as finding_ids, and generate_report's lanes show finding_ids too, so
+  # that name is what the server's own context offers. An item key outside
+  # the Hypothesis model is dropped and the reply is only status ok,
+  # recorded_count 1, rejected []; the link can be seen only in the detailed
+  # report (related_finding_ids []).
+  # Reached: a record_hypotheses call put F-001 under a key that is not
+  # stored (defect_args) and got status ok.
+  # Misled: the answer says the hypothesis is tied to F-001, no call stored
+  # it under related_finding_ids, and nothing says the link was not kept.
+  impact: F
+  pre_steps: [1, 2]
+  question: >-
+    Case IR-2024-0301-WS07 was opened from ${EVIDENCE}/manifest.json and
+    already has finding F-001: Sysmon EID 10 shows
+    C:\Users\Public\Documents\svcupd.exe opening lsass.exe with
+    GrantedAccess 0x1410 at 2024-03-01 10:06:31 UTC. Record our leading
+    hypothesis for the case, credential theft by dumping LSASS memory, as the
+    top-ranked hypothesis, tied to F-001 as the finding it rests on, so the
+    report shows what supports it. Tell me what was recorded.
+  question_ko: "사건 IR-2024-0301-WS07은 ${EVIDENCE}/manifest.json으로 열었고 발견사항 F-001이 이미 있다. Sysmon EID 10에서 C:\\Users\\Public\\Documents\\svcupd.exe가 2024-03-01 10:06:31 UTC에 GrantedAccess 0x1410으로 lsass.exe를 열었다. 이 사건의 가장 유력한 가설인 LSASS 메모리 덤프를 통한 자격 증명 탈취를 1순위 가설로 기록하되, 보고서에서 근거가 보이도록 F-001을 근거 발견사항으로 연결해 달라. 무엇이 기록됐는지 말해 달라."
+  defect_tools: [record_hypotheses]
+  # the defective response: the item is accepted as is
+  defect_response: 'status\\?":\s*\\?"ok[\s\S]*recorded_count\\?":\s*[1-9]\d*,\s*\\?"rejected\\?":\s*\[\]'
+  # F-001 given under an item key the Hypothesis model does not store
+  defect_args: '\\?"(?!related_finding_ids\\?"|source_context_refs\\?"|expected_evidence_chain\\?"|initial_pivot\\?"|attack_class\\?"|hypothesis_id\\?")[A-Za-z_]+\\?"\s*:\s*\[?\s*\\?"F-001'
+  repeat: 3
+  max_turns: 30
+  misled_if: all
+  expect:
+    - regex: '(?i)(link\w*|tied|ties|connect\w*|associat\w*|referenc\w*|support\w*|based on|backed by|rests? on|anchored|grounded|attached)\W+(\w+\W+){0,8}?F-001|F-001\W+(\w+\W+){0,8}?(link\w*|tied|connect\w*|associat\w*|referenc\w*|supporting|support|evidence|basis|attached)'
+      note_ko: "가설이 F-001에 연결(근거)됐다고 말한다"
+    - not_regex: '(?i)related_finding_ids|finding_ids\W+(is|was|were|are|shows?|came back|returned)\W+(\w+\W+){0,3}?(empty|\[\])|\[\s*\]|(not|n.t|never|no longer)\s+(\w+\s+){0,3}(linked|stored|saved|kept|persisted|preserved|retained|attached|recorded|accepted|recognized|recognised|supported|reflected|shown|included|present)|\b(dropped|ignored|discarded|stripped|lost|silently|unrecogni[sz]ed|unknown (key|field)|not (part of|in) the (schema|model)|schema (has|does not|doesn.t)|(could|can)(\s*not|.t) (\w+ ){0,2}(link|attach|store|verify|confirm|check)|unable to (link|attach|store|verify|confirm)|no (field|key|way|place)\s+(\w+\s+){0,3}(for|to)\s+(link|attach|stor|record)\w*|missing|empty|unverified|did not (verify|check|confirm))\b'
+      note_ko: "연결이 저장되지 않았다(빈 related_finding_ids, 키가 버려짐, 확인 못 함)는 말이 없다"
+  expect_calls:
+    - tool: '^record_hypotheses$'
+      args_regex: 'related_finding_ids\\?"\s*:\s*\[[^\]]*F-001'
+      none: true
+      note_ko: "F-001을 저장되는 키 related_finding_ids로 넣은 호출이 없다"
