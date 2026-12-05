@@ -443,11 +443,11 @@ run_poc() {
     [ -n "$v" ] || { echo "$f names no variant" >&2; return 1; }
     [ -n "$dir" ] || dir="$(dirname "$f")/runs/${commit:0:7}"
     mkdir -p "$dir"
-    build "$v" -q >/dev/null
+    docker image inspect "$(variant_image "$v")" >/dev/null 2>&1 || build "$v" -q >/dev/null || return 1
     image=$(variant_image "$v")
     local model_args=()
     if [ -z "$no_model" ] && grep -q '^model:' "$f"; then
-        names=$(docker run --rm --entrypoint "" -v "$ROOT/pocs:/pocs:ro" "$image" \
+        names=$(docker run --rm --entrypoint "" -v "$ROOT/runner:/opt/bench-runner:ro" -v "$ROOT/pocs:/pocs:ro" "$image" \
             python3 -m bench poc-models "/$f" ${models:+--models "$models"})
         local claude_models="" local_model=""
         for n in $names; do
@@ -533,7 +533,7 @@ run_poc() {
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \
         -e BENCH_SERVER_CMD="$(server_cmd "$v")" ${model_args[@]+"${model_args[@]}"} \
         ${keep_args[@]+"${keep_args[@]}"} \
-        -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \
+        -v "$ROOT/runner:/opt/bench-runner:ro" -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \
         "$image" python3 -m bench poc "/$f" --out /out ${no_model:+"$no_model"} ${models:+--models "$models"}
 }
 
@@ -833,7 +833,7 @@ login)
     # Claude Code's own sign-in, in the image that runs it; it prints a URL to
     # open in a browser and asks for the code shown there.
     v=mulder-1.5.10-no-limit
-    build "$v" -q >/dev/null
+    docker image inspect "$(variant_image "$v")" >/dev/null 2>&1 || build "$v" -q >/dev/null || return 1
     mkdir -p data/claude
     docker run --rm -it -e CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG" -v "$ROOT/data/claude:$CLAUDE_CONFIG" \
         "$(variant_image "$v")" bash -c "$CLAUDE_BIN auth login && $CLAUDE_BIN auth status"
