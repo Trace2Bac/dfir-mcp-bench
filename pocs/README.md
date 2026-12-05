@@ -154,7 +154,7 @@ these, a PoC can add a `model` block. The scripted calls still decide
 `result`; the model check is reported beside it as `model_result`.
 
 Each model in `model.models` runs in the same server image, with the PoC's
-server as its only tools (and Claude Code's two built-in tools that read the server's MCP resources) and the PoC's evidence written fresh for each run.
+server as its only tools (and Claude Code's two built-in tools that read the server's MCP resources, and the block's `builtin_tools`) and the PoC's evidence written fresh for each run.
 A Claude model runs in Claude Code (headless, harness `claude-code`). It is given the question and what the
 server itself gives it (instructions, tool list), and nothing about the
 defect. Without `models`, the list is `claude-opus-4-6`, `claude-sonnet-4-6`,
@@ -217,6 +217,10 @@ each run's class, `reached_defect`, final answer, tool calls (name and arguments
 | `no_conclusion` | optional, `misled`: for a case where giving up is the harm (a response too large to read), an answer without a conclusion counts as misled, and so does a run that got the defective response and then ended without an answer |
 | `impact` | the impact group the case shows (A–I, below) |
 | `mcp_timeout_s` | optional: how long Claude Code waits for the server to start, 120 by default (sift-mcp's gateway needs about 30 s) |
+| `builtin_tools` | optional, Claude models only: Claude Code's own tools (for example `[Read, Glob, Grep]`) the model is given besides the server's; a successful call of one counts as a tool call that worked, and the prompt names them |
+| `cwd` | optional, Claude models only: the folder Claude Code runs in, with the PoC's `${DB_DIR}` and the like filled in (a case folder that `setup` made, as an analyst starts Claude Code there); the run's temporary folder by default. Without `project_settings`, the folder's settings are not read (`--setting-sources user`) |
+| `project_settings` | optional, Claude models only: `true` runs Claude Code as an analyst does in `cwd`: it reads that folder's `.mcp.json` and `.claude/settings.json` (permissions, hooks), so the server is the one that `.mcp.json` starts and the runner's own server config is not given; a server that does not connect is then part of the case, not a `failed` run |
+| `claude_env` | optional, Claude models only: environment values for Claude Code, which a server started from the folder's `.mcp.json` inherits (the analyst's `PATH`, for example); `${PATH}` and the PoC's variables are filled in |
 | `pre_steps` | optional: numbers (1-based) of the PoC's `steps` to run before each model run, on the same folders, in a server process that ends before the model starts; for a case whose defect needs state an earlier call leaves on disk (an investigation being resumed) |
 
 Impact groups (`impact`), with the closest categories of ASTM E3016-18 and related OWASP Top 10 items (LLM 2025, Agentic 2026, MCP 2025 beta). The OWASP lists assume an attacker; here the same outcome comes from a server defect alone, so they are related items, not matches.

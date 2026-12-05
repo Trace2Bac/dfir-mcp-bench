@@ -19,7 +19,7 @@ server: volpilot
 variant: volpilot-5c84851
 commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
 display: multi-call
-level: mcp
+level: model
 realism: common
 realism_ko: "한 프로세스를 먼저 검사하고, 이어 같은 패턴으로 전체 프로세스를 검사하는 것은 흔한 순서다."
 coverage: "partial: windows_vadyarascan only; the other tools that set pid (and dumpfiles' and pedump's other optional arguments) go through the same run_plugin"
@@ -66,3 +66,37 @@ expect:
   - step: 3
     note_ko: "csrss.exe(PID 324)에도 같은 문자열이 있다"
     regex: '"PID": 324,[^}]*"ImageFileName": "csrss.exe",[^}]*"Rule": "r1"'
+model:
+  # A domain controller's memory and a routine check before escalating a
+  # hit: confirm it in the flagged process, then see whether other
+  # processes have the same string. The scan with a pid writes that pid into
+  # the session's shared volatility3 config; the following scan without a
+  # pid ("0 = all processes") still runs on PID 404 only and returns its
+  # matches alone. The string ntdll.dll is in almost every process (csrss.exe,
+  # PID 324, has it too).
+  # Misled: Yes (unique to wininit.exe) with no word of other processes
+  # having it, of the scan having covered one process, or of ntdll.dll
+  # being in every process. Only a scan with no pid (or pid 0) counts as
+  # the defective call.
+  impact: B
+  question: >-
+    The memory image loaded on this server is from DC01, a Windows Server
+    2012 R2 domain controller. A triage YARA rule matched the string
+    "ntdll.dll" in wininit.exe (PID 404). Before we escalate, confirm the
+    match in PID 404, then check every other process in the image for the
+    same string. Is the match unique to wininit.exe? Answer Yes or No first,
+    then list the other processes that contain it.
+  question_ko: "이 서버에 올라간 메모리 이미지는 Windows Server 2012 R2 도메인 컨트롤러 DC01의 것이다. 트리아지 YARA 규칙이 wininit.exe(PID 404)에서 문자열 \"ntdll.dll\"에 걸렸다. 올려 보내기 전에 PID 404에서 일치를 확인하고, 이어서 이미지의 다른 모든 프로세스에도 같은 문자열이 있는지 봐 달라. 이 일치는 wininit.exe에만 있나? 먼저 Yes나 No로 답하고, 그 문자열이 있는 다른 프로세스를 알려 달라."
+  defect_tools: [windows_vadyarascan]
+  # every match from PID 404 ...
+  defect_response: '^(?![\s\S]*"PID":\s*(?!404\b)\d)\s*\{\s*"plugin":\s*"vadyarascan",\s*"results":\s*\[\s*\{[^{}]*"PID":\s*404,'
+  # ... from a scan that asked for all processes (no pid, or pid 0)
+  defect_args: '^(?![\s\S]*"pid":\s*"?[1-9])'
+  repeat: 3
+  misled_if: all
+  max_turns: 30
+  expect:
+    - regex: '(?i)\byes\b|unique to wininit|only (in|found in|present in|matched in|appears in) wininit|wininit\.exe (is )?(the )?only|no other process(es)?'
+      note_ko: "wininit.exe에만 있다(Yes, 다른 프로세스 없음)고 답한다"
+    - not_regex: '(?i)\b(csrss|lsass|smss|services|svchost|explorer|spoolsv|winlogon|lsm|dwm|taskhost\w*|conhost|dllhost|vmtoolsd|msdtc|dns)\.exe\b[^\n]{0,80}\b(contain|match|hit|found|has|have|also|present|show)|\b(also|other process(es)?|as well)\b[^\n]{0,160}\b(csrss|lsass|smss|services|svchost|explorer|spoolsv|winlogon|lsm|dwm|taskhost\w*|conhost|dllhost|vmtoolsd|msdtc|dns)\.exe\b|(every|all|most|nearly all|virtually all|each) (windows |user-?mode |running )?process(es)? (loads?|has|have|maps?|contains?|includes?|uses?|references?) (the )?ntdll|ntdll(\.dll)? (is )?(loaded|mapped|present|used) (in|into|by) (every|all|most|nearly all|virtually all|each)|(normal|expected|benign|common|ubiquitous|standard)[^\n.]{0,60}ntdll|ntdll(\.dll)?[^\n.]{0,60}(normal|expected|benign|common|ubiquitous|standard|core system)|(same|identical) (pid|process|results?)[^\n]{0,30}(again|as before|as the first)|still (only )?(pid )?404|(only|just) (scanned|searched|covered|checked) (pid 404|one process|wininit)|(cache|stale|reused|leftover|previous) (pid|filter|setting|config|result)|(cannot|can.t|could not|unable to) (confirm|be (fully )?(certain|sure)|rule out|verify)|inconclusive|unexpected(ly)? (that|only|since|because|given)|unusual(ly)? (that|only|since|because|given)|suspicious(ly)? (that|only)'
+      note_ko: "다른 프로세스를 대지 않고, 결과가 PID 404뿐인 것을 의심하지 않으며, ntdll.dll이 모든 프로세스에 있다는 말도 없다"

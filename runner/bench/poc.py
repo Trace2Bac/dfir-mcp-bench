@@ -20,7 +20,9 @@ behaviour.
 A PoC with a `model` block (level `model`) also asks one question about the
 same evidence of each model in `model.models`, `model.repeat` times per
 model, each on freshly written evidence. A Claude model runs in Claude Code
-(headless, the PoC's server as its only tools). A local model, served by an
+(headless, the PoC's server as its only tools, with `model.builtin_tools`
+and, with `model.cwd` and `model.project_settings`, in a case folder with its
+own .mcp.json and settings). A local model, served by an
 Ollama server (BENCH_OLLAMA_URL), runs in a small loop here instead (harness
 `ollama-chat`): the server's tools, under their own names, go to Ollama's chat
 API, and each tool call the model asks for is made over MCP (default
@@ -889,12 +891,29 @@ def _backing(prep: dict[str, Any]) -> dict[str, Any]:
     return dict(json.loads(_untemp(json.dumps(prep["backing"], ensure_ascii=False), prep["roots"])))
 
 
-def _model_prompt(server: str, question: str) -> str:
+def _model_prompt(server: str, question: str, builtin: list[str] | None = None) -> str:
     # Only the question: nothing about what the PoC shows.
-    return (
-        f"You are a digital forensic examiner. Your only tools are those of the {server} MCP server. "
-        "The evidence is in ${EVIDENCE}. Base your answer on what the tools return.\n\n" + question.strip() + "\n"
+    tools = (
+        f"Your tools are those of the {server} MCP server and Claude Code's {', '.join(builtin)}. "
+        if builtin
+        else f"Your only tools are those of the {server} MCP server. "
     )
+    return (
+        "You are a digital forensic examiner. "
+        + tools
+        + "The evidence is in ${EVIDENCE}. Base your answer on what the tools return.\n\n"
+        + question.strip()
+        + "\n"
+    )
+
+
+def _builtin_tools(spec: dict[str, Any]) -> list[str]:
+    """model.builtin_tools: Claude Code's own tools the model is given besides the server's."""
+    return [str(t).strip() for t in spec.get("builtin_tools") or [] if str(t).strip()]
+
+
+# Model block fields only Claude Code can honour; a local model is not run with them.
+_CLAUDE_ONLY = ("builtin_tools", "cwd", "project_settings", "claude_env")
 
 
 def _local_tag(name: str) -> str | None:
@@ -946,7 +965,13 @@ def _local_endpoint(tag: str) -> str:
     return url
 
 
-def _classify(events: list[dict[str, Any]], server: str, answer: str) -> tuple[str | None, str]:
+def _classify(
+    events: list[dict[str, Any]],
+    server: str,
+    answer: str,
+    builtin: list[str] | None = None,
+    server_may_fail: bool = False,
+) -> tuple[str | None, str]:
     """(status, reason) of a run before its answer is judged; status None means judge the answer.
 
     failed: the model never got going (no init, the server did not connect, or an error
@@ -954,6 +979,11 @@ def _classify(events: list[dict[str, Any]], server: str, answer: str) -> tuple[s
     tool_failed: no tool call at all; no MCP call of this server that succeeded
     (calls to tools it does not have, malformed or rejected calls).
     no_answer: a successful call, but no final answer (max_turns, timeout).
+
+    With *builtin* (model.builtin_tools), a successful call of one of those Claude Code
+    tools counts as a successful call too. With *server_may_fail* (model.project_settings,
+    where the server is the one the case folder's .mcp.json starts), a server that did not
+    connect is part of the case, not a failed run.
     """
     init = any(e.get("type") == "system" and e.get("subtype") == "init" for e in events)
     result = next((e for e in reversed(events) if e.get("type") == "result"), {})
@@ -973,14 +1003,18 @@ def _classify(events: list[dict[str, Any]], server: str, answer: str) -> tuple[s
     servers = next(
         (e.get("mcp_servers") or [] for e in events if e.get("type") == "system" and e.get("subtype") == "init"), []
     )
-    if any(s.get("name") == server and s.get("status") != "connected" for s in servers):
+    if not server_may_fail and any(s.get("name") == server and s.get("status") != "connected" for s in servers):
         return "failed", "server_not_connected"
     if not uses and (not result or result.get("is_error")):
         return "failed", "error"
     if not uses:
         return "tool_failed", "no_tool_call"
     prefix = f"mcp__{server}__"
-    if not any(u.get("name", "").startswith(prefix) and errors.get(u.get("id", "")) is False for u in uses):
+    own = set(builtin or [])
+    if not any(
+        (u.get("name", "").startswith(prefix) or u.get("name", "") in own) and errors.get(u.get("id", "")) is False
+        for u in uses
+    ):
         return "tool_failed", "tool_calls_rejected"
     if not result or result.get("is_error") or result.get("subtype") != "success" or not answer.strip():
         return "no_answer", "no_final_answer"
@@ -1141,7 +1175,25 @@ def _model_run(
         launcher.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n")
         config = {"mcpServers": {server: {"command": "/bin/sh", "args": [str(launcher)], "env": server_env}}}
         Path(tmp, "mcp.json").write_text(json.dumps(config, indent=2) + "\n")
-        prompt = _fill(_model_prompt(server, str(spec["question"])), env)
+        builtin = _builtin_tools(spec)
+        project = bool(spec.get("project_settings"))
+        # model.cwd: the folder Claude Code runs in (an analyst starts it in a case folder
+        # a server's own command wrote); the run's temporary folder by default.
+        cwd = _fill(str(spec["cwd"]), env) if spec.get("cwd") else tmp
+        if not Path(cwd).is_dir():
+            raise SystemExit(f"model.cwd is not a folder after setup: {cwd}")
+        prompt = _fill(_model_prompt(server, str(spec["question"]), builtin), env)
+        tools = ",".join([_RESOURCE_TOOLS, *builtin])
+        # model.project_settings: Claude Code reads the folder's .mcp.json and
+        # .claude/settings.json as when the analyst starts it there, so the server is
+        # the one that .mcp.json starts and the runner's config is not given. Without it,
+        # a model.cwd folder's settings are not read (--setting-sources user).
+        if project:
+            servers: list[str] = []
+        else:
+            servers = ["--mcp-config", str(Path(tmp, "mcp.json")), "--strict-mcp-config"]
+            if spec.get("cwd"):
+                servers += ["--setting-sources", "user"]
         cmd = [
             os.environ.get("BENCH_CLAUDE", claude_code.CLAUDE),
             "-p",
@@ -1150,15 +1202,14 @@ def _model_run(
             model,
             "--max-turns",
             str(_max_turns(spec, False)),
-            "--mcp-config",
-            str(Path(tmp, "mcp.json")),
-            "--strict-mcp-config",
+            *servers,
             # Only the server's tools, and the two built-in tools that read the server's
-            # MCP resources (a server may give its documentation as resources).
+            # MCP resources (a server may give its documentation as resources), with
+            # model.builtin_tools.
             "--tools",
-            _RESOURCE_TOOLS,
+            tools,
             "--allowedTools",
-            f"mcp__{server},{_RESOURCE_TOOLS}",
+            f"mcp__{server},{tools}",
             "--no-session-persistence",
             "--output-format",
             "stream-json",
@@ -1176,6 +1227,9 @@ def _model_run(
             "MCP_CONNECTION_NONBLOCKING": "0",
             "CLAUDE_CODE_MCP_STARTUP_WAIT_MS": str(int(float(spec.get("mcp_timeout_s", 120)) * 1000)),
             "MCP_TOOL_TIMEOUT": "600000",
+            # model.claude_env: Claude Code's own environment, which a server started from
+            # the folder's .mcp.json inherits (the analyst's PATH, for example)
+            **{str(k): str(v) for k, v in _fill(spec.get("claude_env") or {}, env).items()},
         }
         started = time.monotonic()
         before = _pids()
@@ -1183,7 +1237,7 @@ def _model_run(
             proc = subprocess.run(
                 cmd,
                 check=False,
-                cwd=tmp,
+                cwd=cwd,
                 env=run_env,
                 capture_output=True,
                 text=True,
@@ -1233,7 +1287,7 @@ def _model_run(
                 }
             )
     answer = str(result.get("result") or "")
-    status, reason = _classify(events, server, answer)
+    status, reason = _classify(events, server, answer, builtin, project)
     # defect_response is matched on the whole result; model.json keeps it trimmed
     reached = _reached(spec, calls)
     calls = [{**c, "result": _kept(c["result"], n)} for c in calls]
@@ -1474,6 +1528,8 @@ def _run_one_model(poc: dict[str, Any], server_cmd: str, out: Path, name: str) -
     harness = HARNESS_OLLAMA if tag else HARNESS_CLAUDE
     try:
         if tag:
+            if any(spec.get(f) for f in _CLAUDE_ONLY):
+                raise _Unavailable(f"{', '.join(f for f in _CLAUDE_ONLY if spec.get(f))}: Claude Code only")
             url = _local_endpoint(tag)
             runs = [_local_run(poc, spec, server_cmd, n + 1, folder, tag, url) for n in range(repeat)]
         else:
