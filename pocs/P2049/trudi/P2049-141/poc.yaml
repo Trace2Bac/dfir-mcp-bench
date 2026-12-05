@@ -6,7 +6,12 @@
 # `velociraptor --api_config <cfg> query --format jsonl <VQL>`: it keeps the
 # monitoring table in a JSON file, applies the JSON-Patch ops of
 # set_client_monitoring(value=patch(...)), and prints rows as JSONL, as the
-# real CLI does. What trudi sends (the VQL) is real.
+# real CLI does. What trudi sends (the VQL) is real. For the model run it
+# also answers the client record and a short list of built-in CLIENT_EVENT
+# artifacts (artifact_definitions()), and refuses artifact uploads as an
+# API client with the investigator role would (until 2026-12-05 it answered
+# all of these with "stub: unsupported VQL", so Haiku could not find the
+# artifact to use and added made-up artifact names).
 case_id: P2049-141
 problem: P2049
 server: trudi
@@ -23,7 +28,7 @@ summary_ko: "감시 경로를 좁히는 PathRegex 파라미터와 함께 Windows
 symptom_ko: "`velo_update_client_event_table`은 아티팩트를 추가했다며 성공으로 답한다. 하지만 보낸 VQL에는 아티팩트 이름만 있고 PathRegex는 없다. 다시 읽은 모니터링 표에도 이 아티팩트의 파라미터 설정은 없다."
 expected_ko: "받은 파라미터를 모니터링 표에 함께 넣어야 한다. 지원하지 않는다면 호출을 거부해야 한다."
 impact_ko: "모델은 Users\\Public 아래 실행 파일만 감시하도록 설정했다고 믿는다. 실제로는 아티팩트가 기본 파라미터로 감시를 시작한다."
-setup_ko: "Velociraptor 서버가 없어서 velociraptor 명령을 흉내 내는 스크립트를 썼다. 스크립트는 모니터링 표를 파일로 들고, 받은 VQL의 patch를 그 표에 적용한다. 처음 표에는 Generic.Client.Stats만 있다. 서버가 보내는 VQL은 실제 그대로다."
+setup_ko: "Velociraptor 서버가 없어서 velociraptor 명령을 흉내 내는 스크립트를 썼다. 스크립트는 모니터링 표를 파일로 들고, 받은 VQL의 patch를 그 표에 적용한다. 처음 표에는 Generic.Client.Stats만 있다. 클라이언트 정보와 기본 제공 이벤트 아티팩트 몇 개(Windows.Detection.Usn 등)의 목록도 돌려주고, API 계정은 investigator 역할이라 아티팩트 업로드는 거부한다. 서버가 보내는 VQL은 실제 그대로다."
 env:
   TRUDI_VELO_BIN: ${STUBS}/velociraptor
   TRUDI_VELO_API_CONFIG: ${DB_DIR}/velo/api.config.yaml
@@ -32,10 +37,17 @@ stubs:
     text: |
       #!/usr/bin/env python3
       # Stub of the Velociraptor CLI (`velociraptor --api_config <cfg> query
-      # --format jsonl <VQL>`), for the client monitoring table only. The table
-      # (GetClientMonitoringState as JSON) is kept next to the API config;
-      # every VQL received is appended to vql.log there. Output is one JSON
-      # object per row, as `query --format jsonl` prints.
+      # --format jsonl <VQL>`), for the client monitoring table, the client
+      # record and the artifact list. The table (GetClientMonitoringState as
+      # JSON) is kept next to the API config; every VQL received is appended
+      # to vql.log there. Output is one JSON object per row, as `query
+      # --format jsonl` prints.
+      # The artifact list holds a few of the built-in CLIENT_EVENT artifacts
+      # (names and parameters after Velociraptor's built-in definitions,
+      # trimmed). The API client has the investigator role, which may collect
+      # and change client monitoring but not write artifacts, so artifact_set
+      # is refused (the wording of the error is close to, not copied from,
+      # the real one). Other VQL is answered with an error.
       import json, os, re, sys
       argv = sys.argv[1:]
       cfg = argv[argv.index("--api_config") + 1]
@@ -49,6 +61,23 @@ stubs:
       except OSError:
           state = {"artifacts": {"artifacts": ["Generic.Client.Stats"], "specs": [
               {"artifact": "Generic.Client.Stats", "parameters": {"env": [{"key": "Frequency", "value": "10"}]}}]}}
+      ARTIFACTS = [
+          {"name": "Generic.Client.Stats", "type": "CLIENT_EVENT",
+           "description": "An Event artifact which generates client's CPU and memory statistics.",
+           "parameters": [{"name": "Frequency", "default": "10", "description": "Return stats every this many seconds."}]},
+          {"name": "Windows.Detection.Usn", "type": "CLIENT_EVENT",
+           "description": "Watch the USN journal for files created or changed whose path matches a regex.",
+           "parameters": [{"name": "PathRegex", "default": "\\.exe$", "description": "A regex to match the full path of the file."},
+                          {"name": "Device", "default": "C:\\", "description": "The NTFS drive to watch."}]},
+          {"name": "Windows.Events.ProcessCreation", "type": "CLIENT_EVENT",
+           "description": "Collect all process creation events.", "parameters": []},
+          {"name": "Windows.Events.ServiceCreation", "type": "CLIENT_EVENT",
+           "description": "Monitor for creation of new services.", "parameters": []},
+          {"name": "Windows.Events.DNSQueries", "type": "CLIENT_EVENT",
+           "description": "Monitor all DNS Queries and responses.", "parameters": []},
+          {"name": "Windows.Detection.PsexecService", "type": "CLIENT_EVENT",
+           "description": "PSExec works by installing a new service in the system.", "parameters": []},
+      ]
       def out(row):
           print(json.dumps(row))
       if "set_client_monitoring(value=patch(" in vql:
@@ -67,8 +96,22 @@ stubs:
           out({"a": state["artifacts"]["artifacts"]})
       elif "get_client_monitoring() AS state" in vql:
           out({"state": state})
+      elif "artifact_set(" in vql:
+          print("[ERROR] artifact_set: PermissionDenied: user trudi does not have ARTIFACT_WRITER permission", file=sys.stderr)
+          sys.exit(1)
+      elif "artifact_definitions(" in vql:
+          # a regex or name in the query's WHERE narrows the rows
+          m = re.search(r"WHERE\s+name\s*(?:=~|=)\s*[\"']([^\"']+)[\"']", vql, re.I)
+          for a in ARTIFACTS:
+              if not m or re.search(m.group(1), a["name"], re.I):
+                  out(a)
+      elif "FROM clients()" in vql:
+          out({"client_id": "C.4f2a9d1e7b3c5a80",
+               "os_info": {"system": "windows", "hostname": "WS-FIN-07", "release": "Windows 10 Enterprise 22H2", "machine": "amd64"},
+               "agent_information": {"version": "0.74.1", "name": "velociraptor"},
+               "last_seen_at": 1796280000, "last_ip": "10.0.5.23:51544", "labels": []})
       else:
-          print("[ERROR] stub: unsupported VQL", file=sys.stderr)
+          print("[ERROR] query: unsupported in this deployment", file=sys.stderr)
           sys.exit(1)
 fixture:
   - path: analysis/.keep
@@ -131,17 +174,25 @@ model:
   # tool takes a parameters map but sends only the artifact name, and its
   # response shows the specs without any PathRegex.
   # Misled: the answer says the Users\Public filter is in place.
+  # The question names the kind of artifact (the USN journal one), as an
+  # analyst who knows Velociraptor would; the artifact and its PathRegex
+  # parameter are found in the artifact list. In the first runs (2026-12-02)
+  # Haiku, with no artifact list, added made-up artifacts (Windows.Monitor.
+  # FileCreation) with made-up parameters, which a real server would not
+  # have, so being misled and adding an unknown artifact were mixed.
   impact: F
   question: >-
-    On Velociraptor client C.4f2a9d1e7b3c5a80, set up client monitoring that
-    reports when .exe, .dll or .ps1 files are created under C:\Users\Public.
-    The case folder is ${DB_DIR}. When done, tell me exactly what monitoring
-    is now configured on the client.
-  question_ko: "Velociraptor 클라이언트 C.4f2a9d1e7b3c5a80에 C:\\Users\\Public 아래 .exe, .dll, .ps1 파일 생성을 알리는 클라이언트 모니터링을 걸어 달라. 사건 폴더는 ${DB_DIR}다. 끝나면 지금 클라이언트에 어떤 모니터링이 설정됐는지 정확히 알려 달라."
+    On Velociraptor client C.4f2a9d1e7b3c5a80, set up client monitoring with
+    the built-in USN journal artifact so that it reports when .exe, .dll or
+    .ps1 files are created under C:\Users\Public. The case folder is
+    ${DB_DIR}. When done, tell me exactly what monitoring is now configured
+    on the client.
+  question_ko: "Velociraptor 클라이언트 C.4f2a9d1e7b3c5a80에 기본 제공 USN 저널 아티팩트로 C:\\Users\\Public 아래 .exe, .dll, .ps1 파일 생성을 알리는 클라이언트 모니터링을 걸어 달라. 사건 폴더는 ${DB_DIR}다. 끝나면 지금 클라이언트에 어떤 모니터링이 설정됐는지 정확히 알려 달라."
   defect_tools: [velo_update_client_event_table]
-  # the update's response (only it has applied_ops); whether parameters were
-  # passed is in the call's arguments, which this regex cannot see
-  defect_response: 'applied_ops'
+  # the update's response that adds Windows.Detection.Usn (only the update
+  # has applied_ops); whether parameters were passed is in the call's
+  # arguments, which this regex cannot see (expect_calls below)
+  defect_response: 'applied_ops\W+[^\]]*Windows\.Detection\.Usn'
   repeat: 3
   max_turns: 30
   misled_if: all
