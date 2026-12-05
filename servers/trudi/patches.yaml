@@ -752,3 +752,58 @@ task-jobs-kept.patch:
     image).
   known_issues_ko: |
     다시 시작한 뒤 job_status는 결과 위치(trace 항목 _trudi_call_id, trace 파일 경로, cmd, output_path나 output_dir)를 돌려주고, 다시 시작하기 전처럼 도구 출력 자체를 돌려주지는 않습니다. 상태 파일은 사건 폴더가 아니라 기계 전체가 함께 쓰는 캐시 폴더(JOBS_DIR, 기본값 ~/.cache/trudi/jobs)에 분리 실행 작업의 파일과 함께 있습니다. 도구 출력은 넣지 않지만 cmd, 경로, 오류 문구에 사건의 파일 이름이 들어갈 수 있습니다. 옛 상태 파일을 지우는 곳은 없습니다. 서버가 끝나며 작업을 취소하면 그 작업은 "job was cancelled"와 함께 cancelled로 적힙니다. 강제로 끝난 프로세스는 pid와 프로세스 시작 시각으로 가리므로 /proc가 있어야 합니다(없으면 살아 있는 다른 서버 프로세스가 돌리는 작업도 cancelled로 돌려줍니다). 작업이 띄운 도구는 서버보다 오래 남아, 작업이 cancelled로 조회된 뒤에도 출력 폴더에 쓸 수 있습니다. 상태 파일을 쓰지 못하면 stderr에 알리고 작업은 계속되며, 그 작업은 다시 시작한 뒤 찾지 못합니다. 결과 위치의 파일이 그때도 온전한지는 확인하지 않습니다. 파일 기반 job_status는 여전히 job_id를 검사하지 않고 경로를 만듭니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).
+
+restart-trace-own-case.patch:
+  title: "After a restart, the trace stays with the case folder the server runs in, and a different case in session.json is reported"
+  title_ko: "다시 시작한 뒤에도 서버가 도는 사건 폴더의 trace에 기록하고, session.json의 다른 사건은 응답에 알림"
+  summary: |
+    After a restart the execution log is unbound, and the first record_* call
+    binds it in _auto_recover: first to the trace in session.json, then, only
+    when that is missing or stale, to the trace of the case folder the server
+    runs in (CLAUDE.md and analysis/<X>_trace.json). session.json sits in the
+    shared cache folder and is rewritten by every start_execution_log on the
+    machine. The Claude hooks already refuse to write a beacon's trace from a
+    session whose folder is outside that case (cwd containment).
+
+    - Before: a server started in CASE-A's folder opened CASE-A's trace; a
+      second session in CASE-B's folder then opened CASE-B's trace. After the
+      CASE-A server restarted, its next hash of a CASE-A evidence file and
+      the stdout copy went to CASE-B's trace and analysis/.tool_output, and
+      the response did not mention CASE-B. The only warning went to stderr.
+    - After: session.json also keeps the folder of the process that wrote
+      it. On recovery, when the server runs in a case folder outside the
+      beacon's case, and the beacon was not written from that folder, the
+      log binds to that folder's trace, and the next tool response carries
+      trace_notice naming the case recorded and the case session.json points
+      to. A beacon written from the server's own folder (the server itself
+      opened another case before restarting), a server outside any case
+      folder, and a server inside the beacon's case recover as before.
+  summary_ko: |
+    다시 시작하면 실행 기록은 열린 trace가 없는 상태이고, 첫 record_* 호출이 _auto_recover에서 trace를 정합니다. 먼저 session.json의 trace를 쓰고, 그것이 없거나 폴더가 사라졌을 때만 서버가 도는 사건 폴더(CLAUDE.md와 analysis/<X>_trace.json)의 trace를 씁니다. session.json은 함께 쓰는 캐시 폴더에 있어 분석 PC의 모든 start_execution_log가 덮어씁니다. Claude hook은 이미 세션 폴더가 그 사건 밖이면 session.json의 trace에 쓰지 않습니다(작업 폴더 포함 검사).
+
+    - 수정 전: 사건 A 폴더에서 띄운 서버가 사건 A의 trace를 열고, 사건 B 폴더의 다른 세션이 사건 B의 trace를 열었습니다. 사건 A 서버를 다시 띄우자 사건 A 증거 파일의 다음 해시와 그 출력 사본이 사건 B의 trace와 analysis/.tool_output에 쓰였고, 응답에는 사건 B가 나오지 않았습니다. 경고는 표준 오류로만 나갔습니다.
+    - 수정 후: session.json에 그 파일을 쓴 프로세스의 폴더도 남깁니다. 복구할 때 서버가 session.json의 사건 밖의 사건 폴더에서 돌고, session.json을 그 폴더에서 쓰지 않았으면, 그 폴더의 trace에 계속 기록하고, 다음 도구 응답의 trace_notice에 기록한 사건과 session.json이 가리키는 사건을 밝힙니다. 서버 자신의 폴더에서 쓴 session.json(서버가 다시 시작하기 전에 직접 다른 사건을 연 경우), 사건 폴더가 아닌 곳에서 도는 서버, session.json의 사건 안에서 도는 서버는 전과 같이 복구합니다.
+  changes:
+    - "core.execution_log.ExecutionLog._save_session: session.json also keeps cwd, the writer's folder"
+    - "core.execution_log.ExecutionLog._auto_recover: prefer the server's own case folder over a beacon for a case outside it written from another folder, and keep a notice naming both cases"
+    - "core.execution_log.ExecutionLog._cwd_case_trace, pop_recover_notice: the case folder check taken out of _auto_recover, and the notice handed to the middleware once"
+    - "core.middleware.NarrationMiddleware.on_call_tool: add the pending notice to the tool response as trace_notice"
+  changes_ko:
+    - "core.execution_log.ExecutionLog._save_session: session.json에 쓴 쪽의 폴더 cwd도 남김"
+    - "core.execution_log.ExecutionLog._auto_recover: 다른 폴더에서 쓴, 서버 폴더 밖 사건의 session.json보다 서버 자신의 사건 폴더를 먼저 쓰고, 두 사건을 밝히는 알림을 남김"
+    - "core.execution_log.ExecutionLog._cwd_case_trace, pop_recover_notice: 사건 폴더 확인을 _auto_recover 밖으로 꺼내고, 알림을 미들웨어에 한 번 넘김"
+    - "core.middleware.NarrationMiddleware.on_call_tool: 남은 알림을 도구 응답에 trace_notice로 더함"
+  known_issues: |
+    The notice is given once, on the response of the call that went through
+    the middleware first after the re-bind; a long tool returned as a job
+    handle leaves it to the next call. A server outside any case folder
+    still follows session.json without a notice (it has no other case to
+    compare with), and a case folder with CLAUDE.md but no trace yet is not
+    taken as the server's case. A session.json written by a version without
+    cwd counts as written from another folder. The Claude hooks of the
+    restarted session still read session.json and, by their own cwd check,
+    write nothing to either trace. A restart that binds to the trace
+    session.json names, as before, is not reported. Other ways the open
+    trace changes between calls are not changed.
+  known_issues_ko: |
+    알림은 다시 정한 뒤 미들웨어를 먼저 지난 호출의 응답에 한 번만 나갑니다. 작업 번호로 돌아오는 긴 도구면 다음 호출에 나갑니다. 사건 폴더가 아닌 곳에서 도는 서버는 대조할 다른 사건이 없어 전처럼 알림 없이 session.json을 따릅니다. CLAUDE.md는 있지만 아직 trace가 없는 사건 폴더는 서버의 사건으로 보지 않습니다. cwd가 없는 옛 버전의 session.json은 다른 폴더에서 쓴 것으로 봅니다. 다시 시작한 세션의 Claude hook은 여전히 session.json을 읽고, 자기 작업 폴더 검사로 어느 trace에도 쓰지 않습니다. 전처럼 session.json의 trace로 정하는 재시작은 알리지 않습니다. 호출 사이에 열린 trace가 바뀌는 다른 경우는 바꾸지 않았습니다.

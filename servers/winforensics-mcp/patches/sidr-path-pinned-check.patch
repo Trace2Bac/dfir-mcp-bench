@@ -1,0 +1,56 @@
+diff --git a/winforensics_mcp/parsers/windows_search_parser.py b/winforensics_mcp/parsers/windows_search_parser.py
+index cbd3d89..4175cc3 100644
+--- a/winforensics_mcp/parsers/windows_search_parser.py
++++ b/winforensics_mcp/parsers/windows_search_parser.py
+@@ -51,6 +51,26 @@ def _diagnostic(result: dict, message: str) -> None:
+         result["diagnostics"].append(message[:512])
+ 
+ 
++def _require_pinned_sidr(path: Path, bundled_name: str | None) -> None:
++    """Refuse a sidr_path that is not the pinned build in .tools/<binary>.manifest.json."""
++    manifest = REPO_ROOT / ".tools" / f"{bundled_name}.manifest.json" if bundled_name else None
++    try:
++        pinned = json.loads(manifest.read_text(encoding="utf-8"))["sha256"] if manifest else None
++    except (OSError, ValueError, KeyError, TypeError):
++        pinned = None
++    if not isinstance(pinned, str) or not pinned:
++        raise ValueError(
++            f"sidr_path {path} cannot be checked: no pinned SIDR manifest for this platform. "
++            "Set WINFORENSICS_SIDR_PATH instead. No backend was run."
++        )
++    actual = _sha256(path)
++    if actual != pinned.lower():
++        raise ValueError(
++            f"sidr_path {path} is not the pinned SIDR {SIDR_VERSION} build "
++            f"(sha256 {actual}, expected {pinned} from {manifest.name}). No backend was run."
++        )
++
++
+ def _resolve_sidr(explicit: str | None) -> tuple[Path | None, list[str]]:
+     machine = platform.machine().casefold()
+     bundled_name = None
+@@ -74,6 +94,8 @@ def _resolve_sidr(explicit: str | None) -> tuple[Path | None, list[str]]:
+         path = Path(candidate).expanduser().resolve()
+         checked.append(str(path))
+         if path.is_file() and os.access(path, os.X_OK):
++            if explicit:
++                _require_pinned_sidr(path, bundled_name)
+             return path, checked
+     return None, checked
+ 
+diff --git a/winforensics_mcp/server.py b/winforensics_mcp/server.py
+index cf17eb7..b1cb919 100644
+--- a/winforensics_mcp/server.py
++++ b/winforensics_mcp/server.py
+@@ -1718,7 +1718,10 @@ async def list_tools() -> list[Tool]:
+                 "properties": {
+                     "edb_path": {"type": "string",
+                                  "description": "Explicit Windows Search EDB file"},
+-                    "sidr_path": {"type": "string", "description": "Optional SIDR executable path"},
++                    "sidr_path": {"type": "string",
++                                  "description": "Optional path to the pinned SIDR 0.9.2 "
++                                                 "build; other executables are refused "
++                                                 "without being run"},
+                     "report_type": {"type": "string", "default": "all",
+                                     "enum": ["all", "file", "internet_history",
+                                              "activity_history"]},

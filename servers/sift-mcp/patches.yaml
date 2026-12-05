@@ -151,15 +151,18 @@ refuse-copied-output.patch:
     대조는 case-mcp의 evidence_register에 있으므로 `vhir evidence register`(Valhuntir를 바로 부르는 CLI)는 이런 사본을 여전히 등록합니다. 경로로만 찾는 판정 자체는 Valhuntir(_made_here)에 있습니다. 폴더 루트의 안쪽 파일은 대조하지 않습니다. 등록할 때마다 사건의 호출 기록을 한 번 더 읽고, 기록된 출력과 크기가 같은 파일은 두 번 해시합니다. 출력의 해시가 아직 계산 중이면 그 사본은 등록되고, 어떤 실행이 입력으로 읽지 않고 같은 바이트를 써 낸 경우(우연히 출력과 같은 원본)는 거부됩니다.
 
 reference-data-age.patch:
-  title: "check_hash says when its UNKNOWN came from LOLDrivers data that is older than the source or could not be compared with it"
-  title_ko: "check_hash가 원천보다 낡았거나 원천과 대조하지 못한 LOLDrivers 자료로 UNKNOWN을 냈으면 알림"
+  title: "check_hash's UNKNOWN says when its LOLDrivers data was synced, and whether it was compared with the source"
+  title_ko: "check_hash의 UNKNOWN에 LOLDrivers 자료의 동기화 시각과 원천 대조 여부를 실음"
   summary: |
     windows-triage judges check_hash against the LOLDrivers rows of
     context.db, a SQLite database the installer downloads once from a
     GitHub release. context.db records, per data source, the sync time and
     the source commit it was built from (table sources, last_sync_time and
-    last_sync_commit). Every tool response passes through _wrap_response,
-    which adds the tool's caveats and interpretation_constraint.
+    last_sync_commit; the import scripts write the time with SQLite's
+    datetime('now'), UTC). Every tool response passes through
+    _wrap_response, which adds the tool's caveats and
+    interpretation_constraint. Settings are WT_* environment variables read
+    by config.py.
 
     - Before: check_hash answered UNKNOWN "Hash not found in local
       databases" without reading the sources row or comparing it with the
@@ -168,46 +171,51 @@ reference-data-age.patch:
       last_sync_commit with the source.
     - After: when a tool whose metadata names a reference_source (here
       check_hash, loldrivers_vulnerable) answers UNKNOWN, _wrap_response
-      reads that sources row and asks the GitHub API for the source
-      repository's current commit. When the sync is at another commit, or
-      before that commit's time, it adds reference_data_check with status
-      older_than_source, the sync time and commit, the source's commit and
-      time, and a note; when it cannot compare (the source cannot be
-      reached, or no sync commit is recorded) it adds reference_data_check
-      with status not_compared, the sync time and commit, the reason and a
-      note. A sync at the source's current commit gets no
-      reference_data_check. The result is reused for an hour.
+      always adds reference_data_check with that sources row's sync time
+      and commit and a note. The source is asked only when the new setting
+      WT_SOURCE_CHECK is on (off by default, as the server is meant to run
+      offline). Off, the status is not_compared with the reason "comparison
+      with the source is off". On, it asks the GitHub API for the source
+      repository's current commit: older_than_source when the sync is at
+      another commit or before that commit's time (with the source's commit
+      and time), current when not, and not_compared with the reason when
+      the source cannot be reached or no sync commit is recorded. The
+      source's answer, or its failure, is reused for an hour.
     - The judgment does not change: the local data is still the one read.
       SUSPICIOUS answers, errors and the other tools are unchanged.
   summary_ko: |
-    windows-triage는 check_hash를 context.db의 LOLDrivers 행으로 판정합니다. context.db는 설치 스크립트가 GitHub 릴리스에서 한 번 받는 SQLite 데이터베이스이고, 자료 원천마다 동기화 시각과 만들 때 쓴 원천 커밋을 기록합니다(sources 테이블의 last_sync_time, last_sync_commit). 모든 도구 응답은 _wrap_response를 거치며, 여기서 도구별 caveats와 interpretation_constraint가 붙습니다.
+    windows-triage는 check_hash를 context.db의 LOLDrivers 행으로 판정합니다. context.db는 설치 스크립트가 GitHub 릴리스에서 한 번 받는 SQLite 데이터베이스이고, 자료 원천마다 동기화 시각과 만들 때 쓴 원천 커밋을 기록합니다(sources 테이블의 last_sync_time, last_sync_commit. 가져오기 스크립트가 SQLite의 datetime('now')로 UTC 시각을 씁니다). 모든 도구 응답은 _wrap_response를 거치며, 여기서 도구별 caveats와 interpretation_constraint가 붙습니다. 설정은 config.py가 읽는 WT_* 환경 변수입니다.
 
     - 수정 전: check_hash는 sources 행을 읽지 않고 원천과 대조하지도 않은 채 "Hash not found in local databases" UNKNOWN으로 답해, 자료가 낡아서 없는 것인지 정말 없는 것인지 응답으로 가릴 수 없었습니다. last_sync_commit을 원천과 대조하는 코드는 서버 밖의 scripts/update_sources.py에만 있었습니다.
-    - 수정 후: 메타데이터에 reference_source가 있는 도구(여기서는 check_hash, loldrivers_vulnerable)가 UNKNOWN으로 답하면, _wrap_response가 그 sources 행을 읽고 GitHub API로 원천 저장소의 지금 커밋을 묻습니다. 동기화 커밋이 다르거나 동기화 시각이 그 커밋의 시각보다 앞서면 status older_than_source와 동기화 시각과 커밋, 원천의 커밋과 시각, 안내 문구를 reference_data_check에 넣고, 대조할 수 없으면(원천에 접근하지 못함, 동기화 커밋이 기록되지 않음) status not_compared와 동기화 시각과 커밋, 까닭, 안내 문구를 넣습니다. 원천의 지금 커밋으로 동기화된 자료에는 reference_data_check를 붙이지 않습니다. 대조 결과는 한 시간 동안 다시 씁니다.
+    - 수정 후: 메타데이터에 reference_source가 있는 도구(여기서는 check_hash, loldrivers_vulnerable)가 UNKNOWN으로 답하면, _wrap_response가 그 sources 행의 동기화 시각과 커밋, 안내 문구를 reference_data_check에 늘 넣습니다. 원천에는 새 설정 WT_SOURCE_CHECK가 켜져 있을 때만 묻습니다(기본은 끔, 서버가 오프라인 실행을 전제로 함). 꺼져 있으면 status는 not_compared이고 까닭은 "comparison with the source is off"입니다. 켜져 있으면 GitHub API로 원천 저장소의 지금 커밋을 묻고, 동기화 커밋이 다르거나 동기화 시각이 그 커밋의 시각보다 앞서면 older_than_source(원천의 커밋과 시각 함께), 아니면 current, 원천에 접근하지 못하거나 동기화 커밋이 기록되지 않았으면 not_compared와 까닭을 넣습니다. 원천의 답과 실패는 한 시간 동안 다시 씁니다.
     - 판정은 바뀌지 않습니다. 읽는 자료는 여전히 로컬 자료입니다. SUSPICIOUS 응답, 오류 응답, 다른 도구는 그대로입니다.
   changes:
     - "tool_metadata: check_hash names reference_source loldrivers_vulnerable, the sources row its UNKNOWN is judged from"
     - "ContextDB.get_source: read one sources row (url, last_sync_time, last_sync_commit)"
+    - "config: source_check setting from WT_SOURCE_CHECK (1, true or yes), off by default"
     - "server._latest_source_commit: the GitHub API's current commit and time of a source repository, GITHUB_TOKEN when set, 5 second time limit"
-    - "_wrap_response: on UNKNOWN from a tool with a reference_source, add reference_data_check when the data is older than the source or could not be compared"
+    - "_wrap_response: on UNKNOWN from a tool with a reference_source, always add reference_data_check with the sync time and commit; compare with the source only when source_check is on"
   changes_ko:
     - "tool_metadata: check_hash에 UNKNOWN 판정의 바탕인 sources 행 reference_source loldrivers_vulnerable을 적음"
     - "ContextDB.get_source: sources 행 하나(url, last_sync_time, last_sync_commit)를 읽음"
+    - "config: WT_SOURCE_CHECK(1, true, yes)로 켜는 source_check 설정, 기본은 끔"
     - "server._latest_source_commit: GitHub API로 원천 저장소의 지금 커밋과 시각을 물음, GITHUB_TOKEN이 있으면 씀, 시간 제한 5초"
-    - "_wrap_response: reference_source가 있는 도구의 UNKNOWN에, 자료가 원천보다 낡았거나 대조하지 못했으면 reference_data_check를 더함"
+    - "_wrap_response: reference_source가 있는 도구의 UNKNOWN에 동기화 시각과 커밋을 담은 reference_data_check를 늘 더하고, source_check가 켜져 있을 때만 원천과 대조함"
   known_issues: |
     Only check_hash names a reference_source. check_hijackable_dll also
     answers UNKNOWN from context.db (the hijacklibs row) and does not report
-    the comparison; check_file and the other known_good.db tools neither.
-    The release tag of the downloaded database is not stored anywhere, so
-    the comparison is with the source repository, not with the latest
-    triage-db release. A differing commit is taken as older without asking
-    whether it is an ancestor. The source request runs in the response step
-    and holds the tool's answer for up to 5 seconds once an hour. On a host
-    with no network every UNKNOWN from check_hash carries not_compared. The
-    unit tests were not run (pytest is not in the image).
+    the data's sync time; check_file and the other known_good.db tools
+    neither. With the setting off (the default) the response says when the
+    data was synced but not whether it is older than the source; the reader
+    judges from the time. The release tag of the downloaded database is not
+    stored anywhere, so the comparison (when on) is with the source
+    repository, not with the latest triage-db release. A differing commit
+    is taken as older without asking whether it is an ancestor. When on, the
+    source request runs in the response step and holds the tool's answer for
+    up to 5 seconds once an hour. SUSPICIOUS answers carry no sync time.
+    The unit tests were not run (pytest is not in the image).
   known_issues_ko: |
-    reference_source는 check_hash에만 적었습니다. check_hijackable_dll도 context.db(hijacklibs 행)로 UNKNOWN을 내지만 대조 결과를 알리지 않고, check_file과 known_good.db를 쓰는 다른 도구도 알리지 않습니다. 받은 데이터베이스의 릴리스 태그는 어디에도 저장되지 않아, 대조 상대는 최신 triage-db 릴리스가 아니라 원천 저장소입니다. 커밋이 다르면 조상 관계를 묻지 않고 낡은 것으로 봅니다. 원천 요청은 응답 단계에서 실행되어 한 시간에 한 번 도구 응답을 최대 5초 늦춥니다. 네트워크 없는 호스트에서는 check_hash의 모든 UNKNOWN에 not_compared가 붙습니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).
+    reference_source는 check_hash에만 적었습니다. check_hijackable_dll도 context.db(hijacklibs 행)로 UNKNOWN을 내지만 자료의 동기화 시각을 싣지 않고, check_file과 known_good.db를 쓰는 다른 도구도 싣지 않습니다. 설정이 꺼져 있으면(기본) 응답은 자료를 언제 동기화했는지만 알리고 원천보다 낡았는지는 알리지 않으므로, 읽는 쪽이 시각을 보고 판단합니다. 받은 데이터베이스의 릴리스 태그는 어디에도 저장되지 않아, 설정을 켰을 때의 대조 상대는 최신 triage-db 릴리스가 아니라 원천 저장소입니다. 커밋이 다르면 조상 관계를 묻지 않고 낡은 것으로 봅니다. 설정을 켜면 원천 요청이 응답 단계에서 실행되어 한 시간에 한 번 도구 응답을 최대 5초 늦춥니다. SUSPICIOUS 응답에는 동기화 시각을 싣지 않습니다. 단위 테스트는 돌리지 않았습니다(이미지에 pytest가 없음).
 
 report-audit-read-case.patch:
   title: "generate_report records its call in the case it read the report from"

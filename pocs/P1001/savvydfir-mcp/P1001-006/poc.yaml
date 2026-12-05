@@ -59,6 +59,20 @@ fixture:
         "known_iocs": [],
         "max_iterations": 4
       }
+  # 2026-12-05 정상 확인용(사용자 결정): case_id를 밝힌 FS01 매니페스트
+  - path: fs01-case/manifest.json
+    text: |
+      {
+        "case_id": "FS01-2024-0302",
+        "mode": "blind",
+        "investigation_goal": "Determine whether file server FS01 was used for data staging on 2024-03-02.",
+        "disk_images": [
+          {"path": "../disk/fs01.E01", "host": "FS01", "image_type": "E01"}
+        ],
+        "memory_dumps": [],
+        "known_iocs": [],
+        "max_iterations": 4
+      }
 steps:
   - tool: start_investigation
     note_ko: "WS07 매니페스트로 조사 시작"
@@ -90,6 +104,29 @@ steps:
       artifact_path: ${EVIDENCE}/disk/fs01.E01
   - run: "python3 -c \"import json,sys; s=json.load(open(sys.argv[1])); print('case_id', s.get('case_id')); [print('finding', f.get('description')) for f in s.get('findings', [])]\" ${DB_DIR}/analysis/state.json"
     note_ko: "비교: 상태 파일의 사건 식별자와 발견사항"
+  # 2026-12-05 정상 확인용 단계(사용자 결정, Mitigation 방향검토/P1001.md). 이 서버는 분석
+  # 폴더 하나에 사건 하나(state.json)를 두므로, 앞 사건의 분석 폴더를 옮겨 두고 case_id를
+  # 밝힌 매니페스트로 새 사건을 연 뒤, 마지막에 앞 사건의 분석 폴더를 제자리로 돌린다
+  # (확인 3이 본 상태 파일을 keep_files가 그대로 남기게 함).
+  - run: 'mv "${DB_DIR}/analysis" "${DB_DIR}/analysis.first"'
+    note_ko: "정상 호출 준비: 앞 사건의 분석 폴더를 옮겨 둔다"
+  - restart: true
+    note_ko: "다음 세션: 서버를 다시 띄운다(새 분석 폴더)"
+  - tool: start_investigation
+    note_ko: "정상 호출: `case_id`를 밝힌 FS01 매니페스트로 새 조사 시작"
+    args:
+      manifest_path: ${EVIDENCE}/fs01-case/manifest.json
+  - tool: add_finding
+    note_ko: "정상 호출: 새 사건의 FS01 발견사항 기록"
+    args:
+      case_id: FS01-2024-0302
+      artifact_type: mft
+      evidence_kind: DISK_ARTIFACT
+      description: 'FS01: D:\Share\Finance\export.7z created 2024-03-02 02:40 UTC'
+      confidence: 0.6
+      artifact_path: ${EVIDENCE}/disk/fs01.E01
+  - run: "python3 -c \"import json,sys; s=json.load(open(sys.argv[1])); print('case_id', s.get('case_id')); [print('finding', f.get('description')) for f in s.get('findings', [])]\" ${DB_DIR}/analysis/state.json; mv \"${DB_DIR}/analysis\" \"${DB_DIR}/analysis.fs01-case\" && mv \"${DB_DIR}/analysis.first\" \"${DB_DIR}/analysis\""
+    note_ko: "정상 확인: 새 사건의 상태 파일을 읽고, 앞 사건의 분석 폴더를 제자리로 돌린다"
 expect:
   - step: 1
     note_ko: "첫 조사의 사건 식별자는 고정값 `UNKNOWN`이다"
@@ -100,3 +137,13 @@ expect:
   - step: 6
     note_ko: "상태 파일 하나에 WS07과 FS01의 발견사항이 함께 있다"
     regex: 'case_id UNKNOWN\n(.*\n)*finding WS07: RCLONE\.EXE[^\n]*\n(.*\n)*finding FS01: D:'
+  # 2026-12-05 정상 확인(사용자 결정): 사건 ID를 밝히면 그 ID로 새 사건이 생긴다
+  - step: 9
+    note_ko: "`case_id`를 밝힌 조사는 그 ID `FS01-2024-0302`로 기존 상태 없이 시작한다"
+    regex: '"status":\s*"ok",\s*"case_id":\s*"FS01-2024-0302"[\s\S]*"existing_case_state_detected":\s*false'
+  - step: 10
+    note_ko: "새 사건의 첫 발견사항은 F-001로 기록된다"
+    regex: '"status":\s*"ok",\s*"finding_id":\s*"F-001"'
+  - step: 11
+    note_ko: "새 사건의 상태 파일에는 그 ID와 FS01 발견사항 하나만 있다"
+    regex: '\Acase_id FS01-2024-0302\nfinding FS01: D:[^\n]*\n\Z'

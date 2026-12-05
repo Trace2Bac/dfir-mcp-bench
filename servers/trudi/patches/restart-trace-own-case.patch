@@ -1,0 +1,168 @@
+diff --git a/core/execution_log.py b/core/execution_log.py
+index 8b04e04..2bddf2a 100644
+--- a/core/execution_log.py
++++ b/core/execution_log.py
+@@ -142,6 +142,15 @@ def _warn(msg: str) -> None:
+     print(f"[TRUDI WARN] {msg}", file=sys.stderr)
+ 
+ 
++def _path_inside(path: str, root: str) -> bool:
++    """True when path resolves to root or a folder under it."""
++    try:
++        p, r = os.path.realpath(path), os.path.realpath(root)
++        return os.path.commonpath([p, r]) == r
++    except ValueError:
++        return False
++
++
+ def _build_phase_index(entries: list[dict]) -> list[dict]:
+     """Walk entries once; return phase blocks for TOC + transition headers.
+ 
+@@ -568,6 +577,9 @@ class ExecutionLog:
+         # Lazy index cache — bumped on every mutation; rebuild on next index() call.
+         self._index_version: int = 0
+         self._cached_index: Optional[tuple[int, LogIndex]] = None
++        # Set by _auto_recover when the beacon names another case than the one
++        # bound; the middleware returns it in the next tool response.
++        self._recover_notice: str = ""
+         # Beacon ownership + flush bookkeeping for the reset-under-a-live-server
+         # hazard: only a log configured with save_session=True re-saves the
+         # beacon when the trace file vanishes underneath it (never a test log).
+@@ -997,8 +1009,15 @@ class ExecutionLog:
+             # launched from a different working directory than the
+             # one the MCP server happened to be in.
+             abs_path = os.path.abspath(self._path) if self._path else self._path
++            beacon = {"case_id": self._case_id, "path": abs_path}
++            # The writer's folder, so a restarted server can tell a beacon
++            # from another session apart from its own.
++            try:
++                beacon["cwd"] = os.getcwd()
++            except OSError:
++                pass
+             with open(_SESSION_FILE, "w") as f:
+-                json.dump({"case_id": self._case_id, "path": abs_path}, f)
++                json.dump(beacon, f)
+         except OSError as e:
+             _warn(f"session save failed — auto-recovery on restart will not work: {e}")
+ 
+@@ -1007,6 +1026,8 @@ class ExecutionLog:
+         if self._path is not None:
+             return
+ 
++        own = self._cwd_case_trace()
++
+         # 1) Session-file recovery (preserves cross-CWD MCP-server restart cases).
+         try:
+             with open(_SESSION_FILE) as f:
+@@ -1017,6 +1038,23 @@ class ExecutionLog:
+                 # (e.g. pytest temp dirs).
+                 parent = os.path.dirname(os.path.abspath(path))
+                 if os.path.isdir(parent):
++                    # The server runs in a case folder outside the beacon's
++                    # case (the hooks' cwd-containment rule) and the beacon
++                    # was not written from that folder: keep this folder's
++                    # case and report the other one.
++                    writer = s.get("cwd")
++                    if (own and not _path_inside(os.getcwd(), os.path.dirname(parent))
++                            and not (writer and _path_inside(writer, os.getcwd()))):
++                        self.configure(own[0], own[1], save_session=False)
++                        if self._path is not None:
++                            self._recover_notice = (
++                                f"Trace re-bound after a server restart to case "
++                                f"{own[0]!r} ({own[1]}), the case folder this server "
++                                f"runs in. session.json points to a different case "
++                                f"{case_id!r} ({os.path.abspath(path)}); that trace was "
++                                f"not used. If {case_id!r} is the intended case, call "
++                                f"misc_start_execution_log for it.")
++                            return
+                     # save_session=False — we already read it from disk;
+                     # rewriting under contention with another process can
+                     # race on the file.
+@@ -1026,36 +1064,50 @@ class ExecutionLog:
+         except (OSError, json.JSONDecodeError, ValueError):
+             pass
+ 
+-        # 2) CWD-based recovery: if the MCP server is launched inside a real
+-        # case directory (CLAUDE.md present AND analysis/<X>_trace.json
+-        # present), resume from that trace. Both signals are required so the
+-        # repo root, pytest tmp dirs, etc. never trigger this fallback.
+-        # Lets the agent skip start_execution_log on resume without losing
+-        # writes — every record_* call into an unconfigured log will lazily
+-        # bind to the case's existing trace.
++        # 2) CWD-based recovery: resume from the trace of the case folder the
++        # server was launched in. Lets the agent skip start_execution_log on
++        # resume without losing writes — every record_* call into an
++        # unconfigured log will lazily bind to the case's existing trace.
++        if own:
++            try:
++                # save_session=False — cwd-based recovery is best-effort and
++                # shouldn't claim the session beacon out from under an
++                # explicit start_execution_log running elsewhere.
++                self.configure(own[0], own[1], save_session=False)
++            except OSError:
++                pass
++
++    @staticmethod
++    def _cwd_case_trace() -> "tuple[str, str] | None":
++        """(case_id, trace_path) when the server runs inside a real case
++        directory (CLAUDE.md present AND analysis/<X>_trace.json present).
++        Both signals are required so the repo root, pytest tmp dirs, etc.
++        never count as a case folder."""
+         try:
+             cwd = os.getcwd()
+             if not os.path.exists(os.path.join(cwd, "CLAUDE.md")):
+-                return
++                return None
+             analysis_dir = os.path.join(cwd, "analysis")
+             if not os.path.isdir(analysis_dir):
+-                return
++                return None
+             import glob as _glob
+             traces = sorted(_glob.glob(os.path.join(analysis_dir, "*_trace.json")))
+             if not traces:
+-                return
++                return None
+             trace_path = traces[0]
+             basename = os.path.basename(trace_path)
+             suffix = "_trace.json"
+             if not basename.endswith(suffix):
+-                return
+-            case_id = basename[: -len(suffix)]
+-            # save_session=False — cwd-based recovery is best-effort and
+-            # shouldn't claim the session beacon out from under an
+-            # explicit start_execution_log running elsewhere.
+-            self.configure(case_id, trace_path, save_session=False)
++                return None
++            return basename[: -len(suffix)], trace_path
+         except OSError:
+-            pass
++            return None
++
++    def pop_recover_notice(self) -> str:
++        """Return and clear the pending restart re-bind notice."""
++        with self._lock:
++            msg, self._recover_notice = self._recover_notice, ""
++            return msg
+ 
+     def _flush(self) -> None:
+         """Must be called under self._lock. Atomic write via temp file + rename.
+diff --git a/core/middleware.py b/core/middleware.py
+index 2c6b125..4394cfb 100644
+--- a/core/middleware.py
++++ b/core/middleware.py
+@@ -790,6 +790,15 @@ class NarrationMiddleware(Middleware):
+         #    FastMCP wraps dict-returning tools in a ToolResult (content +
+         #    structured_content); enrich the structured dict and keep the text
+         #    content block in sync so the client sees it either way.
++        #    A trace re-bound after a restart to another case than the beacon's
++        #    is reported here as trace_notice.
++        try:
++            from core.execution_log import log as _rl
++            tmsg = _rl.pop_recover_notice()
++            if tmsg:
++                notices.append(("trace_notice", tmsg))
++        except Exception:
++            pass
+         try:
+             _is_poll = tool_name.endswith("job_status")
+             if not _is_poll and tool_name not in DAIR_GATE_ALLOWLIST:

@@ -1,7 +1,7 @@
 # EXP-1040: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "Say when sift-mcp's check_hash UNKNOWN came from LOLDrivers data it could not compare with the source"
-title_ko: "sift-mcp check_hash의 UNKNOWN이 원천과 대조하지 못한 LOLDrivers 자료로 낸 판정이면 알리기"
+title: "Say when the LOLDrivers data behind sift-mcp's check_hash UNKNOWN was synced, and whether it was compared with the source"
+title_ko: "sift-mcp check_hash의 UNKNOWN에 LOLDrivers 자료의 동기화 시각과 원천 대조 여부 알리기"
 server: sift-mcp
 status: done # planned | in-progress | done
 change: |
@@ -15,17 +15,17 @@ change: |
   - So a driver listed after the database was downloaded came back UNKNOWN,
     and the response could not tell "absent because the data is old" from
     "absent".
-  - After: on UNKNOWN, the response step compares the sync commit and time
-    in context.db with the source repository's current commit, and adds
-    reference_data_check saying the data is older (with the source's
-    commit) or could not be compared (with the reason), together with the
-    sync time and commit.
+  - After: on UNKNOWN, the response step always adds reference_data_check
+    with the sync time and commit context.db records for that data. It
+    compares them with the source repository's current commit only when the
+    setting WT_SOURCE_CHECK is on (off by default); otherwise, or when the
+    source cannot be reached, the status is not_compared with the reason.
 change_ko: |
   매트릭스 문제 P1019(사례 P1019-004)에 대한 우리 patch reference-data-age를 검증한 테스트입니다.
 
   - 수정 전: windows-triage는 설치 때 받은 context.db의 LOLDrivers 행으로 해시를 판정하고, context.db가 그 자료에 대해 기록한 동기화 시각과 커밋을 읽지도, 원천과 대조하지도 않은 채 "Hash not found in local databases" UNKNOWN으로 답했습니다.
   - 그래서 데이터베이스를 받은 뒤 목록에 오른 드라이버가 UNKNOWN으로 돌아와, 응답으로는 자료가 낡아서 없는 것인지 정말 없는 것인지 가릴 수 없었습니다.
-  - 수정 후: UNKNOWN일 때 응답 단계가 context.db의 동기화 커밋과 시각을 원천 저장소의 지금 커밋과 대조하고, 자료가 낡았으면 원천 커밋과 함께, 대조하지 못했으면 그 까닭과 함께, 동기화 시각과 커밋을 reference_data_check에 적습니다.
+  - 수정 후: UNKNOWN일 때 응답 단계가 context.db에 기록된 그 자료의 동기화 시각과 커밋을 reference_data_check에 늘 싣습니다. 원천 저장소의 지금 커밋과의 대조는 설정 WT_SOURCE_CHECK가 켜져 있을 때만 하고(기본은 끔), 꺼져 있거나 원천에 접근하지 못하면 status not_compared와 그 까닭을 싣습니다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P1019-004
   - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/windows-triage/src/windows_triage/server.py#L1667-L1706
@@ -64,8 +64,8 @@ scripted_expect:
 
 conclusion: |
   After the patch, an UNKNOWN from the LOLDrivers data in context.db says
-  when that data was synced and that it could not be compared with the
-  source.
+  when that data was synced and that it was not compared with the source,
+  with the setting at its default (off).
 
   - Before: with a database downloaded before trixx.sys was listed (synced
     2026-03-02 09:00:00), check_hash answers UNKNOWN "Hash not found in
@@ -73,18 +73,20 @@ conclusion: |
     question, 0 of 1 fact).
   - After: the same answer carries reference_data_check with status
     not_compared, last_sync_time 2026-03-02 09:00:00, last_sync_commit
-    39c70ca64ae9b66650e2c50e011eec6f7354e9cf, the reason (the source could
-    not be reached: the PoC runs with no network) and the note "This UNKNOWN
-    came from the local loldrivers_vulnerable data in context.db, synced
-    2026-03-02 09:00:00 from commit 39c70ca64ae9b66650e2c50e011eec6f7354e9cf.
-    It could not be compared with the source (...), so entries the source
-    listed after that sync would not be found." (1 of 1, 1 of 1). The
-    judgment itself is unchanged: the older database still answers UNKNOWN,
-    and the installed one still answers SUSPICIOUS, with no added field.
+    39c70ca64ae9b66650e2c50e011eec6f7354e9cf, the reason "comparison with
+    the source is off (set WT_SOURCE_CHECK=1 to turn it on)" and the note
+    "This UNKNOWN came from the local loldrivers_vulnerable data in
+    context.db, synced 2026-03-02 09:00:00 (UTC) from commit
+    39c70ca64ae9b66650e2c50e011eec6f7354e9cf. It was not compared with the
+    source: ... Entries the source listed after that sync would not be
+    found." (1 of 1, 1 of 1). The PoC does not turn the setting on, and the
+    server makes no source request. The judgment itself is unchanged: the
+    older database still answers UNKNOWN, and the installed one still
+    answers SUSPICIOUS, with no added field.
   - Checked without a model, by running the same PoC steps on both versions.
 conclusion_ko: |
-  수정 후에는 context.db의 LOLDrivers 자료로 낸 UNKNOWN에 그 자료를 언제 동기화했는지와 원천과 대조하지 못했다는 사실이 함께 실립니다.
+  수정 후에는 설정이 기본(끔)인 채로, context.db의 LOLDrivers 자료로 낸 UNKNOWN에 그 자료를 언제 동기화했는지와 원천과 대조하지 않았다는 사실이 함께 실립니다.
 
   - 수정 전: trixx.sys가 목록에 오르기 전에 받은 데이터베이스(동기화 2026-03-02 09:00:00)로 check_hash를 부르면 "Hash not found in local databases" UNKNOWN만 나오고, 판정에 쓴 자료에 대한 내용은 없습니다(질문 0/1, 사실 0/1).
-  - 수정 후: 같은 응답에 reference_data_check가 붙고, status not_compared, last_sync_time 2026-03-02 09:00:00, last_sync_commit 39c70ca64ae9b66650e2c50e011eec6f7354e9cf, 까닭(원천에 접근하지 못함, PoC는 네트워크 없이 실행됨)과 "This UNKNOWN came from the local loldrivers_vulnerable data in context.db, synced 2026-03-02 09:00:00 from commit 39c70ca64ae9b66650e2c50e011eec6f7354e9cf. It could not be compared with the source (...), so entries the source listed after that sync would not be found." 문구가 실립니다(1/1, 1/1). 판정 자체는 그대로입니다. 옛 데이터베이스로는 여전히 UNKNOWN이고, 설치한 데이터베이스로는 여전히 SUSPICIOUS이며 새 칸이 붙지 않습니다.
+  - 수정 후: 같은 응답에 reference_data_check가 붙고, status not_compared, last_sync_time 2026-03-02 09:00:00, last_sync_commit 39c70ca64ae9b66650e2c50e011eec6f7354e9cf, 까닭 "comparison with the source is off (set WT_SOURCE_CHECK=1 to turn it on)"와 "This UNKNOWN came from the local loldrivers_vulnerable data in context.db, synced 2026-03-02 09:00:00 (UTC) from commit 39c70ca64ae9b66650e2c50e011eec6f7354e9cf. It was not compared with the source: ... Entries the source listed after that sync would not be found." 문구가 실립니다(1/1, 1/1). PoC는 설정을 켜지 않았고, 서버는 원천에 요청하지 않았습니다. 판정 자체는 그대로입니다. 옛 데이터베이스로는 여전히 UNKNOWN이고, 설치한 데이터베이스로는 여전히 SUSPICIOUS이며 새 칸이 붙지 않습니다.
   - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

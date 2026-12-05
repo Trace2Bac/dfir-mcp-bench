@@ -1,3 +1,33 @@
+diff --git a/packages/windows-triage/src/windows_triage/config.py b/packages/windows-triage/src/windows_triage/config.py
+index 1404960..a8a5933 100644
+--- a/packages/windows-triage/src/windows_triage/config.py
++++ b/packages/windows-triage/src/windows_triage/config.py
+@@ -10,6 +10,8 @@ Environment Variables:
+     WT_CONTEXT_DB: Path to context database
+     WT_LOG_LEVEL: Logging level (default: INFO)
+     WT_CACHE_SIZE: LRU cache size for lookups (default: 10000)
++    WT_SOURCE_CHECK: Ask the GitHub source of reference data for its current
++        commit on UNKNOWN verdicts (default: off)
+ 
+ Usage:
+     from windows_triage.config import get_config
+@@ -62,6 +64,7 @@ class Config:
+ 
+     # Runtime flags
+     skip_db_validation: bool = False  # Set True for tests with temp DBs
++    source_check: bool = False  # Compare reference data with its source (network)
+ 
+     def __post_init__(self):
+         """Set defaults and validate configuration after creation."""
+@@ -164,6 +167,8 @@ def _load_config_from_env() -> Config:
+         cache_size=_parse_int_env("WT_CACHE_SIZE", 10000),
+         skip_db_validation=os.environ.get("WT_SKIP_DB_VALIDATION", "").lower()
+         in ("1", "true", "yes"),
++        source_check=os.environ.get("WT_SOURCE_CHECK", "").lower()
++        in ("1", "true", "yes"),
+     )
+ 
+ 
 diff --git a/packages/windows-triage/src/windows_triage/db/context.py b/packages/windows-triage/src/windows_triage/db/context.py
 index 68fd092..3713b3f 100644
 --- a/packages/windows-triage/src/windows_triage/db/context.py
@@ -21,7 +51,7 @@ index 68fd092..3713b3f 100644
          """Get database statistics."""
          conn = self.connect()
 diff --git a/packages/windows-triage/src/windows_triage/server.py b/packages/windows-triage/src/windows_triage/server.py
-index b1c85d0..cb507f9 100644
+index b1c85d0..827efbf 100644
 --- a/packages/windows-triage/src/windows_triage/server.py
 +++ b/packages/windows-triage/src/windows_triage/server.py
 @@ -44,8 +44,11 @@ from __future__ import annotations
@@ -87,33 +117,28 @@ index b1c85d0..cb507f9 100644
              raise DatabaseError(f"Failed to initialize databases: {e}") from e
  
          self._audit = AuditWriter("windows-triage-mcp")
-+        self._source_checks: dict[str, tuple[float, dict | None]] = {}
++        self._source_heads: dict[str | None, tuple[float, tuple]] = {}
          self._register_tools()
  
      def close_databases(self) -> None:
-@@ -458,8 +502,75 @@ class WindowsTriageServer:
+@@ -458,8 +502,81 @@ class WindowsTriageServer:
          if "error" not in result:
              result["caveats"] = meta["caveats"]
              result["interpretation_constraint"] = meta["interpretation_constraint"]
 +            source = meta.get("reference_source")
 +            if source and result.get("verdict") == "UNKNOWN":
-+                check = self._reference_data_check(source)
-+                if check:
-+                    result["reference_data_check"] = check
++                result["reference_data_check"] = self._reference_data_check(source)
          return result
  
-+    def _reference_data_check(self, source: str) -> dict | None:
-+        """Compare a context.db source's sync commit and time with its source repository.
++    def _reference_data_check(self, source: str) -> dict:
++        """The sync time and commit context.db records for a source, and how they
++        compare with the source repository.
 +
-+        None when the sync is at the source's current commit and not before its time;
-+        otherwise the status, the local sync point and a note.
++        The source is asked only when the source_check setting is on.
 +        """
-+        cached = self._source_checks.get(source)
-+        if cached and time.monotonic() - cached[0] < SOURCE_CHECK_TTL:
-+            return cached[1]
-+
 +        row = self.context_db.get_source(source) or {}
-+        local = {
++        check = {
++            "status": "not_compared",
 +            "source": source,
 +            "source_url": row.get("url"),
 +            "last_sync_time": row.get("last_sync_time"),
@@ -121,48 +146,59 @@ index b1c85d0..cb507f9 100644
 +        }
 +        synced = (
 +            f"the local {source} data in context.db, synced "
-+            f"{local['last_sync_time'] or '(no time recorded)'} from commit "
-+            f"{local['last_sync_commit'] or '(none recorded)'}"
++            f"{check['last_sync_time'] or '(no time recorded)'} (UTC) from commit "
++            f"{check['last_sync_commit'] or '(none recorded)'}"
 +        )
-+        check: dict | None
 +        latest = latest_time = None
-+        if not row or not local["last_sync_commit"]:
++        if not self.config.source_check:
++            reason = "comparison with the source is off (set WT_SOURCE_CHECK=1 to turn it on)"
++        elif not check["last_sync_commit"]:
 +            reason = "context.db records no sync commit for this source"
 +        else:
-+            reason = None
-+            try:
-+                latest, latest_time = _latest_source_commit(local["source_url"])
-+            except Exception as e:
-+                reason = f"could not reach the source: {e}"
++            latest, latest_time, reason = self._source_head(check["source_url"])
 +        if reason:
-+            check = {
-+                "status": "not_compared",
-+                **local,
-+                "reason": reason,
-+                "note": (
-+                    f"This UNKNOWN came from {synced}. It could not be compared "
-+                    f"with the source ({reason}), so entries the source listed "
-+                    "after that sync would not be found."
-+                ),
-+            }
-+        elif not _older_than_source(
-+            local["last_sync_commit"], local["last_sync_time"], latest, latest_time
++            check["reason"] = reason
++            check["note"] = (
++                f"This UNKNOWN came from {synced}. It was not compared with the "
++                f"source: {reason}. Entries the source listed after that sync "
++                "would not be found."
++            )
++        elif _older_than_source(
++            check["last_sync_commit"], check["last_sync_time"], latest, latest_time
 +        ):
-+            check = None
-+        else:
-+            check = {
-+                "status": "older_than_source",
-+                **local,
-+                "source_commit": latest,
-+                "source_commit_time": latest_time,
-+                "note": (
++            check.update(
++                status="older_than_source",
++                source_commit=latest,
++                source_commit_time=latest_time,
++                note=(
 +                    f"This UNKNOWN came from {synced}, older than the source's "
 +                    f"current commit {latest} ({latest_time}); it may be "
 +                    "listed in the current data."
 +                ),
-+            }
-+        self._source_checks[source] = (time.monotonic(), check)
++            )
++        else:
++            check.update(
++                status="current",
++                source_commit=latest,
++                source_commit_time=latest_time,
++                note=f"This UNKNOWN came from {synced}, the source's current commit.",
++            )
 +        return check
++
++    def _source_head(self, url: str | None) -> tuple[str | None, str | None, str | None]:
++        """The source repository's current commit and time, or why it could not be read.
++
++        Reused for SOURCE_CHECK_TTL seconds.
++        """
++        cached = self._source_heads.get(url)
++        if cached and time.monotonic() - cached[0] < SOURCE_CHECK_TTL:
++            return cached[1]
++        try:
++            head = (*_latest_source_commit(url), None)
++        except Exception as e:
++            head = (None, None, f"could not reach the source: {e}")
++        self._source_heads[url] = (time.monotonic(), head)
++        return head
 +
      def _validate_databases(self) -> None:
          """Validate that databases are accessible and have expected tables.
