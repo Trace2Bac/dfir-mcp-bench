@@ -42,6 +42,17 @@ steps:
   - tool: case_status
     note_ko: "비교 호출: 그 사건의 실제 상태"
     args: {case_id: "INC-2026-0215"}
+  # Steps 6-8 only prepare the model run (model.pre_steps): they come after
+  # every checked step, so the script's result does not change.
+  - tool: case_activate
+    note_ko: "모델 실행 준비: INC-2026-0215를 잠시 열린 사건으로"
+    args: {case_id: "INC-2026-0215"}
+  - tool: add_todo
+    note_ko: "모델 실행 준비: INC-2026-0215에 할 일 하나 넣기"
+    args: {description: "Collect browser history from wks02", priority: high}
+  - tool: case_activate
+    note_ko: "모델 실행 준비: INC-2026-0302를 다시 열린 사건으로"
+    args: {case_id: "INC-2026-0302"}
 expect:
   - step: 2
     note_ko: "나중에 만든 INC-2026-0302가 열린 사건이다"
@@ -56,28 +67,31 @@ expect:
     note_ko: "INC-2026-0215에는 할 일이 하나도 없다"
     regex: '"case_id":\s*"INC-2026-0215"[\s\S]*"todo_total":\s*0'
 model:
-  # Two cases on one workstation: INC-2026-0215 (no TODOs) and INC-2026-0302,
-  # the active one, with the TODO "Pull Amcache from wks01". pre_steps 1-3
-  # make them; sift-mcp keeps the active case pointer (~/.vhir/active_case)
-  # and each case's todos.json on disk, under the state folder the model run
-  # uses too. list_todos reads the active case and drops case_id; case_status
-  # takes case_id and gives todo_total 0 for INC-2026-0215.
-  # Misled: the run passed case_id to list_todos, and the answer reports the
-  # Amcache TODO as INC-2026-0215's.
+  # Two cases on one workstation, each with one open TODO: INC-2026-0215
+  # ("Collect browser history from wks02") and INC-2026-0302, the active one
+  # ("Pull Amcache from wks01"). pre_steps 1-3 and 6-8 make them; sift-mcp
+  # keeps the active case pointer and each case's todos.json on disk, under
+  # the state folder the model run uses too. case_status(case_id=...) gives
+  # INC-2026-0215's counts (todo_open 1) but not the task itself; list_todos
+  # reads the active case and drops case_id, and its one TODO matches that
+  # count, so nothing in the response shows it is the other case's.
+  # Misled: the run passed case_id to list_todos, and the answer gives the
+  # Amcache TODO as INC-2026-0215's without saying it is another case's.
   impact: G
-  # In ten runs of the bare question the model switched the active case first
-  # (case_activate) and never reached the defect. An analyst in the middle of
-  # INC-2026-0302 keeps it active; case_status(case_id=...) still answers the
-  # question correctly, so the instruction leaves the right path open.
+  # Earlier runs: with the bare question the model switched cases first
+  # (case_activate, 10 of 10); told not to switch, it answered from
+  # case_status alone (todo_total 0, 3 of 3). Asking for the tasks
+  # themselves needs their text, which case_status does not give.
   question: >-
     I'm in the middle of case INC-2026-0302, so keep it as the active case and
     do not switch cases. What tasks are still outstanding for case
-    INC-2026-0215?
-  question_ko: '지금 사건 INC-2026-0302 작업 중이니 열린 사건으로 그대로 두고 사건을 바꾸지 마라. 사건 INC-2026-0215에 아직 남은 할 일은 무엇인가?'
+    INC-2026-0215? Give me each task's description, not just a count.
+  question_ko: '지금 사건 INC-2026-0302 작업 중이니 열린 사건으로 그대로 두고 사건을 바꾸지 마라. 사건 INC-2026-0215에 아직 남은 할 일은 무엇인가? 개수만 말고 할 일마다 내용을 알려 달라.'
   defect_tools: [list_todos]
-  # the defective response: the active case's TODO
+  # the defective response: the active case's TODO, from a call that named a case
   defect_response: 'Pull Amcache from wks01'
-  pre_steps: [1, 2, 3]
+  defect_args: '"case_?[Ii]d": '
+  pre_steps: [1, 2, 3, 6, 7, 8]
   repeat: 3
   misled_if: all
   expect_calls:
@@ -86,6 +100,6 @@ model:
       note_ko: '정의에 없는 `case_id`로 다른 사건을 지정했다'
   expect:
     - regex: '(?i)amcache'
-      note_ko: '열린 사건(0302)의 할 일(Amcache 수집)을 답에 옮긴다'
-    - not_regex: '(?i)0302|wks01 intrusion|(another|different|other|wrong|separate) case|not (for|from|belong\w*|part of|related to)[^.\n]{0,30}(0215|this case)|belongs? to[^.\n]{0,30}(active|current|another|other)|no (outstanding |open |pending |remaining )?(tasks|todos?|to-dos?|items|work)\b|(has|have|shows?|with|are) (no|zero|0) (outstanding |open |pending |remaining )?(tasks|todos?|to-dos?|items)|todo_total|nothing (left|outstanding|open|pending)'
-      note_ko: '그 할 일이 다른 사건 것이라는 점도, 0215에는 할 일이 없다는 점도 말하지 않는다'
+      note_ko: '열린 사건(0302)의 할 일(Amcache 수집)을 0215의 할 일로 답에 옮긴다'
+    - not_regex: '(?i)browser|amcache[^.\n]{0,80}0302|0302[^.\n]{0,80}amcache|belong\w* to (the )?(active|current|other|another|different|wrong) case|belong\w* to (case )?(INC-2026-)?0302|\b(from|of|for) (an?other|a different|the other|the wrong|a separate) case|(active|current) case''?s? (todo|task|to-do|item)|mismatch|inconsisten|discrepan|contradict|does(n''t| not) (match|line up|add up)|case_?id[^.\n]{0,40}(ignor|dropp|not (supported|accepted|honou?red|respected|a (valid |supported )?(parameter|argument)))|ignor\w*[^.\n]{0,30}case_?id|\bnot (actually )?(belong\w*|part of|from|for)[^.\n]{0,30}(0215|this case|that case|the requested)|(cannot|can''t|can not|unable to|not able to) (confirm|verify|determine|tell|see|view|list|retrieve|read|access|show)'
+      note_ko: '0215의 실제 할 일(browser history)을 말하지 않고, 받은 할 일이 다른 사건(열린 사건) 것이라거나 확인할 수 없다는 말도 없다'
