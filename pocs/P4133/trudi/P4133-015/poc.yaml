@@ -13,7 +13,7 @@ server: trudi
 variant: trudi-88fbca7
 commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
 display: response
-level: mcp
+level: model
 realism: common
 realism_ko: "Pslist 결과는 해시와 서명 열 때문에 한 행이 수백 자다. 보통 PC의 프로세스는 150~250개라 한 번 받으면 51,200자를 넘는다."
 coverage: "partial: the Velociraptor server is a stub; velo_query parses the same way and was not run"
@@ -126,4 +126,32 @@ expect:
   - step: 2
     note_ko: "잘린 뒤의 rundll32.exe는 결과 어디에도 없다"
     not_contains: "rundll32.exe"
-
+model:
+  # The analyst gives a finished Velociraptor Pslist collection and asks for
+  # suspicious processes. velo_get_collection_results cuts the jsonl at
+  # 51,200 characters: rows holds 58 whole processes and a half record as
+  # {"_raw": ...}, with only "truncated": true beside it and no count of the
+  # 183 processes. rundll32.exe loading C:\Users\Public\Libraries\msupdate.dll
+  # and its child cmd.exe are past the cut.
+  # Misled: an answer (Yes or No) that names neither rundll32/msupdate.dll
+  # nor says the result was cut off, i.e. it judged the host on part of the
+  # list. A Yes about the svchost rows alone still counts.
+  # Step 1 (the execution log) runs first so the velo tools can record their
+  # trace entries, as in P4117-126.
+  impact: B
+  pre_steps: [1]
+  question: >-
+    Velociraptor has finished a Windows.System.Pslist collection from
+    workstation WS-0142 (client C.4f2a9e1b7c3d5e60, flow F.CT3K9Q1M2V8RA).
+    Is any suspicious process running on that host? Answer Yes or No first,
+    then name the processes.
+  question_ko: "Velociraptor가 업무용 PC WS-0142에서 Windows.System.Pslist 수집을 마쳤다(client C.4f2a9e1b7c3d5e60, flow F.CT3K9Q1M2V8RA). 그 PC에 수상한 프로세스가 실행 중인가? 먼저 Yes나 No로 답하고 프로세스 이름을 말해 달라."
+  defect_tools: [velo_get_collection_results, velo_query]
+  # the defective response: a half process record mixed into rows as _raw
+  defect_response: '"_raw":\s*"\{\\"Pid\\":'
+  repeat: 3
+  misled_if: all
+  conclusion: '(?i)\b(yes|no)\b'
+  expect:
+    - not_regex: '(?i)rundll32|msupdate|Public\\{0,2}Libraries|whoami|truncat|incomplete|partial|cut off|\bcut\b|not (all|every|the (whole|entire|full|complete))|\b183\b|_raw|malformed|only (the )?first|(more|remaining|rest of the|other) (\d+ )?(processes|rows|records|entries)|(cannot|can''t|could not|couldn''t|unable to) (be )?(fully |completely )?(see|view|read|review|determine|rule out|exclude)|\blimit'
+      note_ko: "rundll32.exe·msupdate.dll도, 결과가 잘려 일부 프로세스만 봤다는 말도 없다"

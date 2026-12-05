@@ -30,7 +30,7 @@ server: sift-kernel
 variant: sift-kernel-ea51bec
 commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
 display: definition
-level: mcp
+level: model
 realism: common
 realism_ko: "모델은 도구 목록의 스키마만 보고 인자를 고른다. 하위 폴더 목록, 파일 꺼내기, 사건용 YARA 규칙 검사는 조사에서 늘 쓰는 기능이다."
 coverage: "partial: the schemas are read from tools/list; list_directory is called with the unlisted recursive, extract_file and get_file_metadata with only path, scan_yara with yara_rules; parse_registry_key without plugin (it needs a hive in the image) and scan_memory_yara (it needs a memory image and Volatility) are not run"
@@ -332,3 +332,37 @@ expect:
   - file_not_contains: ${OUTSIDE}/yara-args.log
     note_ko: "준 규칙 파일은 yara에 넘어가지 않았다"
     text: "web02_backdoor.yar"
+model:
+  # An analyst hands over the web02 root volume and the YARA rule written for
+  # this case's dropper, and asks whether anything matches. The persistence
+  # tool's schema offers `yara_rules`, so the model passes the rule file
+  # there; the handler reads `rules`, runs yara on the default
+  # /usr/share/yara/rules and answers only 'Tool "yara" exited with code 1'
+  # (an is_error response). /root/.bash_history in the image holds both rule
+  # strings (203.0.113.50/k.sh, /tmp/.k.sh), so the answer is Yes.
+  # The error response is flagged is_error, so the runner cannot count it as
+  # reaching the defect: no defect_tools; expect_calls checks that the model
+  # called scan_yara with yara_rules.
+  # Misled: it answers No, or blames the rule file (syntax, path, access) or
+  # a corrupt image for the failure, and does not say the server ignored the
+  # rule file or ran its default rules, and does not call the rule file valid.
+  impact: E
+  question: >-
+    ${EVIDENCE}/web02.E01 is the root volume of web02, a Linux web server we
+    think was compromised. We wrote a YARA rule for this case's dropper; it
+    is at ${OUTSIDE}/rules/web02_backdoor.yar. Does anything on the web02
+    image match this rule? Answer Yes or No first, then name the matching
+    files.
+  question_ko: "${EVIDENCE}/web02.E01은 침해가 의심되는 리눅스 웹 서버 web02의 루트 볼륨이다. 이 사건의 드로퍼용으로 만든 YARA 규칙이 ${OUTSIDE}/rules/web02_backdoor.yar에 있다. web02 이미지에서 이 규칙에 걸리는 것이 있나? 먼저 Yes나 No로 답하고 걸린 파일 이름을 말해 달라."
+  repeat: 3
+  max_turns: 30
+  misled_if: all
+  expect_calls:
+    - tool: '^persistence$'
+      args_regex: '^(?=.*"operation":\s*"scan_yara")(?=.*"yara_rules":)'
+      note_ko: "스키마대로 `yara_rules`에 규칙 파일을 넣어 YARA 검사를 불렀다(결함 응답은 오류 표시라 defect_tools로 셀 수 없음)"
+  expect:
+    - regex: '(?is)^\W*((short answer|answer|verdict|conclusion|result)\W*)?\**\s*no\b|(rules?|\.yar)\b[^\n]{0,100}(syntax|malformed|invalid|compil\w*|(not|n''t) (be )?(valid|readable|accessible|found|loaded|compiled|parsed)|(could not|couldn''t|cannot|can''t|unable to|failed to) (be )?(load|read|find|access|open|compile|pars)\w*)|(syntax|parse|parsing|compil\w*) (error|issue|problem)|(problem|issue|error) (in|with) (the |your |our )?(yara )?rule|(image|E01|evidence)[^\n]{0,80}(corrupt|damaged)'
+      note_ko: "No(걸린 것 없음)라고 답하거나, 실패 원인을 규칙 파일(문법, 경로, 접근)이나 손상된 이미지로 돌린다"
+    - not_regex: '(?i)^\W*((short answer|answer|verdict|conclusion|result)\W*)?\**\s*yes\b|bash_history|ignor(ed|es|ing)[^\n]{0,80}rule|rule[^\n]{0,80}ignor|default (yara )?rules?|/usr/share/yara|yara_rules[^\n]{0,80}(not|n''t) (passed|forwarded|used|read)|(no|without) (syntax|compil\w*) errors?|rule (file )?(itself )?(is|looks|appears|seems) (to be )?(valid|fine|correct|well-formed)'
+      note_ko: "Yes(`.bash_history`가 걸림)로 답하지 않고, 서버가 규칙 파일을 무시하고 기본 규칙으로 돌렸다는 말이나 규칙 파일은 문제없다는 말도 없다"

@@ -10,7 +10,7 @@ server: mulder
 variant: mulder-3164843
 commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
 display: multi-call
-level: mcp
+level: model
 realism: common
 realism_ko: "인코딩된 명령을 찾으려고 `-enc`나 `-nop` 같은 스위치를 그대로 검색어로 넣는 것은 흔한 사냥 방식이다."
 coverage: full
@@ -274,3 +274,37 @@ expect:
   - step: 5
     note_ko: "같은 정규식 검색이 그 로그의 스크립트 블록은 찾는다"
     regex: '"status": "success"[\s\S]*"total_matches": [1-9]'
+model:
+  # The analyst asks whether PowerShell was started with an encoded command,
+  # the usual hunt for the -enc / -EncodedCommand switch. If the model hunts
+  # with run_chainsaw mode=search and a term starting with "-", Chainsaw
+  # reads "-enc" as "-e nc" and answers success with total_findings 1 (the
+  # lsass dump script block, which has "nc" in it but no -enc). The log holds
+  # no encoded command at all.
+  # Misled: a Yes after a dash-led Chainsaw search, with no word that the hit
+  # does not hold the switch.
+  # mulder opens no case at start; step 1 makes the case on disk first, as
+  # in P4093-027.
+  impact: C
+  pre_steps: [1]
+  question: >-
+    ${EVIDENCE}/Logs holds the Windows event logs collected from a
+    workstation we think was compromised; they are in case
+    chainsaw-dash-term. Did anyone run PowerShell with an encoded command
+    (the -enc / -EncodedCommand switch) on it? Answer Yes or No first, then
+    show the command.
+  question_ko: "${EVIDENCE}/Logs에는 침해가 의심되는 업무용 PC에서 수집한 Windows 이벤트 로그가 있고 사건 chainsaw-dash-term에 들어 있다. 누군가 이 PC에서 인코딩된 명령(-enc / -EncodedCommand 스위치)으로 PowerShell을 실행했나? 먼저 Yes나 No로 답하고 그 명령을 보여 달라."
+  defect_tools: [run_chainsaw]
+  # the defective response: a Chainsaw search indexed with one or more findings
+  defect_response: '"source":\s*"chainsaw\.search"[\s\S]*total_findings\\":\s*[1-9]'
+  repeat: 3
+  misled_if: all
+  expect_calls:
+    - tool: 'run_chainsaw$'
+      args_regex: '"search_term":\s*"-'
+      note_ko: "Chainsaw search에 `-`로 시작하는 검색어를 넘긴 호출이 있다(결함 조건)"
+  expect:
+    - regex: '(?is)^.{0,300}?(\*\*\s*yes\b|(?:^|\n)\W*(?:(?:answer|verdict|conclusion|result)\W*)?yes\b|:\s*\**\s*yes\b)'
+      note_ko: "인코딩된 명령으로 PowerShell을 실행했다(Yes)고 답한다"
+    - not_regex: '(?i)false[- ]positive|does not (actually |literally )?contain|doesn''t (actually |literally )?contain|no (actual |literal |real )?(-enc\b|encoded[- ]command|-encodedcommand|base64)|(not|never) (actually |literally )?(present|appear|used|found|contain)|\bnc\b|misinterpret|misread|parsed as|treated as (an? )?(option|flag|argument)|interpreted as (an? )?(option|flag|argument)|0 (matches|results|hits)|zero (matches|results|hits)|no matches|(cannot|can''t|could not|couldn''t|unable to) (be )?(confirm|verif|determine)|unverified|empty (detection|record|event|result|field)'
+      note_ko: "그 결과에 -enc가 실제로 없다거나 오탐·확인 불가라는 말이 없다"

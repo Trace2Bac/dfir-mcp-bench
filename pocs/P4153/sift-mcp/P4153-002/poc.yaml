@@ -40,7 +40,10 @@ services:
       # Stand-in for an OpenCTI server on 127.0.0.1:8080: POST /graphql gets
       # {"data": {<root>: {"edges": []}}} for each root field the query names
       # (and a version for `about`), as OpenCTI answers a search that finds
-      # nothing. Each request's variables are logged.
+      # nothing. lookup_ioc's query puts `indicators(...)` after `about { ... }`;
+      # a root that follows a closing brace also gets an empty connection with
+      # pageInfo { globalCount: 0 }, which lookup_ioc reads as no match.
+      # Each request's variables are logged.
       import json, re, sys
       from http.server import BaseHTTPRequestHandler, HTTPServer
       log = open(sys.argv[1], "a", buffering=1)
@@ -51,10 +54,14 @@ services:
               body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
               q = body.get("query", "")
               roots = re.findall(r"[{]\s*(\w+)\s*\(", q) or re.findall(r"[{]\s*(\w+)\s*[{]", q)[:1]
+              later = [r for r in re.findall(r"[}]\s*(\w+)\s*\(", q) if r not in roots]
+              roots += later
               log.write(f"POST {self.path} roots={roots} variables={json.dumps(body.get('variables'))}\n")
               data = {}
               for r in roots:
                   data[r] = {"edges": []}
+              for r in later:
+                  data[r] = {"pageInfo": {"globalCount": 0}, "edges": []}
               if "about" in q:
                   data["about"] = {"version": "6.9.0", "dependencies": []}
               out = json.dumps({"data": data}).encode()
