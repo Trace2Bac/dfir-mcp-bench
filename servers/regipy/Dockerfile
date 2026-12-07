@@ -31,6 +31,9 @@ ARG REPO=https://github.com/mkorman90/regipy.git
 COPY servers/regipy/patches/ /tmp/bench-patches/
 COPY servers/regipy/constraints.txt /tmp/regipy-constraints.txt
 
+# apt reads the base image's third-party lists except zeek.list: an expired key
+# on that repository fails the whole update, and python3.12-dev comes from the
+# deadsnakes list, so the lists cannot all be left out as servers/findevil does.
 RUN set -eux; \
     rm -rf /tmp/src; \
     git init -q /tmp/src; \
@@ -41,15 +44,18 @@ RUN set -eux; \
     git -C /tmp/src rev-parse HEAD > /tmp/src/.bench-ref; \
     rm -rf /opt/regipy; \
     mv /tmp/src /opt/regipy; \
-    apt-get update -qq; \
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    mkdir -p /tmp/apt-parts; \
+    cp /etc/apt/sources.list.d/*.list /tmp/apt-parts/; \
+    rm -f /tmp/apt-parts/zeek.list; \
+    apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts update -qq; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts install -y -qq --no-install-recommends \
         gcc libc6-dev make python3.12-dev >/dev/null; \
     uv venv -q /opt/regipy/.venv --python python3; \
     uv pip install -q --no-cache --python /opt/regipy/.venv/bin/python \
         -c /tmp/regipy-constraints.txt --build-constraint /tmp/regipy-constraints.txt \
         -e '/opt/regipy[full]' mcp; \
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --auto-remove gcc libc6-dev make python3.12-dev >/dev/null; \
-    rm -rf /var/lib/apt/lists/*; \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts purge -y -qq --auto-remove gcc libc6-dev make python3.12-dev >/dev/null; \
+    rm -rf /var/lib/apt/lists/* /tmp/apt-parts; \
     /opt/regipy/.venv/bin/python -c 'import pyfwsi, pyfwps, regipy, mcp.server.fastmcp'
 
 COPY runner/ /opt/bench-runner/

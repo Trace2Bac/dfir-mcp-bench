@@ -1,7 +1,8 @@
-import {createContext, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode} from 'react';
 import clsx from 'clsx';
 import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
+import MDXContent from '@theme/MDXContent';
 import Translate, {translate} from '@docusaurus/Translate';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import type {ExperimentData, Event, Group, Question, Run} from '../../../plugins/bench-data';
@@ -1254,7 +1255,9 @@ function Overview({data}: {data: ExperimentData}) {
   );
 }
 
-export default function ExperimentPage({data}: {data: ExperimentData}) {
+// notes: the experiment's notes.md (notes.ko.md), compiled as MDX; its ## headings
+// read as the page's own sections.
+export default function ExperimentPage({data, notes: Notes}: {data: ExperimentData; notes?: ComponentType}) {
   const [pick, setPickState] = useState<Pick | null>(null);
   const setPick = (p: Omit<Pick, 'n'>) => setPickState(prev => ({...p, n: (prev?.n ?? 0) + 1}));
   return (
@@ -1274,6 +1277,13 @@ export default function ExperimentPage({data}: {data: ExperimentData}) {
           <Conditions data={data} />
           <Comparison data={data} />
           <Questions data={data} />
+          {Notes && (
+            <div className={styles.notes}>
+              <MDXContent>
+                <Notes />
+              </MDXContent>
+            </div>
+          )}
           <FilesSideBySide data={data} />
           <ScriptedSideBySide data={data} />
           <RunExplorer data={data} />

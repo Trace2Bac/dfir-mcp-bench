@@ -1037,12 +1037,15 @@ def _model_condition(poc: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any
     return next(c for c in conditions if c.get("name", "default") == name)
 
 
-def _pre_steps(poc: dict[str, Any], spec: dict[str, Any], prep: dict[str, Any], tmp: str) -> list[dict[str, Any]]:
+def _pre_steps(
+    poc: dict[str, Any], spec: dict[str, Any], prep: dict[str, Any], tmp: str, saved: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     """The PoC steps named in model.pre_steps (1-based), run before the model on the same folders.
 
     They run in a server process of their own that ends before the model starts, so
     only state the server keeps on disk (its data folder, the evidence) carries over,
-    as when an analyst resumes an investigation. Returns call, is_error per step.
+    as when an analyst resumes an investigation. Returns call, is_error per step;
+    with saved, it gets the env with the values the steps saved (${JOB} and the like).
     """
     numbers = spec.get("pre_steps") or []
     if not numbers:
@@ -1052,7 +1055,9 @@ def _pre_steps(poc: dict[str, Any], spec: dict[str, Any], prep: dict[str, Any], 
     before = _pids()
     with open(Path(tmp, "pre_steps.log"), "w", **({"encoding": "utf-8"} if nt else {})) as errlog:
         try:
-            record = asyncio.run(_session(prep["command"], steps, prep["env"], errlog, prep["extra"] if nt else None))
+            record = asyncio.run(
+                _session(prep["command"], steps, prep["env"], errlog, prep["extra"] if nt else None, saved)
+            )
         finally:
             _reap(before)
     return [
@@ -1206,8 +1211,10 @@ def _model_run(
     cond = _model_condition(poc, spec)
     server = str(poc["server"])
     with tempfile.TemporaryDirectory() as tmp, _prepared(tmp, poc, cond, server_cmd) as prep:
-        env = prep["env"]
-        pre = _pre_steps(poc, spec, prep, tmp)
+        saved: dict[str, str] = {}
+        pre = _pre_steps(poc, spec, prep, tmp, saved)
+        # the question may use a value the pre_steps saved, such as a job id the server gave
+        env = {**prep["env"], **saved}
         argv = shlex.split(prep["command"])
         # Claude Code, like the SDK, passes a stdio server only a few variables; give it the
         # container's environment as the scripted calls do (_session), without the model's
@@ -1502,8 +1509,9 @@ def _local_run(
     """One local loop run on fresh evidence; its log is kept as <folder>/run-<n>.jsonl."""
     cond = _model_condition(poc, spec)
     with tempfile.TemporaryDirectory() as tmp, _prepared(tmp, poc, cond, server_cmd) as prep:
-        pre = _pre_steps(poc, spec, prep, tmp)
-        question = _fill(str(spec["question"]).strip(), prep["env"])
+        saved: dict[str, str] = {}
+        pre = _pre_steps(poc, spec, prep, tmp, saved)
+        question = _fill(str(spec["question"]).strip(), {**prep["env"], **saved})
         started = time.monotonic()
         before = _pids()
         with open(Path(tmp, "server.log"), "w") as errlog:

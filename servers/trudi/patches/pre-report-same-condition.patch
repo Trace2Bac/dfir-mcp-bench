@@ -1,0 +1,88 @@
+diff --git a/tools/dair.py b/tools/dair.py
+index 2eeb151..632aaae 100644
+--- a/tools/dair.py
++++ b/tools/dair.py
+@@ -1375,6 +1375,25 @@ def dair_assess(
+             import sys as _sys3
+             print(f"[TRUDI WARN] phase-aware layer3 failed: {_e3}", file=_sys3.stderr)
+ 
++    # The empty-work-order layer runs after the zero-findings refusal; refuse its Report the same way.
++    if (assessment.get("next_phase") == "Report" and _n_findings == 0
++            and (server_override or {}).get("kind") != "report_refused_zero_findings"):
++        server_override = {"kind": "report_refused_zero_findings",
++                           "detail": "no finding entries in trace",
++                           "refused_override": (server_override or {}).get("kind")}
++        assessment["transition_recommended"] = False
++        assessment["next_phase"] = ""
++        assessment["stack_action"] = "stay"
++        assessment["transition_rationale"] = (
++            "Server override: Report refused — the trace holds no finding entries. "
++            "Record findings (misc.record_finding with a typed claim) from a collection "
++            "phase, then re-assess."
++        )
++        d = assessment.get("directives") or {}
++        pt = [t for t in (d.get("priority_tools") or []) if t != "misc.record_finding"]
++        d["priority_tools"] = ["misc.record_finding"] + pt
++        assessment["directives"] = d
++
+     # Evidence-aware prescription: the backend prescribes from a generic playbook
+     # and can list tools that need an evidence kind this case lacks — vol.* with
+     # no memory image, net.* with no capture, ez.*/tsk.* on a memory- or
+diff --git a/tools/monitor.py b/tools/monitor.py
+index 99085e2..36fb19a 100644
+--- a/tools/monitor.py
++++ b/tools/monitor.py
+@@ -1175,6 +1175,29 @@ def clear_awaiting_approval(case_id: str, action_id: str) -> dict:
+             "paused": bool(rec.get("awaiting_approval"))}
+ 
+ 
++def _mark_report_unchecked(report_base: Path, refusal: dict) -> None:
++    """Put the failed pre-report check at the top of the report `.md` and in the `.json`."""
++    reason = refusal.get("error") or refusal.get("gate") or "pre-report check not passed"
++    md_path = Path(str(report_base) + ".md")
++    try:
++        body = md_path.read_text(encoding="utf-8")
++        md_path.write_text(
++            "> **Pre-report check NOT passed** — this report was exported when the "
++            "investigation was closed, without a passing reason.pre_report_check: "
++            f"{reason}\n\n" + body, encoding="utf-8")
++    except OSError:
++        pass
++    json_path = Path(str(report_base) + ".json")
++    try:
++        doc = json.loads(json_path.read_text())
++        if isinstance(doc, dict):
++            doc["pre_report_check"] = {"passed": False,
++                                       **{k: v for k, v in refusal.items() if k != "success"}}
++            json_path.write_text(json.dumps(doc, indent=2))
++    except (OSError, json.JSONDecodeError):
++        pass
++
++
+ @mcp.tool()
+ @output_safe
+ def end_investigation(case_id: str,
+@@ -1233,7 +1256,13 @@ def end_investigation(case_id: str,
+     if log._path != str(inv_trace) and inv_trace.exists():
+         log.configure(case_id, str(inv_trace), save_session=True)
+ 
++    # The pre-report check export_execution_log requires; closing goes on, but the report says it did not pass.
++    from tools.misc import _pre_report_ready_gate
++    unchecked = _pre_report_ready_gate()
++
+     export_result = log.export(str(report_base))
++    if unchecked is not None:
++        _mark_report_unchecked(report_base, unchecked)
+ 
+     # Append operator-runnable containment commands to the report as a fallback.
+     # Touches only the per-investigation report files, never the shared export().
+@@ -1273,6 +1302,9 @@ def end_investigation(case_id: str,
+         "response_actions_written": response_actions_written,
+         "closed": True,
+     }
++    if unchecked is not None:
++        out["pre_report_check_passed"] = False
++        out["pre_report_check"] = {k: v for k, v in unchecked.items() if k != "success"}
+     if warning:
+         out["warning"] = warning
+     return out

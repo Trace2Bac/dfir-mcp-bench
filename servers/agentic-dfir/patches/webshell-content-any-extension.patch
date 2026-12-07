@@ -1,0 +1,93 @@
+diff --git a/dfir_mcp/src/dfir_mcp/__init__.py b/dfir_mcp/src/dfir_mcp/__init__.py
+index e30899d..9f0f7aa 100644
+--- a/dfir_mcp/src/dfir_mcp/__init__.py
++++ b/dfir_mcp/src/dfir_mcp/__init__.py
+@@ -2603,6 +2603,10 @@ WEBSHELL_CONTENT_SIGS = [
+     re.compile(r"preg_replace\s*\([^)]*?/e['\"]", re.I),  # preg_replace /e modifier
+ ]
+ 
++# Server-side script opening tags (PHP, JSP/ASP): a file outside the extension
++# list is taken as a script only when its content holds one
++WEBSHELL_SCRIPT_OPEN_TAG = re.compile(r"<\?(?:php|=)|<%", re.I)
++
+ # Typical web document roots (for zero-arg scanning)
+ DEFAULT_WEB_ROOTS = [
+     "var/www", "var/www/html", "srv/www", "srv/http",
+@@ -2812,6 +2816,8 @@ def detect_webshell(webroot, max_file_size=524288, max_files_scanned=5000):
+ 
+     findings = []
+     scanned = 0
++    content_checked = 0
++    content_not_checked = []  # files whose content was not matched, with why
+     mtimes_by_dir = {}  # establish baseline mtime per dir
+ 
+     for f in p.rglob("*"):
+@@ -2824,7 +2830,10 @@ def detect_webshell(webroot, max_file_size=524288, max_files_scanned=5000):
+         ext = f.suffix.lower()
+         try:
+             stat = f.stat()
+-        except OSError:
++        except OSError as e:
++            content_not_checked.append({"path": str(f.relative_to(EVIDENCE_ROOT)),
++                                        "size": None,
++                                        "reason": f"unreadable: {type(e).__name__}"})
+             continue
+ 
+         parent = str(f.parent)
+@@ -2832,6 +2841,9 @@ def detect_webshell(webroot, max_file_size=524288, max_files_scanned=5000):
+ 
+         # Fast reject: wrong extension AND too big → skip
+         if ext not in WEBSHELL_SUSPICIOUS_EXT and stat.st_size > max_file_size:
++            content_not_checked.append({"path": str(f.relative_to(EVIDENCE_ROOT)),
++                                        "size": stat.st_size,
++                                        "reason": "larger than max_file_size"})
+             continue
+ 
+         signals = []
+@@ -2866,21 +2878,30 @@ def detect_webshell(webroot, max_file_size=524288, max_files_scanned=5000):
+             matched = next(bad for bad in substr_bad_names if bad in name_lower)
+             signals.append(f"suspicious_filename:{matched}")
+ 
+-        # Signal: content-match (only on files we can read cheaply)
+-        if stat.st_size <= max_file_size and ext in WEBSHELL_SUSPICIOUS_EXT:
++        # Signal: content-match on every file we can read cheaply, whatever its extension
++        if stat.st_size > max_file_size:
++            content_not_checked.append({"path": str(f.relative_to(EVIDENCE_ROOT)),
++                                        "size": stat.st_size,
++                                        "reason": "larger than max_file_size"})
++        else:
+             try:
+                 content = f.read_text(encoding="utf-8", errors="replace")
+-                for sig in WEBSHELL_CONTENT_SIGS:
++                content_checked += 1
++                is_script = (ext in WEBSHELL_SUSPICIOUS_EXT
++                             or WEBSHELL_SCRIPT_OPEN_TAG.search(content))
++                for sig in (WEBSHELL_CONTENT_SIGS if is_script else []):
+                     if sig.search(content):
+                         signals.append("content_match")
+                         break
+                 # Entropy check: obfuscated shells often look like base64
+-                if "base64_decode" in content and "eval" in content:
++                if is_script and "base64_decode" in content and "eval" in content:
+                     signals.append("eval_base64_pattern")
+                 if content.count("\\x") > 20 and ext == ".php":
+                     signals.append("hex_encoded_php")
+-            except Exception:
+-                pass
++            except Exception as e:
++                content_not_checked.append({"path": str(f.relative_to(EVIDENCE_ROOT)),
++                                            "size": stat.st_size,
++                                            "reason": f"unreadable: {type(e).__name__}"})
+ 
+         if signals:
+             findings.append({
+@@ -2919,6 +2940,9 @@ def detect_webshell(webroot, max_file_size=524288, max_files_scanned=5000):
+     return {
+         "source": {"path": str(p)},
+         "files_scanned": scanned,
++        "content_checked": content_checked,
++        "content_not_checked_count": len(content_not_checked),
++        "content_not_checked": content_not_checked[:200],
+         "findings": findings,
+         "finding_count": len(findings),
+         "high_severity_count": sum(1 for f in findings if f["severity"] == "high"),

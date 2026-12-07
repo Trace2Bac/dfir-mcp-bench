@@ -1,0 +1,124 @@
+diff --git a/mcp_dfir/tools/sleuthkit.py b/mcp_dfir/tools/sleuthkit.py
+index ee456f5..71fa643 100644
+--- a/mcp_dfir/tools/sleuthkit.py
++++ b/mcp_dfir/tools/sleuthkit.py
+@@ -5,11 +5,105 @@ from typing import Literal
+ 
+ # Third-party libraries
+ from mcp.server.fastmcp import Context
++from python_on_whales.exceptions import DockerException
+ 
+ # Project libraries
++from mcp_dfir.config import config
+ from mcp_dfir.docker_manager import docker_manager
+ from mcp_dfir.tools.models import CommandRecordSummary
+ 
++
++class RecoverCommandSummary(CommandRecordSummary):
++    copy_check: str
++
++
++# tsk_recover options that take a value; -f, -i, -b and -o are passed to fls as well
++_RECOVER_VALUE_OPTIONS = {"-f", "-i", "-b", "-o", "-d"}
++
++
++def _container_out(command_list: list[str]) -> str | None:
++    """stdout of a command in the forensics container, not recorded; None when it fails"""
++    output = []
++    try:
++        for stream, data in docker_manager.docker.execute(docker_manager.container, command_list, stream=True):
++            if stream == "stdout":
++                output.append(data.decode(errors="replace"))
++    except DockerException:
++        return None
++    return "".join(output)
++
++
++def _files_under(directory: str) -> dict[str, tuple[str, str]]:
++    """relative path -> (size, mtime) of the files under a container folder"""
++    out = _container_out(["find", directory, "-type", "f", "-printf", "%s\t%T@\t%P\n"]) or ""
++    files = {}
++    for line in out.splitlines():
++        parts = line.split("\t", 2)
++        if len(parts) == 3:
++            files[parts[2]] = (parts[0], parts[1])
++    return files
++
++
++def _image_file_sizes(fls_options: list[str], images: list[str], dir_inode: str | None) -> dict[str, set[int]] | None:
++    """path -> sizes of the regular files fls -r -p -l lists in the image; None when fls fails"""
++    out = _container_out(["fls", "-r", "-p", "-l", *fls_options, *images, *([dir_inode] if dir_inode else [])])
++    if out is None:
++        return None
++    sizes: dict[str, set[int]] = {}
++    for line in out.splitlines():
++        cols = line.split("\t")
++        if len(cols) < 7 or "/r" not in cols[0].split(" ")[0]:
++            continue
++        try:
++            sizes.setdefault(cols[1], set()).add(int(cols[6]))
++        except ValueError:
++            continue
++    return sizes
++
++
++def _check_recovered_copies(arguments: list[str], before: dict[str, tuple[str, str]]) -> str:
++    """Compare the files tsk_recover wrote with their sizes in the image; remove those that differ"""
++    fls_options, positional, dir_inode, i = [], [], None, 0
++    while i < len(arguments):
++        arg = arguments[i]
++        if arg in _RECOVER_VALUE_OPTIONS and i + 1 < len(arguments):
++            if arg == "-d":
++                dir_inode = arguments[i + 1]
++            else:
++                fls_options += [arg, arguments[i + 1]]
++            i += 2
++            continue
++        if not arg.startswith("-"):
++            positional.append(arg)
++        i += 1
++    if len(positional) < 2:
++        return "not checked: no image and output folder in the arguments"
++    images, out_dir = positional[:-1], positional[-1].rstrip("/") or "/"
++    written = {path: meta for path, meta in _files_under(out_dir).items() if before.get(path) != meta}
++    if not written:
++        return "no file written"
++    image_sizes = _image_file_sizes(fls_options, images, dir_inode)
++    removed = []
++    for path, (copy_size, _) in sorted(written.items()):
++        expected = None if image_sizes is None else image_sizes.get(path)
++        if expected and int(copy_size) in expected:
++            continue
++        reason = (
++            "fls failed, so the size in the image is unknown"
++            if image_sizes is None
++            else "no regular file of this path in fls -r -p -l"
++            if not expected
++            else f"copy {copy_size} bytes, image {' or '.join(str(n) for n in sorted(expected))} bytes"
++        )
++        _container_out(["rm", "-f", "--", f"{out_dir}/{path}"])
++        removed.append(f"{out_dir}/{path}: {reason}")
++    if not removed:
++        return f"{len(written)} file(s) written, each the size fls -r -p -l gives in the image"
++    return (
++        f"{len(removed)} of {len(written)} file(s) written removed, not the size of the file in the image "
++        f"(fls -r -p -l): " + "; ".join(removed)
++    )
++
+ SLEUTHKIT_COMMANDS = [
+     "blkcalc",
+     "blkcat",
+@@ -115,4 +209,12 @@ def run_sleuthkit_command(
+     """
+     if tool not in SLEUTHKIT_COMMANDS:
+         raise KeyError(f"Tool: {tool} not found in command list: {', '.join(list(SLEUTHKIT_COMMANDS.keys()))}")
+-    return docker_manager.exec_stream(ctx=ctx, command_list=[tool, *arguments])
++    if tool != "tsk_recover":
++        return docker_manager.exec_stream(ctx=ctx, command_list=[tool, *arguments])
++    positional = [arg for arg in arguments if not arg.startswith("-")]
++    before = _files_under(positional[-1]) if positional else {}
++    summary = docker_manager.exec_stream(ctx=ctx, command_list=[tool, *arguments])
++    copy_check = _check_recovered_copies(arguments, before)
++    with open(config.command_record_directory / f"{summary.number}.txt", mode="a", encoding="utf-8") as record:
++        record.write(f"\nCopy check: {copy_check}\n")
++    return RecoverCommandSummary(**summary.model_dump(), copy_check=copy_check)

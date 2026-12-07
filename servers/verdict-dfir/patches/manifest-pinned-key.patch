@@ -1,0 +1,158 @@
+diff --git a/services/agent/findevil_agent/crypto/manifest.py b/services/agent/findevil_agent/crypto/manifest.py
+index 594c65a..cca6202 100644
+--- a/services/agent/findevil_agent/crypto/manifest.py
++++ b/services/agent/findevil_agent/crypto/manifest.py
+@@ -23,6 +23,7 @@ from __future__ import annotations
+ 
+ import hashlib
+ import json
++import os
+ from dataclasses import asdict, dataclass, field
+ from pathlib import Path
+ from typing import Any
+@@ -363,9 +364,15 @@ def verify_manifest(
+       * ``signature_verified``: True only for a cryptographically verified
+         Ed25519 manifest; Sigstore and stub return explicit reason strings.
+       * ``overall``: chain + Merkle root + leaf count verify and a signature
+-        bundle is present, and no present signature failed verification
+-        (``stub`` / recorded ``sigstore`` are advisory). ``signature_verified``
++        bundle is present, and the signature verified (a ``stub`` or a
++        ``sigstore`` bundle, which is not checked here, fails). ``signature_verified``
+         and ``entailment_ok`` are reported as separate side-signals.
++
++    An ``ed25519`` signature counts as verified only when it was made with the
++    pinned key: the key fingerprint given in ``FINDEVIL_TRUSTED_KEY_FINGERPRINT``
++    or, without it, the public key of this server's signing key file. The key
++    embedded in the manifest is checked against that pin, so a manifest re-sealed
++    with another key does not verify. A ``stub`` signature fails ``overall``.
+     """
+     obj = json.loads(manifest_path.read_text(encoding="utf-8"))
+ 
+@@ -465,15 +472,13 @@ def verify_manifest(
+ 
+         transparency_status = verify_anchor(anchor, declared_root)
+ 
+-    # `overall` requires the chain, Merkle root, and leaf count to verify and a
+-    # signature bundle to be present. A `stub` (dev/offline placeholder) or a
+-    # recorded `sigstore` bundle is advisory — it does not gate `overall`, so
+-    # dev/offline stub runs still verify end-to-end. But a signature that is
+-    # present and was cryptographically checked yet did NOT verify (a forged or
+-    # corrupted `ed25519` bundle, or an unknown signer kind) is a hard failure:
+-    # `overall` must not stay true for a signature that fails verification.
++    # `overall` requires the chain, Merkle root, and leaf count to verify, a
++    # signature bundle to be present, and that signature to verify. A stub needs
++    # no key and a sigstore bundle is not checked against an expected signer
++    # here, and the signer kind is outside the signed body, so anyone could
++    # re-seal a rewritten log with either: no kind is advisory.
+     # `signature_verified` remains the separate, field-level crypto signal.
+-    advisory_sig_kinds = ("stub", "sigstore")
++    advisory_sig_kinds: tuple[str, ...] = ()
+     sig_failed = sig_present and sig_kind not in advisory_sig_kinds and sig_verified is not True
+     overall = (
+         audit_status is True
+@@ -515,13 +520,18 @@ def _signature_verified(
+     if not present:
+         return "no signature bundle present"
+     if kind == "stub":
+-        return "stub signature: deterministic dev/offline placeholder, not cryptographic proof"
++        return (
++            "stub signature: deterministic dev/offline placeholder, not cryptographic proof; "
++            "a stub needs no key, so it does not seal the run and overall is false. "
++            f"{_RESEAL_NOTE}"
++        )
+     if kind == "ed25519":
+         return _verify_ed25519_signature(sig or {}, manifest_obj or {})
+     if kind == "sigstore":
+         return (
+-            "sigstore bundle present and recorded; offline cryptographic verification "
+-            "requires the verifier to supply the expected signer identity (deployment policy)"
++            "sigstore bundle present and recorded but not checked against an expected signer "
++            "identity (this server takes none), so it does not show who sealed the run and "
++            f"overall is false. {_RESEAL_NOTE}"
+         )
+     return f"unknown signer kind {kind!r}"
+ 
+@@ -558,9 +568,59 @@ def _verify_ed25519_signature(sig: dict[str, Any], manifest_obj: dict[str, Any])
+         return "ed25519 signature verification FAILED: manifest body does not match the signature"
+     except Exception as exc:  # key decode / import errors — honest reason, never a crash
+         return f"ed25519 signature verification failed: {exc}"
++    fingerprint = hashlib.sha256(base64.b64decode(public_key_b64)).hexdigest()
++    pinned, source = _pinned_key_fingerprint()
++    if pinned is None:
++        return (
++            f"ed25519 signature matches the key embedded in the manifest ({fingerprint}), but no "
++            f"pinned key to compare it with ({source}), so it is not known who sealed the run. "
++            f"{_RESEAL_NOTE}"
++        )
++    if fingerprint != pinned:
++        return (
++            f"ed25519 signature was made with key {fingerprint}, not the pinned key "
++            f"{pinned} ({source}): the manifest was sealed by another key. {_RESEAL_NOTE}"
++        )
+     return True
+ 
+ 
++_RESEAL_NOTE = (
++    "audit_chain_ok and merkle_root_ok only show that the audit log matches this "
++    "manifest; whoever rewrites the log and seals it again rebuilds both, so they do "
++    "not show that the log is unchanged since the run was first sealed."
++)
++
++
++def _pinned_key_fingerprint() -> tuple[str | None, str]:
++    """The SHA-256 fingerprint of the raw Ed25519 public key a manifest must be
++    signed with, kept outside the case folder, and where it came from.
++
++    ``FINDEVIL_TRUSTED_KEY_FINGERPRINT`` (hex) when set, else the public key of
++    this server's signing key file (``FINDEVIL_SIGNING_KEY`` or
++    ``~/.findevil/signing.key``). The key file is only read, never created.
++    """
++    env = os.environ.get("FINDEVIL_TRUSTED_KEY_FINGERPRINT", "").strip().lower()
++    if env:
++        return env, "FINDEVIL_TRUSTED_KEY_FINGERPRINT"
++    from findevil_agent.crypto.signer import _default_key_path
++
++    key_path = _default_key_path()
++    if not key_path.is_file():
++        return None, f"FINDEVIL_TRUSTED_KEY_FINGERPRINT is not set and this server has no signing key file at {key_path}"
++    try:
++        from cryptography.hazmat.primitives.serialization import (
++            Encoding,
++            PublicFormat,
++            load_pem_private_key,
++        )
++
++        key = load_pem_private_key(key_path.read_bytes(), password=None)
++        raw = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
++    except Exception as exc:
++        return None, f"this server's signing key file {key_path} could not be read: {exc}"
++    return hashlib.sha256(raw).hexdigest(), f"this server's signing key file {key_path}"
++
++
+ # ---------------------------------------------------------------------------
+ # Helpers.
+ # ---------------------------------------------------------------------------
+diff --git a/services/agent_mcp/findevil_agent_mcp/tools/manifest_verify.py b/services/agent_mcp/findevil_agent_mcp/tools/manifest_verify.py
+index 81c996a..a0da3dc 100644
+--- a/services/agent_mcp/findevil_agent_mcp/tools/manifest_verify.py
++++ b/services/agent_mcp/findevil_agent_mcp/tools/manifest_verify.py
+@@ -116,10 +116,15 @@ SPEC = ToolSpec(
+         "merkle_root_hex; (3) leaf_count_ok — sanity check on the leaves array length; "
+         "(4) signature_present — confirms a signer bundle is attached; "
+         "signature_kind reports ed25519/sigstore/stub and signature_verified is True "
+-        "only when the manifest carries an offline-verified Ed25519 signature. "
+-        "Sigstore bundles are recorded for identity-policy-aware verification, while "
+-        "stub bundles are dev placeholders. overall=True only if the chain, Merkle, "
+-        "leaf-count, and signature-presence checks pass. transparency_ok is a "
++        "only when the manifest carries an Ed25519 signature that verifies offline and "
++        "was made with the pinned key (FINDEVIL_TRUSTED_KEY_FINGERPRINT, else this "
++        "server's signing key file). Sigstore bundles are recorded for "
++        "identity-policy-aware verification, while stub bundles are dev placeholders. "
++        "overall=True only if the chain, Merkle, leaf-count, and signature-presence "
++        "checks pass, an Ed25519 signature verifies with the pinned key, and the "
++        "signature is not a stub. audit_chain_ok and merkle_root_ok compare the log "
++        "with this manifest only, so after a re-seal they pass again; only the "
++        "signature check against the pinned key shows who sealed it. transparency_ok is a "
+         "separate non-gating side-signal: True when the optional Sigstore Rekor / "
+         "RFC-3161 anchor of the Merkle root verifies offline, and vacuously True "
+         "when a run carries no anchor (absent by default) — it never gates overall. "

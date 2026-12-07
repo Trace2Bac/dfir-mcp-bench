@@ -1,0 +1,183 @@
+diff --git a/regipy_mcp_server/server.py b/regipy_mcp_server/server.py
+index ef272cf..fc11d46 100644
+--- a/regipy_mcp_server/server.py
++++ b/regipy_mcp_server/server.py
+@@ -6,6 +6,8 @@ This server enables Claude to analyze Windows registry hives and answer
+ forensic questions about system configuration, user activity, and persistence.
+ """
+ 
++import functools
++import json
+ import logging
+ import os
+ from datetime import datetime
+@@ -30,6 +32,59 @@ mcp = FastMCP("regipy-forensics")
+ # Global state for loaded hives
+ _loaded_hives: dict[str, RegistryHive] = {}
+ _hive_directory: Optional[str] = None
++# The folder the server was started on (--hives-dir or REGIPY_HIVE_DIRECTORY),
++# and a notice for the first answer after a restart changed the loaded folder.
++_start_directory: Optional[str] = None
++_directory_notice: Optional[str] = None
++
++
++def _state_file() -> Path:
++    """Where the folder chosen with set_hive_directory is kept across restarts."""
++    return Path(os.getenv("REGIPY_STATE_FILE") or Path.home() / ".regipy-mcp" / "hive-directory.json")
++
++
++def _start_key() -> str:
++    return str(Path(_start_directory).resolve()) if _start_directory else ""
++
++
++def _read_choices() -> dict:
++    try:
++        choices = json.loads(_state_file().read_text())
++    except (OSError, ValueError):
++        return {}
++    return choices if isinstance(choices, dict) else {}
++
++
++def _save_choice(directory: str) -> Optional[str]:
++    """Keep the chosen folder for this start folder; return the error if it cannot be written."""
++    choices = _read_choices()
++    choices[_start_key()] = str(Path(directory).resolve())
++    path = _state_file()
++    try:
++        path.parent.mkdir(parents=True, exist_ok=True)
++        tmp = path.with_name(path.name + ".tmp")
++        tmp.write_text(json.dumps(choices, indent=2))
++        os.replace(tmp, path)
++    except OSError as e:
++        return str(e)
++    return None
++
++
++def _with_directory_notice(func):
++    """Put the restart notice, once, in front of the next tool answer."""
++
++    @functools.wraps(func)
++    def wrapper(*args, **kwargs):
++        global _directory_notice
++        result = func(*args, **kwargs)
++        notice, _directory_notice = _directory_notice, None
++        if notice is None:
++            return result
++        if isinstance(result, dict):
++            return {"hive_directory_notice": notice, **result}
++        return f"{notice}\n\n{result}"
++
++    return wrapper
+ 
+ 
+ def _load_hives_from_directory(directory: str) -> dict[str, RegistryHive]:
+@@ -78,10 +133,31 @@ def _initialize_hives(hive_dir: Optional[str] = None):
+     2. REGIPY_HIVE_DIRECTORY environment variable
+     3. If neither is set, hives must be loaded manually via set_hive_directory tool
+     """
+-    global _loaded_hives, _hive_directory
++    global _loaded_hives, _hive_directory, _start_directory, _directory_notice
+ 
+     # Try parameter first, then environment variable
+     _hive_directory = hive_dir or os.getenv("REGIPY_HIVE_DIRECTORY")
++    _start_directory = _hive_directory
++
++    # A folder chosen with set_hive_directory before a restart is loaded again.
++    chosen = _read_choices().get(_start_key())
++    start = str(Path(_start_directory).resolve()) if _start_directory else None
++    if chosen and chosen != start:
++        if Path(chosen).is_dir():
++            _hive_directory = chosen
++            _directory_notice = (
++                f"The server was restarted. It was started on {start or 'no hive folder'}, but "
++                f"set_hive_directory had chosen {chosen} before the restart, so the hives of {chosen} "
++                "were loaded again in place of the start folder's. Call set_hive_directory to use "
++                "another folder."
++            )
++        else:
++            _directory_notice = (
++                f"The server was restarted. The folder chosen with set_hive_directory before the "
++                f"restart, {chosen}, no longer exists, so "
++                + (f"the hives of the start folder {start} were loaded: results now come from {start}, not from {chosen}."
++                   if start else "no hives are loaded.")
++            )
+ 
+     if not _hive_directory:
+         logger.warning("No hive directory specified. Use set_hive_directory tool or pass --hives-dir argument.")
+@@ -127,14 +203,17 @@ def set_hive_directory(directory: str) -> str:
+     Returns:
+         Summary of loaded hives
+     """
+-    global _loaded_hives, _hive_directory
++    global _loaded_hives, _hive_directory, _directory_notice
+ 
+     _hive_directory = directory
+     _loaded_hives = _load_hives_from_directory(directory)
++    _directory_notice = None
+ 
+     if not _loaded_hives:
+         return f"No valid registry hives found in {directory}"
+ 
++    save_error = _save_choice(directory)
++
+     # Group by hive type
+     by_type = {}
+     for path, hive in _loaded_hives.items():
+@@ -149,10 +228,17 @@ def set_hive_directory(directory: str) -> str:
+         for file in files:
+             result.append(f"  - {file}")
+ 
++    if save_error:
++        result.append(
++            f"\nThis folder could not be kept for a restart ({save_error}); after a restart the "
++            "server loads its start folder."
++        )
++
+     return "\n".join(result)
+ 
+ 
+ @mcp.tool()
++@_with_directory_notice
+ def list_available_hives() -> str:
+     """
+     List all currently loaded registry hives and their types.
+@@ -182,6 +268,7 @@ def list_available_hives() -> str:
+ 
+ 
+ @mcp.tool()
++@_with_directory_notice
+ def list_available_plugins(hive_type: Optional[str] = None) -> str:
+     """
+     List all available regipy plugins, optionally filtered by hive type.
+@@ -234,6 +321,7 @@ def list_available_plugins(hive_type: Optional[str] = None) -> str:
+ 
+ 
+ @mcp.tool()
++@_with_directory_notice
+ def run_plugin(plugin_name: str) -> dict:
+     """
+     Run a specific regipy plugin on the appropriate hive.
+@@ -290,6 +378,7 @@ def run_plugin(plugin_name: str) -> dict:
+ 
+ 
+ @mcp.tool()
++@_with_directory_notice
+ def run_all_plugins_for_hive(hive_type: str) -> dict:
+     """
+     Run all compatible plugins for a specific hive type.
+@@ -324,6 +413,7 @@ def run_all_plugins_for_hive(hive_type: str) -> dict:
+ 
+ 
+ @mcp.tool()
++@_with_directory_notice
+ def list_relevant_plugins(question: str) -> dict:
+     """
+     List plugins relevant to a forensic question.
+@@ -367,6 +457,7 @@ def list_relevant_plugins(question: str) -> dict:
+ 
+ 
+ @mcp.tool()
++@_with_directory_notice
+ def get_registry_key(key_path: str, hive_type: Optional[str] = None) -> dict:
+     """
+     Get a specific registry key and its values.

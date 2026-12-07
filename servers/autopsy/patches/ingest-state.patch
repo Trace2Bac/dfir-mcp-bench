@@ -1,0 +1,132 @@
+diff --git a/Core/src/org/sleuthkit/autopsy/mcp/McpProtocolHandler.java b/Core/src/org/sleuthkit/autopsy/mcp/McpProtocolHandler.java
+index 5dfde2f10c..bd5f823cf4 100755
+--- a/Core/src/org/sleuthkit/autopsy/mcp/McpProtocolHandler.java
++++ b/Core/src/org/sleuthkit/autopsy/mcp/McpProtocolHandler.java
+@@ -117,6 +117,9 @@ private Object dispatchToolCall(JsonNode params) throws Exception {
+                 McpException.ERR_INTERNAL_ERROR);
+         }
+ 
++        // The ingest state is read before the results, so results read while an
++        // ingest job runs are reported with that job.
++        Map<String, Object> ingest = qs.getIngestState();
+         Object toolResult = switch (toolName) {
+             case "query_files"                 -> qs.queryFiles(args);
+             case "query_data_artifacts"        -> qs.queryDataArtifacts(args);
+@@ -138,7 +141,11 @@ private Object dispatchToolCall(JsonNode params) throws Exception {
+             default -> throw new McpException("Unknown tool: " + toolName, McpException.ERR_METHOD_NOT_FOUND);
+         };
+ 
+-        return wrapWithCaseId(toolResult, qs.getCaseName());
++        Map<String, Object> wrapper = wrapWithCaseId(toolResult, qs.getCaseName());
++        wrapper.remove("result");
++        wrapper.put("ingest", ingest);
++        wrapper.put("result", toolResult);
++        return wrapper;
+     }
+ 
+     private Map<String, Object> wrapWithCaseId(Object result, String caseId) {
+@@ -157,6 +164,7 @@ private Map<String, Object> buildServerStatus() {
+         status.put("caseOpen", caseOpen);
+         if (caseOpen) {
+             status.put("caseName", qs.getCaseName());
++            status.put("ingest", qs.getIngestState());
+         }
+         return status;
+     }
+diff --git a/Core/src/org/sleuthkit/autopsy/mcp/TskQueryService.java b/Core/src/org/sleuthkit/autopsy/mcp/TskQueryService.java
+index 47c19ba821..cf66141219 100755
+--- a/Core/src/org/sleuthkit/autopsy/mcp/TskQueryService.java
++++ b/Core/src/org/sleuthkit/autopsy/mcp/TskQueryService.java
+@@ -33,9 +33,11 @@
+ import java.time.format.DateTimeFormatter;
+ import java.util.ArrayList;
+ import java.util.Collections;
++import java.util.HashSet;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.Set;
+ 
+ /**
+  * All TSK Java API calls live here. Nothing else touches SleuthkitCase directly.
+@@ -56,6 +58,80 @@ String getCaseName() {
+         return caseName;
+     }
+ 
++    /**
++     * The ingest jobs this case database records, and whether ingest has
++     * completed on every data source. Autopsy records a job when it starts
++     * (status STARTED) and sets COMPLETED or CANCELLED when it ends
++     * (IngestJobExecutor), so a STARTED job is one still running, and a data
++     * source with no COMPLETED job has not been fully ingested. Read before a
++     * tool's results, so that results read while a job runs are not reported
++     * as complete.
++     */
++    Map<String, Object> getIngestState() {
++        Map<String, Object> state = new LinkedHashMap<>();
++        List<IngestJobInfo> jobs;
++        List<DataSource> dataSources;
++        try {
++            jobs = skCase.getIngestJobs();
++            dataSources = skCase.getDataSources();
++        } catch (TskCoreException ex) {
++            state.put("complete", false);
++            state.put("warning", "The ingest jobs recorded in this case database could not be read ("
++                    + ex.getMessage() + "), so whether ingest has completed is unknown: results that ingest "
++                    + "modules write may be partial or missing.");
++            return state;
++        }
++        List<Map<String, Object>> jobList = new ArrayList<>();
++        Set<Long> completed = new HashSet<>();
++        Set<Long> cancelled = new HashSet<>();
++        List<String> problems = new ArrayList<>();
++        for (IngestJobInfo job : jobs) {
++            IngestJobInfo.IngestJobStatusType status = job.getStatus();
++            Map<String, Object> entry = new LinkedHashMap<>();
++            entry.put("ingestJobId", job.getIngestJobId());
++            entry.put("dataSourceId", job.getObjectId());
++            entry.put("status", status.name());
++            entry.put("started", ingestTime(job.getStartDateTime()));
++            if (status != IngestJobInfo.IngestJobStatusType.STARTED) {
++                entry.put("ended", ingestTime(job.getEndDateTime()));
++            }
++            List<String> modules = new ArrayList<>();
++            for (IngestModuleInfo module : job.getIngestModuleInfo()) {
++                modules.add(module.getDisplayName());
++            }
++            entry.put("modules", modules);
++            jobList.add(entry);
++            switch (status) {
++                case COMPLETED -> completed.add(job.getObjectId());
++                case CANCELLED -> cancelled.add(job.getObjectId());
++                case STARTED -> problems.add("ingest job " + job.getIngestJobId() + " on data source "
++                        + job.getObjectId() + " started at " + ingestTime(job.getStartDateTime())
++                        + " and has not ended");
++            }
++        }
++        for (DataSource ds : dataSources) {
++            if (completed.contains(ds.getId())) {
++                continue;
++            }
++            problems.add("data source " + ds.getId() + " (" + ds.getName() + ") has no completed ingest job"
++                    + (cancelled.contains(ds.getId()) ? " (its ingest was cancelled)" : "")
++                    + (jobs.stream().anyMatch(j -> j.getObjectId() == ds.getId()) ? ""
++                            : "; this case database records no ingest job for it"));
++        }
++        state.put("complete", problems.isEmpty());
++        state.put("jobs", jobList);
++        if (!problems.isEmpty()) {
++            state.put("warning", String.join("; ", problems) + ". Results that ingest modules write (data "
++                    + "artifacts, analysis results, hash and MIME type values, timeline events) may be partial "
++                    + "or missing for these data sources until ingest has completed on them.");
++        }
++        return state;
++    }
++
++    private static String ingestTime(java.util.Date date) {
++        return date == null || date.getTime() <= 0 ? null : Instant.ofEpochMilli(date.getTime()).toString();
++    }
++
+     // -------------------------------------------------------------------------
+     // Tool definitions (what Claude sees)
+     // -------------------------------------------------------------------------

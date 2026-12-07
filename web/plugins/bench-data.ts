@@ -2,7 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import YAML from 'yaml';
 import type {LoadContext, Plugin} from '@docusaurus/types';
-import {readPocs, summarizePoc, type PocData} from './poc-data';
+// The Markdown loader the docs and blog plugins use (the version of @docusaurus/core).
+import {createMDXLoaderRule} from '@docusaurus/mdx-loader';
+import {readPocs, summarizePoc, visible, type PocData} from './poc-data';
 
 // Reads experiments/, cases/, datasets/ and servers/<server>/ (variants,
 // patches) at build time and adds one page per experiment (/experiments/<id>),
@@ -283,11 +285,14 @@ function readRun(root: string, dir: string, questions: {id: string; text?: strin
     .split('\n')
     .filter(Boolean)
     .map(line => JSON.parse(line) as Event)
-    .map(e =>
-      typeof e.result === 'string' && e.result.length > MAX_RESULT_CHARS
-        ? {...e, result: `${e.result.slice(0, MAX_RESULT_CHARS)}\n[cut on the site: ${e.result.length} characters in results/]`}
-        : e,
-    );
+    .map(e => {
+      if (typeof e.result !== 'string') return e;
+      // Control characters as \xNN, as on the PoC pages.
+      const result = visible(e.result);
+      return result.length > MAX_RESULT_CHARS
+        ? {...e, result: `${result.slice(0, MAX_RESULT_CHARS)}\n[cut on the site: ${e.result.length} characters in results/]`}
+        : {...e, result};
+    });
   return {
     run: Number(path.basename(dir).replace('run-', '')),
     path: path.relative(root, dir),
@@ -366,7 +371,7 @@ function readPocRuns(root: string, id: string, exp: any, locale: string): {quest
     const holds = (n: number) => Boolean(checks[n - 1]?.ok ?? checks[n - 1]?.passed);
     const noteOf = (n: number) => {
       const c = checks[n - 1] ?? {};
-      return String((ko && c.note_ko) || c.note || c.note_ko || c.contains || c.regex || `check ${n}`);
+      return visible(String((ko && c.note_ko) || c.note || c.note_ko || c.contains || c.regex || `check ${n}`));
     };
     const qs = asked.length ? asked : defectList.map(n => ({id: `C${n}`, text: noteOf(n), checks: [n]}));
     if (!questions.length) questions = qs.map(q => ({id: q.id, text: q.text, expect: {}}));
@@ -393,14 +398,17 @@ function readPocRuns(root: string, id: string, exp: any, locale: string): {quest
     const events: Event[] = steps.map(s => {
       t += Number(s.seconds ?? 0);
       const tool = s.call ?? (s.restart ? 'restart' : s.run !== undefined ? 'run' : 'step');
-      const text = String(s.response?.text ?? '');
+      const raw = String(s.response?.text ?? '');
+      // Control characters as \xNN, as on the PoC pages: a tool that read binary data
+      // (a registry hive, a UTF-16 string) otherwise puts them in the page's HTML.
+      const text = visible(raw);
       return {
         t: Math.round(t * 1000) / 1000,
         kind: 'tool_call',
         tool,
         args: s.args ?? (s.run !== undefined ? {command: s.run} : {}),
         is_error: Boolean(s.response?.is_error),
-        result: text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n[cut on the site: ${text.length} characters in results/]` : text,
+        result: text.length > MAX_RESULT_CHARS ? `${text.slice(0, MAX_RESULT_CHARS)}\n[cut on the site: ${raw.length} characters in results/]` : text,
       };
     });
     const calls = events.filter(e => e.tool !== 'restart');
@@ -693,12 +701,38 @@ function summarize(c: ExperimentData): ExperimentSummary {
   };
 }
 
-export default function benchDataPlugin(
+// An experiment's notes: free Markdown in its folder, shown in its page after
+// the questions, for what the fixed fields have no place for (model runs on a
+// patched server, say). notes.ko.md on the Korean site, else notes.md.
+function notesFile(root: string, id: string, locale: string): string | undefined {
+  const names = locale === 'ko' ? ['notes.ko.md', 'notes.md'] : ['notes.md'];
+  return names.map(n => path.join(root, 'experiments', id, n)).find(f => fs.existsSync(f));
+}
+
+export default async function benchDataPlugin(
   context: LoadContext,
-): Plugin<{experiments: ExperimentData[]; cases: CaseData[]; patches: PatchData[]; pocs: PocData[]}> {
+): Promise<Plugin<{experiments: ExperimentData[]; cases: CaseData[]; patches: PatchData[]; pocs: PocData[]}>> {
   const root = path.resolve(context.siteDir, '..');
+  const {siteDir, siteConfig} = context;
+  // The notes files compile as MDX, as docs do; only the files a page imports are compiled.
+  const notesRule = await createMDXLoaderRule({
+    include: [path.join(root, 'experiments')],
+    options: {
+      useCrossCompilerCache: siteConfig.future.faster.mdxCrossCompilerCache,
+      admonitions: true,
+      siteDir,
+      staticDirs: siteConfig.staticDirectories.map(dir => path.resolve(siteDir, dir)),
+      markdownConfig: siteConfig.markdown,
+      // A part of the experiment page: no front matter, title or metadata of its own.
+      isMDXPartial: () => true,
+    },
+  });
   return {
     name: 'bench-data',
+
+    configureWebpack() {
+      return {module: {rules: [notesRule]}};
+    },
 
     getPathsToWatch() {
       return [
@@ -783,10 +817,11 @@ export default function benchDataPlugin(
       }
       for (const c of experiments) {
         const data = await actions.createData(`experiment-${c.id}.json`, JSON.stringify(c));
+        const notes = notesFile(root, c.id, context.i18n.currentLocale);
         actions.addRoute({
           path: `${context.baseUrl}experiments/${c.id}`,
           component: '@site/src/components/ExperimentPage',
-          modules: {data},
+          modules: notes ? {data, notes: `@site/${path.relative(siteDir, notes).split(path.sep).join('/')}`} : {data},
           exact: true,
         });
       }

@@ -1,0 +1,242 @@
+diff --git a/regipy_mcp_server/server.py b/regipy_mcp_server/server.py
+index ef272cf..65cf3cf 100644
+--- a/regipy_mcp_server/server.py
++++ b/regipy_mcp_server/server.py
+@@ -8,6 +8,7 @@ forensic questions about system configuration, user activity, and persistence.
+ 
+ import logging
+ import os
++import tempfile
+ from datetime import datetime
+ from pathlib import Path
+ from typing import Optional
+@@ -18,6 +19,7 @@ from mcp.server.fastmcp import FastMCP
+ import regipy.plugins  # noqa
+ from regipy.plugins.plugin import PLUGINS
+ from regipy.plugins.utils import run_relevant_plugins
++from regipy.recovery import apply_transaction_logs
+ from regipy.registry import RegistryHive
+ 
+ # Configure logging
+@@ -30,6 +32,129 @@ mcp = FastMCP("regipy-forensics")
+ # Global state for loaded hives
+ _loaded_hives: dict[str, RegistryHive] = {}
+ _hive_directory: Optional[str] = None
++# What was done with a loaded hive's transaction logs, by hive path, for the answers.
++_hive_log_notes: dict[str, str] = {}
++# Where hives with their transaction logs applied are written (outside the hive folder).
++_recovered_dir: Optional[str] = None
++
++
++def _transaction_logs(file_path: Path) -> list[Path]:
++    """The hive's transaction logs in its folder: <name>.LOG, .LOG1 and .LOG2, in any case."""
++    order = {f"{file_path.name}.{ext}".lower(): i for i, ext in enumerate(("log1", "log2", "log"))}
++    found = [p for p in file_path.parent.iterdir() if p.is_file() and p.name.lower() in order]
++    return sorted(found, key=lambda p: order[p.name.lower()])
++
++
++def _names(paths: list[Path]) -> str:
++    return " and ".join(p.name for p in paths)
++
++
++class _Warnings(logging.Handler):
++    """Collects the warnings regipy's recovery module logs while it applies the logs."""
++
++    def __init__(self):
++        super().__init__(logging.WARNING)
++        self.messages: list[str] = []
++
++    def emit(self, record):
++        self.messages.append(record.getMessage())
++
++
++def _apply_logs(file_path: Path, hive: RegistryHive) -> tuple[RegistryHive, Optional[str]]:
++    """
++    Apply the transaction logs of a hive whose base block sequence numbers differ.
++
++    The logs are applied with regipy's recovery module to a copy written outside the
++    hive folder; the hive file is only read. .LOG1 and .LOG2 are applied when present,
++    .LOG only when neither is; empty logs are not passed. Returns the hive to analyse
++    and a note for the answers (None when there is nothing to apply).
++    """
++    global _recovered_dir
++    primary = hive.header.primary_sequence_num
++    secondary = hive.header.secondary_sequence_num
++    if primary == secondary:
++        return hive, None
++    found = _transaction_logs(file_path)
++    if not found:
++        return hive, None
++    empty = [p for p in found if p.stat().st_size == 0]
++    usable = [p for p in found if p not in empty]
++    logs = [p for p in usable if p.name.lower() != f"{file_path.name}.log".lower()] or usable
++    left = [p for p in usable if p not in logs]
++    state = (
++        f"The base block sequence numbers of {file_path.name} differ (primary {primary}, secondary {secondary}): "
++        "its last writes are held in its transaction logs"
++    )
++    unused = ""
++    if empty:
++        unused += f" {_names(empty)} {'is' if len(empty) == 1 else 'are'} empty and {'was' if len(empty) == 1 else 'were'} not applied."
++    if left:
++        unused += (
++            f" {_names(left)} {'was' if len(left) == 1 else 'were'} not applied (only {_names(logs)} "
++            f"{'is' if len(logs) == 1 else 'are'} read with it), so writes held only in "
++            f"{'it' if len(left) == 1 else 'them'} are not in the results."
++        )
++    as_is = (
++        f"results for {file_path.name} come from the hive file as it is and do not include the writes held "
++        "only in its transaction logs."
++    )
++    if not logs:
++        return hive, f"{state}.{unused} Nothing was applied, so {as_is}"
++    restored = None
++    warnings = _Warnings()
++    recovery_log = logging.getLogger("regipy.recovery")
++    level = recovery_log.level
++    recovery_log.addHandler(warnings)
++    if not recovery_log.isEnabledFor(logging.WARNING):
++        recovery_log.setLevel(logging.WARNING)
++    try:
++        if _recovered_dir is None:
++            _recovered_dir = tempfile.mkdtemp(prefix="regipy-mcp-recovered-")
++        fd, restored = tempfile.mkstemp(prefix=f"{file_path.name}.", suffix=".recovered", dir=_recovered_dir)
++        os.close(fd)
++        restored, pages = apply_transaction_logs(
++            str(file_path),
++            str(logs[0]),
++            secondary_log_path=str(logs[1]) if len(logs) > 1 else None,
++            restored_hive_path=restored,
++        )
++        # The copy is the hive's bytes with log pages written over them, so a copy
++        # written to the end is never smaller than the hive file.
++        written, size = os.path.getsize(restored), os.path.getsize(file_path)
++        if written < size:
++            raise OSError(f"the copy was not fully written ({written} of at least {size} bytes)")
++        recovered = RegistryHive(restored)
++    except Exception as e:
++        logger.warning(f"Could not apply the transaction logs of {file_path}: {e}")
++        if restored:
++            Path(restored).unlink(missing_ok=True)
++        return hive, f"{state}. {_names(logs)} could not be applied ({e}), so {as_is}{unused}"
++    finally:
++        recovery_log.removeHandler(warnings)
++        recovery_log.setLevel(level)
++    reported = ""
++    if warnings.messages:
++        reported = (
++            f" regipy reported: {' '.join(warnings.messages)} Some entries of these logs may not have been "
++            "applied, so the results may still lack writes held in them."
++        )
++    return recovered, (
++        f"{state}. {_names(logs)} {'was' if len(logs) == 1 else 'were'} given to regipy's recovery module, which "
++        f"applied {pages} page(s) to a copy at {restored}, and results for {file_path.name} come from that copy. The hive file itself is only read."
++        f"{reported}{unused}"
++    )
++
++
++def _log_notes(paths) -> dict[str, str]:
++    """The transaction log notes of these hive paths, by file name."""
++    return {Path(p).name: _hive_log_notes[p] for p in paths if p in _hive_log_notes}
++
++
++def _log_note_lines(paths) -> list[str]:
++    notes = _log_notes(paths)
++    if not notes:
++        return []
++    return ["\nTransaction logs:"] + [f"  - {note}" for note in notes.values()]
+ 
+ 
+ def _load_hives_from_directory(directory: str) -> dict[str, RegistryHive]:
+@@ -41,6 +166,10 @@ def _load_hives_from_directory(directory: str) -> dict[str, RegistryHive]:
+     """
+     hives = {}
+     directory_path = Path(directory)
++    _hive_log_notes.clear()
++    if _recovered_dir is not None:
++        for old in Path(_recovered_dir).glob("*.recovered"):
++            old.unlink(missing_ok=True)
+ 
+     if not directory_path.exists():
+         logger.error(f"Hive directory does not exist: {directory}")
+@@ -60,6 +189,9 @@ def _load_hives_from_directory(directory: str) -> dict[str, RegistryHive]:
+         try:
+             logger.info(f"Attempting to load hive: {file_path}")
+             hive = RegistryHive(str(file_path))
++            hive, note = _apply_logs(file_path, hive)
++            if note:
++                _hive_log_notes[str(file_path)] = note
+             hives[str(file_path)] = hive
+             logger.info(f"Successfully loaded {file_path.name} as {hive.hive_type}")
+         except Exception as e:
+@@ -148,6 +280,7 @@ def set_hive_directory(directory: str) -> str:
+         result.append(f"\n{hive_type}:")
+         for file in files:
+             result.append(f"  - {file}")
++    result.extend(_log_note_lines(_loaded_hives))
+ 
+     return "\n".join(result)
+ 
+@@ -177,6 +310,7 @@ def list_available_hives() -> str:
+         result.append(f"\n{hive_type} ({len(hives)} file(s)):")
+         for hive_info in hives:
+             result.append(f"  - {hive_info['filename']}")
++    result.extend(_log_note_lines(_loaded_hives))
+ 
+     return "\n".join(result)
+ 
+@@ -281,12 +415,16 @@ def run_plugin(plugin_name: str) -> dict:
+             logger.error(f"Error running {plugin_name} on {path}: {e}")
+             all_results[Path(path).name] = {"error": str(e)}
+ 
+-    return {
++    answer = {
+         "plugin": plugin_name,
+         "description": plugin_class.DESCRIPTION,
+         "hive_type": plugin_class.COMPATIBLE_HIVE,
+-        "results": all_results,
+     }
++    notes = _log_notes(path for path, _ in compatible_hives)
++    if notes:
++        answer["transaction_logs"] = notes
++    answer["results"] = all_results
++    return answer
+ 
+ 
+ @mcp.tool()
+@@ -320,7 +458,12 @@ def run_all_plugins_for_hive(hive_type: str) -> dict:
+             logger.error(f"Error running plugins on {path}: {e}")
+             all_results[Path(path).name] = {"error": str(e)}
+ 
+-    return {"hive_type": hive_type, "files_analyzed": len(all_results), "results": all_results}
++    answer = {"hive_type": hive_type, "files_analyzed": len(all_results)}
++    notes = _log_notes(path for path, _ in compatible_hives)
++    if notes:
++        answer["transaction_logs"] = notes
++    answer["results"] = all_results
++    return answer
+ 
+ 
+ @mcp.tool()
+@@ -405,10 +548,18 @@ def get_registry_key(key_path: str, hive_type: Optional[str] = None) -> dict:
+         except Exception as e:
+             results[Path(path).name] = {"found": False, "error": str(e)}
+ 
++    notes = _log_notes(path for path, _ in hives_to_search)
+     if not any(r.get("found") for r in results.values()):
+-        return {"key_path": key_path, "found": False, "searched_hives": [Path(p).name for p, _ in hives_to_search]}
+-
+-    return {"key_path": key_path, "results": results}
++        answer = {"key_path": key_path, "found": False, "searched_hives": [Path(p).name for p, _ in hives_to_search]}
++        if notes:
++            answer["transaction_logs"] = notes
++        return answer
++
++    answer = {"key_path": key_path}
++    if notes:
++        answer["transaction_logs"] = notes
++    answer["results"] = results
++    return answer
+ 
+ 
+ if __name__ == "__main__":

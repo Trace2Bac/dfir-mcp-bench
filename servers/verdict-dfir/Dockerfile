@@ -35,13 +35,20 @@ ARG BASE_IMAGE
 # ---------------------------------------------------------------------------
 FROM ${BASE_IMAGE} AS build
 
+# apt reads the base image's third-party lists except zeek.list: an expired key
+# on that repository fails the whole update, and python3.12-dev comes from the
+# deadsnakes list (as in servers/regipy/Dockerfile).
+
 ARG REF
 ARG PATCHES=""
 ARG REPO=https://github.com/TimothyVang/verdict-dfir.git
 
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+RUN mkdir -p /tmp/apt-parts && cp /etc/apt/sources.list.d/*.list /tmp/apt-parts/ \
+    && rm -f /tmp/apt-parts/zeek.list \
+    && apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts install -y -qq --no-install-recommends \
         build-essential pkg-config python3.12-dev zlib1g-dev >/dev/null \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-parts
 
 # Rust 1.88.0, the toolchain rust-toolchain.toml pins at the analysed commit
 # (and docker/dfir.Dockerfile installs), minimal profile.
@@ -117,9 +124,12 @@ ARG TARGETARCH
 # mount, umount and mmls with (`sudo -n`). docker/dfir.Dockerfile gives its
 # user passwordless sudo, as the SIFT VM does; so does this image, for every
 # user. unzip unpacks the downloads below.
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+RUN mkdir -p /tmp/apt-parts && cp /etc/apt/sources.list.d/*.list /tmp/apt-parts/ \
+    && rm -f /tmp/apt-parts/zeek.list \
+    && apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::SourceParts=/tmp/apt-parts install -y -qq --no-install-recommends \
         auditd pff-tools libesedb-utils sudo unzip >/dev/null \
-    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /var/lib/apt/lists/* /tmp/apt-parts \
     && echo 'ALL ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/verdict-dfir \
     && chmod 440 /etc/sudoers.d/verdict-dfir
 

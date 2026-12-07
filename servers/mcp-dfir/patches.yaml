@@ -504,3 +504,84 @@ case-dir-default-no-reopen.patch:
     같은 폴더에서 같은 사건을 이어 조사하려면 이제 증거가 같아도 --case-dir가 필요합니다. --case-dir가 없는 README의 Claude Desktop 설정으로는 한 폴더의 둘째 세션부터 모든 도구 호출이 거부됩니다. 증거는 대조하지 않습니다. 그 폴더의 사건이 이번 증거의 사건인지는 서버가 정하지 않고 --case-dir를 주는 사람에게 맡깁니다.
 
     사건은 두 관리자가 불러오는 기록 파일 두 개로만 알아봅니다. 앞 세션이 명령도 노트도 남기지 않은 폴더, artifacts/에 파일이 있지만 analysis/에 두 파일이 모두 없는 폴더는 전처럼 엽니다. --case-dir를 주면 다른 조사의 기록이 있는 폴더도 전처럼 엽니다(폴더를 준 것이므로). --help는 여전히 서버를 띄운 폴더를 기본값으로 보여 줍니다. 컨테이너 이름은 여전히 폴더의 마지막 이름으로 만듭니다(P1007).
+
+tsk-recover-copy-size-check.patch:
+  title: "tsk_recover keeps only the files that are the size of the file in the image"
+  title_ko: "tsk_recover가 이미지 속 파일과 크기가 같은 사본만 남김"
+  summary: |
+    run_sleuthkit_command passes the tool and its arguments to the forensics
+    container and keeps the command's stdout and exit code in the command
+    record; the tool answer is the record's number, command, date and exit
+    code. tsk_recover exports the files of an image into the folder given as
+    its last argument, under /artifacts.
+
+    - Before: nothing compared an exported file with the file in the image.
+      From an image cut short, tsk_recover wrote the part of
+      /var/log/auth.log it could read (310,272 of 352,202 bytes), said so only
+      on stderr, which the server does not keep, and exited 0. The short copy
+      stayed under its own name, list_files showed it like any other file and
+      a grep of it was taken as a grep of the log.
+    - After: for tsk_recover only, the tool lists the output folder before and
+      after the command, takes the size of each file in the image from
+      fls -r -p -l (with the same -f, -i, -b and -o, and the -d folder), and
+      removes each file this command wrote whose size is not that size, or
+      whose size in the image cannot be found (fls fails, or no regular file of
+      that path).
+      The answer adds copy_check, which says how many files were written and
+      removed and gives each removed path with both sizes; the same line ends
+      the command's result. fls runs inside the tool and is not a separate
+      command record, so the numbers of later commands do not move.
+    - Other Sleuth Kit tools, and files the command did not write, are as
+      before. The exit code stays tsk_recover's own.
+  summary_ko: |
+    run_sleuthkit_command는 도구와 인자를 forensics 컨테이너에 넘기고, 명령의 표준 출력과 종료 코드를 명령 기록에 남깁니다. 도구 응답은 기록의 번호, 명령, 시각, 종료 코드입니다. tsk_recover는 이미지의 파일을 마지막 인자로 준 폴더(/artifacts 아래)에 꺼냅니다.
+
+    - 수정 전: 꺼낸 파일을 이미지 속 파일과 대조하는 곳이 없었습니다. 끝이 잘린 이미지에서 tsk_recover는 /var/log/auth.log 가운데 읽을 수 있는 부분(352,202바이트 가운데 310,272바이트)만 쓰고, 그 사실은 서버가 남기지 않는 stderr에만 적은 채 종료 코드 0으로 끝났습니다. 짧은 사본은 제 이름 그대로 남았고, list_files는 다른 파일과 똑같이 보여 주었으며, 사본을 grep한 결과가 로그를 grep한 결과로 받아들여졌습니다.
+    - 수정 후: tsk_recover일 때만, 도구가 명령 앞뒤로 출력 폴더의 파일 목록을 얻고, 이미지 속 파일의 크기를 fls -r -p -l(같은 -f, -i, -b, -o와 -d 폴더)로 얻습니다. 이 명령이 쓴 파일 가운데 크기가 그 크기와 다르거나 크기를 얻지 못한 파일(fls 실패, 같은 경로의 보통 파일이 없음)은 지웁니다. 응답에 copy_check를 더해, 쓴 파일과 지운 파일의 수, 지운 경로마다 두 크기를 밝힙니다. 같은 줄이 명령 결과의 끝에도 붙습니다. fls는 도구 안에서 돌고 따로 명령 기록을 남기지 않으므로 뒤 명령의 번호는 밀리지 않습니다.
+    - 다른 Sleuth Kit 도구와 이 명령이 쓰지 않은 파일은 전과 같습니다. 종료 코드는 tsk_recover의 값 그대로입니다.
+  changes:
+    - "mcp_dfir.tools.sleuthkit._check_recovered_copies: compares the files tsk_recover wrote with their sizes from fls -r -p -l and removes those that differ or cannot be compared"
+    - "mcp_dfir.tools.sleuthkit.run_sleuthkit_command: runs the check after tsk_recover, adds copy_check to the answer (RecoverCommandSummary) and to the end of the command result"
+  changes_ko:
+    - "mcp_dfir.tools.sleuthkit._check_recovered_copies: tsk_recover가 쓴 파일을 fls -r -p -l의 크기와 대조해, 다르거나 대조할 수 없는 파일을 지움"
+    - "mcp_dfir.tools.sleuthkit.run_sleuthkit_command: tsk_recover 뒤에 대조를 하고, copy_check를 응답(RecoverCommandSummary)과 명령 결과 끝에 실음"
+
+note-title-no-overwrite.patch:
+  title: "A second analyst note with the same title is refused, not written over the first"
+  title_ko: "같은 제목의 메모를 두 번째로 만들면 앞 메모를 덮어쓰지 않고 거부함"
+  summary: |
+    mcp-dfir keeps analyst notes as a list (analyst_notes.json: title, status,
+    tags) and one body file per note named after its title
+    (analyst_notes/<title>.md). add_analyst_note goes through
+    AnalystNoteManager.add_note; show_analyst_note reads the first listed
+    note of a title together with that title's body file.
+
+    - Before: add_note did not look for the title. A second note with the
+      same title was added to the list and its body replaced the first
+      note's body file without notice, so reading the note gave the first
+      note's status with the second note's body.
+    - After: add_note refuses a note whose title a listed note already has,
+      or whose body file already exists, with an error that names the
+      title (and the existing note's status and tags) and says nothing was
+      saved. The list and the existing body file are unchanged.
+  summary_ko: |
+    mcp-dfir는 분석가 메모를 목록(analyst_notes.json: 제목, 판정, 태그)과 제목을 이름으로 쓰는 메모별 본문 파일(analyst_notes/<제목>.md)로 둡니다. add_analyst_note는 AnalystNoteManager.add_note를 부르고, show_analyst_note는 그 제목의 첫 목록 항목과 그 제목의 본문 파일을 함께 읽습니다.
+
+    - 수정 전: add_note가 제목을 보지 않았습니다. 같은 제목의 두 번째 메모가 목록에 더해지고, 그 본문이 알림 없이 앞 메모의 본문 파일을 덮어써, 메모를 읽으면 앞 메모의 판정에 뒤 메모의 본문이 나왔습니다.
+    - 수정 후: add_note는 목록에 같은 제목이 있거나 본문 파일이 이미 있으면 메모를 거부합니다. 오류에는 제목(과 있던 메모의 판정, 태그)과 아무것도 저장하지 않았다는 말이 나옵니다. 목록과 있던 본문 파일은 그대로입니다.
+  changes:
+    - "AnalystNoteManager.add_note: refuse a title a listed note already has"
+    - "AnalystNoteManager.add_note: refuse a title whose body file already exists"
+  changes_ko:
+    - "AnalystNoteManager.add_note: 목록에 이미 있는 제목이면 거부"
+    - "AnalystNoteManager.add_note: 본문 파일이 이미 있는 제목이면 거부"
+  known_issues: |
+    The model must choose another title; the server does not pick one. The
+    error does not point to update_analyst_note, which does not work on this
+    commit (update_note reuses the name note for its loop variable).
+    Titles that differ but name the same file (for example only by case on a
+    case-insensitive file system) are caught by the file check only. The
+    check and the write are not done under a lock, so two calls with the same
+    new title at once can both pass.
+  known_issues_ko: |
+    다른 제목은 모델이 골라야 하며 서버가 정해 주지 않습니다. 오류는 update_analyst_note를 권하지 않습니다. 이 커밋에서 그 도구는 동작하지 않습니다(update_note가 반복 변수 이름으로 note를 다시 씀). 제목은 다르지만 같은 파일을 가리키는 경우(예: 대소문자를 가리지 않는 파일 시스템에서 대소문자만 다른 제목)는 파일 검사로만 잡힙니다. 검사와 쓰기를 잠금 없이 하므로, 같은 새 제목으로 동시에 부른 두 호출은 둘 다 통과할 수 있습니다.

@@ -836,3 +836,50 @@ load-memory-own-dump.patch:
     together.
   known_issues_ko: |
     파일은 여전히 output_dir 한 폴더에 압축 안의 이름 그대로 쌓이고, 7z x -y는 앞 호출이 푼 같은 이름의 파일을 덮어씁니다(매트릭스 문제 P3085, P3088). 두 압축에 모두 memory.raw가 들어 있으면 파일은 하나만 남고, 앞 응답의 raw_dump_path는 이제 뒤 덤프를 가리킵니다. 항목은 7z x가 종료 코드 0으로 끝난 바로 뒤 output_dir 아래에 그 경로와 크기의 파일이 있으면 이번 해제의 것으로 봅니다. 대조는 경로와 크기로 하며 내용은 보지 않고, 해시도 구하지 않습니다. 해제할 때 7z가 경로를 바꾼 항목이나 output_dir 밖으로 나갈 항목은 고르지 않습니다. 한 압축 안에 확장자가 같은 덤프가 둘이면 압축 목록에서 앞선 것을 고릅니다(전에는 rglob 순서). 해제는 기록하지 않으며(memory-extract-provenance, P3200), 이 patch와 그 patch는 load_memory의 같은 줄을 고쳐 함께 적용되지 않습니다.
+
+srum-export-exit-code.patch:
+  title: "extract_srum checks esedbexport's exit code and moves an incomplete export out of the way"
+  title_ko: "extract_srum이 esedbexport의 종료 코드를 보고, 끝나지 않은 내보내기를 옮겨 둠"
+  summary: |
+    extract_srum runs esedbexport to export the SRUM database to
+    /cases/srum/<case>.export/ when that folder does not exist yet, then
+    parses the network usage table from the folder. A later call finds the
+    folder and parses it again without running esedbexport.
+
+    - Before: the exit code was not checked; only whether the folder
+      existed. When esedbexport failed part way (exit 1 after three rows of
+      the network table), the tool answered status success with the rows it
+      found, the audit row recorded exit code 0, and the partial folder
+      stayed where later calls read it as a complete export.
+    - After: when esedbexport exits non-zero, the folder it wrote is moved
+      to <folder>.incomplete-<UTC time>, the answer is status error with the
+      exit code, esedbexport's stderr, the new path and a sentence that the
+      export is incomplete and was not analysed, and the audit row records
+      the real exit code.
+  summary_ko: |
+    extract_srum은 /cases/srum/<사건>.export/ 폴더가 아직 없으면 esedbexport로 SRUM 데이터베이스를 그 폴더에 내보내고, 폴더에서 네트워크 사용 표를 읽습니다. 뒤 호출은 폴더가 있으면 esedbexport를 실행하지 않고 그 폴더를 다시 읽습니다.
+
+    - 수정 전: 종료 코드를 보지 않고 폴더가 있는지만 봤습니다. esedbexport가 도중에 실패하면(네트워크 표 세 줄 뒤 종료 코드 1) 도구는 찾은 줄로 status success를 답했고, 기록의 completed 줄은 종료 코드 0이었으며, 일부만 쓴 폴더는 뒤 호출이 완성본으로 읽는 자리에 남았습니다.
+    - 수정 후: esedbexport가 0이 아닌 코드로 끝나면 그 폴더를 <폴더>.incomplete-<UTC 시각>으로 옮기고, 종료 코드, esedbexport의 stderr, 옮긴 경로, 내보내기가 끝나지 않아 분석하지 않았다는 문장을 담은 status error로 답하며, 기록에 실제 종료 코드를 적습니다.
+  changes:
+    - "extract_srum: a non-zero esedbexport exit code is an error, not an export"
+    - "extract_srum: the incomplete export folder is moved to <folder>.incomplete-<time>"
+    - "extract_srum: the audit row records esedbexport's exit code"
+  changes_ko:
+    - "extract_srum: esedbexport 종료 코드가 0이 아니면 내보내기가 아니라 오류"
+    - "extract_srum: 끝나지 않은 내보내기 폴더를 <폴더>.incomplete-<시각>으로 옮김"
+    - "extract_srum: 기록에 esedbexport의 종료 코드를 적음"
+  known_issues: |
+    Only the exit code is checked, so an esedbexport run that ends with 0
+    after exporting only part of a table is still read as complete.
+    esedbexport stopped by the 120-second timeout raises out of the tool as
+    before and leaves its folder in place (that case is P3092-019). If the
+    rename fails, for example when a second failure in the same case comes
+    within the same second and the target name already exists, the error
+    leaves the tool and the partial folder stays under the finished name,
+    where a later call reads it as complete. An export folder left by an
+    earlier run, before this patch, is still reused without a check. The rows
+    that were exported are not analysed; they stay readable in the moved
+    folder.
+  known_issues_ko: |
+    종료 코드만 봅니다. 그래서 esedbexport가 표를 일부만 내보내고 0으로 끝나면 여전히 완성본으로 읽습니다. 120초 시간 제한으로 멈춘 esedbexport는 전과 같이 도구 밖으로 예외가 나가고 폴더가 그 자리에 남습니다(그 경우는 P3092-019). 이름 바꾸기가 실패하면(같은 사건에서 두 번째 실패가 같은 초에 나서 대상 이름이 이미 있을 때 등) 예외가 도구 밖으로 나가고, 일부만 쓴 폴더가 완성본 이름에 남아 뒤 호출이 완성본으로 읽습니다. 이 patch 전에 남은 내보내기 폴더는 여전히 확인 없이 다시 읽힙니다. 내보낸 줄은 분석하지 않으며, 옮긴 폴더에서 읽을 수 있습니다.

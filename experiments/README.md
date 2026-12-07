@@ -6,6 +6,8 @@ One folder per verification of a server change:
 experiments/EXP-<nnn>/
   experiment.yaml   what changed, links, case, harness, variant per label,
                     expected scripted scores, status and conclusion
+  notes.md          optional: free Markdown shown in the experiment's page
+                    (notes.ko.md on the Korean site), see "notes.md" below
   results/
     summary.md      one row per label and model over all runs
     <label>/<model>/run-<n>/
@@ -65,6 +67,18 @@ changing `runner/`.
 In `change`, `criteria` and `conclusion`, a blank line starts a new paragraph
 and lines that start with `- ` form a list, so write them as literal blocks
 (`|`).
+
+## notes.md
+
+Results that `experiment.yaml` has no field for, such as a PoC's model question
+asked on each version, are written in `notes.md` next to it. The site shows the
+file in the experiment's page after the questions, and its `##` headings look
+like the page's own sections; the Korean site shows `notes.ko.md`, or
+`notes.md` when there is none. It is read as MDX, so put `{` and `<` in code
+spans or code blocks. Link to site pages by path (`/pocs?case=P3198-003`) and to
+the result files by their GitHub address, and keep those files in the
+experiment's `results/` (a model's runs under `results/<label>/model/`).
+EXP-3070 is an example.
 
 ## Files of a run
 

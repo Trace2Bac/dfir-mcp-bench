@@ -1,0 +1,54 @@
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..2e11e44 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -136,6 +136,35 @@ function getToolOutputSchema(tool: string): { type: "object"; properties: Record
+ 
+ // ─── Parser Dispatch ─────────────────────────────────────────────────────────
+ 
++/**
++ * verify_integrity counts as verified only when ewfverify ran to the end, printed "ewfverify: SUCCESS", and the
++ * image holds a stored hash that equals the hash ewfverify calculated over the data. Returns the reason the image
++ * is not verified, or undefined when it is.
++ */
++function ewfverifyNotVerifiedReason(stdout: string, exitCode: number): string | undefined {
++  if (exitCode !== 0) {
++    const statuses = stdout.match(/Status: at [0-9.]+%/g);
++    const at = statuses ? ` (last progress line: "${statuses[statuses.length - 1]}")` : "";
++    return `ewfverify was stopped by the server's time or output limit before it finished${at}. No hash was compared and there is no verdict, so the image is not verified.`;
++  }
++  if (!/^ewfverify: SUCCESS\s*$/m.test(stdout)) {
++    return "ewfverify did not report SUCCESS, so the image is not verified.";
++  }
++  const stored = [...stdout.matchAll(/^(\w+) hash stored in file:\s+([0-9a-fA-F]+)\s*$/gm)];
++  if (stored.length === 0) {
++    return "The image holds no stored hash, so ewfverify had no reference value to compare the data with. The image is not verified.";
++  }
++  for (const m of stored) {
++    const alg = m[1]!;
++    const calc = stdout.match(new RegExp(`^${alg} hash calculated over data:\\s+([0-9a-fA-F]+)\\s*$`, "m"));
++    if (!calc) return `ewfverify printed no ${alg} hash calculated over the data, so the stored ${alg} hash was not compared. The image is not verified.`;
++    if (calc[1]!.toLowerCase() !== m[2]!.toLowerCase()) {
++      return `${alg} hash stored in file ${m[2]} differs from the ${alg} hash calculated over data ${calc[1]}. The image is not verified.`;
++    }
++  }
++  return undefined;
++}
++
+ function parseToolOutput(tool: string, raw: string): { parsed: unknown; anomalies: AnomalyFlag[] } {
+   const result = parseToolRaw(tool, raw);
+   if (result.isOk()) {
+@@ -1962,6 +1991,13 @@ ${(() => {
+         // exitCode -1 = killed due to line limit (partial output is valid for searches)
+         success = execResult.value.exitCode === 0 || (execResult.value.exitCode === -1 && rawOutput.length > 0);
+         errorMsg = success ? undefined : execResult.value.stderr;
++        if (name === "verify_integrity") {
++          const notVerified = ewfverifyNotVerifiedReason(rawOutput, execResult.value.exitCode);
++          if (notVerified) {
++            success = false;
++            errorMsg = notVerified;
++          }
++        }
+         // regipy-plugins-run writes JSON to its -o file; stdout is only progress noise
+         // ("Loaded N plugins / Finished X/N"). Always read the JSON file, not stdout.
+         if (success && mapping.binary === "regipy-plugins-run") {

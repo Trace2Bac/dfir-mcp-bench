@@ -1,0 +1,255 @@
+diff --git a/src/findevil/tools/autonomy.py b/src/findevil/tools/autonomy.py
+index da7aba2..cce1a27 100644
+--- a/src/findevil/tools/autonomy.py
++++ b/src/findevil/tools/autonomy.py
+@@ -47,6 +47,8 @@ from findevil.tools.self_correction import (
+     _VERIFIER_MAP,
+     _find_contradiction_patterns,
+     _parse_claims,
++    _read_audit_lines,
++    _unreadable_audit_notice,
+ )
+ from findevil.tools.threat_intel import extract_iocs_raw
+ 
+@@ -56,24 +58,23 @@ from findevil.tools.threat_intel import extract_iocs_raw
+ 
+ 
+ def _audited_tool_calls() -> list[dict]:
+-    """Return every audit.json entry as a dict (best-effort, never raises)."""
++    """Return every audit.json entry as a dict (best-effort, never raises).
++
++    Parts that could not be parsed are left out; _read_audit_log reports them.
++    """
++    return [e for e, _ in _read_audit_log()[0]]
++
++
++def _read_audit_log() -> tuple[list[tuple[dict, int | None]], list[tuple[int, str]]]:
++    """audit.json split as _read_audit_lines does; empty when it cannot be read."""
+     audit_path = LOGS_DIR / "audit.json"
+     if not audit_path.is_file():
+-        return []
++        return [], []
+     try:
+         raw = audit_path.read_text(errors="replace").splitlines()
+     except OSError:
+-        return []
+-    out: list[dict] = []
+-    for line in raw:
+-        line = line.strip()
+-        if not line:
+-            continue
+-        try:
+-            out.append(json.loads(line))
+-        except json.JSONDecodeError:
+-            continue
+-    return out
++        return [], []
++    return _read_audit_lines(raw)
+ 
+ 
+ def _called_tool_names(entries: list[dict]) -> set[str]:
+@@ -285,8 +286,14 @@ def assess_coverage(findings_json: str = "") -> str:
+         gaps with recommended next actions, and a COVERAGE CLEAN / N GAPS
+         verdict.
+     """
+-    entries = _audited_tool_calls()
++    read, unreadable = _read_audit_log()
++    entries = [e for e, _ in read]
+     called = _called_tool_names(entries)
++    called_whole = _called_tool_names([e for e, n in read if n is None])
++    recovered_lines: dict[str, set[int]] = {}
++    for e, n in read:
++        if n is not None:
++            recovered_lines.setdefault(e.get("tool", ""), set()).add(n)
+     inventory = _inventory_evidence()
+ 
+     gaps: list[str] = []
+@@ -298,10 +305,23 @@ def assess_coverage(findings_json: str = "") -> str:
+             continue
+         covered = bool(tools & called)
+         mark = "✅ examined" if covered else "❌ NOT examined"
++        if covered and not tools & called_whole:
++            lines = sorted(n for t in tools & called for n in recovered_lines.get(t, ()))
++            mark += (
++                " (by an entry recovered from line "
++                + ", ".join(str(n) for n in lines)
++                + " of audit.json)"
++            )
++        elif not covered and unreadable:
++            mark += " in the readable record (part of audit.json could not be parsed)"
+         locs = ", ".join(f"`{h}`" for h in inventory[label][:3])
+         table.append(f"| {label} | {locs} | {mark} |")
+         if not covered:
+-            gaps.append(f"**{label}** present ({locs}) but never examined → {action}")
++            gaps.append(
++                f"**{label}** present ({locs}) but never examined"
++                + (" in the readable record" if unreadable else "")
++                + f" → {action}"
++            )
+ 
+     # 2 & 3. IOC-pivot and verification gaps (only if findings supplied).
+     # Parsed leniently on purpose — this is a coverage *hint*, not the
+@@ -352,6 +372,8 @@ def assess_coverage(findings_json: str = "") -> str:
+     if findings_json.strip():
+         out.append(f"- **CONFIRMED claims supplied:** {confirmed_count}")
+     out.append("")
++    if unreadable:
++        out.extend(_unreadable_audit_notice(unreadable, sorted({n for _, n in read if n is not None})))
+ 
+     if table:
+         out.append("## Artifact coverage")
+@@ -368,8 +390,20 @@ def assess_coverage(findings_json: str = "") -> str:
+             out.append(f"- {g}")
+         out.append("")
+         out.append(
+-            f"**Verdict: {len(gaps)} GAP(S) REMAIN — keep investigating, "
+-            "then re-run assess_coverage.**"
++            f"**Verdict: {len(gaps)} GAP(S) REMAIN"
++            + (" in the readable record" if unreadable else "")
++            + " — keep investigating, then re-run assess_coverage.**"
++            + (
++                " Part of audit.json could not be parsed (see above), so a gap "
++                "listed here may have been examined in that part."
++                if unreadable
++                else ""
++            )
++        )
++    elif unreadable:
++        out.append(
++            "**Verdict: no gaps found in the readable record**, but part of "
++            "audit.json could not be parsed (see above), so a gap may be hidden there."
+         )
+     else:
+         out.append(
+@@ -388,7 +422,8 @@ def assess_coverage(findings_json: str = "") -> str:
+     _audit(
+         "assess_coverage",
+         {"findings_supplied": bool(findings_json.strip())},
+-        f"{len(gaps)} gaps; {len(called - {''})} tools used",
++        f"{len(gaps)} gaps; {len(called - {''})} tools used"
++        + (f"; {len(unreadable)} unparsed audit part(s)" if unreadable else ""),
+     )
+     return result
+ 
+diff --git a/src/findevil/tools/self_correction.py b/src/findevil/tools/self_correction.py
+index a0855e1..9e2f95c 100644
+--- a/src/findevil/tools/self_correction.py
++++ b/src/findevil/tools/self_correction.py
+@@ -567,6 +567,71 @@ def find_contradictions(claims_json: str) -> str:
+ # get_audit_trail — introspection of the server's own audit.json
+ # ---------------------------------------------------------------------------
+ 
++_AUDIT_ENTRY_KEYS = {"timestamp", "tool", "params", "result_summary"}
++
++
++def _read_audit_lines(lines: list[str]) -> tuple[list[tuple[dict, int | None]], list[tuple[int, str]]]:
++    """Split audit.json into entries as _audit writes them, one json.dumps per call.
++
++    A line that does not parse as JSON can hold the bytes of a write that was
++    cut off with a whole entry appended right after them (the newline is
++    missing). That entry is recovered when the line, from a '{"timestamp"' to
++    its end, parses as exactly one object with the keys _audit writes.
++
++    Returns (entries, unreadable): entries are (entry, line number it was
++    recovered from, or None for a whole line); unreadable are (line number,
++    text) for what could not be parsed as an entry.
++    """
++    entries: list[tuple[dict, int | None]] = []
++    unreadable: list[tuple[int, str]] = []
++    for number, raw in enumerate(lines, 1):
++        if not raw.strip():
++            continue
++        try:
++            entries.append((json.loads(raw), None))
++            continue
++        except json.JSONDecodeError:
++            pass
++        recovered = None
++        start = raw.find('{"timestamp"', 1)
++        while start != -1:
++            try:
++                obj = json.loads(raw[start:])
++            except json.JSONDecodeError:
++                obj = None
++            if isinstance(obj, dict) and set(obj) == _AUDIT_ENTRY_KEYS:
++                recovered = (start, obj)
++                break
++            start = raw.find('{"timestamp"', start + 1)
++        if recovered is None:
++            unreadable.append((number, raw))
++        else:
++            unreadable.append((number, raw[: recovered[0]]))
++            entries.append((recovered[1], number))
++    return entries, unreadable
++
++
++def _unreadable_audit_notice(unreadable: list[tuple[int, str]], recovered_lines: list[int]) -> list[str]:
++    """Markdown lines naming the parts of audit.json that could not be parsed."""
++    out = [
++        f"## ⚠ Could not parse {len(unreadable)} part(s) of audit.json",
++        "",
++        "A call recorded in these parts is not listed or counted here, so a "
++        "call missing from this result may still have run.",
++    ]
++    for number, text in unreadable[:20]:
++        out.append(f"- line {number}: `{text[:200]}`")
++    if len(unreadable) > 20:
++        out.append(f"- … and {len(unreadable) - 20} more")
++    if recovered_lines:
++        lines = ", ".join(str(n) for n in recovered_lines)
++        out.append(
++            f"- A whole entry was written right after the unparsed part on line(s) "
++            f"{lines}; it was recovered and is marked as recovered."
++        )
++    out.append("")
++    return out
++
+ 
+ @mcp.tool()
+ def get_audit_trail(
+@@ -620,15 +685,9 @@ def get_audit_trail(
+     except (OSError, PermissionError) as e:
+         return f"Cannot read audit log: {e}"
+ 
+-    entries = []
+-    for raw in lines:
+-        if not raw.strip():
+-            continue
+-        try:
+-            obj = json.loads(raw)
+-            entries.append(obj)
+-        except json.JSONDecodeError:
+-            continue
++    read, unreadable = _read_audit_lines(lines)
++    recovered_from = {id(e): n for e, n in read if n is not None}
++    entries = [e for e, _ in read]
+ 
+     if filter_tool:
+         entries = [e for e in entries if e.get("tool") == filter_tool]
+@@ -647,6 +706,8 @@ def get_audit_trail(
+     if filter_since:
+         out.append(f"- **Filtered to entries since:** `{filter_since}`")
+     out.append("")
++    if unreadable:
++        out.extend(_unreadable_audit_notice(unreadable, sorted(set(recovered_from.values()))))
+ 
+     if entries:
+         # Summary of tools seen
+@@ -663,7 +724,17 @@ def get_audit_trail(
+             params = json.dumps(e.get("params", {}))[:200]
+             summary = e.get("result_summary", "")[:200]
+             out.append(f"- **{ts}** `{tool}` — params: {params}")
++            if id(e) in recovered_from:
++                out.append(
++                    f"  (recovered from line {recovered_from[id(e)]} of audit.json, "
++                    "after a part that could not be parsed)"
++                )
+             out.append(f"  result: {summary}")
++    elif unreadable:
++        out.append(
++            "No matching entries in the parts of audit.json that could be read; "
++            "a matching call may be in the parts that could not be parsed."
++        )
+     else:
+         out.append("No matching entries.")
+ 

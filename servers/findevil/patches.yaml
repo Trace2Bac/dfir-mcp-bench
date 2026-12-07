@@ -748,3 +748,60 @@ ioc-cache-id.patch:
     applies with the other findevil patches in either order.
   known_issues_ko: |
     get_audit_trail은 params와 result_summary만 보여 주므로, reference_data는 audit.json에 있고 그 목록에는 나오지 않습니다. 캐시는 파일 하나라서 항목도 하나이며, 판정이 캐시의 어느 항목을 썼는지는 적지 않습니다. 이 패치는 audit-every-call, audit-executed-commands, audit-append-whole-line, coverage-failed-runs처럼 _audit를 바꾸고, audit-received-args가 바꾸는 params 줄 바로 옆의 bulk_ioc_lookup _audit 호출을 바꾸므로, 이 다섯과는 지금 그대로 어느 차례로도 겹쳐 적용되지 않습니다. 바뀌는 곳이 이웃한 줄일 뿐 서로에 기대지는 않습니다. 다른 findevil 패치와는 어느 차례로든 함께 적용됩니다.
+
+audit-unreadable-lines.patch:
+  title: "get_audit_trail and assess_coverage name the audit lines they cannot parse, and recover a whole entry glued to a cut-off line"
+  title_ko: "get_audit_trail과 assess_coverage가 읽지 못한 호출 기록 줄을 밝히고, 끊긴 줄에 붙은 온전한 항목을 되살림"
+  summary: |
+    Every findevil tool writes one entry per call to the audit log
+    (LOGS_DIR/audit.json) with _audit, one json.dumps line per call, and
+    get_audit_trail and assess_coverage read it back to list calls and to
+    decide which evidence has been examined.
+
+    - Before: both readers skipped every line that did not parse as JSON and
+      did not say so. When a write was cut off (a full disk) and a restarted
+      server appended its next entry on the same line, the cut-off bytes and
+      that whole entry were both dropped: get_audit_trail left the call out
+      and assess_coverage marked the evidence it had examined NOT examined
+      and asked for the same analysis again.
+    - After: both read audit.json through one reader that splits it the way
+      _audit writes it. A part that does not parse is named in the answer
+      (count, line number, first 200 characters, under "Could not parse").
+      On such a line, a whole entry that starts at '{"timestamp"' and runs to
+      the end of the line as exactly one object with the four keys _audit
+      writes is recovered, and every place that uses it says it was
+      recovered from that line.
+    - While a part could not be parsed, "No matching entries", "NOT examined"
+      and the verdict say they cover only the readable record.
+    - Answers on a record whose lines all parse do not change.
+  summary_ko: |
+    findevil의 도구는 호출마다 _audit로 호출 기록(LOGS_DIR/audit.json)에 json.dumps 한 줄씩 항목을 적고, get_audit_trail과 assess_coverage는 그 기록을 다시 읽어 호출 목록을 보이고 어느 증거를 검사했는지 정합니다.
+
+    - 수정 전: 두 읽기 함수는 JSON으로 읽히지 않는 줄을 알리지 않고 건너뛰었습니다. 쓰기가 끊기고(디스크가 참) 다시 띄운 서버가 다음 항목을 같은 줄에 이어 쓰면, 끊긴 바이트와 그 온전한 항목이 함께 버려졌습니다. get_audit_trail은 그 호출을 빼고 보였고, assess_coverage는 검사한 증거를 NOT examined로 표시하며 같은 분석을 다시 하라고 했습니다.
+    - 수정 후: 두 도구가 audit.json을 _audit가 쓰는 경계대로 나누는 한 읽기 함수로 읽습니다. 읽지 못한 부분은 응답에 밝힙니다("Could not parse" 아래 수, 줄 번호, 앞 200자). 그런 줄에서 '{"timestamp"'로 시작해 줄 끝까지 _audit가 쓰는 네 키를 가진 객체 하나로 읽히는 온전한 항목은 되살리고, 그 항목을 쓰는 곳마다 그 줄에서 되살렸다고 밝힙니다.
+    - 읽지 못한 부분이 있으면 "No matching entries", "NOT examined", 판정 문장이 읽을 수 있는 기록에 대한 것이라고 밝힙니다.
+    - 모든 줄이 읽히는 기록에서는 응답이 바뀌지 않습니다.
+  changes:
+    - "self_correction: _read_audit_lines splits audit.json into entries as _audit writes them, recovers a whole entry glued to a cut-off line and lists the parts it could not parse"
+    - "get_audit_trail: names the parts that could not be parsed, marks recovered entries and qualifies \"No matching entries\""
+    - "assess_coverage: names the parts that could not be parsed, marks a class examined only through a recovered entry, and qualifies NOT examined, the gaps and the verdict"
+  changes_ko:
+    - "self_correction: _read_audit_lines가 audit.json을 _audit가 쓰는 대로 항목으로 나누고, 끊긴 줄에 붙은 온전한 항목을 되살리며, 읽지 못한 부분을 모음"
+    - "get_audit_trail: 읽지 못한 부분을 밝히고, 되살린 항목에 표시를 붙이며, \"No matching entries\"에 단서를 붙임"
+    - "assess_coverage: 읽지 못한 부분을 밝히고, 되살린 항목으로만 검사된 증거에 표시를 붙이며, NOT examined와 빈틈, 판정 문장에 단서를 붙임"
+  known_issues: |
+    When a write is cut off just before its newline, the entry before is
+    whole but glued to the next one; only the later entry is recovered and
+    the earlier one is named as a part that could not be parsed. The record
+    has no hash or signature, so a line edited by someone else is read like
+    any other line, recovered or not (matrix problem P3083). This patch does
+    not change the writing side: a cut-off line is still left in the file
+    and the next entry is still appended to it (audit-append-whole-line
+    changes that and is not in this variant). It changes the same lines of
+    assess_coverage as audit-every-call, audit-received-args,
+    coverage-advice-run-condition, coverage-failed-runs,
+    coverage-per-location and coverage-unclassified-evidence, so it does not
+    apply on top of those six as it is (in either order). It applies with
+    the other findevil patches in either order.
+  known_issues_ko: |
+    쓰기가 줄바꿈 바로 앞에서 끊기면 앞 항목은 온전한데 다음 항목에 붙습니다. 이때는 뒤 항목만 되살리고 앞 항목은 읽지 못한 부분으로 밝힙니다. 기록에 해시나 서명이 없어서, 남이 고친 줄은 되살린 줄이든 아니든 다른 줄과 똑같이 읽힙니다(매트릭스 문제 P3083). 이 패치는 쓰는 쪽을 바꾸지 않습니다. 끊긴 줄은 파일에 그대로 남고 다음 항목도 그 줄에 이어 쓰입니다(이것을 바꾸는 audit-append-whole-line은 이 변형에 넣지 않았습니다). assess_coverage에서 audit-every-call, audit-received-args, coverage-advice-run-condition, coverage-failed-runs, coverage-per-location, coverage-unclassified-evidence와 같은 줄을 고치므로, 이 여섯 패치 위에는 그대로 적용되지 않습니다(어느 순서로도). 다른 findevil 패치와는 어느 순서로도 함께 적용됩니다.
