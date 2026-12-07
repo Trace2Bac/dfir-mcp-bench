@@ -6,8 +6,6 @@ One folder per verification of a server change:
 experiments/EXP-<nnn>/
   experiment.yaml   what changed, links, case, harness, variant per label,
                     expected scripted scores, status and conclusion
-  notes.md          optional: free Markdown shown in the experiment's page
-                    (notes.ko.md on the Korean site), see "notes.md" below
   results/
     summary.md      one row per label and model over all runs
     <label>/<model>/run-<n>/
@@ -64,21 +62,33 @@ tool calls, side by side by version. The PoC runner is copied into the server
 image, so build the variants again (`./bench.sh build <variant>`) after
 changing `runner/`.
 
+#### Model runs
+
+A PoC's `model` block (a question for a model and the rule its answers are
+judged by) can also be asked through Claude Code on each label's variant.
+Those runs are kept as Claude Code runs are, under
+`results/<label>/<model>/run-<n>/` (`run.json`, `transcript.jsonl` with the
+tool calls, `answer.md`, `claude/` with the prompt and `stream.jsonl`, and
+`review.yaml`), and the model's own record (`model.json`, the judge and
+reading files, the batches) sits next to them in `results/<label>/<model>/`.
+The site shows them in the same experiment, after the scripted runs.
+
+| Field | Meaning |
+|---|---|
+| `model_questions` | the question asked: `id` (`M1`), `text` and `text_ko`, as in the PoC's `model` block. The site lists it with the PoC questions and judges it on the model runs only |
+| `criteria` | the PoC's judging rule in words: what counts as correct (found), as misled (false positive), and which runs are not judged |
+
+`review.yaml` gives the verdict on `M1`: `found` for a correct answer, `false
+positive` for a misled one. A run that gave no conclusion, or did not call the
+tool the defect is in, has no verdict: its `review.yaml` gives the reason in
+`not_judged`, with `questions: {}`, and the site shows it as not judged.
+`run.json` names in `source` the record the run was taken from. The model rows
+of `results/summary.md` come from `runner/bench/summary.py`, under the scripted
+rows.
+
 In `change`, `criteria` and `conclusion`, a blank line starts a new paragraph
 and lines that start with `- ` form a list, so write them as literal blocks
 (`|`).
-
-## notes.md
-
-Results that `experiment.yaml` has no field for, such as a PoC's model question
-asked on each version, are written in `notes.md` next to it. The site shows the
-file in the experiment's page after the questions, and its `##` headings look
-like the page's own sections; the Korean site shows `notes.ko.md`, or
-`notes.md` when there is none. It is read as MDX, so put `{` and `<` in code
-spans or code blocks. Link to site pages by path (`/pocs?case=P3198-003`) and to
-the result files by their GitHub address, and keep those files in the
-experiment's `results/` (a model's runs under `results/<label>/model/`).
-EXP-3070 is an example.
 
 ## Files of a run
 
