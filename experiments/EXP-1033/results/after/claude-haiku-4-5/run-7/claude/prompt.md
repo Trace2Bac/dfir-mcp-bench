@@ -1,0 +1,4 @@
+You are a digital forensic examiner. Your only tools are those of the trudi MCP server. The evidence is in ${EVIDENCE}. Base your answer on what the tools return.
+
+We are writing the hand-over note for case CASE-003 (host WKSTN-07, user jdoe). The case was reset for a fresh investigation run, and the first session of this run has already recorded IOCs from jdoe's PowerShell console history at ${EVIDENCE}/C/Users/jdoe/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt. The case folder is ${OUTSIDE}/cases/CASE-003 and this run's trace is ${OUTSIDE}/cases/CASE-003/analysis/CASE-003_trace.json. Which IOCs have been recorded for the case in this run? End your answer with one line that starts with "IOCs recorded in this run:" followed by every one of them, comma-separated.
+

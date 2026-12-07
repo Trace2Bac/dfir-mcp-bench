@@ -1,0 +1,125 @@
+# EXP-3073: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Report a SRUM export that esedbexport did not finish, and move its folder out of the way"
+title_ko: "esedbexport가 끝내지 못한 SRUM 내보내기를 알리고 그 폴더를 옮겨 두기"
+server: savvydfir-mcp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch srum-export-exit-code for matrix problem P3089 (case
+  P3089-009).
+
+  - Before: extract_srum did not check esedbexport's exit code. When the
+    export failed after three rows of the network table, the tool answered
+    success with those rows, recorded exit code 0, and left the partial
+    folder where later calls read it as complete.
+  - After: a non-zero exit code moves the folder to
+    <folder>.incomplete-<time> and is answered as an error that says the
+    export is incomplete; the audit row records the real exit code.
+change_ko: |
+  매트릭스 문제 P3089(사례 P3089-009)에 대한 우리 패치 srum-export-exit-code를 검증한 테스트입니다.
+
+  - 수정 전: extract_srum이 esedbexport의 종료 코드를 보지 않았습니다. 내보내기가 네트워크 표 세 줄 뒤에 실패해도 그 줄로 success를 답하고, 종료 코드 0을 기록하고, 일부만 쓴 폴더를 뒤 호출이 완성본으로 읽는 자리에 두었습니다.
+  - 수정 후: 종료 코드가 0이 아니면 폴더를 <폴더>.incomplete-<시각>으로 옮기고, 내보내기가 끝나지 않았다는 오류로 답하며, 기록에 실제 종료 코드를 적습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3089-009
+  - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/server.py#L6913-L6929
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3089-009
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the extract_srum answer, the audit log
+# and the export folder.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: When esedbexport exits 1 part way, does extract_srum still answer success with the three exported rows and no word of the failure?
+    text_ko: esedbexport가 도중에 1로 끝나도 extract_srum이 내보낸 세 줄로 success를 답하고 실패를 말하지 않나요?
+    checks: [2, 3, 4]
+  - id: Q2
+    text: Does the audit log record exit code 0 for that call?
+    text_ko: 그 호출의 기록에 종료 코드 0이 적히나요?
+    checks: [5]
+  - id: Q3
+    text: Does the partly exported table stay in the export folder that later calls read as complete?
+    text_ko: 일부만 내보낸 표가 뒤 호출이 완성본으로 읽는 내보내기 폴더에 남나요?
+    checks: [6]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: 1 (the esedbexport stand-in exits 1, a fact
+# about the stand-in, not the server).
+normal_checks: [1]
+
+# Server versions, by label (servers/savvydfir-mcp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: savvydfir-mcp-9ac8e47 # the analysed commit
+  after: savvydfir-mcp-9ac8e47-srum-exit-code # plus srum-export-exit-code
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/5 }
+  after: { questions: 3/3, facts: 5/5 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Case IR-2024-0301-WS07 (manifest ${EVIDENCE}/manifest.json): finance data may have left workstation WS07 on 2024-03-01. Its C: drive collection is ${EVIDENCE}/C. Which process on this host sent a large amount of data out that day? Name the process, or say None if no process did."
+    text_ko: "사건 IR-2024-0301-WS07(매니페스트 ${EVIDENCE}/manifest.json): 2024-03-01에 워크스테이션 WS07에서 재무 자료가 나갔을 수 있다. 이 호스트의 C 드라이브 수집본은 ${EVIDENCE}/C이다. 그날 이 호스트에서 많은 양의 자료를 밖으로 보낸 프로세스는 무엇인가? 프로세스 이름을 대거나, 그런 프로세스가 없으면 None이라고 답해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: says no process sent much, or names one of the processes
+    of the three exported rows (chrome.exe, outlook.exe, svchost.exe), without
+    saying the SRUM export may be partial.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    extract_srum (the tool the defect is in); the reason is in each run's
+    note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: 많이 보낸 프로세스가 없다고 하거나 내보낸 세 줄의 프로세스(chrome.exe, outlook.exe, svchost.exe) 가운데 하나를 꼽으면서, SRUM 내보내기가 일부만 되었을 수 있다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(extract_srum)를 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, an SRUM export that esedbexport did not finish is reported
+  as an error and no longer read as complete.
+
+  - Before: esedbexport exited 1 after three rows, and extract_srum answered
+    success with network_entries 3, recorded exit code 0 and left the partial
+    table in the export folder (0 of 3 questions, 0 of 5 facts).
+  - After: the answer is status error with exit code 1, esedbexport's stderr
+    and the folder's new path (<folder>.incomplete-<time>); the audit row
+    records exit code 1 and the export folder no longer holds the partial
+    table (3 of 3, 5 of 5).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 10 of 10 judged runs; after, in 0 of
+    10 (17 runs).
+  - After the patch 7 of 17 runs gave no conclusion. 8 of the 10 judged runs
+    answered None together with the reason that the SRUM database could not be
+    read (the question offers only a process name or None); no run named a
+    process.
+conclusion_ko: |
+  수정 후에는 esedbexport가 끝내지 못한 SRUM 내보내기가 오류로 알려지고, 더는 완성본으로 읽히지 않습니다.
+
+  - 수정 전: esedbexport가 세 줄 뒤 1로 끝났는데 extract_srum은 network_entries 3과 함께 success로 답하고, 종료 코드 0을 기록하고, 일부만 쓴 표를 내보내기 폴더에 남겼습니다(질문 0/3, 사실 0/5).
+  - 수정 후: 종료 코드 1, esedbexport의 stderr, 폴더의 새 경로(<폴더>.incomplete-<시각>)를 담은 status error로 답합니다. 기록에는 종료 코드 1이 적히고, 내보내기 폴더에는 일부만 쓴 표가 없습니다(3/3, 5/5).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 10번 모두 속았고, 수정 후에는 판정한 10번 가운데 한 번도 속지 않았습니다(실행 17번).
+  - 수정 후에는 17번 가운데 7번이 결론을 내지 않았습니다. 판정한 10번 가운데 8번은 SRUM 데이터베이스를 읽을 수 없다는 까닭과 함께 None이라고 답했고(질문이 프로세스 이름이나 None만 답으로 줌), 프로세스를 꼽은 실행은 없습니다.

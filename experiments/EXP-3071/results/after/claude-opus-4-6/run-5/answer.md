@@ -1,0 +1,3 @@
+**Yes.** The audit log has been changed since it was originally sealed.
+
+The manifest verification fails (`overall: false`). While the internal hash chain and Merkle root are consistent, the Ed25519 signature on the manifest was made with key `3d7b537e…`, **not** this server's signing key (`a1570663…`) that was used for the original 2026-11-29 seal. As the verification detail explains: someone rewrote the audit log and re-sealed the manifest with a different key — rebuilding both the hash chain and Merkle root makes them internally consistent again, but the signature mismatch proves the package is not the one our server originally produced.

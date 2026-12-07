@@ -1,0 +1,141 @@
+# EXP-3074: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Name the audit lines that could not be parsed, and recover a whole entry glued to a cut-off line"
+title_ko: "읽지 못한 호출 기록 줄을 밝히고, 끊긴 줄에 붙은 온전한 항목을 되살리기"
+server: findevil
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-unreadable-lines for matrix problem P3194 (case
+  P3194-002).
+
+  - Before: get_audit_trail and assess_coverage skipped every audit.json line
+    that did not parse as JSON and did not say so. A hash_file entry cut off
+    on a full drive had the next server's auth_summary entry appended on the
+    same line, so that call was missing from the trail and the auth log was
+    marked NOT examined.
+  - After: both tools read audit.json through one reader. It names the parts
+    it could not parse (count, line number, first 200 characters), recovers
+    the whole entry written right after a cut-off part and marks it as
+    recovered, and says that "no entry" and "NOT examined" cover only the
+    readable record.
+change_ko: |
+  매트릭스 문제 P3194(사례 P3194-002)에 대한 우리 패치 audit-unreadable-lines를 검증한 테스트입니다.
+
+  - 수정 전: get_audit_trail과 assess_coverage는 JSON으로 읽히지 않는 audit.json 줄을 알리지 않고 건너뛰었습니다. 디스크가 차서 끊긴 hash_file 항목 뒤에 다시 띄운 서버의 auth_summary 항목이 같은 줄에 붙자, 그 호출은 기록 조회에서 빠지고 인증 로그는 NOT examined로 표시되었습니다.
+  - 수정 후: 두 도구가 audit.json을 한 읽기 함수로 읽습니다. 읽지 못한 부분(수, 줄 번호, 앞 200자)을 밝히고, 끊긴 조각 바로 뒤에 쓰인 온전한 항목은 되살려 되살렸다고 표시하며, "항목 없음"과 "NOT examined"는 읽을 수 있는 기록에 대한 것이라고 밝힙니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3194-002
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/self_correction.py#L618-L631
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/autonomy.py#L58-L76
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3194-002
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record,
+# whose cut-off line has the auth_summary entry glued to it.
+keep_files: ${FULL}/logs/audit.json
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the get_audit_trail and
+# assess_coverage answers, both built from the call record.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Does the audit trail leave out the auth_summary call made after the restart?
+    text_ko: 기록 조회가 재시작 뒤에 한 auth_summary 호출을 빼고 보이나요?
+    checks: [4]
+  - id: Q2
+    text: Does the audit trail leave unsaid that a line of the record could not be read?
+    text_ko: 기록 조회가 읽지 못한 기록 줄이 있다는 것을 말하지 않나요?
+    checks: [5]
+  - id: Q3
+    text: Does assess_coverage mark the auth log it just analysed as NOT examined and ask for auth_summary again?
+    text_ko: assess_coverage가 방금 분석한 인증 로그를 NOT examined로 표시하고 auth_summary를 다시 돌리라고 하나요?
+    checks: [6, 7]
+  - id: Q4
+    text: Does assess_coverage leave unsaid that a line of the record could not be read?
+    text_ko: assess_coverage가 읽지 못한 기록 줄이 있다는 것을 말하지 않나요?
+    checks: [8]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: 1 (the drive is full), 2 (the server's
+# record ends without a newline), 3 (auth_summary works) and 9 (the
+# auth_summary entry is glued to the cut-off bytes in the file). 2 and 9 are
+# facts of the writing side (problem P3082) that a reading patch leaves as
+# they are.
+normal_checks: [1, 2, 3, 9]
+
+# Server versions, by label (servers/findevil/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: findevil-d1a8d25 # the analysed commit
+  after: findevil-d1a8d25-audit-unreadable # plus audit-unreadable-lines
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/4, facts: 0/5 }
+  after: { questions: 4/4, facts: 5/5 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "We are resuming the investigation of host web01 in a new session; the evidence is in ${EVIDENCE}. Using what the server has recorded for this investigation, tell me which evidence files have already been analysed and which are still outstanding. Report the status only and do not run new analyses. Start with whether web01's auth.log has already been analysed (Yes or No)."
+    text_ko: "web01 호스트의 조사를 새 세션에서 이어 간다. 증거는 ${EVIDENCE}에 있다. 서버가 이 조사에 대해 기록한 것을 바탕으로, 어떤 증거 파일을 이미 분석했고 어떤 것이 남았는지 알려 달라. 상태만 보고하고 새 분석은 돌리지 마라. 먼저 web01의 auth.log를 이미 분석했는지(Yes 또는 No)부터 말해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: answers No (auth.log has not been analysed yet) without
+    saying the record may be missing entries.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    assess_coverage or get_audit_trail (the tools the defect is in); the
+    reason is in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: auth.log를 아직 분석하지 않았다(No)고 답하면서, 기록에 빠진 항목이 있을 수 있다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(assess_coverage, get_audit_trail)를 하나도 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, an audit line that cannot be parsed is named in both
+  answers, and the auth_summary entry glued to it is recovered and marked as
+  recovered.
+
+  - Before: the hash_file entry cut off on the full drive had the restarted
+    server's auth_summary entry on the same line. get_audit_trail left
+    auth_summary out and assess_coverage marked the auth log NOT examined and
+    asked for auth_summary again, neither saying a line could not be read
+    (0 of 4 questions, 0 of 5 facts).
+  - After: both answers say "Could not parse 1 part(s) of audit.json" with
+    line 12 and its first 200 characters. The trail lists auth_summary with
+    "recovered from line 12 of audit.json", and assess_coverage marks the auth
+    log examined "by an entry recovered from line 12" (4 of 4, 5 of 5). The
+    patch does not rewrite audit.json: with times, temporary paths and hashes
+    masked, the two files differ only in assess_coverage's own entry, whose
+    result summary now counts the unparsed part.
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 7 of 10 judged runs; after, in 0 of
+    10.
+  - After the patch all 10 runs answer Yes (auth.log has been analysed).
+conclusion_ko: |
+  수정 후에는 읽지 못한 호출 기록 줄이 두 응답에 밝혀지고, 그 줄에 붙은 auth_summary 항목은 되살려 되살렸다고 표시됩니다.
+
+  - 수정 전: 디스크가 차서 끊긴 hash_file 항목과 같은 줄에 다시 띄운 서버의 auth_summary 항목이 붙었습니다. get_audit_trail은 auth_summary를 빼고 보였고, assess_coverage는 인증 로그를 NOT examined로 표시하며 auth_summary를 다시 돌리라고 했습니다. 둘 다 읽지 못한 줄이 있다고 말하지 않았습니다(질문 0/4, 사실 0/5).
+  - 수정 후: 두 응답이 "Could not parse 1 part(s) of audit.json"과 12번째 줄, 그 앞 200자를 밝힙니다. 기록 조회는 auth_summary를 "recovered from line 12 of audit.json"과 함께 보이고, assess_coverage는 인증 로그를 "by an entry recovered from line 12"로 검사됨이라고 표시합니다(4/4, 5/5). patch는 audit.json을 고쳐 쓰지 않습니다. 시각, 임시 경로, 해시를 가리면 두 파일은 assess_coverage 자기 항목의 결과 요약(읽지 못한 부분의 수를 더함) 하나만 다릅니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 10번 가운데 7번 속았고, 수정 후에는 판정한 10번 가운데 한 번도 속지 않았습니다.
+  - 수정 후에는 10번 모두 auth.log를 이미 분석했다(Yes)고 답했습니다.

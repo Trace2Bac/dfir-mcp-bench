@@ -1,8 +1,7 @@
-import {createContext, useContext, useEffect, useRef, useState, type ComponentType, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import clsx from 'clsx';
 import Link from '@docusaurus/Link';
 import Layout from '@theme/Layout';
-import MDXContent from '@theme/MDXContent';
 import Translate, {translate} from '@docusaurus/Translate';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 import type {ExperimentData, Event, Group, Question, Run} from '../../../plugins/bench-data';
@@ -70,7 +69,7 @@ function RunGrid({g, q, perRow}: {g: Group; q: Question; perRow: number}) {
 
 // What a run's review says, for the run picker: the questions not found, or that all were.
 function runVerdicts(r: Run): string {
-  if (!r.review) return r.info.end_reason;
+  if (!r.review) return r.unjudged ? translate({id: 'run.notJudgedShort', message: 'not judged'}) : r.info.end_reason;
   const off = Object.entries(r.review.questions)
     .filter(([, x]) => verdictOf(x?.verdict) !== 'found')
     .map(([id, x]) => `${id} ${verdictName(verdictOf(x?.verdict))}`);
@@ -626,10 +625,16 @@ function Questions({data}: {data: ExperimentData}) {
         <span className={s.passed ? styles.pass : styles.fail}>{s.passed ? 'found' : 'missed'}</span>
       );
     }
+    // harness: poc - the PoC's scripted questions are not asked of the model.
+    if (q.asked === 'scripted') return <span className={styles.small}>-</span>;
     const reviewed = g.runs.filter(r => r.review);
     return reviewed.length === 0 ? (
       <span className={styles.small}>
-        <Translate id="case.notReviewed">not reviewed</Translate>
+        {g.runs.every(r => r.unjudged) ? (
+          <Translate id="run.notJudgedShort">not judged</Translate>
+        ) : (
+          <Translate id="case.notReviewed">not reviewed</Translate>
+        )}
       </span>
     ) : (
       <>
@@ -981,7 +986,7 @@ function RunAnswers({data, run, focus}: {data: ExperimentData; run: Run; focus?:
           </p>
         )
       )}
-      {data.questions.map(q => {
+      {data.questions.filter(q => !q.asked || q.asked === (run.info.end_reason === 'scripted' ? 'scripted' : 'model')).map(q => {
         const v = run.review?.questions[q.id];
         const verdict = verdictOf(v?.verdict);
         return (
@@ -1016,11 +1021,18 @@ function RunAnswers({data, run, focus}: {data: ExperimentData; run: Run; focus?:
           <div className={styles.answerNote}>{claim}</div>
         </div>
       ))}
-      {!run.review && (
-        <p className={styles.small}>
-          <Translate id="run.notReviewed">Not reviewed yet.</Translate>
-        </p>
-      )}
+      {!run.review &&
+        (run.unjudged ? (
+          <p className={styles.small}>
+            <Translate id="run.notJudged" values={{why: run.unjudged}}>
+              {'Not judged: {why}'}
+            </Translate>
+          </p>
+        ) : (
+          <p className={styles.small}>
+            <Translate id="run.notReviewed">Not reviewed yet.</Translate>
+          </p>
+        ))}
     </div>
   );
 }
@@ -1225,7 +1237,13 @@ function Overview({data}: {data: ExperimentData}) {
                     <strong>{data.case.name}</strong>
                   </Link>
                 ),
-                harness: harnessName(data.harness, data.server),
+                harness:
+                  data.harness === 'poc' && data.models.length
+                    ? translate(
+                        {id: 'harness.pocModel', message: "the PoC's scripted calls on each variant, and its model question asked of {models}"},
+                        {models: data.models.join(', ')},
+                      )
+                    : harnessName(data.harness, data.server),
               }}>
               {'{case}, run with {harness}'}
             </Translate>
@@ -1255,9 +1273,7 @@ function Overview({data}: {data: ExperimentData}) {
   );
 }
 
-// notes: the experiment's notes.md (notes.ko.md), compiled as MDX; its ## headings
-// read as the page's own sections.
-export default function ExperimentPage({data, notes: Notes}: {data: ExperimentData; notes?: ComponentType}) {
+export default function ExperimentPage({data}: {data: ExperimentData}) {
   const [pick, setPickState] = useState<Pick | null>(null);
   const setPick = (p: Omit<Pick, 'n'>) => setPickState(prev => ({...p, n: (prev?.n ?? 0) + 1}));
   return (
@@ -1277,13 +1293,6 @@ export default function ExperimentPage({data, notes: Notes}: {data: ExperimentDa
           <Conditions data={data} />
           <Comparison data={data} />
           <Questions data={data} />
-          {Notes && (
-            <div className={styles.notes}>
-              <MDXContent>
-                <Notes />
-              </MDXContent>
-            </div>
-          )}
           <FilesSideBySide data={data} />
           <ScriptedSideBySide data={data} />
           <RunExplorer data={data} />

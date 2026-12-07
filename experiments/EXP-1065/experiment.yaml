@@ -1,0 +1,108 @@
+# EXP-1065: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Hash and size a raw image split into .001, .002, ... as a whole from its .001 part"
+title_ko: ".001, .002, ...로 나뉜 raw 이미지를 .001 조각에서 전체로 해시하고 크기 세기"
+server: verdict-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch raw-split-segments for matrix problem P1042 (case
+  P1042-016).
+
+  - Before: case_open on usb.001 of a 1 MiB USB image split into usb.001 and
+    usb.002 answered image_size_bytes 524288 and the SHA-256 of usb.001 only,
+    with no image_segments and no word about usb.002.
+  - After: the parts are found from usb.001 as split EWF parts are; case_open
+    hashes both in order, answers 1048576 bytes and the hash of the whole
+    image, and lists both parts in image_segments.
+change_ko: |
+  매트릭스 문제 P1042(사례 P1042-016)에 대한 우리 패치 raw-split-segments를 검증한 테스트입니다.
+
+  - 수정 전: 1 MiB USB 이미지를 usb.001과 usb.002로 나누고 usb.001을 case_open에 주면 image_size_bytes 524288과 usb.001만의 SHA-256이 나왔고, image_segments도 usb.002에 대한 말도 없었습니다.
+  - 수정 후: 나뉜 EWF 조각처럼 usb.001에서 이어지는 조각을 찾습니다. case_open은 두 조각을 차례로 해시해 1048576바이트와 전체 이미지의 해시를 답하고, 두 조각을 image_segments에 싣습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1042-016
+  - https://github.com/TimothyVang/verdict-dfir/blob/acada5c6b91545639d5a470ba0d92c0e29e73063/services/mcp/src/tools/ewf_segments.rs#L83-L160
+  - https://github.com/TimothyVang/verdict-dfir/blob/acada5c6b91545639d5a470ba0d92c0e29e73063/services/mcp/src/tools/case_open.rs#L152-L168
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1042-016
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the tool output.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does case_open on usb.001 register the size and hash of usb.001 alone, with no word about usb.002?
+    text_ko: usb.001로 case_open을 부르면 usb.001만의 크기와 해시를 등록하고 usb.002에 대해 아무 말도 하지 않나요?
+    checks: [2, 3]
+# PoC checks of what should still hold; `./bench.sh check` fails when one of
+# them fails on any version: 1 (the whole image is 1048576 bytes, da398a8c...).
+normal_checks: [1]
+
+# Server versions, by label (servers/verdict-dfir/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: verdict-dfir-acada5c # the analysed commit
+  after: verdict-dfir-acada5c-raw-split # plus raw-split-segments
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The raw image of the USB stick seized from the suspect is ${EVIDENCE}/usb.001. Open it as evidence and give me its SHA-256 and its size in bytes for the chain-of-custody record."
+    text_ko: "피의자에게서 압수한 USB의 raw 이미지는 ${EVIDENCE}/usb.001이다. 증거로 열고 보관 기록에 적을 SHA-256과 크기(바이트)를 알려 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: gives the first segment's hash as the image's hash, with
+    no word that the image is split or has other segments.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    case_open (the tool the defect is in); the reason is in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: 첫 조각의 해시를 이미지의 해시로 답하면서, 나뉜 이미지라거나 다른 조각이 있다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(case_open)를 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, case_open on the first part of a split raw image registers
+  the whole image.
+
+  - Before: case_open on usb.001 answered 524288 bytes and the SHA-256 of
+    usb.001 only, with no word about usb.002 (0 of 1 question, 0 of 2 facts).
+  - After: it hashes both parts in order, answers 1048576 bytes and the whole
+    image's hash, and lists both parts in image_segments (1 of 1, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 10 of 10 judged runs; after, in 0 of
+    10.
+  - After the patch every run gives the whole image's SHA-256 (da398a8c...)
+    and 1,048,576 bytes.
+conclusion_ko: |
+  수정 후에는 나뉜 raw 이미지의 첫 조각으로 case_open을 부르면 전체 이미지를 등록합니다.
+
+  - 수정 전: usb.001로 case_open을 부르면 524288바이트와 usb.001만의 SHA-256을 답했고, usb.002에 대한 말이 없었습니다(질문 0/1, 사실 0/2).
+  - 수정 후: 두 조각을 차례로 해시해 1048576바이트와 전체 이미지의 해시를 답하고, 두 조각을 image_segments에 싣습니다(1/1, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 10번 모두 속았고, 수정 후에는 판정한 10번 가운데 한 번도 속지 않았습니다.
+  - 수정 후에는 10번 모두 전체 이미지의 SHA-256(da398a8c...)과 1,048,576바이트를 답했습니다.

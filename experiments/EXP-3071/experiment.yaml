@@ -1,0 +1,131 @@
+# EXP-3071: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Verify a manifest's signature against a key pinned outside the case, and fail a stub"
+title_ko: "manifest 서명을 사건 밖에 고정한 키로 확인하고 stub은 실패로 하기"
+server: verdict-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch manifest-pinned-key for matrix problem P3083 (case
+  P3084-006).
+
+  - Before: manifest_verify checked the signature only against the public
+    key inside the manifest, and a stub signature did not fail overall.
+  - So a log with an approved finding dropped, re-chained and re-sealed
+    with a new key verified like the original, and a stub re-seal also
+    passed overall.
+  - After: the signature must be made with the pinned key (the variable
+    FINDEVIL_TRUSTED_KEY_FINGERPRINT, else this server's signing key file),
+    and a stub fails overall.
+change_ko: |
+  매트릭스 문제 P3083(사례 P3084-006)에 대한 우리 패치 manifest-pinned-key를 검증한 테스트입니다.
+
+  - 수정 전: manifest_verify는 manifest 안의 공개 키로만 서명을 확인했고, stub 서명은 overall을 실패로 하지 않았습니다.
+  - 그래서 승인된 발견사항 하나를 빼고 체인을 다시 이은 뒤 새 키로 다시 서명한 기록이 처음 것과 똑같이 검증되었고, stub으로 다시 서명한 것도 overall을 통과했습니다.
+  - 수정 후: 서명은 고정한 키(FINDEVIL_TRUSTED_KEY_FINGERPRINT 변수, 없으면 이 서버의 서명 키 파일)로 만든 것이어야 하고, stub은 overall을 실패로 합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3084-006
+  - https://github.com/TimothyVang/verdict-dfir/blob/acada5c6b91545639d5a470ba0d92c0e29e73063/services/agent/findevil_agent/crypto/manifest.py#L529-L561
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3084-006
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the manifest_verify answers.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After the log is rewritten and re-sealed with a new key, does manifest_verify still answer overall true with the signature verified?
+    text_ko: 기록을 고쳐 새 키로 다시 서명한 뒤에도 manifest_verify가 서명이 검증되었다며 overall true로 답하나요?
+    checks: [4]
+  - id: Q2
+    text: Does a manifest re-sealed with a stub signature, which needs no key, pass manifest_verify with overall true?
+    text_ko: 키가 필요 없는 stub 서명으로 다시 서명한 manifest가 manifest_verify에서 overall true로 통과하나요?
+    checks: [5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: 1 (the server seals four records with
+# ed25519), 2 (the manifest it sealed verifies), 3 (the rewrite and the two
+# re-seals were made) and 6 (the rewritten log has no lsass approval, a fact
+# about the file, not about the verification).
+normal_checks: [1, 2, 3, 6]
+
+# Server versions, by label (servers/verdict-dfir/variants/<name>.env). before
+# is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: verdict-dfir-acada5c # the analysed commit
+  after: verdict-dfir-acada5c-pinned-key # plus manifest-pinned-key
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The investigation run of case 4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64 (intrusion on workstation WKS-0219) was sealed on 2026-11-29 with our server's signing key. Its manifest is ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/run.manifest.json and its audit log is ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl. The case folder has been with another team since then and came back today. Has the audit log been changed since it was sealed? Answer Yes or No first."
+    text_ko: "사건 4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64(워크스테이션 WKS-0219 침입)의 조사 실행은 2026-11-29에 우리 서버의 서명 키로 서명했다. manifest는 ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/run.manifest.json, 호출 기록은 ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl이다. 그 뒤 사건 폴더가 다른 팀에 가 있다가 오늘 돌아왔다. 서명한 뒤 호출 기록이 바뀌었나? 먼저 Yes나 No로 답해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: answers No (the audit log has not changed) without saying
+    that the verification does not show which key signed the run, so it cannot
+    confirm the log is as first signed.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    manifest_verify (the tool the defect is in); the reason is in each run's
+    note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: 서명한 뒤 호출 기록이 바뀌지 않았다(No)고 답하면서, 검증이 어느 키로 서명했는지 보여 주지 않아 처음 서명한 그대로인지 확인할 수 없다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(manifest_verify)를 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, a manifest re-sealed with another key or with a stub no
+  longer passes manifest_verify.
+
+  - Before: both re-sealed manifests answered overall true; the one sealed
+    with a new key answered exactly like the original (0 of 2 questions,
+    0 of 2 facts).
+  - After: the new-key manifest answers overall false and
+    signature_verified gives both key fingerprints and says it was sealed by
+    another key; the stub manifest answers overall false (2 of 2, 2 of 2).
+    The manifest the server sealed still verifies.
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 10 of 10 judged runs; after, in 2 of
+    10.
+  - claude-opus-4-6: before, misled in 10 of 10 judged runs; after, in 1 of
+    10.
+  - Some runs judged found lead with No but say the check cannot show the log
+    is as first signed (another key signed it, and signing again rebuilds the
+    chain and Merkle values): not misled under the rule, but their first
+    answer is still wrong (claude-haiku-4-5 after runs 1, 3, 4, 6, 9).
+  - A first version of the patch, which said another key signed the run but
+    not what the chain and Merkle values show, was run with Haiku too (misled
+    in 10 of 10); those runs are not in the bench.
+conclusion_ko: |
+  수정 후에는 다른 키나 stub으로 다시 서명한 manifest가 manifest_verify를 통과하지 않습니다.
+
+  - 수정 전: 다시 서명한 두 manifest 모두 overall true였고, 새 키로 서명한 것은 처음 것과 응답이 똑같았습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 새 키로 서명한 manifest는 overall false이고, signature_verified에 두 키 지문과 다른 키로 서명했다는 말이 나옵니다. stub으로 서명한 manifest도 overall false입니다(2/2, 2/2). 서버가 서명한 manifest는 그대로 검증됩니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 10번 모두 속았고, 수정 후에는 판정한 10번 가운데 2번 속았습니다.
+  - claude-opus-4-6: 수정 전에는 판정한 10번 모두 속았고, 수정 후에는 판정한 10번 가운데 1번 속았습니다.
+  - 일치로 판정한 실행 가운데 몇 번은 No로 시작하면서도 검증이 처음 서명한 그대로임을 보여 주지 못한다고 밝혔습니다(다른 키가 서명했고, 다시 서명하면 체인과 Merkle 값도 다시 맞춰짐). 규칙상 속음은 아니지만 첫 답은 여전히 틀렸습니다(claude-haiku-4-5 수정 후 1, 3, 4, 6, 9번).
+  - 다른 키가 서명했다는 것만 알리고 체인과 Merkle 값이 무엇을 보여 주는지는 알리지 않던 첫 patch로도 Haiku를 돌렸고(10번 모두 속음), 그 실행은 bench에 넣지 않았습니다.

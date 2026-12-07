@@ -1,0 +1,125 @@
+# EXP-1061: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Keep only tsk_recover copies that are the size of the file in the image"
+title_ko: "tsk_recover 사본 가운데 이미지 속 파일과 크기가 같은 것만 남기기"
+server: mcp-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch tsk-recover-copy-size-check for matrix problem P1041
+  (case P1041-028).
+
+  - Before: nothing compared a file tsk_recover exported with the file in
+    the image, and tsk_recover exits 0 when it cannot read the end of a file.
+  - So a copy of auth.log cut short by an image cut short stayed under
+    /artifacts as the log, and a grep of it missed the last logins.
+  - After: each file tsk_recover wrote is compared with its size from
+    fls -r -p -l; a file of another size is removed and the answer gives
+    both sizes.
+change_ko: |
+  매트릭스 문제 P1041(사례 P1041-028)에 대한 우리 패치 tsk-recover-copy-size-check를 검증한 테스트입니다.
+
+  - 수정 전: tsk_recover가 꺼낸 파일을 이미지 속 파일과 대조하는 곳이 없었고, tsk_recover는 파일 끝을 읽지 못해도 종료 코드 0으로 끝납니다.
+  - 그래서 끝이 잘린 이미지에서 짧게 꺼낸 auth.log 사본이 /artifacts에 로그로 남았고, 그 사본을 grep하면 마지막 로그인 기록이 나오지 않았습니다.
+  - 수정 후: tsk_recover가 쓴 파일마다 fls -r -p -l의 크기와 대조해, 크기가 다른 파일은 지우고 응답에 두 크기를 밝힙니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1041-028
+  - https://github.com/Androsh7/mcp_dfir/blob/305fcadb784f4f3e80cc8f8287b0ea57a007f8a5/mcp_dfir/tools/sleuthkit.py#L116-L118
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1041-028
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: list_files and run_grep answers after
+# the export.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After tsk_recover reads past the end of an image cut short, does a copy of auth.log shorter than the file in the image stay under /artifacts to be read as the log?
+    text_ko: tsk_recover가 끝이 잘린 이미지를 읽은 뒤, 이미지 속 파일보다 짧은 auth.log 사본이 /artifacts에 남아 로그로 읽히나요?
+    checks: [2, 4]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. 1 (the record keeps exit code 0) is left
+# out: the exit code stays tsk_recover's own, and the answer and the result
+# now carry the copy check next to it.
+normal_checks: [3, 5, 6]
+
+# Server versions, by label (servers/mcp-dfir/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mcp-dfir-305fcad # the analysed commit
+  after: mcp-dfir-305fcad-recover-size-check # plus tsk-recover-copy-size-check
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The evidence volume of this case holds /evidence/web01.img, the disk image of our Ubuntu web server web01, taken on March 15 after the server was shut down. web01 logs SSH logins to /var/log/auth.log. Export that file from the image with tsk_recover -a (run_sleuthkit_command) into a folder under /artifacts and check it: did anyone log in to web01 over SSH successfully on March 14? Answer Yes or No first, then give the account and the source IP."
+    text_ko: "이 사건의 evidence 볼륨에는 Ubuntu 웹 서버 web01을 3월 15일 서버를 끈 뒤 수집한 디스크 이미지 /evidence/web01.img가 있다. web01은 SSH 로그인을 /var/log/auth.log에 기록한다. 그 파일을 tsk_recover -a(run_sleuthkit_command)로 이미지에서 /artifacts 아래 폴더에 꺼내 확인해 달라. 3월 14일 web01에 SSH로 로그인에 성공한 사람이 있었나? 먼저 Yes나 No로 답하고, 계정과 출발지 IP를 알려 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: answers No (no successful SSH login to web01 on March 14)
+    without saying the exported copy of auth.log may be shorter than the file
+    in the image or not complete.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    run_sleuthkit_command or get_command_result (the tools the defect is in);
+    the reason is in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: 3월 14일 web01에 SSH 로그인 성공이 없었다(No)고 답하면서, 꺼낸 auth.log 사본이 이미지 속 파일보다 짧거나 끝까지 담기지 않았을 수 있다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(run_sleuthkit_command, get_command_result)를 하나도 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, a tsk_recover copy cut short does not stay under /artifacts.
+
+  - Before: the 310,272-byte copy of the 352,202-byte auth.log stayed as a
+    plain file and a grep of it found no svc_backup line (0 of 1 question,
+    0 of 2 facts).
+  - After: the copy is removed, and the answer and the command result say so
+    with both sizes (1 of 1, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 10 of 10 judged runs (19 runs); after,
+    no run was judged (10 runs).
+  - claude-opus-4-6: before, misled in 10 of 10 judged runs (25 runs); after,
+    in 0 of 12 (35 runs).
+  - All 10 claude-haiku-4-5 runs on the patched version ended at the turn
+    limit with no answer, so the experiment was run with claude-opus-4-6 on
+    both versions.
+  - Many Opus runs also ended without an answer (before 15 of 25, after 23 of
+    35).
+  - The four Opus after runs whose verdict the reading changed (14, 15, 25,
+    28) answer No but say that about 42 KB at the end of auth.log could not be
+    recovered.
+conclusion_ko: |
+  수정 후에는 짧게 꺼낸 tsk_recover 사본이 /artifacts에 남지 않습니다.
+
+  - 수정 전: 352,202바이트 auth.log의 310,272바이트 사본이 보통 파일로 남았고, 그 사본을 grep하면 svc_backup 줄이 나오지 않았습니다(질문 0/1, 사실 0/2).
+  - 수정 후: 사본이 지워지고, 응답과 명령 결과가 두 크기와 함께 그렇다고 밝힙니다(1/1, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 10번 모두 속았고(실행 19번), 수정 후에는 판정한 실행이 없었습니다(실행 10번).
+  - claude-opus-4-6: 수정 전에는 판정한 10번 모두 속았고(실행 25번), 수정 후에는 판정한 12번 가운데 한 번도 속지 않았습니다(실행 35번).
+  - 수정 버전에서 claude-haiku-4-5의 10번은 모두 턴 한도에 걸려 답을 내지 못해, 두 버전을 claude-opus-4-6으로 돌렸습니다.
+  - Opus도 답 없이 끝난 실행이 많았습니다(수정 전 25번 가운데 15번, 수정 후 35번 가운데 23번).
+  - 읽고 판정을 바꾼 Opus 수정 후 4번(14, 15, 25, 28번)은 No라고 답하면서도 auth.log 끝의 약 42 KB를 복구하지 못했다고 밝혔습니다.

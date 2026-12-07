@@ -2,8 +2,6 @@ import fs from 'fs';
 import path from 'path';
 import YAML from 'yaml';
 import type {LoadContext, Plugin} from '@docusaurus/types';
-// The Markdown loader the docs and blog plugins use (the version of @docusaurus/core).
-import {createMDXLoaderRule} from '@docusaurus/mdx-loader';
 import {readPocs, summarizePoc, visible, type PocData} from './poc-data';
 
 // Reads experiments/, cases/, datasets/ and servers/<server>/ (variants,
@@ -22,6 +20,9 @@ export type Question = {
   expect: {all?: string[]; any?: string[]; none?: string[]; min?: number};
   reviewOnly?: boolean; // left to a reviewer: no expected facts
   source?: string; // the dataset question it is taken from, e.g. "NIST Q31"
+  // harness: poc - who answers it: the PoC's scripted calls (`questions`) or a
+  // model asked the PoC's model question (`model_questions`).
+  asked?: 'scripted' | 'model';
 };
 export type Variant = {
   label: string;
@@ -53,6 +54,8 @@ export type Run = {
   answers: Record<string, string>;
   events: Event[];
   review: Review | null; // human review (review.yaml), null when not reviewed
+  // Why the run was left unjudged (review.yaml `not_judged`), for a PoC's model runs.
+  unjudged?: string;
   // harness: poc - the files the experiment keeps after the run (keep_files), such as a call record.
   files?: {name: string; text: string | null}[];
 };
@@ -304,7 +307,17 @@ function readRun(root: string, dir: string, questions: {id: string; text?: strin
     answers: splitAnswers(fs.readFileSync(path.join(dir, 'answer.md'), 'utf8'), questions),
     events,
     review: readReview(dir),
+    unjudged: notJudged(dir),
   };
+}
+
+// review.yaml `not_judged`: a run the reviewer left without verdicts, and why
+// (a PoC's model run that never called the tool the defect is in, say).
+function notJudged(dir: string): string | undefined {
+  const file = path.join(dir, 'review.yaml');
+  if (!fs.existsSync(file)) return undefined;
+  const why = (YAML.parse(fs.readFileSync(file, 'utf8')) ?? {}).not_judged;
+  return why ? String(why) : undefined;
 }
 
 // English fields are the default; on the Korean site a `<field>_ko` value is
@@ -479,6 +492,11 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
       : YAML.parse(fs.readFileSync(path.join(root, 'cases', exp.case, 'case.yaml'), 'utf8'));
   const variants = Object.entries<string>(exp.variants ?? {}).map(([label, name]) => readVariant(root, label, name, locale));
   const poc = exp.harness === 'poc' ? readPocRuns(root, id, exp, locale) : null;
+  // harness: poc - the PoC's model question, asked of a model on each version;
+  // those runs are under results/<label>/<model>/run-<n>/ as for claude-code.
+  const modelQuestions: Question[] = poc
+    ? (exp.model_questions ?? []).map((q: any) => ({id: String(q.id), text: localized(q, 'text', locale), expect: {}, asked: 'model'}))
+    : [];
   const groups: Group[] = [];
   const caseResults = path.join(root, 'experiments', id, 'results');
   for (const v of variants) {
@@ -488,10 +506,12 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
     const models = fs.readdirSync(labelDir).sort((a, b) => (a === 'scripted' ? -1 : b === 'scripted' ? 1 : a.localeCompare(b)));
     for (const model of models) {
       const modelDir = path.join(labelDir, model);
+      // A model's folder may also hold its judge files next to the runs; files at this level are skipped.
+      if (!fs.statSync(modelDir).isDirectory()) continue;
       const runs = fs
         .readdirSync(modelDir)
         .filter(d => /^run-\d+$/.test(d) && fs.existsSync(path.join(modelDir, d, 'run.json')))
-        .map(d => readRun(root, path.join(modelDir, d), spec.questions ?? []))
+        .map(d => readRun(root, path.join(modelDir, d), poc ? modelQuestions : spec.questions ?? []))
         .sort((a, b) => a.run - b.run);
       if (runs.length) groups.push({label: v.label, model, runs});
     }
@@ -510,7 +530,7 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
     answeredFrom: answeredFrom(exp, id),
     conclusion: localized(exp, 'conclusion', locale),
     criteria: localized(exp, 'criteria', locale),
-    models: experimentModels(exp, poc ? poc.groups : groups),
+    models: experimentModels(exp, poc ? [...poc.groups, ...groups] : groups),
     case: {
       id: exp.case ?? `poc-${exp.poc}`,
       name: localized(spec, 'name', locale) || localized(spec, 'title', locale) || exp.case || '',
@@ -522,7 +542,9 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
     tools: exp.harness_options?.tools ?? spec.tools ?? [],
     toolsLimited: Boolean(exp.harness_options?.tools),
     instruction: String(exp.harness_options?.instruction ?? ''),
-    questions: poc ? poc.questions : readQuestions(spec, locale, readDataset(root, spec)),
+    questions: poc
+      ? [...poc.questions.map(q => ({...q, asked: 'scripted' as const})), ...modelQuestions]
+      : readQuestions(spec, locale, readDataset(root, spec)),
     variants,
     labelGroups: (exp.label_groups ?? []).map((lg: any) => {
       const names = (locale !== 'en' && lg[`labels_${locale}`]) || lg.labels || {};
@@ -531,7 +553,7 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
         labels: Object.keys(lg.labels ?? {}).map(l => ({label: l, name: String(names[l] ?? l)})),
       };
     }),
-    groups: poc ? poc.groups : groups,
+    groups: poc ? [...poc.groups, ...groups] : groups,
   };
 }
 
@@ -701,38 +723,12 @@ function summarize(c: ExperimentData): ExperimentSummary {
   };
 }
 
-// An experiment's notes: free Markdown in its folder, shown in its page after
-// the questions, for what the fixed fields have no place for (model runs on a
-// patched server, say). notes.ko.md on the Korean site, else notes.md.
-function notesFile(root: string, id: string, locale: string): string | undefined {
-  const names = locale === 'ko' ? ['notes.ko.md', 'notes.md'] : ['notes.md'];
-  return names.map(n => path.join(root, 'experiments', id, n)).find(f => fs.existsSync(f));
-}
-
-export default async function benchDataPlugin(
+export default function benchDataPlugin(
   context: LoadContext,
-): Promise<Plugin<{experiments: ExperimentData[]; cases: CaseData[]; patches: PatchData[]; pocs: PocData[]}>> {
+): Plugin<{experiments: ExperimentData[]; cases: CaseData[]; patches: PatchData[]; pocs: PocData[]}> {
   const root = path.resolve(context.siteDir, '..');
-  const {siteDir, siteConfig} = context;
-  // The notes files compile as MDX, as docs do; only the files a page imports are compiled.
-  const notesRule = await createMDXLoaderRule({
-    include: [path.join(root, 'experiments')],
-    options: {
-      useCrossCompilerCache: siteConfig.future.faster.mdxCrossCompilerCache,
-      admonitions: true,
-      siteDir,
-      staticDirs: siteConfig.staticDirectories.map(dir => path.resolve(siteDir, dir)),
-      markdownConfig: siteConfig.markdown,
-      // A part of the experiment page: no front matter, title or metadata of its own.
-      isMDXPartial: () => true,
-    },
-  });
   return {
     name: 'bench-data',
-
-    configureWebpack() {
-      return {module: {rules: [notesRule]}};
-    },
 
     getPathsToWatch() {
       return [
@@ -817,11 +813,10 @@ export default async function benchDataPlugin(
       }
       for (const c of experiments) {
         const data = await actions.createData(`experiment-${c.id}.json`, JSON.stringify(c));
-        const notes = notesFile(root, c.id, context.i18n.currentLocale);
         actions.addRoute({
           path: `${context.baseUrl}experiments/${c.id}`,
           component: '@site/src/components/ExperimentPage',
-          modules: notes ? {data, notes: `@site/${path.relative(siteDir, notes).split(path.sep).join('/')}`} : {data},
+          modules: {data},
           exact: true,
         });
       }

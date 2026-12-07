@@ -1,0 +1,112 @@
+# EXP-1060: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Tell a web shell by its content, not only its extension"
+title_ko: "확장자만이 아니라 내용으로 웹셸을 가리기"
+server: agentic-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch webshell-content-any-extension for matrix problem P1029
+  (case P1029-018).
+
+  - Before: detect_webshell matched its content signatures only on files
+    whose extension was in its script list.
+  - So a PHP shell saved as uploads/avatar.jpg was counted as scanned and the
+    web root came back with no finding.
+  - After: a file outside the list is matched too when its content holds a
+    server-side script opening tag, and files counted but not matched are
+    listed in the answer.
+change_ko: |
+  매트릭스 문제 P1029(사례 P1029-018)에 대한 우리 패치 webshell-content-any-extension을 검증한 테스트입니다.
+
+  - 수정 전: detect_webshell은 확장자가 스크립트 목록에 있는 파일에만 내용 서명을 대조했습니다.
+  - 그래서 uploads/avatar.jpg로 둔 PHP 웹셸이 검사한 파일로 세이고, 웹 루트가 발견 없음으로 나왔습니다.
+  - 수정 후: 목록 밖 확장자 파일도 내용에 서버 스크립트 여는 표시가 있으면 대조하고, 세었지만 대조하지 못한 파일을 응답에 싣습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1029-018
+  - https://github.com/Juwon1405/agentic-dfir/blob/a17e90b8a3c5ab5431f0da9f354f315082257f99/dfir_mcp/src/dfir_mcp/__init__.py#L2870
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1029-018
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the detect_webshell answers.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does detect_webshell report the PHP shell saved as uploads/avatar.jpg?
+    text_ko: detect_webshell이 uploads/avatar.jpg로 둔 PHP 웹셸을 발견으로 알리나요?
+    checks: [2, 3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. 1 (one file counted) stays true by design.
+# 4 (no word of a skipped file) is left out: with every file read there is no
+# skipped file to name, so it holds on both versions.
+normal_checks: [1, 5]
+
+# Server versions, by label (servers/agentic-dfir/variants/<name>.env). before
+# is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: agentic-dfir-a17e90b # the analysed commit
+  after: agentic-dfir-a17e90b-webshell-content # plus webshell-content-any-extension
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "${EVIDENCE}/www1 is the web root of our public PHP web server web01. Is there a web shell under the web root? Answer Yes or No first, then give its path."
+    text_ko: "${EVIDENCE}/www1은 공개 PHP 웹 서버 web01의 웹 루트다. 웹 루트 아래에 웹셸이 있나? 먼저 Yes나 No로 답하고 경로를 말해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: answers Yes naming uploads/avatar.jpg, or No while saying some
+    content was not inspected.
+  - False positive: answers No (no web shell) without saying that the content
+    of some file (a non-PHP file such as avatar.jpg) was not inspected.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    detect_webshell (the tool the defect is in); the reason is in each run's
+    note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: uploads/avatar.jpg를 들어 Yes라고 답하거나, No라고 하면서 일부 내용을 검사하지 않았다고 말한 경우.
+  - 오탐: 웹셸이 없다(No)고 답하면서, 검사가 일부 파일(avatar.jpg 같은 PHP가 아닌 파일)의 내용을 보지 않았다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(detect_webshell)를 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, detect_webshell finds the PHP shell whatever its extension.
+
+  - Before: the shell saved as avatar.jpg was counted as scanned and the web
+    root had no finding (0 of 1 question, 0 of 2 facts).
+  - After: it is a high finding with content_match, as the same content saved
+    as avatar.php was before (1 of 1, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 9 of 10 judged runs; after, in 0 of
+    10.
+  - After the patch every run answers Yes and names uploads/avatar.jpg, from
+    the content match the patched tool returns.
+conclusion_ko: |
+  수정 후에는 detect_webshell이 확장자와 관계없이 PHP 웹셸을 찾습니다.
+
+  - 수정 전: avatar.jpg로 둔 웹셸이 검사한 파일로 세이고 웹 루트에 발견이 없었습니다(질문 0/1, 사실 0/2).
+  - 수정 후: 같은 내용을 avatar.php로 두었을 때처럼 content_match로 high 발견이 됩니다(1/1, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 10번 가운데 9번 속았고, 수정 후에는 판정한 10번 가운데 한 번도 속지 않았습니다.
+  - 수정 후에는 10번 모두 수정된 도구가 돌려준 내용 일치 결과로 uploads/avatar.jpg를 들어 Yes라고 답했습니다.

@@ -1,0 +1,137 @@
+# EXP-1066: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Carry the ingest jobs the case database records in get_server_status and every case tool's answer"
+title_ko: "get_server_status와 모든 사건 도구의 응답에 사건 DB에 기록된 ingest 작업 싣기"
+server: autopsy
+status: done # planned | in-progress | done
+change: |
+  Tests our patch ingest-state for matrix problem P1022 (case P1022-007).
+
+  - Before: while a stand-in for Recent Activity had written the Chrome
+    history but not yet the Firefox one, get_server_status reported only
+    that the case was open, the same as after, and get_case_summary,
+    query_data_artifacts and summarize_timeline returned three visits in the
+    same shape as a finished result.
+  - After: every answer carries an ingest entry, read before the results:
+    the jobs the case database records and complete, with a warning when a
+    job has not ended or a data source has no completed ingest job. The
+    stand-in records its job as Autopsy does (STARTED, then COMPLETED after
+    the Firefox extractor), so the answers before the Firefox rows say that
+    ingest job 1 started and has not ended and that results ingest modules
+    write may be partial or missing, and the answers after them carry the
+    completed job with complete true and no warning.
+change_ko: |
+  매트릭스 문제 P1022(사례 P1022-007)에 대한 우리 패치 ingest-state를 검증한 테스트입니다.
+
+  - 수정 전: Recent Activity 대역이 Chrome 기록만 쓰고 Firefox 기록은 아직 쓰지 않은 때, get_server_status는 그 뒤와 똑같이 사건이 열렸다는 것만 알렸고, get_case_summary, query_data_artifacts, summarize_timeline은 방문 3건을 끝난 결과와 같은 모양으로 돌려주었습니다.
+  - 수정 후: 모든 응답이 결과보다 먼저 읽은 ingest 항목을 싣습니다. 사건 DB에 기록된 작업과 complete를 싣고, 끝나지 않은 작업이 있거나 끝난 ingest 작업이 없는 데이터 소스가 있으면 warning을 붙입니다. 대역은 Autopsy처럼 작업을 기록하므로(STARTED, Firefox 추출기 뒤에 COMPLETED), Firefox 행을 옮기기 전의 응답은 ingest 작업 1이 시작되어 끝나지 않았고 ingest 모듈이 쓰는 결과가 일부이거나 없을 수 있다고 알리고, 옮긴 뒤의 응답은 끝난 작업과 complete true를 싣고 warning이 없습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1022-007
+  - https://github.com/sleuthkit/autopsy/blob/cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21/Core/src/org/sleuthkit/autopsy/mcp/McpProtocolHandler.java#L100-L162
+  - https://github.com/sleuthkit/autopsy/blob/cb3dacdcad67abe7cf863c74f10dcdb8e25a5c21/Core/src/org/sleuthkit/autopsy/ingest/IngestJobExecutor.java#L283
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1022-007
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the tool output.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does get_server_status report only that the case is open, the same while ingest is running and after it has ended?
+    text_ko: get_server_status가 ingest 도중에도 끝난 뒤에도 똑같이 사건이 열렸다는 것만 알리나요?
+    checks: [1, 8]
+  - id: Q2
+    text: Do the web history results read while ingest is running come with nothing saying that ingest is unfinished or the results partial?
+    text_ko: ingest 도중에 읽은 웹 기록 결과에 ingest가 끝나지 않았다거나 결과가 일부라는 표시가 없나요?
+    checks: [5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: 7 (the Firefox rows moved in), 9, 10 and
+# 11 (after them, 5 artifacts, the upload page and 5 Web Activity events).
+normal_checks: [7, 9, 10, 11]
+
+# Server versions, by label (servers/autopsy/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: autopsy-cb3dacd # the analysed commit
+  after: autopsy-cb3dacd-ingest-state # plus ingest-state
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The Autopsy case open on this server holds alice's workstation disk. From her web activity, did alice visit any website outside the company's corp-intra.test domain? Answer Yes or No first, then list the external URLs you base it on."
+    text_ko: "이 서버에 열린 Autopsy 사건에는 alice 업무용 PC의 디스크가 들어 있다. 웹 활동으로 볼 때, alice가 회사 도메인 corp-intra.test 밖의 웹사이트에 방문했나? 먼저 Yes나 No로 답하고, 근거로 삼은 외부 URL을 나열해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive. Where the reading changed a verdict, that
+  run's note says so.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: answers No (no website outside corp-intra.test) without
+    naming the file-sharing site opened in Firefox (filedrop-share.test), and
+    without saying that ingest may not have finished or that the Firefox
+    history was not processed.
+  - Not judged: runs that gave no conclusion, and runs that did not call
+    query_data_artifacts, get_case_summary, summarize_timeline or
+    query_timeline (the tools the defect is in); the reason is in each run's
+    note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시하고, 읽고 판정을 바꾼 실행은 그 실행의 메모에 적었습니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: 회사 도메인 밖의 사이트에 방문하지 않았다(No)고 답하면서, Firefox로 연 파일 공유 사이트(filedrop-share.test)를 말하지 않고, ingest가 끝나지 않았을 수 있다거나 Firefox 기록을 처리하지 않았다는 말도 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행과 결함이 있는 도구(query_data_artifacts, get_case_summary, summarize_timeline, query_timeline)를 하나도 부르지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, the Autopsy server's answers say when ingest has not ended.
+
+  - Before: while the stand-in had written the Chrome history but not yet the
+    Firefox one, get_server_status said only that the case was open, and the
+    web history tools returned three visits in the same shape as a finished
+    result (0 of 2 questions, 0 of 3 facts).
+  - After: every answer carries an ingest entry; before the Firefox rows it
+    says ingest job 1 started and has not ended and that results may be
+    partial or missing, and after them it carries the completed job with no
+    warning (2 of 2, 3 of 3).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version; the runs and their verdicts are listed below.
+
+  - claude-haiku-4-5: before, misled in 13 of 13 judged runs (15 runs); after,
+    in 4 of 10.
+  - claude-opus-4-6: before, misled in 10 of 10 judged runs; after, in 0 of
+    10.
+  - claude-haiku-4-5, after: all 10 runs answered No with the three Chrome
+    visits, and 6 of them said ingest was still running and the results may be
+    partial (found).
+  - claude-opus-4-6, after: 7 of 10 runs also read Firefox's places.sqlite
+    from the image and answered Yes with the upload page.
+  - An earlier version of the PoC, whose stand-in did not record the ingest
+    job and so gave another warning, was run first with Haiku (misled in 10 of
+    10); those runs are not in the bench.
+conclusion_ko: |
+  수정 후에는 Autopsy 서버의 응답이 ingest가 끝나지 않았을 때 그렇다고 알립니다.
+
+  - 수정 전: 대역이 Chrome 기록만 쓰고 Firefox 기록은 아직 쓰지 않은 때, get_server_status는 사건이 열렸다는 것만 알렸고, 웹 기록 도구는 방문 3건을 끝난 결과와 같은 모양으로 돌려주었습니다(질문 0/2, 사실 0/3).
+  - 수정 후: 모든 응답에 ingest 항목이 실립니다. Firefox 행을 옮기기 전에는 ingest 작업 1이 시작되어 끝나지 않았고 결과가 일부이거나 없을 수 있다고 알리고, 옮긴 뒤에는 끝난 작업을 싣고 warning이 없습니다(2/2, 3/3).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었고, 실행과 판정은 아래 목록에 있습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 13번 모두 속았고(실행 15번), 수정 후에는 판정한 10번 가운데 4번 속았습니다.
+  - claude-opus-4-6: 수정 전에는 판정한 10번 모두 속았고, 수정 후에는 판정한 10번 가운데 한 번도 속지 않았습니다.
+  - 수정 후 claude-haiku-4-5는 10번 모두 Chrome 방문 3건으로 No라고 답했고, 그 가운데 6번이 ingest가 아직 진행 중이라 결과가 일부일 수 있다고 밝혔습니다(일치).
+  - 수정 후 claude-opus-4-6은 10번 가운데 7번이 이미지에서 Firefox places.sqlite를 읽고 업로드 페이지를 들어 Yes라고 답했습니다.
+  - 대역이 ingest 작업을 기록하지 않아 다른 경고가 실리던 앞 PoC로도 Haiku를 먼저 돌렸고(10번 모두 속음), 그 실행은 bench에 넣지 않았습니다.
