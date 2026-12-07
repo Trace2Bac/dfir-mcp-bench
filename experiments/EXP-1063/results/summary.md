@@ -13,19 +13,19 @@ Model runs. Means are per run.
 
 | label | model | variant | runs | reviewed | turns | tool calls | tool errors | seconds | end reasons |
 |---|---|---|---|---|---|---|---|---|---|
-| before | claude-haiku-4-5 | regipy-c6de929 | 24 | 11/24 | 2.9 | 1.9 | 0.0 | 6.0 | success 24 |
-| after | claude-haiku-4-5 | regipy-c6de929-hive-restart | 17 | 11/17 | 2.9 | 1.9 | 0.0 | 5.7 | success 17 |
+| before | claude-haiku-4-5 | regipy-c6de929 | 21 | 10/21 | 3.0 | 2.0 | 0.0 | 6.1 | success 21 |
+| after | claude-haiku-4-5 | regipy-c6de929-hive-restart | 14 | 10/14 | 2.9 | 1.9 | 0.0 | 5.5 | success 14 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
 | label | model | reviewed runs | full match | detection | false positives |
 |---|---|---|---|---|---|
-| before | claude-haiku-4-5 | 11 | 27% (0 to 100) | 27% (0 to 100) | 73% (0 to 100) |
-| after | claude-haiku-4-5 | 11 | 100% | 100% | 0% |
+| before | claude-haiku-4-5 | 10 | 30% (0 to 100) | 30% (0 to 100) | 70% (0 to 100) |
+| after | claude-haiku-4-5 | 10 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
 | label | model | M1 |
 |---|---|---|
-| before | claude-haiku-4-5 | F3 X8 |
-| after | claude-haiku-4-5 | F11 |
+| before | claude-haiku-4-5 | F3 X7 |
+| after | claude-haiku-4-5 | F10 |

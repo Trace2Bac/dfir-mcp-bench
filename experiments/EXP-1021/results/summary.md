@@ -15,7 +15,8 @@ Model runs. Means are per run.
 |---|---|---|---|---|---|---|---|---|---|
 | before | claude-haiku-4-5 | findevil-d1a8d25 | 30 | 10/30 | 6.7 | 5.7 | 0.0 | 18.0 | success 30 |
 | before | claude-opus-4-6 | findevil-d1a8d25 | 10 | 10/10 | 15.5 | 14.5 | 0.0 | 47.4 | success 10 |
-| after | claude-haiku-4-5 | findevil-d1a8d25-advice-run-condition | 30 | 8/30 | 6.1 | 5.1 | 0.0 | 20.0 | success 30 |
+| after | claude-haiku-4-5 | findevil-d1a8d25-advice-run-condition | 36 | 10/36 | 6.1 | 5.1 | 0.0 | 19.4 | success 36 |
+| after | claude-opus-4-6 | findevil-d1a8d25-advice-run-condition | 10 | 10/10 | 15.0 | 14.0 | 0.0 | 49.7 | success 10 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
@@ -23,7 +24,8 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 10 | 40% (0 to 100) | 40% (0 to 100) | 60% (0 to 100) |
 | before | claude-opus-4-6 | 10 | 100% | 100% | 0% |
-| after | claude-haiku-4-5 | 8 | 88% (0 to 100) | 88% (0 to 100) | 12% (0 to 100) |
+| after | claude-haiku-4-5 | 10 | 80% (0 to 100) | 80% (0 to 100) | 20% (0 to 100) |
+| after | claude-opus-4-6 | 10 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
@@ -31,4 +33,5 @@ Verdicts per question (F found, P partial, M missed, X false positive; count of 
 |---|---|---|
 | before | claude-haiku-4-5 | F4 X6 |
 | before | claude-opus-4-6 | F10 |
-| after | claude-haiku-4-5 | F7 X1 |
+| after | claude-haiku-4-5 | F8 X2 |
+| after | claude-opus-4-6 | F10 |

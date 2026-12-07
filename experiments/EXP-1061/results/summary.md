@@ -16,7 +16,7 @@ Model runs. Means are per run.
 | before | claude-haiku-4-5 | mcp-dfir-305fcad | 19 | 10/19 | 29.3 | 29.0 | 2.7 | 52.2 | error 8, success 11 |
 | before | claude-opus-4-6 | mcp-dfir-305fcad | 25 | 10/25 | 30.4 | 31.0 | 2.0 | 93.9 | error 15, success 10 |
 | after | claude-haiku-4-5 | mcp-dfir-305fcad-recover-size-check | 10 | 0/10 | 31.0 | 31.7 | 1.7 | 59.6 | error 10 |
-| after | claude-opus-4-6 | mcp-dfir-305fcad-recover-size-check | 35 | 12/35 | 31.1 | 31.7 | 3.1 | 109.0 | error 23, success 12 |
+| after | claude-opus-4-6 | mcp-dfir-305fcad-recover-size-check | 31 | 10/31 | 31.0 | 31.7 | 3.1 | 106.9 | error 21, success 10 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
@@ -24,7 +24,7 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 10 | 0% | 0% | 100% |
 | before | claude-opus-4-6 | 10 | 0% | 0% | 100% |
-| after | claude-opus-4-6 | 12 | 100% | 100% | 0% |
+| after | claude-opus-4-6 | 10 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
@@ -32,4 +32,4 @@ Verdicts per question (F found, P partial, M missed, X false positive; count of 
 |---|---|---|
 | before | claude-haiku-4-5 | X10 |
 | before | claude-opus-4-6 | X10 |
-| after | claude-opus-4-6 | F12 |
+| after | claude-opus-4-6 | F10 |

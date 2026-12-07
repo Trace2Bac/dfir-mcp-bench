@@ -13,19 +13,19 @@ Model runs. Means are per run.
 
 | label | model | variant | runs | reviewed | turns | tool calls | tool errors | seconds | end reasons |
 |---|---|---|---|---|---|---|---|---|---|
-| before | claude-haiku-4-5 | savvydfir-mcp-9ac8e47 | 15 | 13/15 | 4.7 | 3.7 | 0.0 | 14.5 | success 15 |
-| after | claude-haiku-4-5 | savvydfir-mcp-9ac8e47-case-match | 15 | 14/15 | 7.7 | 6.7 | 0.0 | 30.4 | success 15 |
+| before | claude-haiku-4-5 | savvydfir-mcp-9ac8e47 | 12 | 10/12 | 4.2 | 3.2 | 0.0 | 12.8 | success 12 |
+| after | claude-haiku-4-5 | savvydfir-mcp-9ac8e47-case-match | 11 | 10/11 | 8.0 | 7.0 | 0.0 | 26.4 | success 11 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
 | label | model | reviewed runs | full match | detection | false positives |
 |---|---|---|---|---|---|
-| before | claude-haiku-4-5 | 13 | 0% | 0% | 100% |
-| after | claude-haiku-4-5 | 14 | 100% | 100% | 0% |
+| before | claude-haiku-4-5 | 10 | 0% | 0% | 100% |
+| after | claude-haiku-4-5 | 10 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
 | label | model | M1 |
 |---|---|---|
-| before | claude-haiku-4-5 | X13 |
-| after | claude-haiku-4-5 | F14 |
+| before | claude-haiku-4-5 | X10 |
+| after | claude-haiku-4-5 | F10 |
