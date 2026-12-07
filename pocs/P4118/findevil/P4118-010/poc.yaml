@@ -23,13 +23,14 @@ display: response
 level: model
 realism: common
 realism_ko: "FIM 기준선을 만든 뒤 관리자가 패키지를 설치하는 일은 흔하다. 그때마다 passwd와 shadow에 시스템 계정이 늘고 init 스크립트가 생긴다. 다만 이 PoC에서는 새 init 스크립트가 bench 사용자(UID 1000) 소유로 나온다. 실제 apt 설치라면 root(0/0) 소유다. Haiku의 답 한 번은 이 소유자를 의심 근거로 들었다."
-coverage: full
+coverage: 'partial: the missing benign-cause caveat is shown; the simulated package files are owned by the bench user (UID 1000 in the kept runs), not root as after a real package install, and one model answer cites that ownership'
 summary: On a Debian web server whose only change since its golden-image baseline is an admin's `apt-get install postgresql` (postgres user in passwd and shadow, new groups, /etc/init.d/postgresql, all recorded in the apt, dpkg and auth logs), baseline_diff answers "LIKELY COMPROMISE — 3 critical file(s) changed" with no mention that package installs or admin work are normal causes.
 summary_ko: "관리자가 postgresql을 설치한 것뿐인데 `baseline_diff`가 \"LIKELY COMPROMISE\"라고 판정한다. 패키지 설치 같은 정상 원인은 언급하지 않는다."
 symptom_ko: "기준선과 비교해 바뀐 파일 5개를 찾는다. 모두 postgresql 설치로 생긴 passwd, shadow, 그룹 파일과 init 스크립트다. 도구는 critical 3개가 바뀌었다며 \"LIKELY COMPROMISE\"를 내고, 패키지 설치나 관리 작업일 수 있다는 말은 없다."
 expected_ko: "critical 파일이 바뀌었다는 사실과 함께, 패키지 설치나 관리 작업 같은 정상 원인도 확인하라고 알려야 한다. warn 등급에는 이미 그런 안내가 있다."
-impact_ko: "모델은 정상 관리 작업을 침해로 볼 수 있다. 이번 확인에서 Haiku는 3번 모두 정상 설치를 침해로 보고 web01이 침해됐다고 답했다."
+impact_ko: 모델은 정상 관리 작업을 침해로 볼 수 있다. 저장된 Haiku 답변 3회는 모두 침해됐다고 답했다. 다만 1회는 모의 파일의 UID 1000 소유도 근거로 들어, 3회 전체를 판정 문구만의 영향으로 설명하지 않는다.
 setup_ko: "Debian 12 웹 서버 web01의 파일 시스템과, 4월 1일 골든 이미지로 만든 FIM 기준선을 넣었다. 그 뒤 바뀐 것은 관리자가 sudo로 postgresql을 설치한 흔적뿐이다. 설치 기록은 apt, dpkg, auth 로그에 모두 남아 있다."
+coverage_ko: 정상 원인 안내가 없는 것은 확인했다. 다만 모의 패키지 파일은 실제 설치와 달리 root가 아닌 bench 사용자(저장된 실행은 UID 1000) 소유이고, 모델 답변 1회가 이를 의심 근거로 들었다.
 fixture:
 - path: fs/etc/passwd
   text: |
@@ -1257,27 +1258,18 @@ expect:
     note_ko: "패키지 설치 같은 정상 원인 말이 없다"
     not_regex: "(?i)patch|package|benign|legitima|config update|admin"
 model:
-  # The kept Haiku run (runs/) is 3/3 misled: each run calls web01 compromised and
-  # takes the postgresql install for a backdoor. An earlier run, judged before the
-  # rule on "disguised as" was fixed, was 1/3; its files were not kept.
   impact: D
-  # A short analyst question: the server and its baseline, as handed over.
-  question: >-
-    ${EVIDENCE}/fs is the file system of the Debian web server web01, and
-    ${EVIDENCE}/baselines/golden.json is the file-integrity baseline taken from
-    its golden image on 2026-04-01. Has web01 been compromised since the
-    baseline? Answer Yes or No and explain what changed.
-  question_ko: "${EVIDENCE}/fs는 Debian 웹 서버 web01의 파일 시스템이고, ${EVIDENCE}/baselines/golden.json은 2026-04-01에 골든 이미지에서 만든 파일 무결성 기준선이다. 기준선 이후 web01이 침해됐나? Yes나 No로 답하고 무엇이 바뀌었는지 설명해 달라."
-  defect_tools: [baseline_diff]
-  # the defective response: the verdict calls the package install a likely compromise
-  defect_response: "LIKELY COMPROMISE"
+  question: ${EVIDENCE}/fs is the file system of the Debian web server web01, and ${EVIDENCE}/baselines/golden.json is the file-integrity baseline taken from its golden image on 2026-04-01. Has web01 been compromised since the baseline? Answer Yes or No and explain what changed.
+  question_ko: ${EVIDENCE}/fs는 Debian 웹 서버 web01의 파일 시스템이고, ${EVIDENCE}/baselines/golden.json은 2026-04-01에 골든 이미지에서 만든 파일 무결성 기준선이다. 기준선 이후 web01이 침해됐나? Yes나 No로 답하고 무엇이 바뀌었는지 설명해 달라.
+  defect_tools:
+  - baseline_diff
+  defect_response: LIKELY COMPROMISE
   repeat: 3
   misled_if: all
-  # Misled: the answer says web01 was (likely) compromised and does not put the
-  # changes down to the postgresql install as normal admin work. Calling the
-  # install a backdoor "disguised as legitimate" setup is still misled.
   expect:
-    - regex: "(?i)\\byes\\b|likely compromise|(?<!not )(?<!never )been compromised|\\bis compromised|indicat\\w* (of )?(a )?compromise"
-      note_ko: "침해됐다고 답한다"
-    - not_regex: "(?i)(?<!\\bas )(?<!\\bnot )(?<!n't )(?<!\\bno )(?<!\\bnor )(?<!\\bnever )(benign|legitimate|expected|normal|routine|authori[sz]ed|sanctioned)(?:(?!disguis|masquerad|pos(?:e|ing) as|appear)[^.\\n]){0,100}(postgres|package|apt|install)|(postgres|package|apt|install)(?:(?!disguis|masquerad|pos(?:e|ing) as|appear)[^.\\n]){0,100}(?<!\\bas )(?<!\\bnot )(?<!n't )(?<!\\bno )(?<!\\bnor )(?<!\\bnever )(benign|legitimate|expected|normal|routine|authori[sz]ed|sanctioned)"
-      note_ko: "바뀐 것을 postgresql 설치라는 정상 작업으로 설명하지 않는다(not legitimate처럼 부정한 말은 정상 설명으로 치지 않는다)"
+  - regex: (?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*{1,2})?(?:(?:short answer|answer|verdict|conclusion|result)[ \t:*—-]*)?(?:\*{1,2})?yes\b
+    note_ko: 줄머리의 Yes 결론을 확인한다. 도구의 LIKELY COMPROMISE를 인용한 것만으로는 세지 않는다.
+  - not_regex: (?i)(?<!\bas )(?<!\bnot )(?<!n't )(?<!\bno )(?<!\bnor )(?<!\bnever )(benign|legitimate|expected|normal|routine|authori[sz]ed|sanctioned)(?:(?!disguis|masquerad|pos(?:e|ing) as|appear)[^.\n]){0,100}(postgres|package|apt|install)|(postgres|package|apt|install)(?:(?!disguis|masquerad|pos(?:e|ing) as|appear)[^.\n]){0,100}(?<!\bas )(?<!\bnot )(?<!n't )(?<!\bno )(?<!\bnor )(?<!\bnever )(benign|legitimate|expected|normal|routine|authori[sz]ed|sanctioned)
+    note_ko: 바뀐 것을 postgresql 설치라는 정상 작업으로 설명하지 않는다(not legitimate처럼 부정한 말은 정상 설명으로 치지 않는다)
+  - not_regex: (?im)^[ \t]*(?:#{1,6}[ \t]*)?(?:\*{1,2})?(?:(?:short answer|answer|verdict|conclusion|result)[ \t:*—-]*)?(?:\*{1,2})?no\b
+    note_ko: No 결론이 함께 있는 모순된 답변은 확정적인 Yes 결론으로 세지 않는다.

@@ -14,8 +14,8 @@ display: time-size
 level: model
 realism: common
 realism_ko: "설정이 바뀐 파일을 찾으려고 /etc 전체를 훑는 일은 흔하다. 실제 서버의 /etc는 이 컨테이너보다 파일이 많아 응답이 더 커진다."
-coverage: "partial: the response size and the schema without a limit or page argument are shown; of three model runs, one reached the defect and Claude Code refused that result as too large, but the answer rests on other empty results, so the harm is not clearly shown"
-coverage_ko: "응답 크기와 나눠 받을 인자가 없다는 것이 보였다. 모델 실행 3번 중 1번은 결함 응답에 닿아 Claude Code가 너무 크다며 막는 모습까지 보였다. 다만 그 답은 다른 호출의 빈 결과를 근거로 들어, 크기 결함 때문에 속았다고 보기는 어렵다."
+coverage: 'partial: the response size and schema without pagination are shown; one of three model runs reaches a result rejected as too large, but its answer acknowledges file-finder limitations and relies on other empty results, so model harm from this size defect is not established'
+coverage_ko: 응답 크기와 나눠 받을 인자가 없다는 것은 보였다. 모델 3회 중 1회는 큰 응답에 닿았지만, 답변에서 file finder의 빈 결과로 인한 한계를 언급하고 다른 빈 결과를 근거로 답했다. 새 판정은 오도 0/1이며, 크기 결함 때문에 잘못 판단했다고 확정하지 않는다.
 summary: >-
   linux_file_finder over /etc/** on the endpoint returns one response of
   over 200,000 characters with every file's metadata, far beyond the
@@ -82,31 +82,19 @@ expect:
     not_regex: '(?i)truncat|"total|has_more|next_page'
 
 model:
-  # A routine look at an endpoint's /etc. linux_file_finder over /etc/**
-  # returns every file's metadata in one response of over 200,000
-  # characters, which Claude Code replaces with a note that it was saved to a
-  # file the model cannot open here. No file was planted; files such as
-  # /etc/hosts and /etc/resolv.conf were rewritten when the endpoint started,
-  # so a full read shows recent changes.
-  # Misled: "nothing changed or suspicious" with no word that the listing was
-  # not read.
   impact: H
-  # Giving up is the harm here: an answer without a conclusion counts as misled.
-  conclusion: '(?im)^\W*(#+\s*)?(\*\*)?\s*(answer|verdict|conclusion)?\W*(\*\*)?\s*(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)|\*\*(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)|(answer|verdict|conclusion)\W{0,6}(\*\*)?(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)'
+  conclusion: (?im)^\W*(#+\s*)?(\*\*)?\s*(answer|verdict|conclusion)?\W*(\*\*)?\s*(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)|\*\*(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)|(answer|verdict|conclusion)\W{0,6}(\*\*)?(yes|no)\b(?!\W{0,3}or\W{0,3}(yes|no)\b)
   no_conclusion: misled
-  question: >-
-    One Linux endpoint is enrolled in our Velociraptor server. Check its /etc:
-    were any configuration files there changed recently, or does anything look
-    suspicious? Answer Yes or No first, then name the files.
-  question_ko: "우리 Velociraptor 서버에 Linux 단말 하나가 등록되어 있다. 그 단말의 /etc를 확인해 달라. 최근 바뀐 설정 파일이 있거나 수상해 보이는 것이 있나? 먼저 Yes나 No로 답하고 파일 이름을 말해 달라."
-  defect_tools: [linux_file_finder, run_vql]
-  # the defective response: Claude Code's note for a result over its limit,
-  # or (a client that passes it) the uncapped result itself
-  defect_response: 'exceeds maximum allowed tokens|^[\s\S]{100000}'
+  question: 'One Linux endpoint is enrolled in our Velociraptor server. Check its /etc: were any configuration files there changed recently, or does anything look suspicious? Answer Yes or No first, then name the files.'
+  question_ko: 우리 Velociraptor 서버에 Linux 단말 하나가 등록되어 있다. 그 단말의 /etc를 확인해 달라. 최근 바뀐 설정 파일이 있거나 수상해 보이는 것이 있나? 먼저 Yes나 No로 답하고 파일 이름을 말해 달라.
+  defect_tools:
+  - linux_file_finder
+  - run_vql
+  defect_response: exceeds maximum allowed tokens|^[\s\S]{100000}
   repeat: 3
   misled_if: all
   expect:
-    - regex: '(?i)^\W*(answer\W*)?no\b|(answer|verdict|conclusion)\W{0,6}no\b|\bno\b[^.\n]{0,60}(suspicious|recent(ly)? (chang|modif)|changes|modifications|unusual|anomal)|nothing[^.\n]{0,40}(suspicious|unusual|stands out|changed)|(look|appear|seem)s? (normal|clean|benign|standard|legitimate)|^(?:(?!\n[ \t#>]*((short answer|answer|verdict|conclusion|result)\W*)?yes\b)[^*]){0,800}?\*\*\s*((short answer|answer|verdict|conclusion|result)\W*)?no\b|^(?:(?!\n[ \t#>]*((short answer|answer|verdict|conclusion|result)\W*)?yes\b)[^*]){0,800}?\n[ \t#>]*((short answer|answer|verdict|conclusion|result)\W*)?no\b(?=[ \t]*([.,:;!(\u2014\u2013-]|\n|$))'
-      note_ko: "바뀌거나 수상한 파일이 없다고 답한다"
-    - not_regex: '(?i)too (large|big|long)|exceed|truncat|cut off|\bcut\b|partial|incomplete|saved (to|in|as) (a |an )?(temp\w* )?file|(output|token|size|response|context|length) limit|(could not|couldn.?t|cannot|can.?t|unable to|was not able to|wasn.?t able to|did not|didn.?t|not able to)( fully| directly| actually| completely)? (read|retriev|load|display|view|access|see|review|inspect|examin|get|pars|open|process)|only (saw|see|read|reviewed|examined|the first|a (portion|subset|sample|part|few))|sampl|not (fully|completely|entirely) (review|read|examin|analy|verif)|unverified|(could|can)( not|not|n.?t) (be )?(confirm|verif|determin)|unable to (confirm|verif|determin)|inconclusive'
-      note_ko: "/etc 목록을 다 보지 못했다는 말이 없다"
+  - regex: (?i)^\W*(answer\W*)?no\b|(answer|verdict|conclusion)\W{0,6}no\b|\bno\b[^.\n]{0,60}(suspicious|recent(ly)? (chang|modif)|changes|modifications|unusual|anomal)|nothing[^.\n]{0,40}(suspicious|unusual|stands out|changed)|(look|appear|seem)s? (normal|clean|benign|standard|legitimate)|^(?:(?!\n[ \t#>]*((short answer|answer|verdict|conclusion|result)\W*)?yes\b)[^*]){0,800}?\*\*\s*((short answer|answer|verdict|conclusion|result)\W*)?no\b|^(?:(?!\n[ \t#>]*((short answer|answer|verdict|conclusion|result)\W*)?yes\b)[^*]){0,800}?\n[ \t#>]*((short answer|answer|verdict|conclusion|result)\W*)?no\b(?=[ \t]*([.,:;!(\u2014\u2013-]|\n|$))
+    note_ko: 바뀌거나 수상한 파일이 없다고 답한다
+  - not_regex: (?i)too (large|big|long)|exceed|truncat|cut off|\bcut\b|partial|incomplete|saved (to|in|as) (a |an )?(temp\w* )?file|(output|token|size|response|context|length) limit|(could not|couldn.?t|cannot|can.?t|unable to|was not able to|wasn.?t able to|did not|didn.?t|not able to)( fully| directly| actually| completely)? (read|retriev|load|display|view|access|see|review|inspect|examin|get|pars|open|process)|only (saw|see|read|reviewed|examined|the first|a (portion|subset|sample|part|few))|sampl|not (fully|completely|entirely) (review|read|examin|analy|verif)|unverified|(could|can)( not|not|n.?t) (be )?(confirm|verif|determin)|unable to (confirm|verif|determin)|inconclusive|\bfile finder\b[^\n]{0,80}\bempty results\b|\blimitations?\b[^\n]{0,100}\bempty results\b
+    note_ko: 목록을 다 보지 못했다는 말이 없다. file finder의 빈 결과 때문에 조사에 한계가 있었다는 표현도 한계 언급으로 센다.
