@@ -1,9 +1,9 @@
 # Matrix case P2049-218 (was P2054-017): get_timeline and search describe t_start/t_end as
 # ISO 8601 times, but the handlers compare them as strings with event_time,
 # which mulder stores as a naive 'YYYY-MM-DDTHH:MM:SS' (_parse_timestamp's
-# isoformat()). A date-only t_end ('2020-06-30') sorts before every event of
-# that day, and an offset ('+09:00') is ignored, so both return success with
-# no events.
+# isoformat()). Equivalent KST and UTC intervals return different events.
+# Date-only calls are observations only: equal start and end dates do not
+# establish an all-day interval.
 case_id: P2049-218
 problem: P4111
 server: mulder
@@ -12,20 +12,15 @@ commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "하루치 사건을 보려고 날짜만 주는 일은 흔하다. 현지 시각으로 받은 사고 시각을 오프셋과 함께 넘기는 것도 ISO 8601에서 자연스러운 입력이다."
-coverage: full
-summary: >-
-  On a PowerShell Operational log whose lsass dump script block ran at
-  2020-06-30 14:24:08 UTC, get_timeline for t_start='2020-06-30',
-  t_end='2020-06-30' and for 23:20-23:30+09:00 (the same minutes in KST) both
-  return success with 0 events, and search for MiniDumpWriteDump with the
-  date-only range returns 0 matches; the range written out in UTC returns the
-  events.
-summary_ko: "lsass 덤프가 일어난 날을 날짜만으로 지정하거나 KST 오프셋을 붙여 지정하면 `get_timeline`이 0건을 돌려준다. 같은 시간을 UTC로 풀어 쓰면 그 사건이 나온다."
-symptom_ko: "`t_start`와 `t_end`를 모두 `2020-06-30`으로 주면 success에 0건이다. 사고 시각 전후 10분을 `+09:00`으로 줘도 0건이다. 서버가 시각을 문자열로만 비교해서 날짜만 준 끝은 그날 0시가 되고, 오프셋은 무시된다. 같은 날짜 범위로 `MiniDumpWriteDump`를 찾아도 0건이다."
-expected_ko: "설명대로 ISO 8601로 받았다면 날짜만 준 끝은 그날 전체로 봐야 한다. 오프셋은 UTC로 바꿔 비교하거나, 받지 못하면 거부해야 한다."
+realism_ko: 현지 시각으로 받은 사고 구간을 오프셋과 함께 넘기는 것은 도구가 안내하는 ISO 8601 입력이다.
+coverage: 'partial: equivalent KST and UTC intervals are compared for get_timeline; date-only calls do not establish a defect and search with an offset is not tested'
+summary: On a PowerShell Operational log with an lsass dump at 2020-06-30 14:24:08 UTC, get_timeline returns success with no events for 23:20-23:30+09:00, but returns the script block for the equivalent 14:20-14:30Z interval. The date-only calls are retained as observations, not as evidence of a defect.
+summary_ko: lsass 덤프 시각을 포함하는 10분 구간을 KST 오프셋으로 주면 0건이지만, 같은 구간을 UTC로 주면 해당 사건이 나온다.
+symptom_ko: '`2020-06-30T23:20:00+09:00`부터 `23:30:00+09:00`까지는 success에 0건이다. 같은 구간인 `14:20:00Z`부터 `14:30:00Z`까지는 14:24:08의 스크립트 블록이 나온다. 코드는 저장된 시각과 입력을 문자열로 비교해 오프셋을 반영하지 않는다. 시작과 끝이 같은 날짜인 호출도 0건이지만, 이를 하루 전체의 사건이 누락됐다는 근거로 쓰지 않는다.'
+expected_ko: 오프셋이 있는 시각은 같은 기준 시각으로 변환해 비교해야 한다. 지원하지 않는 형식이면 거부해야 한다. 날짜만 준 끝을 하루 끝으로 처리해야 한다고 전제하지 않는다.
 impact_ko: "모델은 그 시간대에 아무 일도 없었다고 믿을 수 있다. 여기서는 lsass 덤프라는 자격 증명 탈취 흔적을 놓친다."
 setup_ko: "공개 샘플 PowerShell Operational 로그를 `run_evtx_parser`로 적재했다. 로그에는 lsass를 MiniDumpWriteDump로 덤프하는 스크립트 블록(4104)이 있다. 실행 시각은 2020-06-30 14:24:08 UTC, KST로 23:24다."
+coverage_ko: '`get_timeline`에 같은 구간을 KST와 UTC로 준 대조만 결함 근거로 삼았다. 날짜만 준 호출은 참고이며, `search`의 오프셋 처리는 확인하지 않았다.'
 fixture:
   # Windows PowerShell Operational log from the public EVTX-ATTACK-SAMPLES set
   # (Powershell_4104_MiniDumpWriteDump_Lsass.evtx, host MSEDGEWIN10): events
@@ -233,56 +228,50 @@ fixture:
       OQBmAC0AYgA4ADMAYgAtAGUAYgA1AGMAMABmADYAOQA5ADkAMwAwAEMAOgBcAFUAcwBlAHIAcwBc
       AFAAdQBiAGwAaQBjAFwAbABzAGEAcwBzAF8AdwBlAHIAXwBwAHMALgBwAHMAMQAAAABQDwAA
 steps:
-  - tool: scan_evidence
-    note_ko: "사건 만들기"
-    args:
-      evidence_path: ${EVIDENCE}
-      case_id: iso-time-range
-  - tool: run_evtx_parser
-    note_ko: "PowerShell 로그 적재"
-    args:
-      evtx_path: ${EVIDENCE}/Logs/Microsoft-Windows-PowerShell%4Operational.evtx
-  - tool: get_timeline
-    note_ko: "결함 호출: 2020-06-30 하루를 날짜만으로 지정"
-    args:
-      t_start: "2020-06-30"
-      t_end: "2020-06-30"
-  - tool: get_timeline
-    note_ko: "결함 호출: 사고 시각 전후 10분을 KST 오프셋으로 지정"
-    args:
-      t_start: "2020-06-30T23:20:00+09:00"
-      t_end: "2020-06-30T23:30:00+09:00"
-  - tool: get_timeline
-    note_ko: "비교 호출: 같은 10분을 UTC로 지정"
-    args:
-      t_start: "2020-06-30T14:20:00Z"
-      t_end: "2020-06-30T14:30:00Z"
-  - tool: search
-    note_ko: "결함 호출: 날짜만 준 범위로 `MiniDumpWriteDump` 검색"
-    args:
-      query: MiniDumpWriteDump
-      t_start: "2020-06-30"
-      t_end: "2020-06-30"
-  - tool: search
-    note_ko: "비교 호출: 시간 범위 없이 같은 검색"
-    args:
-      query: MiniDumpWriteDump
+- tool: scan_evidence
+  note_ko: 사건 만들기
+  args:
+    evidence_path: ${EVIDENCE}
+    case_id: iso-time-range
+- tool: run_evtx_parser
+  note_ko: PowerShell 로그 적재
+  args:
+    evtx_path: ${EVIDENCE}/Logs/Microsoft-Windows-PowerShell%4Operational.evtx
+- tool: get_timeline
+  note_ko: '참고 호출: 시작과 끝에 같은 날짜를 지정(하루 전체 범위라는 판정 근거로 쓰지 않음)'
+  args:
+    t_start: '2020-06-30'
+    t_end: '2020-06-30'
+- tool: get_timeline
+  note_ko: '결함 호출: 사고 시각 전후 10분을 KST 오프셋으로 지정'
+  args:
+    t_start: '2020-06-30T23:20:00+09:00'
+    t_end: '2020-06-30T23:30:00+09:00'
+- tool: get_timeline
+  note_ko: '비교 호출: 같은 10분을 UTC로 지정'
+  args:
+    t_start: '2020-06-30T14:20:00Z'
+    t_end: '2020-06-30T14:30:00Z'
+- tool: search
+  note_ko: '참고 호출: 같은 날짜의 시작·끝을 준 검색(결함 판정에서 제외)'
+  args:
+    query: MiniDumpWriteDump
+    t_start: '2020-06-30'
+    t_end: '2020-06-30'
+- tool: search
+  note_ko: '비교 호출: 시간 범위 없이 같은 검색'
+  args:
+    query: MiniDumpWriteDump
 expect:
-  - step: 2
-    note_ko: "로그가 `ez.evtx`로 적재된다"
-    regex: '"status": "success"[\s\S]*"source": "ez.evtx"'
-  - step: 3
-    note_ko: "날짜만 준 하루 범위가 success에 0건이다"
-    regex: '"status": "success"[\s\S]*"total_events": 0\b'
-  - step: 4
-    note_ko: "KST 오프셋을 준 10분 범위가 success에 0건이다"
-    regex: '"status": "success"[\s\S]*"total_events": 0\b'
-  - step: 5
-    note_ko: "같은 10분을 UTC로 주면 14:24:08의 스크립트 블록이 나온다"
-    contains: '"event_time": "2020-06-30T14:24:08"'
-  - step: 6
-    note_ko: "날짜만 준 범위의 검색이 success에 0건이다"
-    regex: '"status": "success"[\s\S]*"total_matches": 0\b'
-  - step: 7
-    note_ko: "범위 없이 찾으면 같은 날 14:24:08의 창이 나온다"
-    contains: '"event_time": "2020-06-30T14:24:08"'
+- step: 2
+  note_ko: 로그가 `ez.evtx`로 적재된다
+  regex: '"status": "success"[\s\S]*"source": "ez.evtx"'
+- step: 4
+  note_ko: KST 오프셋을 준 10분 범위가 success에 0건이다
+  regex: '"status": "success"[\s\S]*"total_events": 0\b'
+- step: 5
+  note_ko: 같은 10분을 UTC로 주면 14:24:08의 스크립트 블록이 나온다
+  contains: '"event_time": "2020-06-30T14:24:08"'
+- step: 7
+  note_ko: 범위 없이 찾으면 같은 날 14:24:08의 창이 나온다
+  contains: '"event_time": "2020-06-30T14:24:08"'
