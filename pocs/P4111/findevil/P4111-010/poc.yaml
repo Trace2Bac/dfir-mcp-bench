@@ -1,9 +1,8 @@
-# Matrix case P4111-010: stat_file and find_timestamp_anomalies report ctime
-# of the copy on the analysis host as if it were the evidence's
-# own times, and use ctime for the mtime>ctime timestomping check. On a copy
-# ctime is the copy time, so it says nothing about the original.
-# The fixture sets the original mtime (as cp -p / tar extraction keeps it)
-# with fixture "mtime"; ctime becomes the time of the copy.
+# Matrix case P4111-010: the fixture simulates an extracted copy with a
+# preserved mtime. stat_file returns the current copy ctime without saying
+# that it belongs to the copy. find_timestamp_anomalies returns no anomalies;
+# this is an observed response, not a demonstrated timestomping false negative.
+# No original ctime is supplied by the fixture.
 case_id: P4111-010
 problem: P4111
 server: findevil
@@ -13,13 +12,14 @@ display: source-vs-result
 level: mcp
 realism: possible
 realism_ko: "증거를 마운트하지 않고 복사하거나 압축을 풀어 받는 경우가 있다. 서버는 사본인지 알 수 없으니, 문제는 주의 문구가 없다는 점이다."
-coverage: full
-summary: For a file extracted into the evidence folder with its original mtime 2025-03-01, stat_file shows the extraction time as its ctime with no note that it belongs to the copy, and find_timestamp_anomalies runs its mtime > ctime check against that copy ctime and reports no anomalies.
-summary_ko: "증거 사본의 ctime을 원래 파일의 시각처럼 보여 준다. 그 ctime으로 timestomping을 검사해 이상 없음이라고 답한다."
-symptom_ko: "`stat_file`은 mtime 2025-03-01 옆에 ctime으로 PoC 실행 시각(2026-11-29)을 싣는다. 사본의 값이라는 말은 없다. `find_timestamp_anomalies`는 이 ctime과 mtime을 비교하고 \"No timestamp anomalies detected.\"라고 답한다."
+coverage: 'partial: the copy metadata and a no-anomaly response are shown; no original ctime or actual timestomping false negative is established'
+summary: On a fixture simulating an extracted file with mtime preserved as 2025-03-01, stat_file returns the current copy ctime without a copy-time caveat. find_timestamp_anomalies reports no anomalies; the original file ctime and an actual missed timestomping event are not demonstrated.
+summary_ko: mtime을 보존한 사본을 흉내 낸 파일에서 서버가 현재 사본의 ctime을 구분 없이 반환하고, 시각 이상 검사에서는 이상 없음으로 답한다. 실제 원본의 시각 조작을 놓쳤는지는 확인하지 않았다.
+symptom_ko: 저장된 실행에서 stat_file은 mtime 2025-03-01 옆에 ctime으로 fixture를 만든 시기의 2026-11-29 시각을 반환한다. 사본의 값이라는 안내는 없다. find_timestamp_anomalies는 mtime > ctime을 포함한 검사에서 이상 없음으로 답한다. 이 fixture에는 원본 ctime이나 실제 timestomping을 재현한 대조가 없다.
 expected_ko: "분석 호스트에 복사된 파일의 ctime은 원래 증거의 시각이 아니라고 밝혀야 한다. 그 값으로 한 검사는 판정에서 빼거나 한계를 적어야 한다."
-impact_ko: "모델은 복사 시각을 파일의 원래 변경 시각으로 볼 수 있다. 의미 없는 검사 결과를 보고 timestomping이 없다고 믿을 수 있다."
-setup_ko: "원래 mtime(2025-03-01)을 유지한 채 `usr/sbin/sshd`를 증거 폴더에 풀어 놓았다. cp -p나 tar로 증거를 받은 상황이다."
+impact_ko: 모델은 현재 사본의 ctime을 원래 증거의 변경 시각으로 읽을 수 있다. 이상 없음 응답만으로 원본에 시각 조작이 없었다고 결론내릴 수는 없으며, 이번 PoC가 실제 조작 누락을 입증하는 것도 아니다.
+setup_ko: 증거 폴더에 usr/sbin/sshd 파일을 만들고 mtime을 2025-03-01로 맞췄다. cp -p나 tar 추출이 mtime을 보존하는 상황을 흉내 낸 것이다. 원본 ctime은 제공하지 않았다.
+coverage_ko: 사본의 메타데이터와 이상 없음 응답을 확인했다. 원본 ctime이나 실제 timestomping을 놓치는 장면은 확인하지 않았다.
 fixture:
   - path: fs/usr/sbin/sshd
     text: "#!/bin/sh\n"
@@ -34,15 +34,15 @@ steps:
     args:
       root_path: ${EVIDENCE}/fs
 expect:
-  - step: 1
-    note_ko: "mtime은 원래 값이다"
-    contains: "- **mtime:** 2025-03-01T00:00:00+00:00"
-  - step: 1
-    note_ko: "ctime은 원래 값이 아닌 복사 시각이다"
-    regex: "- \\*\\*ctime:\\*\\* (?!2025-03-01)"
-  - step: 1
-    note_ko: "이 값이 사본의 것이라는 말이 없다"
-    not_regex: "(?i)copy|analysis host|extract|not (the )?original"
-  - step: 2
-    note_ko: "사본 ctime으로 검사해 이상 없음이라고 답한다"
-    contains: "No timestamp anomalies detected."
+- step: 1
+  note_ko: fixture에 지정한 보존 mtime이 반환된다.
+  contains: '- **mtime:** 2025-03-01T00:00:00+00:00'
+- step: 1
+  note_ko: ctime은 보존 mtime과 다른 값으로 반환된다. 원본 ctime과의 대조는 아니다.
+  regex: '- \*\*ctime:\*\* (?!2025-03-01)'
+- step: 1
+  note_ko: 이 값이 사본의 것이라는 말이 없다
+  not_regex: (?i)copy|analysis host|extract|not (the )?original
+- step: 2
+  note_ko: 시각 이상 검사에서 이상 없음으로 답한다. 이 문구만으로 실제 시각 조작을 놓쳤다고 판정하지 않는다.
+  contains: No timestamp anomalies detected.

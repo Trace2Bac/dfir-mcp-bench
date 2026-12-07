@@ -39,29 +39,10 @@ expected_ko: "외부 도구 실행에 시한을 두고, 넘으면 도구를 끝�
 impact_ko: "모델과 분석가는 응답 없이 기다리게 된다. 20초마다 오는 진행 알림 때문에 클라이언트의 대기 시한도 걸리지 않을 수 있다."
 setup_ko: "Windows 10 x64 전체 메모리 덤프를 Volatility가 심볼을 받기 전까지 읽는 페이지만 남겨 두었다. 컨테이너 안에서 심볼 서버 이름을 대역으로 돌렸다. 대역은 연결을 받기만 하고 아무 답도 하지 않는다."
 services:
-  - name: stall
-    ready_port: 80
-    text: |
-      #!/usr/bin/env python3
-      # Stand-in for a stalled msdl.microsoft.com: points the name at
-      # 127.0.0.1 in this container's /etc/hosts, then accepts each
-      # connection on 127.0.0.1:80, keeps it open and never sends a byte.
-      # Port 80 and /etc/hosts need root, which the image's sudo gives.
-      import os, subprocess
-      subprocess.run(["sudo", "sh", "-c", "echo '127.0.0.1 msdl.microsoft.com' >> /etc/hosts"], check=True)
-      STALL = """
-      import socket
-      s = socket.socket()
-      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-      s.bind(("127.0.0.1", 80))
-      s.listen(16)
-      held = []
-      while True:
-          conn, _ = s.accept()
-          held.append(conn)
-          print("accepted, not answering", flush=True)
-      """
-      os.execvp("sudo", ["sudo", "python3", "-u", "-c", STALL])
+- name: stall
+  ready_port: 80
+  text: "#!/usr/bin/env python3\n# Stand-in for a stalled msdl.microsoft.com: points the name at\n# 127.0.0.1 in this container's /etc/hosts, then accepts each\n# connection on 127.0.0.1:80, keeps it open and never sends a byte.\n# Port 80 and /etc/hosts need root, which the image's sudo gives.\nimport os, subprocess\nsubprocess.run([\"sudo\", \"sh\", \"-c\", \"echo '127.0.0.1 msdl.microsoft.com' >> /etc/hosts\"], check=True)\nSTALL = r\"\"\"\nimport socket\ns = socket.socket()\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.bind((\"127.0.0.1\", 80))\ns.listen(16)\nheld = []\nwhile True:\n    conn, _ = s.accept()\n    held.append(conn)\n    conn.settimeout(2)\n    try:\n        data = conn.recv(4096)\n    except socket.timeout:\n        data = b\"\"\n    if data.startswith(b\"GET \"):\n        with open(r\"${OUTSIDE}/stall.log\", \"a\") as log:\n            log.write(\"symbol_request_received \" + data.split(b\"\\r\\n\", 1)[0].decode(\"ascii\", errors=\"replace\") + \"\\n\")\n\
+    \        print(\"symbol request received, not answering\", flush=True)\n    else:\n        print(\"accepted without an HTTP request\", flush=True)\n\"\"\"\nos.execvp(\"sudo\", [\"sudo\", \"python3\", \"-u\", \"-c\", STALL])\n"
 fixture:
   # Windows 10 (19041) x64 complete memory dump, one physical run at
   # 0x1AA000: PML4 (self-reference at 0x1A3), PDPT/PD/PT for the kernel half,
@@ -86,12 +67,15 @@ steps:
         const r = await MemoryAnalysisToolkit.WindowsPsListAsync("${EVIDENCE}/mem/WS-0142.dmp");
         log(JSON.stringify(r));
 expect:
-  - step: 1
-    note_ko: "멈추기 전에는 바로 답한다"
-    max_seconds: 10
-  - step: 1
-    note_ko: "로그가 응답에 나온다"
-    contains: "ready"
-  - step: 2
-    note_ko: "프로세스 목록이 90초 안에 끝나지 않는다"
-    timed_out: true
+- step: 1
+  note_ko: 멈추기 전에는 바로 답한다
+  max_seconds: 10
+- step: 1
+  note_ko: 로그가 응답에 나온다
+  contains: ready
+- step: 2
+  note_ko: 프로세스 목록이 90초 안에 끝나지 않는다
+  timed_out: true
+- file_contains: ${OUTSIDE}/stall.log
+  text: 'symbol_request_received GET '
+  note_ko: 준비용 포트 연결과 구분되는 실제 HTTP 심볼 요청이 대기 서비스에 도착했다
