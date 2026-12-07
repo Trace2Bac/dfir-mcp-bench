@@ -3967,42 +3967,74 @@ fixture:
       AAAAAAAAx2oDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
       AAAAAADbAm63
 steps:
-  - tool: scan_evidence
-    note_ko: "사건 만들기"
-    args:
-      evidence_path: ${EVIDENCE}
-      case_id: browser-history-cap
-  - tool: run_mmls
-    note_ko: "파티션 표 적재"
-    args:
-      image_path: ${EVIDENCE}/lt-alice.E01
-  - tool: run_fls
-    note_ko: "파일 목록 적재"
-    args:
-      image_path: ${EVIDENCE}/lt-alice.E01
-  - tool: parse_browser_history
-    note_ko: "결함 호출: 브라우저 기록 적재"
-  - tool: search
-    note_ko: "결함 호출: 적재된 기록에서 mega.nz 찾기"
-    args:
-      query: mega.nz
-      source: browser.history
-  - tool: query_sqlite_from_image
-    note_ko: "비교 호출: 같은 History DB에 SQL로 mega.nz URL 조회"
-    args:
-      inode: 72
-      query: "SELECT url, datetime(last_visit_time/1000000-11644473600,'unixepoch') AS visit_time, (SELECT count(*) FROM urls) AS total_urls FROM urls WHERE url LIKE '%mega.nz%'"
-  - tool: get_raw_output
-    note_ko: "비교 호출: SQL 결과 읽기"
-    args:
-      source_name: sqlite.inode_72
+- tool: scan_evidence
+  note_ko: 사건 만들기
+  args:
+    evidence_path: ${EVIDENCE}
+    case_id: browser-history-cap
+- tool: run_mmls
+  note_ko: 파티션 표 적재
+  args:
+    image_path: ${EVIDENCE}/lt-alice.E01
+- tool: run_fls
+  note_ko: 파일 목록 적재
+  args:
+    image_path: ${EVIDENCE}/lt-alice.E01
+- tool: parse_browser_history
+  note_ko: '결함 호출: 브라우저 기록 적재'
+- tool: search
+  note_ko: '결함 호출: 적재된 기록에서 mega.nz 찾기'
+  args:
+    query: mega.nz
+    source: browser.history
+- tool: query_sqlite_from_image
+  note_ko: '비교 호출: 같은 History DB에 SQL로 mega.nz URL 조회'
+  args:
+    inode: 72
+    query: SELECT url, datetime(last_visit_time/1000000-11644473600,'unixepoch') AS visit_time, (SELECT count(*) FROM urls) AS total_urls FROM urls WHERE url LIKE '%mega.nz%'
+- tool: get_raw_output
+  note_ko: '비교 호출: SQL 결과 읽기'
+  args:
+    source_name: sqlite.inode_72
+- note_ko: '대조: 보관된 browser.history의 원문에서 URL 수 확인(읽기 전용)'
+  run: 'python3 - "${DB_DIR}/browser-history-cap.db" <<''PY''
+
+    import sqlite3,json,sys
+
+    from pathlib import Path
+
+    p=Path(sys.argv[1]);db=sqlite3.connect(p.resolve().as_uri()+''?mode=ro'',uri=True)
+
+    rows=db.execute("SELECT w.raw_text FROM windows w JOIN sources s ON s.source_id=w.source_id WHERE s.source_name=''browser.history'' ORDER BY w.window_id").fetchall()
+
+    text=''''.join(r[0] for r in rows)
+
+    lines=[line for line in text.splitlines() if line.startswith((''http://'',''https://''))]
+
+    urls={line.split(''\t'',1)[0] for line in lines}
+
+    print(json.dumps({''indexed_unique_urls'':len(urls),''indexed_rows'':len(lines),''windows'':len(rows),''mega_present'':''mega.nz'' in text}))
+
+
+    PY
+
+    '
 expect:
-  - step: 4
-    note_ko: "브라우저 기록 적재가 success다"
-    regex: '"status": "success"[\s\S]*"source": "browser.history"'
-  - step: 5
-    note_ko: "적재된 기록에 mega.nz가 0건이다"
-    regex: '"status": "success"[\s\S]*"total_matches": 0\b'
-  - step: 7
-    note_ko: "DB에는 URL이 602개 있고 mega.nz 업로드 페이지가 있다"
-    regex: 'https://mega.nz/fm/upload[\s\S]*2026-10-20 18:42:11[\s\S]*602'
+- step: 4
+  note_ko: 브라우저 기록 적재가 success다
+  regex: '"status": "success"[\s\S]*"source": "browser.history"'
+- step: 5
+  note_ko: 적재된 기록에 mega.nz가 0건이다
+  regex: '"status": "success"[\s\S]*"total_matches": 0\b'
+- step: 7
+  note_ko: DB에는 URL이 602개 있고 mega.nz 업로드 페이지가 있다
+  regex: https://mega.nz/fm/upload[\s\S]*2026-10-20 18:42:11[\s\S]*602
+- contains: '"indexed_unique_urls": 500'
+  note_ko: 고유 URL은 정확히 500개다. 중복 출력 행 수는 따로 기록한다.
+  step: 8
+- contains: '"mega_present": false'
+  note_ko: 그 보관본에 mega.nz는 없다
+  step: 8
+- is_error: false
+  note_ko: 저장된 탭 구분 원문에서 고유 URL을 읽기 전용으로 센다.
+  step: 8
