@@ -1,0 +1,59 @@
+diff --git a/mcp_forensic_toolkit/server.py b/mcp_forensic_toolkit/server.py
+index 8049290..9f480d5 100644
+--- a/mcp_forensic_toolkit/server.py
++++ b/mcp_forensic_toolkit/server.py
+@@ -14,8 +14,24 @@ if not SAFE_BASE:
+     raise RuntimeError("SAFE_BASE is not set. Please define it in your .env file.")
+ 
+ # -------------------- Helpers --------------------
++def _within(path: str, base: str) -> bool:
++    # Whole path components, so a sibling such as <base>2 is not inside base.
++    try:
++        return os.path.commonpath([path, base]) == base
++    except ValueError:
++        return False
++
+ def is_safe_path(path: str, base_dir: str = SAFE_BASE) -> bool:
+-    return os.path.abspath(path).startswith(os.path.abspath(base_dir))
++    # Symbolic links are resolved first: a link inside base_dir that points
++    # elsewhere (an absolute link in a collected /etc, for one) is outside.
++    return _within(os.path.realpath(path), os.path.realpath(base_dir))
++
++def link_escape(path: str, base_dir: str = SAFE_BASE) -> str | None:
++    """Where path really leads, when it lies inside base_dir as written but a
++    symbolic link takes it outside; None otherwise."""
++    if _within(os.path.abspath(path), os.path.abspath(base_dir)) and not is_safe_path(path, base_dir):
++        return os.path.realpath(path)
++    return None
+ 
+ # -------------------- MCP Server --------------------
+ mcp = FastMCP("ForensicToolkit")
+@@ -74,6 +90,9 @@ def file_metadata(path: str) -> dict:
+     Return metadata and SHA-256 hash for a file within the SAFE_BASE directory.
+     """
+     if not is_safe_path(path):
++        target = link_escape(path)
++        if target:
++            return {"error": "Access denied: path is a symbolic link that resolves outside the allowed directory scope; its target was not read.", "link_target": target}
+         return {"error": "Access denied: path is outside the allowed directory scope."}
+ 
+     try:
+@@ -94,6 +113,8 @@ def hash_directory(path: str) -> dict:
+     """
+     Recursively compute SHA-256 hashes for all files in a directory.
+     """
++    if not is_safe_path(path):
++        return {"error": "Access denied: path is outside the allowed directory scope."}
+     if not os.path.isdir(path):
+         return {"error": "Provided path is not a directory."}
+ 
+@@ -101,6 +122,9 @@ def hash_directory(path: str) -> dict:
+     for root, _, files in os.walk(path):
+         for f in files:
+             full_path = os.path.join(root, f)
++            if not is_safe_path(full_path):
++                results[full_path] = f"Error: Access denied: symbolic link to {os.path.realpath(full_path)}, outside the allowed directory scope; its target was not read."
++                continue
+             try:
+                 with open(full_path, "rb") as fp:
+                     content = fp.read()

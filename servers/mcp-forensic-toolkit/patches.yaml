@@ -1,0 +1,107 @@
+# Changes to mcp-forensic-toolkit that the experiments test, one entry each: what it changes
+# and why. Shown on the site's patch pages next to the diff. Same format as
+# servers/mulder/patches.yaml.
+
+safe-path-links.patch:
+  title: "file_metadata and hash_directory do not follow links out of SAFE_BASE"
+  title_ko: "file_metadata와 hash_directory가 링크를 따라 SAFE_BASE 밖을 읽지 않음"
+  summary: |
+    A link inside the evidence folder could make the server hash a file of
+    the analysis host and report it as evidence; now the folder check looks
+    at where a path really leads.
+
+    - Before: is_safe_path compared os.path.abspath(path), which does not
+      resolve symbolic links, with startswith. In a Linux triage copy,
+      etc/localtime is the absolute link /usr/share/zoneinfo/America/New_York,
+      so file_metadata read the analysis host's zoneinfo file and returned its
+      SHA-256 under the evidence path. hash_directory did not call the check
+      at all and returned the same hash for that entry, with no word that it
+      was a link or that it left SAFE_BASE.
+    - After: is_safe_path resolves links (os.path.realpath on the path and on
+      SAFE_BASE) and compares whole path components (os.path.commonpath), so
+      a sibling folder such as <SAFE_BASE>2 is no longer inside either.
+      file_metadata on a link that leads outside answers an Access denied
+      error that says it is a symbolic link, with its target in link_target,
+      and reads nothing. hash_directory checks the folder it is given, and
+      each file whose link leads outside gets an "Error: Access denied:
+      symbolic link to <target> ..." entry in place of a hash. Regular files,
+      and links that stay inside SAFE_BASE, are hashed as before; the tools'
+      names, arguments and descriptions are unchanged.
+  summary_ko: |
+    증거 폴더 안의 링크 때문에 서버가 분석 호스트의 파일을 해시해 증거처럼 돌려줄 수 있었습니다. 이제 폴더 검사가 경로가 실제로 닿는 곳을 봅니다.
+
+    - 수정 전: is_safe_path가 링크를 풀지 않는 os.path.abspath(path)를 startswith로 비교했습니다. 리눅스 트리아지 사본의 etc/localtime은 /usr/share/zoneinfo/America/New_York를 가리키는 절대 링크라서, file_metadata는 분석 호스트의 zoneinfo 파일을 읽고 그 SHA-256을 증거 경로 이름으로 돌려주었습니다. hash_directory는 검사를 아예 부르지 않아 같은 해시를 그 항목에 실었고, 링크라는 말도, SAFE_BASE 밖이라는 말도 없었습니다.
+    - 수정 후: is_safe_path가 경로와 SAFE_BASE의 링크를 풀고(os.path.realpath) 경로를 마디 단위로 비교합니다(os.path.commonpath). 그래서 <SAFE_BASE>2 같은 옆 폴더도 더는 안쪽으로 보지 않습니다. 밖을 가리키는 링크에 file_metadata를 부르면 아무것도 읽지 않고, 링크라고 밝힌 Access denied 오류와 link_target(대상 경로)을 돌려줍니다. hash_directory는 받은 폴더를 검사하고, 링크가 밖을 가리키는 파일에는 해시 대신 "Error: Access denied: symbolic link to <대상> ..." 항목을 싣습니다. 일반 파일과 SAFE_BASE 안을 가리키는 링크는 전과 같이 해시하고, 도구 이름·인자·설명은 바뀌지 않습니다.
+  changes:
+    - "mcp_forensic_toolkit/server.py is_safe_path: resolves links with os.path.realpath and compares with os.path.commonpath"
+    - "mcp_forensic_toolkit/server.py link_escape (new): the real target when a path inside SAFE_BASE leads outside through a link"
+    - "mcp_forensic_toolkit/server.py file_metadata: an Access denied error that names the link and its target (link_target) for such a path"
+    - "mcp_forensic_toolkit/server.py hash_directory: checks the given folder against SAFE_BASE, and gives an Error entry in place of a hash for each file whose link leads outside"
+  changes_ko:
+    - "mcp_forensic_toolkit/server.py is_safe_path: os.path.realpath로 링크를 풀고 os.path.commonpath로 비교함"
+    - "mcp_forensic_toolkit/server.py link_escape(새 함수): SAFE_BASE 안의 경로가 링크를 거쳐 밖으로 나가면 실제 대상을 돌려줌"
+    - "mcp_forensic_toolkit/server.py file_metadata: 그런 경로에는 링크와 대상(link_target)을 밝힌 Access denied 오류를 돌려줌"
+    - "mcp_forensic_toolkit/server.py hash_directory: 받은 폴더를 SAFE_BASE와 대조하고, 링크가 밖을 가리키는 파일에는 해시 대신 Error 항목을 실음"
+
+file-times-utc.patch:
+  title: "file_metadata gives file times in UTC with their offset"
+  title_ko: "file_metadata가 파일 시각을 UTC와 오프셋으로 냄"
+  summary: |
+    file_metadata gave a file's times in the analysis host's local time with
+    no time zone, so the same evidence file read 03:05:12 on one host and
+    12:05:12 on another; it now gives them in UTC with +00:00.
+
+    - Before: created_at and modified_at were
+      datetime.fromtimestamp(...).isoformat(), the host's local wall-clock
+      time with no offset. correlate_file_and_logs and
+      generate_forensic_report pass modified_at on as file_modified_time. A
+      file modified at 03:05:12 UTC read "2026-03-14T03:05:12" on a UTC host
+      and "2026-03-14T12:05:12" on an Asia/Seoul host, and nothing said which
+      zone either value was in.
+    - After: both times are converted with tz=timezone.utc, so they read
+      "2026-03-14T03:05:12+00:00" on any host, and file_modified_time with
+      them. The fields, their names and the rest of the answer are
+      unchanged; created_at is still st_ctime, as before.
+  summary_ko: |
+    file_metadata가 파일 시각을 분석 호스트의 지역 시각으로, 시간대 없이 내서 같은 증거 파일이 어떤 호스트에서는 03:05:12, 다른 호스트에서는 12:05:12로 나왔습니다. 이제 UTC와 +00:00을 붙여 냅니다.
+
+    - 수정 전: created_at과 modified_at은 datetime.fromtimestamp(...).isoformat(), 곧 호스트의 지역 시각이고 오프셋이 없었습니다. correlate_file_and_logs와 generate_forensic_report는 modified_at을 file_modified_time으로 그대로 넘깁니다. 03:05:12 UTC에 수정된 파일이 UTC 호스트에서는 "2026-03-14T03:05:12", 서울 시간대 호스트에서는 "2026-03-14T12:05:12"로 나왔고, 어느 시간대 값인지 알 수 없었습니다.
+    - 수정 후: 두 시각을 tz=timezone.utc로 바꿔 어느 호스트에서나 "2026-03-14T03:05:12+00:00"으로 내고, file_modified_time도 같습니다. 필드와 이름, 응답의 나머지는 바뀌지 않습니다. created_at은 전과 같이 st_ctime입니다.
+  changes:
+    - "mcp_forensic_toolkit/server.py file_metadata: created_at and modified_at from datetime.fromtimestamp(..., tz=timezone.utc), ISO 8601 with +00:00"
+  changes_ko:
+    - "mcp_forensic_toolkit/server.py file_metadata: created_at과 modified_at을 datetime.fromtimestamp(..., tz=timezone.utc)로 만들어 +00:00이 붙은 ISO 8601로 냄"
+
+hash-directory-paging.patch:
+  title: "hash_directory returns its hashes in pages and says how many files there are"
+  title_ko: "hash_directory가 해시를 쪽으로 나눠 돌려주고 전체 파일 수를 알림"
+  summary: |
+    hash_directory put the path and SHA-256 of every file under a directory
+    into one response, with no limit and no way to ask for part of it; it now
+    hashes one page of files per call and says how many there are in all.
+
+    - Before: the tool took only path. On a web server copy with 3,000 PHP
+      session files one call returned 3,002 entries in one response of about
+      470,000 characters, over a client's limit, with no count and no note.
+    - After: the tool takes limit (default and at most 200) and offset. Files
+      are taken in sorted path order, so pages are stable. The answer is
+      total_files, offset, returned, has_more and hashes (path to SHA-256 or
+      "Error: ..." as before); when more files are left it adds next_offset
+      and a note that tells how many were not hashed and to call again with
+      that offset. Only the files of the page are read and hashed.
+    - A directory of 200 files or fewer is hashed in one call as before, now
+      inside hashes. A path that is not a directory gives the same error.
+  summary_ko: |
+    hash_directory는 폴더 아래 모든 파일의 경로와 SHA-256을 상한도 나눠 받을 방법도 없이 응답 하나에 담았습니다. 이제 한 번에 한 쪽만 해시하고 전체 파일 수를 알려 줍니다.
+
+    - 수정 전: 인자는 path 하나뿐이었습니다. PHP 세션 파일 3,000개가 있는 웹 서버 사본에서 호출 한 번이 3,002개 항목을 약 47만 자짜리 응답 하나로 돌려주었고, 클라이언트 한도를 넘었습니다. 파일 수도 안내도 없었습니다.
+    - 수정 후: limit(기본값이자 최대 200)과 offset을 받습니다. 파일은 경로 순으로 정렬해 쪽이 매번 같습니다. 응답은 total_files, offset, returned, has_more, hashes(전과 같이 경로별 SHA-256 또는 "Error: ...")입니다. 남은 파일이 있으면 next_offset과 함께, 몇 개를 해시하지 않았고 그 offset으로 다시 부르라는 안내를 싣습니다. 그 쪽의 파일만 읽어 해시합니다.
+    - 파일이 200개 이하인 폴더는 전처럼 한 번에 해시하고, 결과는 hashes 안에 담깁니다. 폴더가 아닌 경로는 같은 오류를 돌려줍니다.
+  changes:
+    - "mcp_forensic_toolkit/server.py hash_directory: limit (default and at most 200) and offset arguments; files hashed in sorted path order, one page per call"
+    - "mcp_forensic_toolkit/server.py hash_directory: answer carries total_files, returned, has_more and hashes, plus next_offset and a note when files are left"
+    - "tests/test_server.py: test_hash_directory_returns_hashes reads the hashes under hashes"
+  changes_ko:
+    - "mcp_forensic_toolkit/server.py hash_directory: limit(기본값이자 최대 200)·offset 인자 추가, 경로 순으로 정렬해 호출마다 한 쪽만 해시"
+    - "mcp_forensic_toolkit/server.py hash_directory: 응답에 total_files, returned, has_more, hashes를 싣고, 남은 파일이 있으면 next_offset과 안내를 더함"
+    - "tests/test_server.py: test_hash_directory_returns_hashes가 hashes 안의 해시를 읽도록 바꿈"

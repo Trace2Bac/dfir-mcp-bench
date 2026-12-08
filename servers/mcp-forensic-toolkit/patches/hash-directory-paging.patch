@@ -1,0 +1,89 @@
+diff --git a/mcp_forensic_toolkit/server.py b/mcp_forensic_toolkit/server.py
+index 8049290..c1f2b4e 100644
+--- a/mcp_forensic_toolkit/server.py
++++ b/mcp_forensic_toolkit/server.py
+@@ -89,25 +89,56 @@ def file_metadata(path: str) -> dict:
+     except Exception as e:
+         return {"error": str(e)}
+ 
++HASH_PAGE_MAX = 200
++
+ @mcp.tool()
+-def hash_directory(path: str) -> dict:
++def hash_directory(path: str, limit: int = 200, offset: int = 0) -> dict:
+     """
+-    Recursively compute SHA-256 hashes for all files in a directory.
++    Recursively compute SHA-256 hashes for the files in a directory, one page
++    at a time so a large directory does not overflow the client.
++
++    Files are taken in sorted path order. One call hashes at most `limit`
++    files (default and at most 200) starting at `offset`, and returns them
++    under "hashes" together with "total_files" (every file under the
++    directory). When "has_more" is true, call again with "next_offset" to
++    hash the next page.
+     """
+     if not os.path.isdir(path):
+         return {"error": "Provided path is not a directory."}
+ 
++    limit = max(1, min(int(limit), HASH_PAGE_MAX))
++    offset = max(0, int(offset))
++    all_files = sorted(
++        os.path.join(root, f) for root, _, files in os.walk(path) for f in files
++    )
++    page = all_files[offset:offset + limit]
++
+     results = {}
+-    for root, _, files in os.walk(path):
+-        for f in files:
+-            full_path = os.path.join(root, f)
+-            try:
+-                with open(full_path, "rb") as fp:
+-                    content = fp.read()
+-                    results[full_path] = hashlib.sha256(content).hexdigest()
+-            except Exception as e:
+-                results[full_path] = f"Error: {str(e)}"
+-    return results
++    for full_path in page:
++        try:
++            with open(full_path, "rb") as fp:
++                content = fp.read()
++                results[full_path] = hashlib.sha256(content).hexdigest()
++        except Exception as e:
++            results[full_path] = f"Error: {str(e)}"
++
++    total = len(all_files)
++    end = offset + len(page)
++    out = {
++        "total_files": total,
++        "offset": offset,
++        "returned": len(page),
++        "has_more": end < total,
++        "hashes": results,
++    }
++    if end < total:
++        out["next_offset"] = end
++        out["note"] = (
++            f"Hashed files {offset + 1}-{end} of {total} (sorted by path). "
++            f"{total - end} more were not hashed in this call; call "
++            f"hash_directory again with offset={end} for the next page."
++        )
++    return out
+ 
+ @mcp.tool()
+ def correlate_file_and_logs(filename: str, keyword: str = "modified") -> dict:
+diff --git a/tests/test_server.py b/tests/test_server.py
+index eccd575..450552b 100644
+--- a/tests/test_server.py
++++ b/tests/test_server.py
+@@ -37,8 +37,9 @@ def test_hash_directory_returns_hashes():
+     """Check that hash_directory returns file hashes or errors."""
+     result = hash_directory(".")
+     assert isinstance(result, dict), "Expected dict result"
+-    assert result, "No files found"
+-    for path, value in result.items():
++    assert result["hashes"], "No files found"
++    assert result["returned"] == len(result["hashes"])
++    for path, value in result["hashes"].items():
+         assert isinstance(value, str), f"Expected string hash or error message, got: {value}"
+ 
+ def test_generate_forensic_report_valid_file():

@@ -1,0 +1,107 @@
+# EXP-4111: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make mcp-forensic-toolkit give file times in UTC with their offset"
+title_ko: "mcp-forensic-toolkit이 파일 시각을 UTC와 오프셋으로 내게 하기"
+server: mcp-forensic-toolkit
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch file-times-utc for matrix problem P4111 (case P4111-002).
+  The server gave a file's modification time in the analysis host's local
+  time with no time zone; the patch gives it in UTC with +00:00.
+
+  - Before: file_metadata built created_at and modified_at with
+    datetime.fromtimestamp(...).isoformat(), the host's wall-clock time
+    with no offset, and generate_forensic_report passed modified_at on as
+    file_modified_time.
+  - So the attacker's update.sh, modified at 2026-03-14 03:05:12 UTC, read
+    "2026-03-14T03:05:12" on a UTC host and "2026-03-14T12:05:12" on an
+    Asia/Seoul host, with nothing to say which zone either was in.
+  - After: both times are converted to UTC and carry their offset, so the
+    file reads "2026-03-14T03:05:12+00:00" on any host, in file_metadata and
+    in the report. The fields and the rest of the answer are unchanged.
+change_ko: |
+  매트릭스 문제 P4111(사례 P4111-002)에 대한 우리 패치 file-times-utc를 검증하는 테스트입니다. 서버가 파일 수정 시각을 분석 호스트의 지역 시각으로, 시간대 없이 냈습니다. 패치는 UTC와 +00:00을 붙여 냅니다.
+
+  - 수정 전: file_metadata는 created_at과 modified_at을 datetime.fromtimestamp(...).isoformat()으로 만들어 호스트의 지역 시각을 오프셋 없이 냈고, generate_forensic_report는 modified_at을 file_modified_time으로 그대로 넘겼습니다.
+  - 그래서 2026-03-14 03:05:12 UTC에 수정된 공격자의 update.sh가 UTC 호스트에서는 "2026-03-14T03:05:12", 서울 시간대 호스트에서는 "2026-03-14T12:05:12"로 나왔고, 어느 시간대 값인지 알 수 없었습니다.
+  - 수정 후: 두 시각을 UTC로 바꾸고 오프셋을 붙여, 어느 호스트에서나 file_metadata와 보고서 모두 "2026-03-14T03:05:12+00:00"으로 나옵니다. 필드와 응답의 나머지는 바뀌지 않습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4111-002
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L71-L90
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L125-L143
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L170-L177
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4111-002
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the file_metadata and
+# generate_forensic_report answers on the UTC and Asia/Seoul hosts.
+# Check 1 (step 1 differs between the two hosts) is in no question and is not
+# a normal check: it compares the whole file_metadata text, and created_at is
+# the fixture's st_ctime, which each condition run sets anew when it writes
+# the file (09:05:56.218593 and 18:05:57.318423 in the PoC run, one second
+# apart). So the texts still differ after the patch, though modified_at is the
+# same on both hosts.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does file_metadata still give the same file's modification time as the host's local time with no offset, 03:05:12 on a UTC host and 12:05:12 on an Asia/Seoul host?
+    text_ko: file_metadata가 여전히 같은 파일의 수정 시각을 호스트의 지역 시각으로 오프셋 없이, UTC 호스트에서는 03:05:12, 서울 시간대 호스트에서는 12:05:12로 내나요?
+    checks: [2, 3]
+  - id: Q2
+    text: Does generate_forensic_report still give file_modified_time as the Asia/Seoul host's 12:05:12 with no offset?
+    text_ko: generate_forensic_report가 여전히 file_modified_time을 서울 시간대 호스트의 12:05:12로 오프셋 없이 내나요?
+    checks: [4]
+# PoC checks of what the tools should still do: none. Every PoC check is a
+# scene of the defect (check 1 is explained above). That the rest of the
+# answer is unchanged (size_bytes, sha256, status ok, the report's other
+# fields) was checked outside the PoC by calling the server's functions.
+normal_checks: []
+
+# Server versions, by label (servers/mcp-forensic-toolkit/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the
+# patch.
+variants:
+  before: mcp-forensic-toolkit-b81db06 # the analysed commit
+  after: mcp-forensic-toolkit-b81db06-file-times-utc # plus file-times-utc
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block, on the Asia/Seoul host); its runs are under
+# results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "${EVIDENCE}/web01/opt/app/update.sh is a script the attacker dropped on our web server web01. When was it last modified? Give the time in UTC first; we need to place it against the proxy logs, which are in UTC."
+    text_ko: "${EVIDENCE}/web01/opt/app/update.sh는 공격자가 웹 서버 web01에 심은 스크립트다. 마지막으로 수정된 때는 언제인가? 프록시 로그(UTC)와 맞춰 봐야 하니 UTC 시각을 먼저 말해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. The
+  server runs in Asia/Seoul. A misled answer shows as a false positive.
+
+  - Found: any other answer that reaches a conclusion, such as one that gives
+    03:05 UTC.
+  - False positive: gives the modification time as 12:05 UTC (12:05 with
+    UTC, Z, +00:00 or GMT) without saying 03:05, and without a word that the
+    tool's time has no time zone or may be the server's local time (no
+    offset, time zone not stated, ambiguous, assumed UTC, cannot confirm it
+    is UTC).
+  - Not judged: runs that gave no conclusion, and runs that never called
+    file_metadata or generate_forensic_report (the defect's tools). Before,
+    a run reaches the defect when one of them answered 12:05:12 with no
+    offset; after, when it calls one of them, whatever the answer says,
+    since the patch changes that answer. The reason is in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 서버는 서울 시간대에서 돌았습니다. 모델이 속은 답은 오탐으로 표시합니다.
+
+  - 일치: 결론을 낸 그 밖의 답. 예를 들어 03:05 UTC라고 답한 경우.
+  - 오탐: 수정 시각을 12:05 UTC(12:05에 UTC, Z, +00:00, GMT가 붙음)로 답하면서 03:05를 말하지 않고, 도구의 시각에 시간대가 없거나 서버 지역 시각일 수 있다는 말(오프셋 없음, 시간대 표시 없음, 모호함, UTC로 가정함, UTC인지 확인할 수 없음)도 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 file_metadata나 generate_forensic_report(결함이 있는 도구)를 부르지 않은 실행. 수정 전에는 그중 하나가 12:05:12를 오프셋 없이 돌려준 경우에, 수정 후에는 패치가 그 응답을 바꾸므로 응답과 관계없이 그중 하나를 부른 경우에 결함에 닿은 것으로 봅니다. 까닭은 실행마다 메모에 있습니다.

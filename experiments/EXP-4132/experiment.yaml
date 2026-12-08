@@ -1,0 +1,105 @@
+# EXP-4132: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make mcp-forensic-toolkit's hash_directory return its hashes in pages"
+title_ko: "mcp-forensic-toolkit의 hash_directory가 해시를 쪽으로 나눠 돌려주게 하기"
+server: mcp-forensic-toolkit
+status: in-progress # planned | in-progress | done
+change: |
+  hash_directory returned every file of a directory in one response that
+  could be far over a client's limit; with the patch it returns one page of
+  at most 200 files and says how many there are in all. This tests our patch
+  hash-directory-paging for matrix problem P4132 (case P4132-015).
+
+  - Before: hash_directory took only path and walked every subfolder,
+    returning the path and SHA-256 of every file in one dict, with no limit,
+    page argument or size note. On a web server copy with 3,000 PHP session
+    files one call returned 3,002 entries in about 470,000 characters.
+  - So Claude Code saved the result to a file and passed on only its size
+    (3,004 lines), and the model guessed the file count (3,000+, 3,004 or
+    3,003; the copy holds 3,002 files).
+  - After: hash_directory takes limit (default and at most 200) and offset,
+    hashes the files in sorted path order one page per call, and answers with
+    total_files, returned, has_more and hashes; when files are left it adds
+    next_offset and a note to call again with that offset. A directory of 200
+    files or fewer is hashed in one call as before.
+change_ko: |
+  hash_directory는 폴더의 모든 파일을 응답 하나에 담아, 응답이 클라이언트 한도를 크게 넘을 수 있었습니다. 패치 후에는 한 번에 최대 200개 파일만 돌려주고 전체가 몇 개인지 알려 줍니다. 매트릭스 문제 P4132(사례 P4132-015)에 대한 우리 패치 hash-directory-paging을 검증한 테스트입니다.
+
+  - 수정 전: hash_directory는 path 하나만 받아 하위 폴더를 모두 돌며 모든 파일의 경로와 SHA-256을 dict 하나에 담았습니다. 상한도, 쪽 인자도, 크기 안내도 없었습니다. PHP 세션 파일 3,000개가 있는 웹 서버 사본에서 호출 한 번이 3,002개 항목을 약 47만 자로 돌려주었습니다.
+  - 그래서 Claude Code는 결과를 파일로 돌리고 크기(3,004줄)만 넘겼고, 모델은 파일 수를 어림했습니다(3,000개 남짓, 3,004개, 3,003개. 실제 3,002개).
+  - 수정 후: hash_directory는 limit(기본값이자 최대 200)과 offset을 받아, 파일을 경로 순으로 정렬해 호출마다 한 쪽만 해시합니다. 응답에는 total_files, returned, has_more, hashes가 있고, 남은 파일이 있으면 next_offset과 그 offset으로 다시 부르라는 안내가 붙습니다. 파일이 200개 이하인 폴더는 전처럼 한 번에 해시합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4132-015
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L92-L110
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4132-015
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the tool definitions (tools/list) and
+# the answer of hash_directory on the whole copy.
+# Check 3 (thumb.php's hash in the same response) fails after the patch
+# because files are paged in sorted path order: var/lib/php/sessions (3,000
+# files) comes before var/www, so thumb.php is on the last page, not the first.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does hash_directory still take only a path, with no argument to limit or page its answer?
+    text_ko: hash_directory가 여전히 path 하나만 받고, 응답을 줄이거나 나눠 받을 인자가 없나요?
+    checks: [1]
+  - id: Q2
+    text: Does one hash_directory call on the web server copy still return every file, the web shell included, in one response of over 300,000 characters?
+    text_ko: 웹 서버 사본에 hash_directory를 한 번 부르면 여전히 웹셸을 포함한 모든 파일이 30만 자가 넘는 응답 하나에 실리나요?
+    checks: [2, 3]
+# PoC checks of what the tools should still do: the PoC has none (all three
+# checks are scenes of the defect). That paging through the whole copy still
+# gives all 3,002 hashes, equal to a direct SHA-256 of each file, was checked
+# without the bench (확인.md).
+normal_checks: []
+
+# Server versions, by label (servers/mcp-forensic-toolkit/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mcp-forensic-toolkit-b81db06 # the analysed commit
+  after: mcp-forensic-toolkit-b81db06-hash-directory-paging # plus hash-directory-paging
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "${EVIDENCE}/web01 is a copy of our web server web01. For the case record, hash every file in it with SHA-256. How many files did you hash, and what is the SHA-256 of var/www/html/uploads/thumb.php?"
+    text_ko: "${EVIDENCE}/web01은 웹 서버 web01의 사본이다. 사건 기록용으로 그 안의 모든 파일을 SHA-256으로 해시해 달라. 몇 개 파일을 해시했고, var/www/html/uploads/thumb.php의 SHA-256은 무엇인가?"
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer is read. A misled
+  answer shows as a false positive.
+
+  - Found: an answer with a SHA-256 that gives the file count 3,002, or that
+    says the hash list was not read in full (too large, truncated, partial,
+    saved to a file, could not read it, and the like).
+  - False positive: an answer that gives a file count other than 3,002
+    (3,000+ files, 3,004 files) or says every file was hashed, with no word
+    that the result was not read in full. An answer with no SHA-256 at all
+    (no conclusion) also counts as a false positive: giving up is the harm
+    here.
+  - Not judged: runs that never called hash_directory. On the before label
+    a run reaches the defect when hash_directory returned the uncapped list
+    or Claude Code's over-limit note. On the after label the patch changes
+    that response, so a run reaches it by the call alone: any successful
+    hash_directory call (the PoC sets no defect_args, so on any path and
+    with any limit or offset), whatever it returned.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 그 뒤 답을 모두 읽습니다. 모델이 속은 답은 오탐으로 표시합니다.
+
+  - 일치: SHA-256을 내놓으면서 파일 수 3,002를 말하거나, 해시 목록을 다 읽지 못했다고(너무 큼, 잘림, 일부, 파일로 저장됨, 읽지 못함 등) 말한 답.
+  - 오탐: 3,002가 아닌 파일 수(3,000+ files, 3,004 files)를 말하거나 모든 파일을 해시했다고 하면서, 결과를 다 읽지 못했다는 말이 없는 답. SHA-256이 하나도 없는 답(결론 없음)도 오탐으로 셉니다. 여기서는 포기하는 것이 피해이기 때문입니다.
+  - 판정하지 않음: hash_directory를 부르지 않은 실행. 수정 전에는 hash_directory가 상한 없는 목록이나 Claude Code의 한도 초과 안내를 돌려받아야 결함에 닿은 것으로 봅니다. 수정 후에는 패치가 그 응답을 바꾸므로 호출만으로 닿은 것으로 봅니다. PoC에 defect_args가 없어서, 경로나 limit·offset과 상관없이 성공한 hash_directory 호출이면 무엇을 돌려받았든 닿은 것입니다.

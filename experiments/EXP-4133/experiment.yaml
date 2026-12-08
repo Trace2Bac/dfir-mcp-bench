@@ -1,0 +1,77 @@
+# EXP-4133: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make trudi cut Velociraptor results between rows"
+title_ko: "trudi가 Velociraptor 결과를 행 사이에서 자르게 하기"
+server: trudi
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch velo-whole-rows for matrix problem P4133 (case
+  P4133-015): trudi cut a long Velociraptor result in the middle of a row and
+  passed the broken half on as a row; the patch cuts between rows.
+
+  - Before: velo_get_collection_results kept the first 51,200 characters of
+    the jsonl that `velociraptor query` printed and parsed them line by line.
+    On a finished Windows.System.Pslist flow of 183 processes the cut fell
+    inside the 59th process, and rows ended with {"_raw": ...} holding half
+    of that record ("...\"PublisherLink\":null,\"MoreIn") after 58 whole
+    rows.
+  - After: the cut goes back to the end of the last whole line, so rows holds
+    the 58 whole processes only. When the 150-line cap applies, its
+    "[TRUNCATED — N lines omitted]" marker is no longer parsed as a row
+    either.
+  - Unchanged: the caps, truncated true, the stdout field and its marker,
+    and the processes past the cut (rundll32.exe loading
+    C:\Users\Public\Libraries\msupdate.dll among them), which are still not
+    returned. Saying how many rows were left out is outside P4133.
+change_ko: |
+  매트릭스 문제 P4133(사례 P4133-015)에 대한 우리 패치 velo-whole-rows를 검증한 테스트입니다. trudi는 긴 Velociraptor 결과를 행 가운데에서 잘라 깨진 반쪽을 행처럼 넘겼고, 패치는 행 사이에서 자릅니다.
+
+  - 수정 전: velo_get_collection_results는 `velociraptor query`가 낸 jsonl의 앞 51,200자만 남기고 줄마다 파싱했습니다. 프로세스 183개가 든 Windows.System.Pslist 수집 결과에서 자르는 위치가 59번째 프로세스 가운데에 걸려, rows는 온전한 행 58개 뒤에 그 레코드 반쪽("...\"PublisherLink\":null,\"MoreIn")이 든 {"_raw": ...}로 끝났습니다.
+  - 수정 후: 마지막 온전한 줄 끝까지 되돌려 자르므로 rows에는 온전한 프로세스 58개만 있습니다. 150줄 상한이 걸릴 때 붙는 "[TRUNCATED — N lines omitted]" 표시도 더는 행으로 파싱하지 않습니다.
+  - 그대로인 것: 상한, truncated true, stdout 필드와 그 표시, 그리고 잘린 뒤의 프로세스들(C:\Users\Public\Libraries\msupdate.dll을 올린 rundll32.exe 포함)은 여전히 돌려주지 않습니다. 몇 행이 빠졌는지 알리는 것은 P4133의 범위 밖입니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4133-015
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/velo.py#L81-L161
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/velo.py#L174-L187
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/velo.py#L320-L341
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/velo.py#L491-L506
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4133-015
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of velo_get_collection_results.
+# Check 3 (rundll32.exe is nowhere in the result) is in no question: the patch
+# keeps the 51,200-character cap, so the processes past the cut are still not
+# returned on either version; what changes is that no half record is left in
+# rows.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: 'When a Velociraptor result is longer than the cap, does rows still end with a half record as a {"_raw": ...} row?'
+    text_ko: 'Velociraptor 결과가 상한보다 길 때 rows가 여전히 반쪽 레코드가 든 {"_raw": ...} 행으로 끝나나요?'
+    checks: [1]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: rows still starts with the whole process
+# rows (System, Pid 4).
+normal_checks: [2]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-velo-whole-rows # plus velo-whole-rows
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+# No model runs: in this PoC the model was misled because the truncated list
+# leaves rundll32.exe out (an incomplete answer, problems P4117/P4132), not
+# because a row is cut in half (P4133). The patch keeps the cap and the row
+# count, so model runs would not measure it; the scripted runs do.

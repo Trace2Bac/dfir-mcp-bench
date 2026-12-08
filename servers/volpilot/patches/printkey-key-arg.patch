@@ -1,0 +1,100 @@
+diff --git a/mcp_server.py b/mcp_server.py
+index 6d109ea..1d22bb8 100644
+--- a/mcp_server.py
++++ b/mcp_server.py
+@@ -2500,18 +2500,35 @@ def windows_registry_hivescan() -> dict:
+ 
+ 
+ @mcp.tool()
+-def windows_registry_printkey() -> dict:
++def windows_registry_printkey(key: str = "", recurse: bool = False, hive_offset: str = "") -> dict:
+     """
+     Run the registry.printkey plugin to print registry keys, subkeys,
+-    and values from loaded registry hives.
++    and values from loaded registry hives. Without a key it lists only
++    the first level under each hive's root; pass key to read a specific
++    key such as a Run key.
+ 
+     Use this tool when the user asks about:
+     - Registry key values or data for a specific path
+     - Contents of Run/RunOnce keys (persistence mechanisms)
+     - Installed software, services, or startup entries in the registry
+-    - Specific registry paths like HKLM\\SYSTEM\\CurrentControlSet\\Services
++    - Specific registry paths like HKLM\\SYSTEM\\ControlSet001\\Services
+     - Registry-based forensic artifacts (MRU lists, typed URLs, etc.)
+ 
++    Arguments:
++    - key (optional, default ""): path of the key to read, relative to
++      the hive root, without HKLM\\SOFTWARE or HKLM\\SYSTEM in front
++      (e.g. "Microsoft\\Windows\\CurrentVersion\\Run" in the SOFTWARE
++      hive, "ControlSet001\\Services" in the SYSTEM hive). It is looked
++      up in every hive (or only the one given by hive_offset); a hive
++      without it gives one row with that path and Name null. Empty lists
++      the first level under each hive's root.
++    - recurse (optional, default False): also list every subkey below the
++      key, and their values. Without a key this walks whole hives and can
++      be very large.
++    - hive_offset (optional, default ""): the Offset of one hive from
++      windows_registry_hivelist (hex like "0xc001f0c1e000" or decimal), to
++      read only that hive. Empty reads every hive.
++
+     Returns a dict with:
+     - "plugin": "registry.printkey"
+     - "results": list of dicts, each containing:
+@@ -2527,17 +2544,21 @@ def windows_registry_printkey() -> dict:
+         "Volatile": whether the key is volatile/memory-only (bool)
+ 
+     Forensic context:
+-    - Persistence keys: HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run,
+-      HKLM\\SYSTEM\\CurrentControlSet\\Services — check for malware entries
++    - Persistence keys: key="Microsoft\\Windows\\CurrentVersion\\Run" and
++      "...\\RunOnce" (SOFTWARE and each user's NTUSER.DAT),
++      key="ControlSet001\\Services" (SYSTEM) — check for malware entries
+     - Last Write Time indicates when the key was last modified, useful
+       for timeline analysis and correlating with process activity
+     - Volatile keys (Volatile=true) exist only in memory and are lost on
+       reboot; malware may use these to avoid on-disk evidence
+     - Use windows_registry_hivelist first to identify hive offsets, then
+-      this tool to explore specific keys within those hives
++      this tool with hive_offset and key to explore specific keys within
++      those hives
+     - The memory image is read-only evidence; this tool does not modify it
+     """
+-    return session.run_plugin("registry.printkey")
++    return session.run_plugin(
++        "registry.printkey", key=key, recurse=recurse, hive_offset=hive_offset
++    )
+ 
+ 
+ @mcp.tool()
+diff --git a/plugins/registry.py b/plugins/registry.py
+index 2d8c9eb..f1838a9 100644
+--- a/plugins/registry.py
++++ b/plugins/registry.py
+@@ -41,9 +41,23 @@ def run_userassist(session: Session) -> dict:
+     return {"plugin": "registry.userassist", "results": parse_treegrid(treegrid)}
+ 
+ 
+-def run_printkey(session: Session) -> dict:
+-    """Run windows.registry.printkey and return registry keys and values."""
+-    treegrid = run_plugin(session, printkey.PrintKey)
++def run_printkey(session: Session, key: str = "", recurse: bool = False, hive_offset: str = "") -> dict:
++    """Run windows.registry.printkey and return registry keys and values.
++
++    key: path below the hive root to start from; empty starts at the root.
++    recurse: also walk every subkey below the start key.
++    hive_offset: one hive's offset (hex or decimal); empty reads every hive.
++    All three are always set, so a previous call's values (the context and
++    its saved config are shared across calls) never carry over.
++    """
++    try:
++        offset = int(hive_offset, 0) if hive_offset.strip() else None
++    except ValueError:
++        raise ValueError(
++            f"hive_offset must be a hive Offset from windows_registry_hivelist, such as 0xc001f0c1e000, not {hive_offset!r}"
++        ) from None
++    extra = {"key": key.strip().strip("\\") or None, "recurse": bool(recurse), "offset": offset}
++    treegrid = run_plugin(session, printkey.PrintKey, extra_config=extra)
+     return {"plugin": "registry.printkey", "results": parse_treegrid(treegrid)}
+ 
+ 

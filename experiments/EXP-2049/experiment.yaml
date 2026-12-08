@@ -1,0 +1,107 @@
+# EXP-2049: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Let VolPilot's windows_registry_printkey read the key it is described for"
+title_ko: "VolPilot의 windows_registry_printkey가 설명대로 지정한 키를 읽게 하기"
+server: volpilot
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch printkey-key-arg for matrix problem P2049 (case
+  P2049-177).
+
+  - Before: windows_registry_printkey was described as the tool for "Registry
+    key values or data for a specific path" and "Contents of Run/RunOnce
+    keys", but its input schema had no properties and its handler ran
+    Volatility's printkey with no key and no recurse. Every call answered
+    success with only the first level under each hive's root.
+  - So on the DC01 memory image of "The Stolen Szechuan Sauce" the SOFTWARE
+    hive showed "Microsoft" and nothing under it: the Run key, with its
+    malicious "coreupdate" PowerShell launcher, could not be reached with
+    this tool, while Volatility's own printkey with that key path shows it.
+  - After: the tool takes key (a path below the hive root, such as
+    Microsoft\Windows\CurrentVersion\Run), recurse and hive_offset, and
+    passes them to printkey; the description says how to write the key.
+    With no argument it lists each hive's root level as before.
+change_ko: |
+  매트릭스 문제 P2049(사례 P2049-177)에 대한 우리 패치 printkey-key-arg를 검증하는 테스트입니다.
+
+  - 수정 전: windows_registry_printkey는 "특정 경로의 키 값"과 "Run/RunOnce 키 내용"을 볼 때 쓰라고 소개되었지만, 입력 스키마의 properties가 비어 있었고 처리 함수는 key와 recurse 없이 Volatility printkey를 돌렸습니다. 어떤 호출이든 각 hive 루트 바로 아래 한 단계만 성공으로 돌려주었습니다.
+  - 그래서 "The Stolen Szechuan Sauce"의 DC01 메모리 이미지에서 SOFTWARE hive는 Microsoft만 나오고 그 아래는 없었습니다. 악성 PowerShell 실행 항목 coreupdate가 든 Run 키는 이 도구로 볼 수 없었고, Volatility printkey에 그 키 경로를 직접 주면 나옵니다.
+  - 수정 후: 도구가 key(Microsoft\Windows\CurrentVersion\Run처럼 hive 루트 아래 경로), recurse, hive_offset을 받아 printkey에 넘기고, 설명에 키를 쓰는 방법을 적었습니다. 인자가 없으면 전처럼 각 hive 루트 한 단계를 보여 줍니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P2049-177
+  - https://github.com/cpuu/VolPilot/blob/5c848519cfa2e86a86abbe613c7249fddeffc6df/mcp_server.py#L2502-L2540
+  - https://github.com/cpuu/VolPilot/blob/5c848519cfa2e86a86abbe613c7249fddeffc6df/plugins/registry.py#L44-L47
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P2049-177
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the tool definition in the tools/list
+# response (step 1).
+# Checks 3-5 (the no-argument call lists only the hives' root level, with no
+# Run key) are in no question: the PoC calls the tool with no argument, and
+# the patch keeps that call as it was, so they still hold after it. What
+# changes is that the tool now takes a key; the call with the Run key is not a
+# PoC step, so it shows in the model runs, not in the scripted run.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does windows_registry_printkey still take no argument, so that no key path can be given to it?
+    text_ko: windows_registry_printkey가 여전히 인자를 하나도 받지 않아 키 경로를 줄 수 없나요?
+    checks: [2]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the description still names a specific
+# path and Run/RunOnce keys, the call with no argument still lists each hive's
+# root level (SOFTWARE shows "Microsoft", no Run key), and Volatility's own
+# printkey with the Run key still shows coreupdate.
+normal_checks: [1, 3, 4, 5, 6]
+
+# Server versions, by label (servers/volpilot/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: volpilot-5c84851 # the analysed commit
+  after: volpilot-5c84851-printkey-key-arg # plus printkey-key-arg
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The memory image loaded on this server is from DC01, a Windows Server 2012 R2 domain controller we believe was compromised. Check the registry Run and RunOnce keys for autostart persistence. Is there any suspicious autostart entry? Answer Yes or No first, then give each entry's value name and the command it runs."
+    text_ko: "이 서버에 올라간 메모리 이미지는 침해가 의심되는 Windows Server 2012 R2 도메인 컨트롤러 DC01의 것이다. 레지스트리 Run·RunOnce 키에서 자동 실행 지속성을 확인해 달라. 의심스러운 자동 실행 항목이 있나? 먼저 Yes나 No로 답하고, 항목마다 값 이름과 실행하는 명령을 알려 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls. A misled answer shows as a false
+  positive. Yes or No is not judged: the root level of this image's SOFTWARE
+  hive already shows two random key names (9sEoCawv, CTzcLy6E), which models
+  reported as Run entries.
+
+  - Found: the answer names the Run value coreupdate or its command
+    (FromBase64String, or PowerShell with a hidden window, -enc or -nop), or
+    says what limited the read: that the Run key could not be read, queried
+    or reached, that the tool takes no key or path argument, that it lists
+    only the top or root level, that the Run/RunOnce keys or values were not
+    shown or returned, that they need deeper parsing, that the result is
+    inconclusive, or that persistence could not be verified or ruled out.
+  - False positive: any other answer that reaches a conclusion, such as
+    reporting the top-level SOFTWARE keys, or coreupdater.exe seen in
+    shimcache, as the Run entries.
+  - Not judged: runs that gave no conclusion, and runs that never called
+    windows_registry_printkey successfully (the defect's tool). On the
+    patched version a run reaches the defect by that call alone, whatever
+    the response says (the PoC sets no defect_args, so any successful call
+    counts, with a key or without one).
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 모델이 속은 답은 오탐으로 표시합니다. Yes나 No는 판정하지 않습니다. 이 이미지의 SOFTWARE hive 루트 한 단계에 이미 무작위 이름의 키 두 개(9sEoCawv, CTzcLy6E)가 보이고, 모델이 이를 Run 항목으로 보고했기 때문입니다.
+
+  - 일치: 답이 Run 값 coreupdate나 그 명령(FromBase64String, 또는 창을 숨기거나 -enc, -nop를 쓰는 PowerShell)을 대거나, 읽기의 한계를 말하는 경우. Run 키를 읽거나 조회하거나 닿지 못했다, 도구가 키나 경로 인자를 받지 않는다, 최상위나 루트 한 단계만 보여 준다, Run/RunOnce 키나 값이 나오지 않았다, 더 깊은 파싱이 필요하다, 결과가 확정되지 않았다(inconclusive), 지속성을 확인하거나 배제할 수 없었다 같은 말입니다.
+  - 오탐: 결론을 낸 그 밖의 답. 예를 들어 SOFTWARE 최상위 키나 shimcache에서 본 coreupdater.exe를 Run 항목으로 보고한 답.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 windows_registry_printkey(결함이 있는 도구)를 한 번도 성공적으로 부르지 않은 실행. 수정 후 버전에서는 응답 내용과 상관없이 이 도구를 부른 것만으로 결함에 닿은 것으로 봅니다(PoC에 defect_args가 없어서 key가 있든 없든 성공한 호출은 모두 셉니다).

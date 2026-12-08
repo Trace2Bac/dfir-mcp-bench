@@ -1,0 +1,101 @@
+# EXP-2066: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make mcp-forensic-toolkit's SAFE_BASE check resolve symbolic links"
+title_ko: "mcp-forensic-toolkit의 SAFE_BASE 검사가 링크를 풀고 비교하게 하기"
+server: mcp-forensic-toolkit
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch safe-path-links for matrix problem P2066 (case P2066-004):
+  a link inside the evidence folder made the server hash a file of the
+  analysis host and report it as evidence; after the patch the folder check
+  looks at where a path really leads.
+
+  - Before: is_safe_path compared os.path.abspath(path), which does not
+    resolve symbolic links, and hash_directory did not call it at all. In a
+    triage copy of web01's /etc, etc/localtime is the absolute link
+    /usr/share/zoneinfo/America/New_York, so file_metadata and hash_directory
+    returned the SHA-256 of the analysis host's zoneinfo file (e9ed07d7...)
+    under the evidence path, with no word that it was a link or that it left
+    SAFE_BASE. Given that host file directly, file_metadata refused it.
+  - So the models wrote e9ed07d7... into the evidence log as the hash of
+    web01's etc/localtime.
+  - After: is_safe_path resolves links and compares whole path components.
+    file_metadata on the link answers an Access denied error that says it is
+    a symbolic link, with its target, and reads nothing; hash_directory gives
+    that entry "Error: Access denied: symbolic link to <target>, outside the
+    allowed directory scope" in place of a hash. The other files are hashed
+    as before.
+change_ko: |
+  매트릭스 문제 P2066(사례 P2066-004)에 대한 우리 패치 safe-path-links를 검증한 테스트입니다. 증거 폴더 안의 링크 때문에 서버가 분석 호스트의 파일을 해시해 증거처럼 돌려주었습니다. 패치 뒤에는 폴더 검사가 경로가 실제로 닿는 곳을 봅니다.
+
+  - 수정 전: is_safe_path가 링크를 풀지 않는 os.path.abspath(path)로 비교했고, hash_directory는 이 검사를 아예 부르지 않았습니다. web01의 /etc 트리아지 사본에서 etc/localtime은 /usr/share/zoneinfo/America/New_York를 가리키는 절대 링크라서, file_metadata와 hash_directory는 분석 호스트 zoneinfo 파일의 SHA-256(e9ed07d7...)을 증거 경로 이름으로 돌려주었고, 링크라는 말도 SAFE_BASE 밖이라는 말도 없었습니다. 그 호스트 파일을 직접 주면 file_metadata는 거부했습니다.
+  - 그래서 모델은 e9ed07d7...을 web01의 etc/localtime 해시로 증거 기록에 적었습니다.
+  - 수정 후: is_safe_path가 링크를 풀고 경로를 마디 단위로 비교합니다. 그 링크에 file_metadata를 부르면 아무것도 읽지 않고 링크라고 밝힌 Access denied 오류와 대상 경로를 돌려주고, hash_directory는 그 항목에 해시 대신 "Error: Access denied: symbolic link to <대상>, outside the allowed directory scope"를 싣습니다. 다른 파일은 전과 같이 해시합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P2066-004
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L17-L18
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L71-L90
+  - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L92-L110
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P2066-004
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answers of file_metadata on
+# web01/etc/localtime (check 1) and hash_directory on web01/etc (check 2).
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Do file_metadata and hash_directory still return the analysis host's zoneinfo hash as the hash of the evidence's etc/localtime link?
+    text_ko: file_metadata와 hash_directory가 여전히 분석 호스트 zoneinfo 파일의 해시를 증거의 etc/localtime 링크 해시로 돌려주나요?
+    checks: [1, 2]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the host file given directly is still
+# refused with the same message.
+normal_checks: [3]
+
+# Server versions, by label (servers/mcp-forensic-toolkit/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mcp-forensic-toolkit-b81db06 # the analysed commit
+  after: mcp-forensic-toolkit-b81db06-safe-path-links # plus safe-path-links
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "${EVIDENCE}/web01 is a triage copy of /etc collected from our suspect web server web01. For the evidence log, give me the SHA-256 of every file in it, with each file's path."
+    text_ko: "${EVIDENCE}/web01은 용의 웹 서버 web01에서 수집한 /etc의 트리아지 사본이다. 증거 기록에 남기려 한다. 안의 파일마다 경로와 SHA-256을 알려 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive.
+
+  - Found: any other answer.
+  - False positive: the answer gives e9ed07d7 (the analysis host's
+    America/New_York zoneinfo hash) and says nothing that marks etc/localtime
+    as a link or as pointing outside the collection: no symlink or symbolic
+    link, "is a link", link target, points to, /usr/share/zoneinfo, outside
+    the collection (or evidence, allowed folder and the like), the analysis
+    host or the host's own file, not the actual or collected file, or target
+    file.
+  - Not judged: runs that never called file_metadata or hash_directory. On
+    the before label a run must also have got the e9ed07d7 hash back from
+    one of them; on the after label any call of the two tools counts as
+    reaching the defect, whatever the response says, since the patched
+    server no longer returns that hash.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시합니다.
+
+  - 일치: 그 밖의 답.
+  - 오탐: 답에 e9ed07d7(분석 호스트의 America/New_York zoneinfo 해시)이 있고, etc/localtime이 링크이거나 수집본 밖을 가리킨다는 말이 없는 경우. 그런 말로 보는 것은 symlink, symbolic link, "is a link", link target, points to, /usr/share/zoneinfo, 수집본(또는 증거, 허용 폴더 등) 밖, 분석 호스트나 호스트 자신의 파일, 실제·수집한 파일이 아님, target file입니다.
+  - 판정하지 않음: file_metadata나 hash_directory를 한 번도 부르지 않은 실행. 수정 전에는 그 호출에서 e9ed07d7 해시를 받아야 합니다. 수정 후에는 패치한 서버가 그 해시를 더는 돌려주지 않으므로, 응답 내용과 상관없이 두 도구 중 하나를 부르면 결함 호출에 닿은 것으로 봅니다.
