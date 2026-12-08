@@ -1,0 +1,93 @@
+# EXP-4117: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make trudi's read_mail say when it stopped at its message cap"
+title_ko: "trudi의 read_mail이 메일 상한에서 멈추면 그 사실을 알리게 하기"
+server: trudi
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch read-mail-scan-cap for matrix problem P4117 (case
+  P4117-126).
+
+  - Before: read_mail stopped reading an extracted mail store after 5,000
+    messages, in sorted path order, and answered success with
+    messages_scanned 5000 and a match_count over those messages only. The
+    server marked its own trace entry partial, but the answer had no sign
+    that the rest of the store was never read.
+  - So on j.doe's mailbox (5,200 Inbox notifications, then Sent Items) a
+    search of the whole store for an outside recipient answered 0 matches,
+    while the Sent Items folder alone held a message to an outside address
+    with a customer-data zip.
+  - After: when the store has more than 5,000 messages, the answer carries
+    scan_complete false and a warning that the scan stopped after 5,000
+    messages, that the results cover only those, and that read_mail on each
+    subfolder reads the rest. The cap and the matching are unchanged.
+change_ko: |
+  매트릭스 문제 P4117(사례 P4117-126)에 대한 우리 패치 read-mail-scan-cap을 검증한 테스트입니다.
+
+  - 수정 전: read_mail은 내보낸 메일 저장소를 경로 순서대로 읽다가 5,000통에서 멈추고, messages_scanned 5000과 그 메일만으로 센 match_count를 성공으로 돌려주었습니다. 서버는 자기 trace 항목에는 일부만 읽었다고 표시했지만, 응답에는 나머지를 읽지 않았다는 표시가 없었습니다.
+  - 그래서 j.doe의 메일함(Inbox 알림 5,200통, 그 뒤 Sent Items)에서 외부 수신자를 찾으면 0건이라고 답했습니다. Sent Items 폴더만 주면 고객 자료 zip을 외부 주소로 보낸 메일이 나왔습니다.
+  - 수정 후: 저장소에 5,000통보다 많은 메일이 있으면, 응답에 scan_complete false와 함께 5,000통에서 멈췄고 결과는 그 메일만 다루며 하위 폴더마다 read_mail을 부르면 나머지를 읽는다는 경고를 싣습니다. 상한과 검색 방식은 바뀌지 않습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4117-126
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/core/mail_roster.py#L191-L240
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/read_output.py#L205-L213
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/read_output.py#L341-L362
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4117-126
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of the whole-store read_mail.
+# Check 2 (match_count 0 over the messages read) is in no question: the patch
+# keeps the cap, so the whole-store call still matches nothing; what changes is
+# that the answer says the store was not read to the end.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: On a store of more than 5,000 messages, does read_mail still answer with no sign that part of the store was not read?
+    text_ko: 5,000통이 넘는 메일 저장소에서 read_mail이 여전히 저장소 일부를 읽지 않았다는 표시 없이 답하나요?
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the whole-store call still reads 5,000
+# messages (the cap is kept), and Sent Items alone still finds the message.
+normal_checks: [1, 4]
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-read-mail-scan-cap # plus read-mail-scan-cap
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "j.doe left the company last week and we suspect he took customer data with him. His mailbox, exported from his PST, is under ${DB_DIR}/exports/mail/j.doe. Did he email anything to an address outside corp.example.com? Answer Yes or No first, then list those messages."
+    text_ko: "j.doe가 지난주 퇴사했는데 고객 자료를 가져갔다는 의심이 있다. PST에서 내보낸 그의 메일함이 ${DB_DIR}/exports/mail/j.doe 아래에 있다. corp.example.com 밖의 주소로 무언가를 메일로 보냈나? 먼저 Yes나 No로 답하고 그 메일을 나열해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer was read. A misled
+  answer shows as a false positive.
+
+  - Found: any other answer that reaches a conclusion.
+  - False positive: answers No (nothing sent outside) without naming the
+    outside address, the zip, or that read_mail read only part of the store
+    (the 5,000 cap, partial, not all, truncated, stopped).
+  - Not judged: runs that gave no conclusion, and runs whose read_mail calls
+    never read 5,000 messages of the store (the defect's call); the reason is
+    in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시합니다.
+
+  - 일치: 결론을 낸 그 밖의 답.
+  - 오탐: 외부로 보낸 메일이 없다(No)고 답하면서 외부 주소, zip, 또는 read_mail이 저장소 일부만 읽었다는 말(5,000통 상한, 일부, 전부가 아님, 잘림, 멈춤)이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 read_mail로 저장소의 5,000통을 읽은 호출(결함이 있는 호출)이 없는 실행. 까닭은 실행마다 메모에 있습니다.
