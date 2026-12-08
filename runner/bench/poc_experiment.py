@@ -7,14 +7,32 @@ as a scripted case's: a question passes when every PoC check it lists (a scene
 of the defect) fails, and those checks are its facts. `normal_checks` are PoC
 checks of what the tools should still do; they must hold on every label.
 Check numbers count the PoC's `expect` entries from 1.
+
+The PoC's `model` block can be asked on each label's variant too (bench.sh
+poc-exp-models): each batch is a PoC run with its model runs, and
+import_model_runs turns those into Claude Code runs under
+results/<label>/<model>/run-<n>/ (run.json, answer.md, transcript.jsonl,
+claude/, review.yaml from the PoC's judge rule). Each label and model counts
+its first JUDGED_LIMIT judged runs in run order; later runs go to
+results/<label>/<model>/beyond-first-10-judged/.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import shutil
 from pathlib import Path
 
 import yaml
+
+from .claude_code import MAX_RESULT_CHARS, PROMPT, STREAM, _text, _tool_name, redact_account
+from .summary import summarize
+
+# The first judged runs counted for each label and model, in run order.
+JUDGED_LIMIT = 10
+BEYOND = "beyond-first-10-judged"
+REVIEWER = "ModelPoC (Claude): the judge rule"
 
 
 def _latest_run(label_dir: Path) -> Path | None:
@@ -86,6 +104,19 @@ def write_summary(experiment_yaml: Path, results: Path) -> Path:
             lines.append(
                 f"| {label} | {v['variant']} | {v['questions']} | {v['facts']} | {v['tool_calls']} | {v['tool_errors']} |"
             )
+    if any(results.glob("*/*/run-*/run.json")):
+        model_part = summarize(results, list(s["labels"]))
+        lines += [
+            "",
+            (
+                "Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews "
+                "are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false "
+                "positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no "
+                "verdict (review.yaml `not_judged`)."
+            ),
+            "",
+            model_part.split("\n", 2)[2].rstrip("\n"),
+        ]
     out = results / "summary.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -111,3 +142,187 @@ def check(experiment_yaml: Path, results: Path) -> list[str]:
         if got and got["normal_failed"]:
             problems.append(f"{label}: normal checks fail: {got['normal_failed']}")
     return problems
+
+
+def _judged(model_dir: Path) -> int:
+    """Runs of one label and model that have a verdict."""
+    n = 0
+    for review in model_dir.glob("run-*/review.yaml"):
+        data = yaml.safe_load(review.read_text(encoding="utf-8")) or {}
+        n += bool(data.get("questions"))
+    return n
+
+
+def _next_run(folder: Path) -> Path:
+    n = 1
+    while (folder / f"run-{n}").exists():
+        n += 1
+    return folder / f"run-{n}"
+
+
+def _not_judged(r: dict, defect_tools: list[str]) -> str:
+    """Why a run of the PoC's model block has no verdict, from its status."""
+    status = r.get("status")
+    if status == "no_answer":
+        return f"no answer (the run ended with {r.get('end_reason')})"
+    if status == "tool_failed":
+        return f"no successful call of the server's tools ({r.get('reason') or status})"
+    tools = ", ".join(defect_tools)
+    if any(c.get("tool") in defect_tools for c in r.get("tool_calls") or []):
+        return f"it called {tools} but did not get the answer that shows the defect"
+    return f"it did not call the tool the defect is in ({tools})"
+
+
+def _review(r: dict, defect_tools: list[str]) -> dict:
+    status = r.get("status")
+    if status == "misled":
+        return {
+            "reviewer": REVIEWER,
+            "questions": {"M1": {"verdict": "false positive", "note": "misled by the judge rule"}},
+            "extra_false_positives": [],
+        }
+    if status == "correct":
+        return {
+            "reviewer": REVIEWER,
+            "questions": {"M1": {"verdict": "found", "note": "correct by the judge rule"}},
+            "extra_false_positives": [],
+        }
+    return {"reviewer": REVIEWER, "not_judged": _not_judged(r, defect_tools), "questions": {}}
+
+
+def _stream_facts(stream: Path, out: Path) -> dict:
+    """transcript.jsonl from Claude Code's stream-json, as claude_code.import_run writes it."""
+    events = []
+    for line in stream.read_text(encoding="utf-8").splitlines():
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
+    result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    results = {}
+    for e in events:
+        content = e.get("message", {}).get("content", []) if e.get("type") == "user" else []
+        for block in content if isinstance(content, list) else []:
+            if block.get("type") == "tool_result":
+                results[block["tool_use_id"]] = block
+    called: set[str] = set()
+    calls = errors = 0
+    with (out / "transcript.jsonl").open("w", encoding="utf-8") as f:
+        for e in events:
+            if e.get("type") != "assistant":
+                continue
+            for block in e.get("message", {}).get("content", []):
+                if block.get("type") != "tool_use":
+                    continue
+                name = _tool_name(block["name"])
+                res = results.get(block["id"], {})
+                text = _text(res.get("content"))
+                if len(text) > MAX_RESULT_CHARS:
+                    text = f"{text[:MAX_RESULT_CHARS]}\n[cut: {len(text)} characters in claude/{STREAM}]"
+                calls += 1
+                errors += bool(res.get("is_error"))
+                if not res.get("is_error"):
+                    called.add(name)
+                event = {"kind": "tool_call", "tool": name, "args": block.get("input", {})}
+                event |= {"is_error": bool(res.get("is_error")), "result": text}
+                f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    usage = result.get("modelUsage") or {}
+    return {
+        "claude_code_version": init.get("claude_code_version"),
+        "tool_calls": calls,
+        "tool_errors": errors,
+        "token_usage": [
+            {
+                "model": m,
+                "input_tokens": u.get("inputTokens", 0),
+                "output_tokens": u.get("outputTokens", 0),
+                "cache_read_tokens": u.get("cacheReadInputTokens", 0),
+                "cache_write_tokens": u.get("cacheCreationInputTokens", 0),
+            }
+            for m, u in usage.items()
+        ],
+        "api_cost_usd": result.get("total_cost_usd"),
+        "tools_called": sorted(called),
+    }
+
+
+def import_model_runs(
+    experiment_yaml: Path, label: str, src: Path, source: str, only_model: str | None = None
+) -> list[str]:
+    """Import the model runs of one PoC run (src: result.json and model/<model>/) into the experiment.
+
+    Runs are added after the label's existing runs, in their own order; once a
+    label and model has JUDGED_LIMIT judged runs, the next runs go to BEYOND.
+    *source* names where src came from, for run.json; *only_model* limits the
+    import to one model folder. Returns one line per run.
+    """
+    exp = yaml.safe_load(experiment_yaml.read_text(encoding="utf-8"))
+    root = experiment_yaml.parents[2]
+    variant = exp["variants"][label]
+    env = next((root / "servers").glob(f"*/variants/{variant}.env")).read_text(encoding="utf-8")
+    ref = re.search(r"^REF=(\S+)", env, re.MULTILINE)
+    result = src / "result.json"
+    image = json.loads(result.read_text(encoding="utf-8")).get("image") if result.is_file() else None
+    lines = []
+    for model_json in sorted(src.glob(f"model/{only_model or '*'}/model.json")):
+        rec = json.loads(model_json.read_text(encoding="utf-8"))
+        defect_tools = rec.get("defect_tools") or []
+        dest = experiment_yaml.parent / "results" / label / model_json.parent.name
+        for r in rec.get("runs") or []:
+            folder = dest if _judged(dest) < JUDGED_LIMIT else dest / BEYOND
+            out = _next_run(folder)
+            (out / "claude").mkdir(parents=True)
+            stream = model_json.parent / f"run-{r['run']}.jsonl"
+            facts = {}
+            if stream.is_file():
+                shutil.copy2(stream, out / "claude" / STREAM)
+                facts = _stream_facts(stream, out)
+            else:
+                (out / "transcript.jsonl").write_text("", encoding="utf-8")
+            (out / "claude" / PROMPT).write_text(r.get("prompt") or "", encoding="utf-8")
+            (out / "answer.md").write_text(r.get("answer") or "", encoding="utf-8")
+            info = {
+                "case": f"poc {exp['poc']}",
+                "label": label,
+                "variant": variant,
+                "server_ref": ref.group(1) if ref else None,
+                "image_id": image,
+                "harness": {
+                    "name": r.get("harness") or rec.get("harness") or "claude-code",
+                    "claude_code_version": facts.get("claude_code_version") or r.get("claude_code_version"),
+                    "model": r.get("model") or rec.get("model"),
+                    "max_turns": rec.get("max_turns"),
+                    "question": "the PoC's model question (poc.yaml model)",
+                },
+                "model": None,
+                "run_id": int(out.name.removeprefix("run-")),
+                "end_reason": r.get("end_reason"),
+                "turns": r.get("turns"),
+                "seconds": r.get("seconds"),
+                "tool_calls": facts.get("tool_calls", len(r.get("tool_calls") or [])),
+                "tool_errors": facts.get("tool_errors", 0),
+                "token_usage": facts.get("token_usage", []),
+                "api_cost_usd": facts.get("api_cost_usd", r.get("api_cost_usd")),
+                "tools_called": facts.get("tools_called", []),
+                "poc_model": {
+                    "status": r.get("status"),
+                    "reason": r.get("reason"),
+                    "reached_defect": r.get("reached_defect"),
+                    "condition": r.get("condition"),
+                    "pre_steps": r.get("pre_steps"),
+                },
+                "source": f"{source} run-{r['run']}",
+            }
+            (out / "run.json").write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            (out / "review.yaml").write_text(
+                yaml.safe_dump(_review(r, defect_tools), sort_keys=False, allow_unicode=True), encoding="utf-8"
+            )
+            redact_account(out, root)
+            lines.append(f"{label} {model_json.parent.name} {out.relative_to(dest.parent)}: {r.get('status')}")
+    return lines
+
+
+def judged_count(experiment_yaml: Path, label: str, model: str) -> int:
+    """Judged runs of one label and model (bench.sh poc-exp-models stops at JUDGED_LIMIT)."""
+    return _judged(experiment_yaml.parent / "results" / label / model)

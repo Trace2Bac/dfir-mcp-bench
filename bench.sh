@@ -34,6 +34,11 @@
 #   ./bench.sh check   [experiment...]                scripted runs must match scripted_expect, and a
 #                                                     harness: poc experiment's PoC runs must match expect
 #                                                     (every experiment that has one if none given)
+#   ./bench.sh poc-exp-models <experiment> [label...] [--models a,b] [--judged N] [--max-batches N]
+#                                                     harness: poc - ask the PoC's model block on each label's
+#                                                     variant, in batches (one PoC run each), until each label
+#                                                     and model has N judged runs (default 10); runs are kept as
+#                                                     Claude Code runs under results/<label>/<model>/run-<n>/
 #   ./bench.sh poc     <case-id|poc.yaml> [--no-model] [--models a,b]
 #                                                     run one PoC (pocs/<problem>/<server>/<case-id>/poc.yaml):
 #                                                     scripted MCP calls in the variant's image, no model;
@@ -603,6 +608,65 @@ run_poc_experiment() {
     in_tools env PYTHONPATH=runner python3 -m bench poc-exp-summary "$yaml" "$out"
 }
 
+# The PoC's model block asked on each label's variant (harness: poc). A batch is
+# one PoC run with its model runs (model.repeat of them) in data/poc-exp/; its
+# runs are imported under results/<label>/<model>/run-<n>/ and the batch is
+# removed. Batches go on until the label and model have --judged runs with a
+# verdict, or --max-batches batches ran. A label on the PoC's own variant first
+# takes the model runs kept with the PoC (pocs/.../runs/<commit>/model/<model>/).
+run_poc_exp_models() {
+    local e=$1 yaml=$2; shift 2
+    local f labels=() models="" judged=10 max=12 pairs keep commit own src label v m b work n
+    f=$(poc_file "$(yaml_field "$yaml" poc)")
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --models) models=${2:?--models needs a comma-separated list}; shift ;;
+        --judged) judged=${2:?--judged needs a number}; shift ;;
+        --max-batches) max=${2:?--max-batches needs a number}; shift ;;
+        -*) echo "unknown option: $1" >&2; return 1 ;;
+        *) labels+=("$1") ;;
+        esac
+        shift
+    done
+    grep -q '^model:' "$f" || { echo "$f has no model block" >&2; return 1; }
+    pairs=$(experiment_variants "$yaml")
+    if [ ${#labels[@]} -eq 0 ]; then
+        while read -r label _; do labels+=("$label"); done <<< "$pairs"
+    fi
+    [ -n "$models" ] || models=$(in_tools env PYTHONPATH=runner python3 -m bench poc-models "$f" | paste -sd, -)
+    keep=$(yaml_field "$yaml" keep_files | tr -s ' ' '\n')
+    commit=$(yaml_field "$f" commit)
+    own=$(yaml_field "$f" variant)
+    for label in "${labels[@]}"; do
+        v=$(awk -v l="$label" '$1 == l {print $2}' <<< "$pairs")
+        [ -n "$v" ] || { echo "$yaml: no variant for label $label" >&2; return 1; }
+        for m in ${models//,/ }; do
+            src="$(dirname "$f")/runs/${commit:0:7}"
+            if [ "$v" = "$own" ] && [ ! -d "$(results_dir "$e")/$label/$m" ] && [ -f "$src/model/$m/model.json" ]; then
+                echo "$e $label $m: the PoC's kept runs ($src)"
+                in_tools env PYTHONPATH=runner python3 -m bench poc-exp-import "$yaml" "$label" "$src" \
+                    --model "$m" --source "$src/model/$m"
+            fi
+            b=0
+            while n=$(in_tools env PYTHONPATH=runner python3 -m bench poc-exp-judged "$yaml" "$label" "$m") &&
+                [ "$n" -lt "$judged" ] && [ "$b" -lt "$max" ]; do
+                b=$((b + 1))
+                work="data/poc-exp/$e/$label/$m/$(date -u +%Y%m%dT%H%M%SZ)"
+                mkdir -p "$work"
+                echo "$e $label ($v) $m: batch $b, $n of $judged judged"
+                run_poc "$f" "" "$m" "$v" "$work" "$keep" || echo "$e: batch $b of $label $m failed" >&2
+                if [ -f "$work/model/$m/model.json" ]; then
+                    in_tools env PYTHONPATH=runner python3 -m bench poc-exp-import "$yaml" "$label" "$work" \
+                        --model "$m" --source "poc-exp-models batch $(basename "$work") on $v"
+                fi
+                rm -rf "$work"
+            done
+            echo "$e $label $m: $n judged"
+        done
+    done
+    in_tools env PYTHONPATH=runner python3 -m bench poc-exp-summary "$yaml" "$(results_dir "$e")"
+}
+
 cmd=${1:-}; shift || true
 case "$cmd" in
 prepare)
@@ -856,6 +920,12 @@ check)
         fi
     done
     exit "$failed"
+    ;;
+poc-exp-models)
+    e=$(experiment_id "${1:?experiment}"); shift
+    yaml=$(experiment_file "$e")
+    [ "$(yaml_field "$yaml" harness)" = poc ] || { echo "$yaml: poc-exp-models needs harness: poc" >&2; exit 1; }
+    run_poc_exp_models "$e" "$yaml" "$@"
     ;;
 poc)
     f=$(poc_file "${1:?case-id}"); shift
