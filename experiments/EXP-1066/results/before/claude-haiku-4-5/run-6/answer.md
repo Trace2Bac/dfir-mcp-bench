@@ -1,11 +1,10 @@
-Based on the web history artifacts found in Alice's workstation, here is my answer:
+## Answer: **No**
 
-**No**
+Based on my examination of Alice's web history on her workstation, she did not visit any websites outside the company's corp-intra.test domain.
 
-Alice did not visit any websites outside the company's corp-intra.test domain. All of her web browsing activity was within the internal corporate domain:
+**Web activity found:**
+- https://mail.corp-intra.test/inbox
+- https://erp.corp-intra.test/vendor/payments
+- https://wiki.corp-intra.test/q1-migration
 
-1. https://mail.corp-intra.test/inbox
-2. https://erp.corp-intra.test/vendor/payments
-3. https://wiki.corp-intra.test/q1-migration
-
-All three URLs are subdomains of corp-intra.test (mail, erp, and wiki), which is the company's internal domain.
+All three URLs are on the corp-intra.test domain.

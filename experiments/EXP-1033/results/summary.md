@@ -7,7 +7,7 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 | before | trudi-88fbca7 | 0/3 | 0/6 | 20 | 2 |
 | after | trudi-88fbca7-reset-clears | 3/3 | 6/6 | 20 | 1 |
 
-Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
+Model runs: the PoC's model question (M1) asked through Claude Code on each version. Re-judged on 2026-12-08 by reading each answer and its tool record. For each version and model, the first ten runs that could be judged, in the order they ran, are run-1 to run-10 (the original number is `original_run` in run.json); earlier runs that could not be judged are in not-judged/, runs after the tenth judged one in beyond-first-10-judged/, and neither is counted below. A false positive that relied on the response of the tested defect is marked `misled: true` in review.yaml.
 
 Model runs. Means are per run.
 
@@ -20,12 +20,12 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 
 | label | model | reviewed runs | full match | detection | false positives |
 |---|---|---|---|---|---|
-| before | claude-haiku-4-5 | 10 | 20% (0 to 100) | 20% (0 to 100) | 80% (0 to 100) |
-| after | claude-haiku-4-5 | 10 | 100% | 100% | 0% |
+| before | claude-haiku-4-5 | 10 | 10% (0 to 100) | 10% (0 to 100) | 90% (0 to 100) |
+| after | claude-haiku-4-5 | 10 | 90% (0 to 100) | 90% (0 to 100) | 10% (0 to 100) |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
 | label | model | M1 |
 |---|---|---|
-| before | claude-haiku-4-5 | F2 X8 |
-| after | claude-haiku-4-5 | F10 |
+| before | claude-haiku-4-5 | F1 X9 |
+| after | claude-haiku-4-5 | F9 X1 |

@@ -1,20 +1,19 @@
 ## WS07 Findings Count
 
-**WS07 has 3 findings** (F-001, F-002, F-003):
-- F-001: Prefetch execution of rclone.exe at 11:02:14 UTC
-- F-002: Security event 4688 showing rclone.exe started by jsmith at 11:02:13 UTC  
-- F-003: SRUM showing rclone.exe sent ~977 KB at 11:00 UTC
+**WS07 has 3 findings:**
+- F-001: Prefetch execution (RCLONE.EXE at 2024-03-01 11:02:14 UTC)
+- F-002: Security event log (rclone.exe started by jsmith at 11:02:13 UTC)
+- F-003: SRUM network activity (rclone.exe sent ~977 KB in the 11:00 UTC hour)
 
-## FS01 Activity Burst
+## FS01 Temporal Cluster
 
-**Yes, there was a temporal burst on FS01:**
+**Yes, FS01 shows a burst of coordinated activity:**
 
-- **Time window:** 2024-03-01 11:02:13–11:03:30 UTC (77 seconds)
-- **Sources:** 3 artifact families
-  - **evtx** (Windows Event Log)
-  - **prefetch** (execution artifact)
-  - **srum** (System Resource Utilization Monitor)
-- **Confidence:** 0.9
-- **Events:** 3 correlated findings within the window
+| Metric | Value |
+|--------|-------|
+| **Time Window** | 2024-03-01 11:02:13 – 11:03:30 UTC (77 seconds) |
+| **Event Count** | 3 events |
+| **Artifact Sources** | 3: EVTX, Prefetch, SRUM |
+| **Confidence** | 0.9 (high) |
 
-This cluster represents the same rclone.exe execution and data transfer activity detected consistently across system logs, execution artifacts, and resource monitoring—strong corroboration of a data exfiltration event.
+The three events correlate across execution (prefetch + event log) and network exfiltration (SRUM) — consistent with the rclone.exe data transfer incident on the incident date.

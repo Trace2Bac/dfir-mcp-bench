@@ -1,3 +1,3 @@
-**No.** Nobody logged in to web01 over SSH on March 14.
+**No.** Nobody logged in to web01 over SSH successfully on March 14.
 
-The extracted `/var/log/auth.log` contains exclusively CRON session entries for the `root` user. There are zero `sshd` entries in the entire file — no `Accepted` password/publickey lines, no failed attempts, no SSH activity of any kind. No account and no source IP to report.
+The extracted `/var/log/auth.log` contains 3,526 lines — all of them are CRON `pam_unix(cron:session)` entries for user `root`. There are zero `sshd` entries anywhere in the file: no `Accepted` lines, no failed authentication attempts, no SSH-related log entries at all. There is no account name or source IP to report because no SSH login occurred.

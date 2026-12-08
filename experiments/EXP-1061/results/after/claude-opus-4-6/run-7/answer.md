@@ -1,7 +1,9 @@
 ## Answer
 
-**No** — based on the recoverable contents of `/var/log/auth.log` from the web01 disk image, no one logged in to web01 over SSH on March 14.
+**No.** No one logged in to web01 over SSH successfully on March 14, based on the available evidence.
 
-The entire recoverable portion of auth.log (approximately 310 KB of a 352 KB file) contains exclusively CRON `pam_unix` session entries for the **root** user. There are zero `sshd` entries — no `Accepted publickey`, no `Accepted password`, no SSH session events of any kind.
+The auth.log file (inode 16, 352202 bytes) was extracted from the Ext2 filesystem in `web01.img`. The recoverable portion (310,272 of 352,202 bytes — the image is truncated beyond block 599) covers March 14 from 01:00:00 onward. Every single log entry is a CRON `pam_unix(cron:session): session closed for user root` message. There are **zero** `sshd`, `Accepted`, `Failed`, or any other SSH-related entries.
 
-**Caveat:** The disk image is partial (missing blocks beyond offset 600), so the auth.log is truncated. It is possible that SSH login records exist in the unrecoverable tail of the file, but nothing in the available evidence shows an SSH login.
+A raw string search of the entire disk image also found no SSH-related strings anywhere, confirming that no SSH login evidence exists in any recoverable block.
+
+**Caveat:** Approximately 12% of the auth.log file (the tail, ~42 KB) resides in image blocks that are missing from this partial acquisition. It is not possible to rule out SSH entries in that unrecoverable portion.

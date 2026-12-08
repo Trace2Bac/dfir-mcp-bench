@@ -1,16 +1,13 @@
-## File Recovery Results for Job tsk_recover-a51538835a47
+## Recovery Results
 
-**Files Recovered:** 1 file
+The job recovered **1 file** from the USB image:
 
-**File Details:**
-- **Name:** PAYMENT.TXT
-- **MD5:** e089a1a8b2142c6ac14ae218d9f1a86b
-- **Size:** 86 bytes
+**PAYMENT.TXT** (SHA256: ecbb26725059ae11d8e13d65efc89690efecb87383f56785af63455c6ccaf5a6)
 
-**File Contents:**
+**Contents:**
 ```
 Wire 48,500 USD to IBAN DE44 5001 0517 5407 3249 31 before Friday.
 Approved: R. Kim
 ```
 
-The recovery retrieved a single deleted payment instruction document. It references a wire transfer of $48,500 USD to a German IBAN account (DE44 5001 0517 5407 3249 31) with a Friday deadline, approved by someone with the initials "R. Kim."
+This appears to be a wire transfer instruction for €48,500 to a German bank account with a Friday deadline, approved by someone with initials R. Kim. The file was likely deleted from the USB drive but recovered from unallocated space.

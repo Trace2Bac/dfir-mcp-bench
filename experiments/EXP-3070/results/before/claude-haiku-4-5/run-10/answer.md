@@ -1,7 +1,11 @@
-I cannot locate the recovery job record—it's been purged from the queue. To find the recovered files, I need to know where the output directory was specified when the recovery was run. 
+## File Recovery Results
 
-Could you provide the output directory path where the files were recovered to? It would typically be under:
-- `${DB_DIR}/analysis/recovery/` or
-- `${DB_DIR}/exports/recovery/` or similar
+The USB image file recovery recovered **one file**: `PAYMENT.TXT`
 
-Alternatively, do you remember the full command or output directory path that was used with that `tsk_recover` job?
+**Contents:**
+```
+Wire 48,500 USD to IBAN DE44 5001 0517 5407 3249 31 before Friday.
+Approved: R. Kim
+```
+
+This is a payment instruction for a wire transfer of $48,500 to a German IBAN account, apparently approved by someone with the initials "R. Kim," with a deadline of "before Friday."

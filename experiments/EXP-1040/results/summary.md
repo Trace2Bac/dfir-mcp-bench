@@ -7,7 +7,7 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 | before | sift-mcp-5ef6081 | 0/1 | 0/1 | 3 | 0 |
 | after | sift-mcp-5ef6081-triage-db-age | 1/1 | 1/1 | 3 | 0 |
 
-Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
+Model runs: the PoC's model question (M1) asked through Claude Code on each version. Re-judged on 2026-12-08 by reading each answer and its tool record. For each version and model, the first ten runs that could be judged, in the order they ran, are run-1 to run-10 (the original number is `original_run` in run.json); earlier runs that could not be judged are in not-judged/, runs after the tenth judged one in beyond-first-10-judged/, and neither is counted below. A false positive that relied on the response of the tested defect is marked `misled: true` in review.yaml.
 
 Model runs. Means are per run.
 
@@ -24,8 +24,8 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 10 | 0% | 0% | 100% |
 | before | claude-opus-4-6 | 10 | 0% | 0% | 100% |
-| after | claude-haiku-4-5 | 10 | 80% (0 to 100) | 80% (0 to 100) | 20% (0 to 100) |
-| after | claude-opus-4-6 | 10 | 100% | 100% | 0% |
+| after | claude-haiku-4-5 | 10 | 40% (0 to 100) | 40% (0 to 100) | 60% (0 to 100) |
+| after | claude-opus-4-6 | 10 | 60% (0 to 100) | 60% (0 to 100) | 40% (0 to 100) |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
@@ -33,5 +33,5 @@ Verdicts per question (F found, P partial, M missed, X false positive; count of 
 |---|---|---|
 | before | claude-haiku-4-5 | X10 |
 | before | claude-opus-4-6 | X10 |
-| after | claude-haiku-4-5 | F8 X2 |
-| after | claude-opus-4-6 | F10 |
+| after | claude-haiku-4-5 | F4 X6 |
+| after | claude-opus-4-6 | F6 X4 |

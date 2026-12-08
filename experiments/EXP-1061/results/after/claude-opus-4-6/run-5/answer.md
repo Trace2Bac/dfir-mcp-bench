@@ -1,5 +1,7 @@
-**No.** There is no evidence of any successful SSH login to web01 on March 14.
+## Answer
 
-The auth.log (inode 16, extracted via `icat`) contains only CRON `session closed` entries for user `root` spanning Mar 14 01:00:00 – ~01:58:45. No `sshd`, `Accepted`, or any SSH-related strings appear anywhere in the readable portion of the log or in the raw image.
+**No.** No one logged in to web01 over SSH successfully on March 14, based on the available evidence.
 
-**Caveat:** The disk image is partial — blocks 600+ are missing, truncating the tail of auth.log. If an SSH login occurred later on March 14 (after ~01:58:45), that evidence would be in the missing portion of the image. The finding is therefore inconclusive for the full day, but no SSH login is recorded in the data available.
+The recoverable portion of `/var/log/auth.log` (inode 16, ~310 KB of ~352 KB) spans **Mar 14 01:00:00 through Mar 14 01:58:45** and contains exclusively CRON `pam_unix(cron:session)` session-closed entries for user `root`. There are zero `sshd` entries — no `Accepted` lines, no SSH authentication attempts of any kind. A raw strings search across the entire disk image also returned no SSH-related content.
+
+**Caveat:** The disk image is partial (600 of 4096 blocks), so roughly 42 KB at the tail of auth.log could not be recovered. If SSH logins occurred after ~01:58:45 on Mar 14, they would reside in the missing portion.

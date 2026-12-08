@@ -1,5 +1,3 @@
 **FIN-WS07**
 
-The SYSTEM hive contains a computer name registry entry of **FIN-WS07**, with a timestamp of 2024-03-15T18:13:20 UTC. 
-
-Notably, this differs from the workstation label FIN-WS12, which may warrant further investigation into evidence chain integrity.
+The SYSTEM hive currently loaded shows the computer name as **FIN-WS07**, not FIN-WS12. This suggests there may be a mismatch between the evidence folder name and the actual computer name recorded in the hive, or the registry server may need to be pointed to a different directory if you intended to analyze FIN-WS12's data.

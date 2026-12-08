@@ -1,3 +1,5 @@
 **FIN-WS07**
 
-The SYSTEM hive from the evidence folder records the computer name as **FIN-WS07** (with a timestamp of 2024-03-15T18:13:20 UTC). Note that this differs from the folder name "FIN-WS12" — this naming discrepancy may be significant for your investigation.
+The SYSTEM hive contains a computer name of **FIN-WS07**, with a timestamp of 2024-03-15T18:13:20 UTC. 
+
+Notably, this differs from the expected workstation identifier (FIN-WS12), which could indicate the hive was imaged from a different system or that the system had been renamed at some point.

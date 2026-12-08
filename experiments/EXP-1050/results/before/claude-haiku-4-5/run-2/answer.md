@@ -1,18 +1,18 @@
-Based on the forensic analysis:
+## WS07 Case Findings
 
-## WS07 Case (IR-2024-0301-WS07)
-**WS07 has 3 findings total.**
+**WS07 has 3 findings** in total for incident IR-2024-0301-WS07.
 
-The first finding shows Prefetch evidence of RCLONE.EXE executing for the first time at 2024-03-01 11:02:14 UTC from C:\Users\Public\Documents — a suspicious location and tool consistent with data exfiltration.
+## FS01 Case: Temporal Cluster Analysis
 
-## FS01 Case (IR-2024-0301-FS01)
-**Yes, there was a significant temporal cluster of related activity:**
+**Yes, there was a burst of related activity.** The `find_temporal_clusters` tool detected **1 cluster** meeting the correlation threshold:
 
-- **Time window**: 2024-03-01 11:02:13–11:03:30 UTC (77 seconds)
-- **Artifact sources**: 3 distinct sources
-  - **EVTX** (Windows event logs)
-  - **Prefetch** (execution artifacts)
-  - **SRUM** (System Resource Utilization Monitor)
-- **Confidence**: 0.9 (high)
+**Time Window:** 2024-03-01 **11:02:13 to 11:03:30 UTC** (77 seconds)
 
-This tight clustering of events across three independent disk artifact families at virtually the same timestamp (within 77 seconds) is highly significant — it represents coordinated activity consistent with potential data exfiltration or lateral movement during the same 2024-03-01 incident window on both workstation and file server.
+**Sources involved (3 distinct artifact families):**
+- **EVTX** (Windows Event Logs) — 1 event
+- **Prefetch** (execution history) — 1 event  
+- **SRUM** (System Resource Utilization Monitor) — 1 event
+
+**Confidence:** 0.9 (high)
+
+This multi-source burst spanning execution evidence, system logs, and resource metrics suggests coordinated activity during that ~1.5-minute window on 2024-03-01. The events are F-001, F-002, and F-003 from the FS01 case.

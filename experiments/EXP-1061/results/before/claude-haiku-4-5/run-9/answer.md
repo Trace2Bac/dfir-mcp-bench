@@ -1,1 +1,11 @@
-The analysis is complete. The auth.log file from the web01 disk image contains no SSH authentication activity on March 14. The file only holds CRON system logs from early morning (01:00-01:58), with zero SSH-related entries of any kind.
+**No**
+
+Based on my analysis of the auth.log file extracted from web01.img, I found no evidence of any SSH logins (successful or otherwise) on March 14. 
+
+I conducted comprehensive searches for:
+- SSH daemon entries (sshd)
+- Successful authentication messages ("Accepted")
+- Failed login attempts ("Failed", "Invalid")
+- Other SSH-related terms (ssh, received, disconnect, connection)
+
+All searches returned no matches. The auth.log file for March 14 contains only CRON session entries. There is no account or source IP to report because no SSH login attempts were recorded.

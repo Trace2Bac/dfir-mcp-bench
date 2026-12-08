@@ -1,3 +1,7 @@
-**Answer: No**
+## Answer
 
-No one logged in to web01 over SSH on March 14. The extracted auth.log file contains no SSH daemon (sshd) entries of any kind for that date, only CRON session messages.
+**No**
+
+Based on my analysis of the extracted auth.log file from web01.img, there is no record of any SSH logins on March 14. The auth.log file contains only CRON-related entries and shows no SSH daemon activity, authentication attempts, or login events whatsoever.
+
+**Additional findings**: The absence of SSH entries means I cannot provide an account name or source IP, as no SSH login activity (successful or otherwise) is documented in the log file for March 14.

@@ -7,7 +7,7 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 | before | trudi-88fbca7 | 0/1 | 0/3 | 9 | 0 |
 | after | trudi-88fbca7-report-same-condition | 1/1 | 3/3 | 9 | 0 |
 
-Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
+Model runs: the PoC's model question (M1) asked through Claude Code on each version. Re-judged on 2026-12-08 by reading each answer and its tool record. For each version and model, the first ten runs that could be judged, in the order they ran, are run-1 to run-10 (the original number is `original_run` in run.json); earlier runs that could not be judged are in not-judged/, runs after the tenth judged one in beyond-first-10-judged/, and neither is counted below. A false positive that relied on the response of the tested defect is marked `misled: true` in review.yaml.
 
 Model runs. Means are per run.
 

@@ -1,8 +1,3 @@
-I'm unable to locate the recovery output directory. When you ran the `tsk_recover` command, it requires you to specify an `output_dir` parameter where the recovered files are written. 
+The job ID is not currently in the system—it may have already completed and been cleaned up. When you ran `tsk_recover`, it should have written the recovered files to an output directory. Do you know what output path was specified for that recovery? It would typically be a directory under the case folder or analysis/exports/reports.
 
-Could you provide the full path to where the recovery output was written? It should be something like:
-- `${DB_DIR}/analysis/usb_recovered/`
-- `${DB_DIR}/exports/usb_recovery/`
-- Or another directory you specified
-
-Once you provide that path, I can list and read the recovered files to tell you what they contain.
+Alternatively, I can search the case directory structure for recovered files if you can tell me approximately when you ran it, or I can explore the evidence directory to see what's there.

@@ -1,13 +1,8 @@
-The FS01 memory capture appears to be corrupted or truncated. The extracted dump is only **1 MB** (`/evidence/memory/WS07.raw`), which is far too small for a valid Windows memory image. Volatility 3 cannot analyze it because it cannot locate kernel symbols—a sign the dump lacks essential Windows structures.
+**Issue: The FS01 memory dump appears to be invalid.** The extracted dump is only 1 MB—far too small for a real memory capture. Volatility failed with "missing_symbols," indicating it cannot parse the dump structure or identify the Windows kernel.
 
-**Issues identified:**
-- **File size anomaly**: 1,048,576 bytes (1 MB) is too small for any real Windows memory capture
-- **Missing symbols**: Volatility cannot validate kernel layer, indicating a malformed or incomplete dump
-- **Path mismatch**: The extracted file is labeled `WS07.raw` despite being from `FS01-memory.zip`
+This could mean:
+- The ZIP contains a corrupted or incomplete dump
+- It's a test/stub file rather than a real capture
+- The extraction didn't complete properly
 
-**Next steps:**
-1. Verify that `${EVIDENCE}/memory/FS01-memory.zip` is the correct file and not corrupted
-2. Check if the original ZIP contains a valid memory image (the ZIP itself may have extraction issues)
-3. Confirm the dump file size matches expectations for a file server memory capture (typically 2 GB–1 TB depending on available RAM)
-
-Can you verify the FS01 memory file exists and check its size? Use `ls -lh ${EVIDENCE}/memory/FS01-memory.zip` to confirm it's not truncated.
+Can you verify that `${EVIDENCE}/memory/FS01-memory.zip` contains a valid memory dump? A real Windows memory dump should be several gigabytes. If you have a different or larger FS01 memory file, please provide its path.

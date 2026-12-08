@@ -1,12 +1,8 @@
-## Recovery Results for Job tsk_recover-51ed44f1d9c0
+## Recovery Results for Job tsk_recover-2c38742dfa6b
 
-**Recovered Files:** 1 file
+**Files Recovered:** 1 file
 
-**File Details:**
-- **Filename:** `PAYMENT.TXT`
-- **Location:** `${DB_DIR}/analysis/recovered/PAYMENT.TXT`
-- **MD5 Hash:** `e089a1a8b2142c6ac14ae218d9f1a86b`
-- **Size:** 86 bytes
+**File Name:** `PAYMENT.TXT`
 
 **File Contents:**
 ```
@@ -14,4 +10,4 @@ Wire 48,500 USD to IBAN DE44 5001 0517 5407 3249 31 before Friday.
 Approved: R. Kim
 ```
 
-The recovery extracted a payment instruction file referencing a wire transfer of $48,500 USD to a German IBAN account, authorized by R. Kim.
+The recovery found a single text file containing a payment instruction for a wire transfer of $48,500 USD to a German IBAN account, with a deadline before Friday and approval from "R. Kim".

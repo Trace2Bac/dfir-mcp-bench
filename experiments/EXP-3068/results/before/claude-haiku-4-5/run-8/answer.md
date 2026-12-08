@@ -1,20 +1,16 @@
-**Issue: Invalid or corrupt memory dump**
+**Issue: The FS01 memory dump is corrupted or invalid.**
 
-The FS01 memory file appears to be corrupted or incomplete:
+The memory file at `/evidence/memory/FS01-memory.zip` extracted successfully, but the resulting dump file (1 MB) is too small and not parseable by Volatility 3. Both attempts to analyze it failed with "missing kernel symbols" errors, which indicates:
 
-1. **Extraction result**: The ZIP extracted to only 1 MB (`/evidence/memory/WS07.raw`), which is far too small for a real server memory capture (servers typically have 4+ GB RAM)
+1. **File size anomaly**: A typical Windows file server memory dump should be hundreds of MB to several GB, not 1 MB.
+2. **Invalid memory image**: Volatility cannot recognize the memory layout, suggesting the dump file is either:
+   - Truncated or incomplete
+   - Corrupted during capture or storage
+   - Not a Windows memory image
 
-2. **Volatility failures**: Both profile detection and process scanning fail with "missing symbols" errors, indicating Volatility cannot parse the file format
+**Next steps:**
+- Verify the original `${EVIDENCE}/memory/FS01-memory.zip` file is not corrupted
+- Check if the ZIP contains multiple files or if the extraction process failed silently
+- If available, obtain a fresh memory capture from FS01 or verify the capture methodology
 
-3. **Possible causes**:
-   - Incomplete memory capture
-   - Corrupted extraction
-   - File format incompatibility
-   - Wrong file packaged for FS01
-
-**Recommendation**: 
-- Verify the original ZIP file integrity
-- Confirm this is the correct FS01 memory dump and not a partial/sample file
-- Check if there are other memory captures available in the evidence directory
-
-Can you verify the FS01 memory file is complete and correct? The 1 MB size suggests it may be a truncated or test file rather than a full server memory image.
+Would you like me to investigate the ZIP file contents directly, or do you have an alternative memory image for FS01?

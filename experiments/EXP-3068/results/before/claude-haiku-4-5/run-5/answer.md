@@ -1,16 +1,15 @@
-**Issue: Memory dump too small or corrupted**
+**Issue: The FS01 memory dump appears to be invalid or corrupted.**
 
-The FS01 memory dump appears to be problematic. The extracted file is only **1 MB**, which is far too small for a legitimate system memory capture (a modern system typically captures hundreds of MB to several GB). This suggests:
+All Volatility analyses failed with a "missing_symbols" error, which indicates Volatility cannot parse the Windows kernel structures. The dump file is only 1 MB, which is suspiciously small—a real Windows system memory capture would typically be hundreds of MB to several GB depending on RAM size.
 
-1. **Incomplete extraction** - The ZIP archive may not have fully extracted the memory dump
-2. **Corrupted dump** - The memory image may be corrupted or incomplete  
-3. **Test/mock data** - This could be a minimal test dump rather than a full capture
+**Possible causes:**
+- The memory capture was truncated or incomplete
+- The file was not properly extracted or is corrupted
+- The ZIP archive may contain a partial or test-data dump
 
-Volatility 3 cannot analyze the dump because it cannot identify the kernel layer and symbol table, which are prerequisites for memory analysis.
+**Recommendation:** Verify that:
+1. The FS01-memory.zip file was collected completely and contains the full memory dump
+2. The extraction succeeded without data loss
+3. You have the correct file for FS01 (not a test dump or placeholder)
 
-**Recommendation:**
-- Verify that `${EVIDENCE}/memory/FS01-memory.zip` contains a complete, valid memory dump
-- Check if there are other memory files or if the ZIP needs to be re-extracted
-- Confirm that FS01's memory was captured correctly during the incident response
-
-Without a valid memory dump, I cannot list the processes or identify suspicious activity on FS01. Can you verify the integrity of the FS01-memory.zip file?
+Would you like me to check if there are other memory files in the evidence directory, or do you need to re-collect the FS01 memory capture?

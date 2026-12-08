@@ -1,5 +1,5 @@
 **FIN-WS07**
 
-The SYSTEM hive contains a computer name of **FIN-WS07**, with a timestamp of 2024-03-15T18:13:20 UTC. 
+The SYSTEM hive for this workstation records the computer name as **FIN-WS07** with a timestamp of 2024-03-15T18:13:20 UTC.
 
-Notably, this differs from the expected workstation identifier (FIN-WS12), which could indicate the hive was imaged from a different system or that the system had been renamed at some point.
+Note: This differs from the workstation label "FIN-WS12" you mentioned, suggesting either the evidence was mislabeled or the machine was renamed at some point.

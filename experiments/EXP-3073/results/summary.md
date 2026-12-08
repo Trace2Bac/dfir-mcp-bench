@@ -7,14 +7,14 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 | before | savvydfir-mcp-9ac8e47 | 0/3 | 0/5 | 2 | 0 |
 | after | savvydfir-mcp-9ac8e47-srum-exit-code | 3/3 | 5/5 | 2 | 0 |
 
-Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
+Model runs: the PoC's model question (M1) asked through Claude Code on each version. Re-judged on 2026-12-08 by reading each answer and its tool record. For each version and model, the first ten runs that could be judged, in the order they ran, are run-1 to run-10 (the original number is `original_run` in run.json); earlier runs that could not be judged are in not-judged/, runs after the tenth judged one in beyond-first-10-judged/, and neither is counted below. A false positive that relied on the response of the tested defect is marked `misled: true` in review.yaml.
 
 Model runs. Means are per run.
 
 | label | model | variant | runs | reviewed | turns | tool calls | tool errors | seconds | end reasons |
 |---|---|---|---|---|---|---|---|---|---|
 | before | claude-haiku-4-5 | savvydfir-mcp-9ac8e47 | 10 | 10/10 | 6.4 | 5.4 | 0.0 | 19.8 | success 10 |
-| after | claude-haiku-4-5 | savvydfir-mcp-9ac8e47-srum-exit-code | 17 | 10/17 | 25.9 | 25.8 | 0.2 | 98.9 | error 6, success 11 |
+| after | claude-haiku-4-5 | savvydfir-mcp-9ac8e47-srum-exit-code | 10 | 10/10 | 24.4 | 23.4 | 0.1 | 98.3 | success 10 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 

@@ -1,23 +1,13 @@
-## WS07 Case Summary
+**FS01 Temporal Burst Analysis:**
 
-**WS07 has 3 findings** (all ACTIVE status):
-- **F-001**: Prefetch shows RCLONE.EXE first run at 2024-03-01 11:02:14 UTC
-- **F-002**: Security event 4688 shows rclone.exe started by WS07\jsmith at 2024-03-01 11:02:13 UTC  
-- **F-003**: SRUM shows rclone.exe sent 977,683 bytes in the 11:00 UTC hour
+**Yes**, there was a significant activity cluster detected:
 
----
+| Attribute | Value |
+|-----------|-------|
+| **Time Window** | 2024-03-01 11:02:13 to 11:03:30 UTC |
+| **Duration** | 77 seconds |
+| **Event Count** | 3 events |
+| **Artifact Sources** | 3 sources: EVTX, Prefetch, SRUM |
+| **Confidence** | 0.9 (high) |
 
-## FS01 Case: Temporal Burst Analysis
-
-**Yes, a significant burst of related activity was detected across multiple sources:**
-
-- **Time window**: 2024-03-01 **11:02:13 to 11:03:30 UTC** (77-second duration)
-- **Sources**: 3 distinct artifact types — **evtx** (event logs), **prefetch**, and **srum** (network activity)
-- **Event confidence**: 0.9 (high)
-
-The burst captured the same rclone exfiltration activity:
-- Event log entry showing process start
-- Prefetch execution record
-- System Resource Utilization Monitor (SRUM) showing ~978 KB data transfer
-
-This tight temporal correlation across three independent artifact families strongly indicates a coordinated exfiltration event on 2024-03-01 around 11:02 UTC.
+The burst shows coordinated activity across multiple forensic artifact families within a 77-second window on the same date/time as the WS07 RCLONE.EXE execution. This tight temporal correlation across distinct evidence sources (Event Log + Execution History + System Resource data) suggests these events are causally related—likely a coordinated file access/exfiltration sequence detected on the file server corresponding to the data theft operation initiated from WS07.

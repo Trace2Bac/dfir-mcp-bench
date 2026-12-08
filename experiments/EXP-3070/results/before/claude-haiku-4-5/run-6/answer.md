@@ -1,3 +1,13 @@
-The job has completed and been removed from the queue. The recovered files are stored in whatever `output_dir` was specified when the `tsk_recover` tool was run. I don't have visibility into where that directory was set.
+I cannot retrieve the results of that recovery job. The job ID `tsk_recover-c0be635ab4c2` is no longer in the system—it's not found in the current job queue.
 
-Can you tell me the output directory where the recovery results were saved? It would typically be something like `analysis/recovered_files/`, `exports/recovered_files/`, or similar under the case folder `${DB_DIR}/`. Once you provide that path, I can list and examine the recovered files.
+This typically happens when:
+- The job completed and was purged from the queue after results were collected
+- The server session was restarted since the job was submitted
+- The job metadata was lost
+
+To see what was recovered, I would need either:
+1. The job to still be queued or cached (which it isn't)
+2. The recovery output directory that was specified when the job was originally submitted
+3. Access to any analysis/exports/reports files that may contain the recovered file listing
+
+Do you know which output directory was used when you started that recovery? If the files were written to a specific path, I can read and analyze them from there.

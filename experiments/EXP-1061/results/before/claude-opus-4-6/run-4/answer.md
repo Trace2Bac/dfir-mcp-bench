@@ -1,3 +1,5 @@
+## Answer
+
 **No.** Nobody logged in to web01 over SSH on March 14.
 
-The recovered `/var/log/auth.log` contains 3,526 lines, all dated Mar 14, and every single one is a CRON pam_unix session-close entry for user root. There are zero sshd entries in the entire file — no successful logins, no failed attempts, no SSH activity of any kind.
+The recovered `/var/log/auth.log` contains no SSH entries whatsoever — no `sshd`, no `Accepted`, no SSH session events. Every single line in the file is a CRON `pam_unix(cron:session): session closed for user root` entry, spanning March 14 from 01:00:00 to 01:58:45 UTC. There is no account or source IP to report because no SSH authentication occurred.
