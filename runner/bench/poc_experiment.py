@@ -14,7 +14,10 @@ import_model_runs turns those into Claude Code runs under
 results/<label>/<model>/run-<n>/ (run.json, answer.md, transcript.jsonl,
 claude/, review.yaml from the PoC's judge rule). Each label and model counts
 its first JUDGED_LIMIT judged runs in run order; later runs go to
-results/<label>/<model>/beyond-first-10-judged/.
+results/<label>/<model>/beyond-first-10-judged/. On a label whose variant is
+not the PoC's (a patched one), the PoC's defect_response is not asked for: a
+run reaches the defect when it calls the defect's tool with the PoC's
+defect_args, as the patch is meant to change that response.
 """
 
 from __future__ import annotations
@@ -190,6 +193,27 @@ def _review(r: dict, defect_tools: list[str]) -> dict:
     return {"reviewer": REVIEWER, "not_judged": _not_judged(r, defect_tools), "questions": {}}
 
 
+def _judged_by_call(spec: dict, r: dict) -> dict:
+    """A run on a patched variant, judged again with the defect reached by its call alone."""
+    from .poc import _judge, _reached
+
+    if r.get("status") != "not_reached":
+        return r
+    calls = r.get("tool_calls") or []
+    if not _reached({k: v for k, v in spec.items() if k != "defect_response"}, calls):
+        return r
+    checks, status, misled = _judge(spec, r.get("answer") or "", None, True, calls)
+    return {
+        **r,
+        "stored_status": r.get("status"),
+        "status": status,
+        "reason": "",
+        "misled": misled,
+        "checks": checks,
+        "reached_defect": True,
+    }
+
+
 def _stream_facts(stream: Path, out: Path) -> dict:
     """transcript.jsonl from Claude Code's stream-json, as claude_code.import_run writes it."""
     events = []
@@ -264,12 +288,20 @@ def import_model_runs(
     ref = re.search(r"^REF=(\S+)", env, re.MULTILINE)
     result = src / "result.json"
     image = json.loads(result.read_text(encoding="utf-8")).get("image") if result.is_file() else None
+    poc = yaml.safe_load(next(root.glob(f"pocs/*/*/{exp['poc']}/poc.yaml")).read_text(encoding="utf-8"))
+    spec = poc.get("model") or {}
+    # On another variant than the PoC's (a patched one) the defective response is
+    # expected to change, so a run reaches the defect when it calls the defect's
+    # tool as the PoC sets it (defect_tools, defect_args), whatever it returned.
+    by_call = variant != poc.get("variant") and bool(spec.get("defect_response"))
     lines = []
     for model_json in sorted(src.glob(f"model/{only_model or '*'}/model.json")):
         rec = json.loads(model_json.read_text(encoding="utf-8"))
         defect_tools = rec.get("defect_tools") or []
         dest = experiment_yaml.parent / "results" / label / model_json.parent.name
         for r in rec.get("runs") or []:
+            if by_call:
+                r = _judged_by_call(spec, r)
             folder = dest if _judged(dest) < JUDGED_LIMIT else dest / BEYOND
             out = _next_run(folder)
             (out / "claude").mkdir(parents=True)
@@ -311,6 +343,8 @@ def import_model_runs(
                     "reached_defect": r.get("reached_defect"),
                     "condition": r.get("condition"),
                     "pre_steps": r.get("pre_steps"),
+                    **({"reached_by_call": True} if by_call else {}),
+                    **({"stored_status": r["stored_status"]} if r.get("stored_status") else {}),
                 },
                 "source": f"{source} run-{r['run']}",
             }

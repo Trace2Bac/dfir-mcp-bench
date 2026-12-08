@@ -1,0 +1,190 @@
+diff --git a/src/findevil/tools/linux_memory.py b/src/findevil/tools/linux_memory.py
+index a322854..c9186e2 100644
+--- a/src/findevil/tools/linux_memory.py
++++ b/src/findevil/tools/linux_memory.py
+@@ -541,6 +541,24 @@ def analyze_memory_network(memory_dump_path: str) -> str:
+     return "\n".join(lines)
+ 
+ 
++# What the two memory checks cannot tell apart, said next to their verdicts so
++# that a lead is not read as a confirmed finding.
++_MALFIND_CAVEAT = (
++    "**Caveat:** malfind cannot tell injected code from JIT-compiled code. "
++    "JIT runtimes such as node, java and browsers keep anonymous RWX regions "
++    "for the code they compile, so a hit in one of them may be that code and "
++    "not an injection. Check which process each region belongs to and what it "
++    "holds before treating it as injection."
++)
++_HIDDEN_MODULE_CAVEAT = (
++    "**Caveat:** in a live capture (LiME, AVML) a module being loaded or "
++    "unloaded while memory is read can appear in check_modules but not in "
++    "lsmod, the same as a hidden one. Check whether the name is a stock kernel "
++    "module and whether it was in transition during acquisition before "
++    "treating it as a rootkit."
++)
++
++
+ @mcp.tool()
+ def analyze_memory_modules(memory_dump_path: str) -> str:
+     """Compare linux.lsmod and linux.check_modules to surface hidden LKMs.
+@@ -552,8 +570,9 @@ def analyze_memory_modules(memory_dump_path: str) -> str:
+     classic hidden-module signature.
+ 
+     This is one of the strongest single signals available in memory
+-    forensics — a hidden module is almost always a rootkit, and there is
+-    no equivalent disk-only check.
++    forensics, and there is no equivalent disk-only check. It is still a
++    lead to verify: in a live capture a module being loaded or unloaded
++    while memory is read looks the same as a hidden one.
+ 
+     Args:
+         memory_dump_path: Path to a Linux memory dump inside the evidence
+@@ -599,14 +618,17 @@ def analyze_memory_modules(memory_dump_path: str) -> str:
+         "",
+     ]
+     if hidden:
+-        lines.append("## 🚨 Hidden kernel modules — high-confidence rootkit indicator")
++        lines.append("## ⚠ Possibly hidden kernel modules (unverified)")
+         for m in hidden:
+-            lines.append(f"- `{m}` — present in kernel structures but hidden from `lsmod`")
++            lines.append(f"- `{m}` — present in kernel structures but not in `lsmod`")
++        lines.append("")
++        lines.append("**Triage verdict: possible kernel rootkit (unverified).** LKM rootkits")
++        lines.append("like Diamorphine hide from `lsmod` this way, but a module in transition")
++        lines.append("during a live capture looks the same. Cross-reference with")
++        lines.append("`find_persistence` for disk-side `etc/modules` or")
++        lines.append("`lib/modules/*/extra/*.ko` artefacts that may have planted it.")
+         lines.append("")
+-        lines.append("**Triage verdict: LIKELY KERNEL ROOTKIT.** A module hidden from")
+-        lines.append("`lsmod` is the canonical signature of LKM rootkits like Diamorphine.")
+-        lines.append("Cross-reference with `find_persistence` for disk-side `etc/modules`")
+-        lines.append("or `lib/modules/*/extra/*.ko` artefacts that may have planted it.")
++        lines.append(_HIDDEN_MODULE_CAVEAT)
+     else:
+         lines.append("No hidden modules detected.")
+ 
+@@ -689,7 +711,8 @@ def analyze_memory_malfind(memory_dump_path: str) -> str:
+     `linux.malfind` finds RWX memory regions without a backing file, and
+     regions whose entropy or magic-byte patterns suggest shellcode or
+     reflective ELF loading. This catches in-memory-only malware that
+-    leaves nothing on disk.
++    leaves nothing on disk. JIT runtimes such as node, java and browsers
++    hold such regions too, so each hit is a lead to verify.
+ 
+     Args:
+         memory_dump_path: Path to a Linux memory dump inside the evidence
+@@ -723,7 +746,7 @@ def analyze_memory_malfind(memory_dump_path: str) -> str:
+         "",
+     ]
+     if res.rows:
+-        lines.append("## ⚠ Findings")
++        lines.append("## ⚠ Possible injected code (unverified)")
+         for row in res.rows[:30]:
+             pid = row.get("PID") or row.get("Pid") or "?"
+             proc = row.get("Process") or "?"
+@@ -738,10 +761,13 @@ def analyze_memory_malfind(memory_dump_path: str) -> str:
+         if len(res.rows) > 30:
+             lines.append(f"\n*({len(res.rows) - 30} more regions truncated)*")
+         lines.append("")
+-        lines.append("**Note:** RWX regions without a backing file are the canonical")
+-        lines.append("shape of shellcode injection or reflective ELF loading. Cross-")
+-        lines.append("reference flagged PIDs against the process list to identify")
+-        lines.append("which service or session was hijacked.")
++        lines.append("**Note:** RWX regions without a backing file are what shellcode")
++        lines.append("injection or reflective ELF loading leaves, and also what JIT")
++        lines.append("runtimes such as node, java and browsers make for their own code.")
++        lines.append("Cross-reference flagged PIDs against the process list to see which")
++        lines.append("process holds each region.")
++        lines.append("")
++        lines.append(_MALFIND_CAVEAT)
+     else:
+         lines.append("No suspicious memory regions detected.")
+ 
+@@ -996,14 +1022,14 @@ def analyze_memory_summary(memory_dump_path: str) -> str:
+         f"- Sockets: {len(netstat.rows)} ({len(net_findings)} flagged)",
+         f"- Loaded modules: {len(mod_diff['loaded_modules'])}",
+         f"- Hidden modules (lsmod-vs-check_modules): **{len(hidden)}**",
+-        f"- Code-injection regions (malfind): **{inj_count}**",
++        f"- Regions flagged by malfind: **{inj_count}**",
+         "",
+     ]
+ 
+     if hidden:
+-        lines.append("## 🚨 Hidden kernel modules")
++        lines.append("## ⚠ Possibly hidden kernel modules")
+         for m in hidden:
+-            lines.append(f"- `{m}` (in check_modules but NOT lsmod — kernel rootkit signature)")
++            lines.append(f"- `{m}` (in check_modules but NOT lsmod — possible rootkit, unverified)")
+         lines.append("")
+ 
+     if proc_anomalies:
+@@ -1021,12 +1047,19 @@ def analyze_memory_summary(memory_dump_path: str) -> str:
+     lines.append("## Triage verdict")
+     if hidden or inj_count > 0:
+         lines.append(
+-            f"🚨 **LIKELY MEMORY-RESIDENT COMPROMISE** — {'; '.join(verdict_strong_signals)}. "
+-            "Drill into `analyze_memory_modules` and `analyze_memory_malfind` for full detail. "
+-            "Cross-reference with `find_persistence` to see whether the rootkit also planted "
+-            "disk-side persistence (often it does — e.g., `/etc/modules` or "
+-            "`/lib/modules/*/extra/*.ko`)."
++            f"⚠ **POSSIBLE MEMORY-RESIDENT COMPROMISE (unverified)** — "
++            f"{'; '.join(verdict_strong_signals)}. These are leads to verify, not "
++            "confirmed findings. Drill into `analyze_memory_modules` and "
++            "`analyze_memory_malfind` for full detail. Cross-reference with "
++            "`find_persistence` for matching disk-side persistence (e.g., "
++            "`/etc/modules` or `/lib/modules/*/extra/*.ko`)."
+         )
++        if inj_count > 0:
++            lines.append("")
++            lines.append(_MALFIND_CAVEAT)
++        if hidden:
++            lines.append("")
++            lines.append(_HIDDEN_MODULE_CAVEAT)
+     elif proc_anomalies or net_findings:
+         lines.append(
+             f"⚠ Moderate signals: {'; '.join(verdict_strong_signals)}. "
+diff --git a/tests/test_linux_memory.py b/tests/test_linux_memory.py
+index db57c59..8b4c84c 100644
+--- a/tests/test_linux_memory.py
++++ b/tests/test_linux_memory.py
+@@ -183,9 +183,10 @@ def test_analyze_memory_modules_surfaces_hidden_module(evidence_dump):
+     with patch("findevil.tools.linux_memory.subprocess.run", side_effect=_mock_vol_response(plugin_data)):
+         from findevil.tools.linux_memory import analyze_memory_modules
+         out = analyze_memory_modules(str(evidence_dump))
+-    assert "Hidden kernel modules" in out
++    assert "Possibly hidden kernel modules (unverified)" in out
+     assert "diamorphine" in out
+-    assert "LIKELY KERNEL ROOTKIT" in out
++    assert "possible kernel rootkit (unverified)" in out
++    assert "live capture" in out
+ 
+ 
+ def test_analyze_memory_modules_clean(evidence_dump):
+@@ -268,7 +269,8 @@ def test_analyze_memory_summary_aggregates_signals(evidence_dump):
+     assert "diamorphine" in out
+     assert "kthrotlds" in out
+     assert "4444" in out
+-    assert "LIKELY MEMORY-RESIDENT COMPROMISE" in out
++    assert "POSSIBLE MEMORY-RESIDENT COMPROMISE (unverified)" in out
++    assert "JIT runtimes" in out
+ 
+ 
+ def test_analyze_memory_summary_clean_dump(evidence_dump):
+@@ -447,7 +449,7 @@ def test_processes_only_known_bad_returns_specific_anomaly(evidence_dump):
+ 
+ def test_summary_with_only_proc_anomaly_returns_moderate_verdict(evidence_dump):
+     """If only proc anomalies fire (no hidden modules, no malfind), verdict
+-    should be 'moderate signals' not 'LIKELY' compromise."""
++    should be 'moderate signals' not 'POSSIBLE' compromise."""
+     plugin_data = {
+         "banners.Banners": [{"Banner": "Linux 6.0.0"}],
+         "linux.pslist": [
+@@ -463,7 +465,7 @@ def test_summary_with_only_proc_anomaly_returns_moderate_verdict(evidence_dump):
+         from findevil.tools.linux_memory import analyze_memory_summary
+         out = analyze_memory_summary(str(evidence_dump))
+     assert "Moderate signals" in out or "moderate" in out.lower()
+-    assert "LIKELY MEMORY-RESIDENT COMPROMISE" not in out
++    assert "POSSIBLE MEMORY-RESIDENT COMPROMISE" not in out
+ 
+ 
+ # ---------------------------------------------------------------------------

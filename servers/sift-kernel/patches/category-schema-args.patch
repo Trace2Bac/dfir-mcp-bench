@@ -1,0 +1,119 @@
+diff --git a/src/dispatcher.ts b/src/dispatcher.ts
+index 0219439..8e7e141 100644
+--- a/src/dispatcher.ts
++++ b/src/dispatcher.ts
+@@ -112,6 +112,9 @@ export function getCategoryInputSchema(category: ArtifactCategory): Record<strin
+     time_end: { type: "string", description: "End of time range (ISO 8601)" },
+     pid: { type: "string", description: "Process ID (for memory tools)" },
+     parsers: { type: "string", description: "Comma-separated parser list (for timeline)" },
++    recursive: { type: "boolean", description: "List subdirectories too (list_directory)" },
++    case_sensitive: { type: "boolean", description: "Match the pattern case-sensitively; default is case-insensitive (search_filename)" },
++    plugin: { type: "string", description: "regipy plugin to run on the hive at path, e.g. user_assist (parse_registry_key)" },
+   };
+ 
+   for (const [key, val] of Object.entries(commonParams)) {
+@@ -136,9 +139,9 @@ export function getCategoryInputSchema(category: ArtifactCategory): Record<strin
+ function getInternalToolParams(tool: string): Record<string, boolean> {
+   // Map of tool → params it accepts
+   const toolParams: Record<string, string[]> = {
+-    list_directory: ["path", "inode", "show_deleted"],
++    list_directory: ["path", "inode", "show_deleted", "recursive"],
+     extract_file: ["inode", "path"],
+-    search_filename: ["pattern", "path", "start_inode"],
++    search_filename: ["pattern", "path", "start_inode", "case_sensitive"],
+     get_file_metadata: ["inode", "path"],
+     recover_deleted: ["path"],
+     carve_files: ["path"],
+@@ -152,7 +155,7 @@ function getInternalToolParams(tool: string): Record<string, boolean> {
+     compare_timelines: ["time_start", "time_end"],
+     get_timeline_statistics: [],
+     list_registry_hives: [],
+-    parse_registry_key: ["path"],
++    parse_registry_key: ["path", "plugin"],
+     get_user_activity: ["path"],
+     get_system_config: [],
+     get_persistence_keys: [],
+diff --git a/src/server.ts b/src/server.ts
+index 2e06397..35e72ab 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -188,7 +188,9 @@ function getToolBinaryMapping(tool: string, partitionOffset: number): BinaryMapp
+     parse_powershell_logs: { binary: "evtx_dump", buildArgs: (p, _) => ["-o", "jsonl", String(p["path"] ?? "")] },
+ 
+     // ── YARA (apt: yara) ──
+-    scan_yara: { binary: "yara", buildArgs: (p, ev) => ["-r", "-p", "4", String(p["rules"] ?? "/usr/share/yara/rules"), ev] },
++    // yara_rules is the name the category schema offers. path is set to the
++    // folder of files recovered from the image when a path was given.
++    scan_yara: { binary: "yara", buildArgs: (p, ev, _o, out) => ["-r", "-p", "4", String(p["yara_rules"] ?? "/usr/share/yara/rules"), String(p["path"] ?? "").startsWith(out) ? String(p["path"]) : ev] },
+ 
+     // ── Network (apt: wireshark-common provides tshark) ──
+     parse_pcap_summary: { binary: "tshark", buildArgs: (p, _) => ["-r", String(p["path"] ?? ""), "-q", "-z", "conv,tcp"] },
+@@ -210,7 +212,7 @@ function getToolBinaryMapping(tool: string, partitionOffset: number): BinaryMapp
+     detect_rootkit: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.ssdt.SSDT"] },
+     dump_process: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "windows.dumpfiles.DumpFiles", "--pid", String(p["pid"] ?? 0)] },
+     get_command_history: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.cmdline.CmdLine"] },
+-    scan_memory_yara: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "yarascan.YaraScan", "--yara-file", String(p["rules"] ?? "")] },
++    scan_memory_yara: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "yarascan.YaraScan", "--yara-file", String(p["yara_rules"] ?? "")] },
+     list_handles: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.handles.Handles", ...(p["pid"] ? ["--pid", String(p["pid"])] : [])] },
+     analyze_privileges: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.privileges.Privs"] },
+     list_kernel_drivers: { binary: "vol", buildArgs: (p, ev) => ["-f", String(p["memory_path"] ?? ev), "--output", "json", "windows.driverscan.DriverScan"] },
+@@ -1936,6 +1938,59 @@ ${(() => {
+           }
+         }
+       }
++
++      // Resolve a path inside the image, one fls per segment: its inode (null
++      // for "/") and whether it is a directory, or null when it is not there.
++      const resolveImagePath = async (ev: string, path: string): Promise<{ inode: string | null; isDir: boolean } | null> => {
++        let inode: string | null = null;
++        let isDir = true;
++        for (const seg of path.split("/").filter(Boolean)) {
++          if (!isDir) return null;
++          const ls = await executor.execute("fls", ["-o", String(investigationState.partitionOffset), ev, ...(inode ? [inode] : [])]);
++          if (ls.isErr()) return null;
++          const lines = ls.value.stdout.split("\n");
++          const line = lines.find(l => l.split("\t")[1] === seg) ?? lines.find(l => l.split("\t")[1]?.toLowerCase() === seg.toLowerCase());
++          const m = line?.match(/\s(\d+)(?:-\d+)*:/);
++          if (!line || !m?.[1]) return null;
++          inode = m[1];
++          isDir = line.startsWith("d");
++        }
++        return { inode, isDir };
++      };
++      const pathError = (error: string, path: string, message: string) => ({ content: [{ type: "text" as const, text: JSON.stringify({ error, tool: name, path, message }) }], isError: true });
++
++      // extract_file and get_file_metadata are offered path as well as inode:
++      // turn the path into the file's inode, as list_directory does.
++      if ((name === "extract_file" || name === "get_file_metadata") && toolParams["path"] && !toolParams["inode"] && evidencePath) {
++        const given = String(toolParams["path"]);
++        const hit = await resolveImagePath(evidencePath, given);
++        if (!hit?.inode) return pathError("PATH_NOT_FOUND", given, `No file at "${given}" in the evidence image. path is a path inside the image's filesystem, e.g. /var/log/auth.log.`);
++        toolParams["inode"] = hit.inode;
++        delete toolParams["path"];
++      }
++
++      // scan_yara is offered path, a path inside the image: scan the files under
++      // it, copied out of the image with tsk_recover (a directory) or icat (a
++      // file). Without path it scans the image file, as before.
++      if (name === "scan_yara" && toolParams["path"] && evidencePath) {
++        const given = String(toolParams["path"]);
++        const hit = await resolveImagePath(evidencePath, given);
++        if (!hit) return pathError("PATH_NOT_FOUND", given, `No file or directory at "${given}" in the evidence image. path is a path inside the image's filesystem, e.g. / or /home.`);
++        const off = String(investigationState.partitionOffset);
++        // Copied under the same path, so yara's matches name the file in the image.
++        const dir = [`${config.outputPath}/yara_scan/${Date.now()}`, ...given.split("/").filter(Boolean)].join("/");
++        let copied: boolean;
++        if (hit.isDir) {
++          mkdirSync(dir, { recursive: true });
++          const r = await executor.execute("tsk_recover", ["-a", "-o", off, ...(hit.inode ? ["-d", hit.inode] : []), evidencePath, dir], { timeoutMs: 300_000 });
++          copied = r.isOk() && r.value.exitCode === 0;
++        } else {
++          copied = (await executor.extractToFile("icat", ["-o", off, evidencePath, String(hit.inode)], dir)).isOk();
++        }
++        if (!copied) return pathError("COPY_FAILED", given, `Could not copy the files under "${given}" out of the evidence image to scan them.`);
++        toolParams["path"] = dir;
++      }
++
+       const args = mapping.buildArgs(toolParams, evidencePath, investigationState.partitionOffset, config.outputPath);
+       if (isLongRunning) {
+         server.notification({ method: "notifications/progress", params: { progressToken: name, progress: 10, total: 100, message: `Executing ${mapping.binary}...` } });

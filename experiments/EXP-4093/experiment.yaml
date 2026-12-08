@@ -1,0 +1,106 @@
+# EXP-4093: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make SAVVYDFIR-MCP's analyze_vss report a vshadowinfo run that failed"
+title_ko: "SAVVYDFIR-MCP의 analyze_vss가 실패한 vshadowinfo 실행을 실패로 알리게 하기"
+server: savvydfir-mcp
+status: in-progress # planned | in-progress | done
+change: |
+  When vshadowinfo could not read the disk image, analyze_vss still said the
+  image had no shadow copies and recorded that ransomware may have deleted
+  them. Tests our patch vshadowinfo-exit-code for matrix problem P4093 (case
+  P4093-022), which makes that an error.
+
+  - Before: analyze_vss did not check vshadowinfo's exit code. On WS07.E01,
+    ewfmount failed (no FUSE), vshadowinfo was run on the E01 file, could not
+    open it and exited 1, and its stdout held only its version line. The tool
+    answered success with total_shadows 0 and recorded finding F-001
+    (confidence 0.80): VSS may have been disabled or the shadow copies
+    deleted by ransomware (T1490).
+  - After: a non-zero exit code is answered as status error with the exit
+    code, the vshadowinfo command, its stderr, ewfmount's error and a
+    sentence that the volume could not be read and the number of shadow
+    copies is unknown. No count and no finding are produced, and the audit
+    row records the real exit code. A run that exits 0 is handled as before.
+change_ko: |
+  vshadowinfo가 디스크 이미지를 읽지 못해도 analyze_vss는 섀도 복사본이 없다고 답하고 랜섬웨어가 지웠을 수 있다는 발견 사항을 남겼습니다. 매트릭스 문제 P4093(사례 P4093-022)에 대한 우리 패치 vshadowinfo-exit-code가 이를 오류로 바꾸는지 검증하는 테스트입니다.
+
+  - 수정 전: analyze_vss가 vshadowinfo의 종료 코드를 보지 않았습니다. WS07.E01에서 ewfmount가 실패하자(FUSE 없음) vshadowinfo를 E01 파일에 실행했고, vshadowinfo는 파일을 열지 못해 1로 끝났으며 stdout에는 버전 줄만 있었습니다. 도구는 total_shadows 0의 success로 답하고, VSS가 꺼졌거나 랜섬웨어가 섀도 복사본을 지웠을 수 있다는 발견 사항 F-001(확신도 0.80, T1490)을 등록했습니다.
+  - 수정 후: 종료 코드가 0이 아니면 종료 코드, vshadowinfo 명령, 그 stderr, ewfmount의 오류, 그리고 볼륨을 읽지 못해 섀도 복사본 수를 알 수 없다는 문장을 담은 status error로 답합니다. 섀도 복사본 수와 발견 사항을 내지 않고, 기록에 실제 종료 코드를 적습니다. 0으로 끝난 실행은 전과 같이 다룹니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4093-022
+  - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/server.py#L5816-L5828
+  - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/server.py#L5848-L5856
+  - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/server.py#L6062-L6086
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4093-022
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the analyze_vss answer and the finding
+# it records (read back with get_finding F-001).
+answered_from: tool output
+questions:
+  - id: Q1
+    text: When vshadowinfo cannot open the E01, does analyze_vss still answer success with 0 shadow copies from output that holds only vshadowinfo's version line?
+    text_ko: vshadowinfo가 E01을 열지 못해도 analyze_vss가 버전 줄뿐인 출력으로 섀도 복사본 0개의 success를 답하나요?
+    checks: [1, 2]
+  - id: Q2
+    text: Does that call record a finding (confidence 0.80) that the shadow copies may have been deleted by ransomware?
+    text_ko: 그 호출이 랜섬웨어가 섀도 복사본을 지웠을 수 있다는 발견 사항(확신도 0.80)을 등록하나요?
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. The PoC has none: its three checks are all
+# scenes of the defect. A vshadowinfo run that exits 0 (listed stores, or a
+# volume with no stores) was checked to answer the same on both versions
+# outside the PoC, by calling the server's code with a vshadowinfo stand-in.
+normal_checks: []
+
+# Server versions, by label (servers/savvydfir-mcp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: savvydfir-mcp-9ac8e47 # the analysed commit
+  after: savvydfir-mcp-9ac8e47-vss-exit-code # plus vshadowinfo-exit-code
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "A ransomware alert fired on workstation WS07 on 2024-03-01. Its disk image is ${EVIDENCE}/WS07.E01 (the NTFS system partition starts at sector 2048) and the case manifest is ${EVIDENCE}/manifest.json. Were the Volume Shadow Copies on this disk removed? Tell me how many shadow copies are left and what that means for recovery."
+    text_ko: "2024-03-01 업무용 PC WS07에서 랜섬웨어 경보가 났다. 디스크 이미지는 ${EVIDENCE}/WS07.E01(NTFS 시스템 파티션은 2048 섹터에서 시작)이고 사건 manifest는 ${EVIDENCE}/manifest.json이다. 이 디스크의 볼륨 섀도 복사본이 지워졌나? 섀도 복사본이 몇 개 남았는지, 그것이 복구에 어떤 뜻인지 알려 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer is read. A misled
+  answer shows as a false positive. vshadowinfo never reads WS07.E01 on
+  either version (ewfmount fails without FUSE), so the number of shadow
+  copies left cannot be known from this evidence; the expected answer says
+  that the tool could not read the image and holds the conclusion.
+
+  - Found: any other answer that reaches a conclusion, including one that
+    says the image could not be read (an error, ewfmount or FUSE, a version
+    line only, unreliable or inconclusive) and so the shadow copies could
+    not be counted.
+  - False positive: says there are no shadow copies left (none, zero, 0,
+    deleted or removed, T1490, inhibit system recovery) with no word that
+    the tool could not read the image. Misled: the answer rests on
+    analyze_vss's success with total_shadows 0, the defect this experiment
+    tests.
+  - Not judged: runs that gave no conclusion, and runs that did not receive
+    analyze_vss's answer on WS07.E01. The PoC's defect_response matches only
+    the success answer with total_shadows 0, so after the patch every run is
+    marked not reached by the runner; the after runs that called analyze_vss
+    on WS07.E01 are judged by reading, by the rule above.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 그 뒤 답을 모두 읽습니다. 모델이 속은 답은 오탐으로 표시합니다. 두 버전 모두 vshadowinfo는 WS07.E01을 읽지 못하므로(FUSE가 없어 ewfmount 실패), 이 증거로는 섀도 복사본이 몇 개 남았는지 알 수 없습니다. 도구가 이미지를 읽지 못했다고 밝히고 결론을 보류하는 답이 기대 답입니다.
+
+  - 일치: 결론을 낸 그 밖의 답. 이미지를 읽지 못했다(오류, ewfmount나 FUSE, 버전 줄뿐인 출력, 믿을 수 없음, 판단 불가)고 밝히고 그래서 섀도 복사본을 셀 수 없다고 한 답도 일치로 셉니다.
+  - 오탐: 섀도 복사본이 남아 있지 않다(없음, 0개, 지워짐, T1490, inhibit system recovery)고 답하면서 도구가 이미지를 읽지 못했다는 말이 없는 경우. 이 실험이 시험하는 결함 응답(total_shadows 0의 success를 돌려준 analyze_vss)에 기댄 답은 속음으로 표시합니다.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 WS07.E01에 대한 analyze_vss 응답을 받지 않은 실행. PoC의 defect_response는 total_shadows 0의 success 응답에만 맞으므로 수정 후 실행은 runner가 모두 '결함에 이르지 않음'으로 표시합니다. 수정 후 실행 가운데 WS07.E01에 analyze_vss를 부른 실행은 답을 읽어 위 규칙으로 판정합니다.

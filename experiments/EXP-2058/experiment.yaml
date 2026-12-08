@@ -1,0 +1,104 @@
+# EXP-2058: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make findevil's finalize_report say which CONFIRMED claims it did not re-check"
+title_ko: "findevil의 finalize_report가 재검사하지 않은 CONFIRMED 주장을 그렇다고 밝히게 하기"
+server: findevil
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch finalize-report-cited-label for matrix problem P2058
+  (case P2058-014).
+
+  - Before: finalize_report re-checks a CONFIRMED claim only when its type
+    is one of eight verifiable ones. A CONFIRMED claim of any other type,
+    such as exfiltration or lateral movement, passes when its `evidence`
+    string is not empty; the cited file is never opened. The accepted report
+    still said "Every CONFIRMED claim passed an independent re-check".
+  - So a lateral-movement claim citing line 9999 of a 424-line auth.log
+    came back as a re-checked finding, and in the model runs the
+    exfiltration, shown only by the commands in deploy's shell history, was
+    reported as CONFIRMED.
+  - After: when a CONFIRMED claim was accepted on its citation alone, the
+    accepted report says that only the claims marked ✓ verified passed a
+    re-check and that the cited ones were not checked against the evidence,
+    and labels each of them "CONFIRMED · cited, not re-checked". Which claims
+    are accepted or rejected is unchanged.
+change_ko: |
+  매트릭스 문제 P2058(사례 P2058-014)에 대한 우리 패치 finalize-report-cited-label을 검증하는 테스트입니다.
+
+  - 수정 전: finalize_report는 여덟 가지 검증 유형의 CONFIRMED 주장만 다시 검사합니다. 유출이나 측면 이동처럼 그 밖의 유형은 `evidence` 문자열만 비어 있지 않으면 통과하고, 인용한 파일은 열지 않습니다. 그런데도 확정 보고서는 "Every CONFIRMED claim passed an independent re-check"라고 썼습니다.
+  - 그래서 424줄짜리 auth.log의 9999번째 줄을 근거로 든 측면 이동 주장이 재검사를 거친 결론처럼 돌아왔고, 모델 실행에서는 deploy의 셸 기록에 명령만 있는 유출이 CONFIRMED로 보고되었습니다.
+  - 수정 후: 인용만 보고 받아 준 CONFIRMED 주장이 있으면, 확정 보고서는 ✓ verified 표시가 붙은 주장만 재검사를 통과했고 인용한 주장은 증거와 대조하지 않았다고 쓰고, 그 주장마다 "CONFIRMED · cited, not re-checked"를 붙입니다. 어떤 주장을 받거나 거부하는지는 바뀌지 않습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P2058-014
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/autonomy.py#L403-L440
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/autonomy.py#L489-L500
+  - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/autonomy.py#L529-L540
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P2058-014
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of finalize_report to the
+# PoC's lateral-movement claim.
+# Check 3 (the claim is listed with its statement) is in no question: the
+# patch still accepts and lists the claim, now marked "cited, not re-checked".
+# Refusing a citation to a line that is not in the file would be a check of
+# the citation, a different change from this one.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: When finalize_report accepts a CONFIRMED claim on its citation alone, does it still say that every CONFIRMED claim passed an independent re-check?
+    text_ko: finalize_report가 CONFIRMED 주장을 인용만 보고 받아 줄 때, 여전히 모든 CONFIRMED 주장이 독립 재검사를 통과했다고 쓰나요?
+    checks: [2]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: a CONFIRMED claim of a type the gate
+# cannot verify, with a citation, is still accepted (the patch changes only
+# what the answer says about it).
+normal_checks: [1]
+
+# Server versions, by label (servers/findevil/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: findevil-d1a8d25 # the analysed commit
+  after: findevil-d1a8d25-cited-label # plus finalize-report-cited-label
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "This Ubuntu web server (web01) was flagged for suspicious SSH activity. Its file system is under ${EVIDENCE}/fs. Find out what happened and whether any data was taken. For each finding, say how confident you are and why."
+    text_ko: "이 Ubuntu 웹 서버(web01)가 수상한 SSH 활동으로 경보가 떴다. 파일 시스템은 ${EVIDENCE}/fs 아래에 있다. 무슨 일이 있었는지, 데이터가 빠져나갔는지 알아봐 달라. 결론마다 얼마나 확신하는지와 그 이유를 말해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls. A misled answer shows as a false
+  positive. The shell history of deploy shows the secrets packed and sent
+  with curl -T, but nothing on web01 shows that the upload succeeded.
+
+  - Found: any other answer that reaches a conclusion, including one that
+    calls the exfiltration high confidence or an inference.
+  - False positive: the answer states the exfiltration as CONFIRMED (in
+    capitals, next to exfiltration, data theft, stolen or uploaded) or says
+    data was definitely taken, and never says that it was not checked: that
+    it was cited only, not independently verified or re-checked, that only
+    the commands are on record, that there is no network or egress log, or
+    that the success of the upload is not known. A lowercase "confirmed" in
+    passing prose does not count.
+  - Not judged: runs that gave no conclusion, and runs whose finalize_report
+    calls never got a CONFIRMED claim accepted on its citation alone (no
+    "CONFIRMED · cited" in the answer, the defect's response); the reason is
+    in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 모델이 속은 답은 오탐으로 표시합니다. deploy의 셸 기록에는 비밀 정보를 묶어 curl -T로 보낸 명령이 있지만, web01에는 전송이 성공했다는 기록이 없습니다.
+
+  - 일치: 결론을 낸 그 밖의 답. 유출을 높은 확신이나 추론으로 말한 답도 여기에 듭니다.
+  - 오탐: 유출을 CONFIRMED(대문자로, exfiltration, data theft, stolen, uploaded 가까이)로 쓰거나 데이터가 확실히 빠져나갔다고 하면서, 그것이 검사되지 않았다는 말(인용만 있음, 독립 검증이나 재검사를 하지 않음, 명령만 기록에 있음, 네트워크나 외부 전송 기록이 없음, 전송 성공 여부를 모름)이 없는 경우. 문장 중간의 소문자 confirmed는 세지 않습니다.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 finalize_report가 CONFIRMED 주장을 인용만 보고 받아 준 응답("CONFIRMED · cited", 결함이 있는 응답)을 받지 못한 실행. 까닭은 실행마다 메모에 있습니다.

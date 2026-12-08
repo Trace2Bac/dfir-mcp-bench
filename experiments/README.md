@@ -83,7 +83,11 @@ asks the model block on each label's variant in batches, one PoC run each
 (its `model.repeat` runs), until each label and model has N judged runs
 (default 10). A label on the PoC's own variant first takes the model runs kept
 with the PoC. Each run is imported with its `review.yaml` from the PoC's judge
-rule; runs after the tenth judged one go to
+rule. On a label whose variant is not the PoC's own (a patched one), the
+PoC's `defect_response` is not asked for, since the patch is meant to change
+that response: a run reaches the defect when it calls the defect's tool with
+the PoC's `defect_args` (run.json `poc_model.reached_by_call`). Runs after the
+tenth judged one go to
 `results/<label>/<model>/beyond-first-10-judged/`, and summary.md gets the
 model rows. A label on the PoC's own variant (usually `before`) then gives
 its runs back to the PoC as the PoC's model runs (`python -m bench
