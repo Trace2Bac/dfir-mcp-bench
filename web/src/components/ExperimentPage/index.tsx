@@ -961,6 +961,7 @@ function ToolDiagram({run}: {run: Run}) {
 // run can be read question by question before its turns.
 function RunAnswers({data, run, focus}: {data: ExperimentData; run: Run; focus?: {question: string; n: number}}) {
   const split = Object.keys(run.answers).length > 0;
+  const fullAnswer = run.answer.trim();
   const rows = useRef<Record<string, HTMLDivElement | null>>({});
   // Picked from the questions table: bring that question's answer into view.
   useEffect(() => {
@@ -975,7 +976,7 @@ function RunAnswers({data, run, focus}: {data: ExperimentData; run: Run; focus?:
           </Translate>
         </div>
       )}
-      {!run.answer.trim() ? (
+      {!fullAnswer ? (
         <p className={styles.small}>
           <Translate id="run.noAnswer">The model gave no answer in this run.</Translate>
         </p>
@@ -1010,6 +1011,14 @@ function RunAnswers({data, run, focus}: {data: ExperimentData; run: Run; focus?:
           </div>
         );
       })}
+      {!split && fullAnswer && (
+        <div className={styles.answerRow}>
+          <div className={styles.answerHead}>
+            <Translate id="run.finalAnswer">final answer</Translate>
+          </div>
+          <pre className={clsx(styles.pre, styles.modelText)}>{fullAnswer}</pre>
+        </div>
+      )}
       {(run.review?.extra_false_positives ?? []).map((claim, i) => (
         <div key={`x${i}`} className={styles.answerRow}>
           <div className={styles.answerHead}>
