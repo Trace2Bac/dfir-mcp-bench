@@ -1570,7 +1570,8 @@ def _count(runs: list[dict[str, Any]], status: str) -> int:
 def _run_one_model(poc: dict[str, Any], server_cmd: str, out: Path, name: str) -> dict[str, Any]:
     """One model's runs, written to model/<key>/; returns its by_model entry."""
     spec = poc["model"]
-    repeat = int(spec.get("repeat", 3))
+    # BENCH_MODEL_REPEAT: as many runs as an experiment's batch still needs (bench.sh poc-exp-models)
+    repeat = int(os.environ.get("BENCH_MODEL_REPEAT") or spec.get("repeat", 3))
     key = model_key(name)
     folder = out / "model" / key
     if folder.exists():

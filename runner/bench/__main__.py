@@ -96,6 +96,7 @@ def _parser() -> argparse.ArgumentParser:
     pei.add_argument("src", type=Path, help="the PoC run folder (result.json and model/<model>/)")
     pei.add_argument("--source", required=True, help="where src came from, for run.json")
     pei.add_argument("--model", help="only this model folder of src")
+    pei.add_argument("--judged", type=int, default=10, help="judged runs counted per label and model")
 
     pea = sub.add_parser(
         "poc-exp-adopt", help="harness: poc - give the PoC the model runs of a label on the PoC's own variant"
@@ -103,7 +104,9 @@ def _parser() -> argparse.ArgumentParser:
     pea.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
     pea.add_argument("label")
 
-    pej = sub.add_parser("poc-exp-judged", help="harness: poc - print the judged model runs of a label and model")
+    pej = sub.add_parser(
+        "poc-exp-judged", help="harness: poc - print the judged and all model runs of a label and model"
+    )
     pej.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
     pej.add_argument("label")
     pej.add_argument("model", help="the model folder, e.g. claude-haiku-4-5")
@@ -242,13 +245,15 @@ def main() -> None:
     elif args.command == "poc-exp-summary":
         print(poc_experiment.write_summary(args.experiment, args.results))
     elif args.command == "poc-exp-import":
-        for line in poc_experiment.import_model_runs(args.experiment, args.label, args.src, args.source, args.model):
+        for line in poc_experiment.import_model_runs(
+            args.experiment, args.label, args.src, args.source, args.model, args.judged
+        ):
             print(line)
     elif args.command == "poc-exp-adopt":
         for line in poc_experiment.adopt_label(args.experiment, args.label):
             print(line)
     elif args.command == "poc-exp-judged":
-        print(poc_experiment.judged_count(args.experiment, args.label, args.model))
+        print(*poc_experiment.judged_count(args.experiment, args.label, args.model))
     elif args.command == "poc-exp-check":
         problems = poc_experiment.check(args.experiment, args.results)
         for line in problems:

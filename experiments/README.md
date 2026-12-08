@@ -78,17 +78,17 @@ The site shows them in the same experiment, after the scripted runs.
 | `model_questions` | the question asked: `id` (`M1`), `text` and `text_ko`, as in the PoC's `model` block. The site lists it with the PoC questions and judges it on the model runs only |
 | `criteria` | the PoC's judging rule in words: what counts as correct (found), as misled (false positive), and which runs are not judged |
 
-`./bench.sh poc-exp-models EXP-nnnn [label...] [--models a,b] [--judged N]`
+`./bench.sh poc-exp-models EXP-nnnn [label...] [--models a,b] [--judged N] [--max-runs N]`
 asks the model block on each label's variant in batches, one PoC run each
-(its `model.repeat` runs), until each label and model has N judged runs
-(default 10). A label on the PoC's own variant first takes the model runs kept
+(as many model runs as are still needed), until each label and model has N judged runs
+(default 5, at most `--max-runs` runs, default 8; Haiku unless `--models`). A label on the PoC's own variant first takes the model runs kept
 with the PoC. Each run is imported with its `review.yaml` from the PoC's judge
 rule. On a label whose variant is not the PoC's own (a patched one), the
 PoC's `defect_response` is not asked for, since the patch is meant to change
 that response: a run reaches the defect when it calls the defect's tool with
 the PoC's `defect_args` (run.json `poc_model.reached_by_call`). Runs after the
-tenth judged one go to
-`results/<label>/<model>/beyond-first-10-judged/`, and summary.md gets the
+Nth judged one go to
+`results/<label>/<model>/beyond-first-<N>-judged/`, and summary.md gets the
 model rows. A label on the PoC's own variant (usually `before`) then gives
 its runs back to the PoC as the PoC's model runs (`python -m bench
 poc-exp-adopt <experiment.yaml> <label>`, also run by itself afterwards),

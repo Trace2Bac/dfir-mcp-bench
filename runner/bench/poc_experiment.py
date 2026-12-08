@@ -14,7 +14,7 @@ import_model_runs turns those into Claude Code runs under
 results/<label>/<model>/run-<n>/ (run.json, answer.md, transcript.jsonl,
 claude/, review.yaml from the PoC's judge rule). Each label and model counts
 its first JUDGED_LIMIT judged runs in run order; later runs go to
-results/<label>/<model>/beyond-first-10-judged/. On a label whose variant is
+results/<label>/<model>/beyond-first-<N>-judged/. On a label whose variant is
 not the PoC's (a patched one), the PoC's defect_response is not asked for: a
 run reaches the defect when it calls the defect's tool with the PoC's
 defect_args, as the patch is meant to change that response.
@@ -32,9 +32,16 @@ import yaml
 from .claude_code import MAX_RESULT_CHARS, PROMPT, STREAM, _text, _tool_name, redact_account
 from .summary import summarize
 
-# The first judged runs counted for each label and model, in run order.
+# The first judged runs counted for each label and model, in run order (default;
+# bench.sh poc-exp-models passes its --judged).
 JUDGED_LIMIT = 10
-BEYOND = "beyond-first-10-judged"
+
+
+def _beyond(limit: int) -> str:
+    """The folder for runs after the first *limit* judged ones."""
+    return f"beyond-first-{limit}-judged"
+
+
 REVIEWER = "ModelPoC (Claude): the judge rule"
 
 
@@ -272,12 +279,17 @@ def _stream_facts(stream: Path, out: Path) -> dict:
 
 
 def import_model_runs(
-    experiment_yaml: Path, label: str, src: Path, source: str, only_model: str | None = None
+    experiment_yaml: Path,
+    label: str,
+    src: Path,
+    source: str,
+    only_model: str | None = None,
+    limit: int = JUDGED_LIMIT,
 ) -> list[str]:
     """Import the model runs of one PoC run (src: result.json and model/<model>/) into the experiment.
 
     Runs are added after the label's existing runs, in their own order; once a
-    label and model has JUDGED_LIMIT judged runs, the next runs go to BEYOND.
+    label and model has *limit* judged runs, the next runs go to beyond-first-<limit>-judged/.
     *source* names where src came from, for run.json; *only_model* limits the
     import to one model folder. Returns one line per run.
     """
@@ -302,7 +314,7 @@ def import_model_runs(
         for r in rec.get("runs") or []:
             if by_call:
                 r = _judged_by_call(spec, r)
-            folder = dest if _judged(dest) < JUDGED_LIMIT else dest / BEYOND
+            folder = dest if _judged(dest) < limit else dest / _beyond(limit)
             out = _next_run(folder)
             (out / "claude").mkdir(parents=True)
             stream = model_json.parent / f"run-{r['run']}.jsonl"
@@ -357,9 +369,11 @@ def import_model_runs(
     return lines
 
 
-def judged_count(experiment_yaml: Path, label: str, model: str) -> int:
-    """Judged runs of one label and model (bench.sh poc-exp-models stops at JUDGED_LIMIT)."""
-    return _judged(experiment_yaml.parent / "results" / label / model)
+def judged_count(experiment_yaml: Path, label: str, model: str) -> tuple[int, int]:
+    """Judged runs and all runs (those after the counted ones included) of one label and model."""
+    folder = experiment_yaml.parent / "results" / label / model
+    runs = len(list(folder.glob("run-*"))) + len(list(folder.glob("beyond-first-*-judged/run-*")))
+    return _judged(folder), runs
 
 
 def _run_number(p: Path) -> int:
@@ -369,7 +383,7 @@ def _run_number(p: Path) -> int:
 def adopt_label(experiment_yaml: Path, label: str) -> list[str]:
     """Give the PoC the model runs of a label that ran on the PoC's own variant.
 
-    The label's runs (not those in BEYOND) replace the PoC's model/<model>/ for
+    The label's runs (not those after the counted judged ones) replace the PoC's model/<model>/ for
     each model, and are judged with the PoC's current model block. Returns one
     line per model.
     """

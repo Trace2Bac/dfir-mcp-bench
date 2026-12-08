@@ -34,11 +34,12 @@
 #   ./bench.sh check   [experiment...]                scripted runs must match scripted_expect, and a
 #                                                     harness: poc experiment's PoC runs must match expect
 #                                                     (every experiment that has one if none given)
-#   ./bench.sh poc-exp-models <experiment> [label...] [--models a,b] [--judged N] [--max-batches N]
+#   ./bench.sh poc-exp-models <experiment> [label...] [--models a,b] [--judged N] [--max-runs N]
 #                                                     harness: poc - ask the PoC's model block on each label's
-#                                                     variant, in batches (one PoC run each), until each label
-#                                                     and model has N judged runs (default 10); runs are kept as
-#                                                     Claude Code runs under results/<label>/<model>/run-<n>/
+#                                                     variant (default claude-haiku-4-5) until each label and
+#                                                     model has N judged runs (default 5) or N runs in all
+#                                                     (--max-runs, default 8); runs are kept as Claude Code
+#                                                     runs under results/<label>/<model>/run-<n>/
 #   ./bench.sh poc     <case-id|poc.yaml> [--no-model] [--models a,b]
 #                                                     run one PoC (pocs/<problem>/<server>/<case-id>/poc.yaml):
 #                                                     scripted MCP calls in the variant's image, no model;
@@ -537,6 +538,7 @@ run_poc() {
         ${extra_args[@]+"${extra_args[@]}"} \
         -e BENCH_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$image")" \
         -e BENCH_SERVER_CMD="$(server_cmd "$v")" ${model_args[@]+"${model_args[@]}"} \
+        ${BENCH_MODEL_REPEAT:+-e BENCH_MODEL_REPEAT="$BENCH_MODEL_REPEAT"} \
         ${keep_args[@]+"${keep_args[@]}"} \
         -v "$ROOT/runner:/opt/bench-runner:ro" -v "$ROOT/pocs:/pocs:ro" -v "$ROOT/$dir:/out" \
         "$image" python3 -m bench poc "/$f" --out /out ${no_model:+"$no_model"} ${models:+--models "$models"}
@@ -609,21 +611,24 @@ run_poc_experiment() {
 }
 
 # The PoC's model block asked on each label's variant (harness: poc). A batch is
-# one PoC run with its model runs (model.repeat of them) in data/poc-exp/; its
-# runs are imported under results/<label>/<model>/run-<n>/ and the batch is
-# removed. Batches go on until the label and model have --judged runs with a
-# verdict, or --max-batches batches ran. A label on the PoC's own variant first
-# takes the model runs kept with the PoC (pocs/.../runs/<commit>/model/<model>/),
-# and in the end gives its runs back to the PoC as its model runs (poc-exp-adopt).
+# one PoC run with as many model runs as are still needed (BENCH_MODEL_REPEAT),
+# in data/poc-exp/; its runs are imported under results/<label>/<model>/run-<n>/
+# and the batch is removed. Batches go on until the label and model have
+# --judged runs with a verdict (default 5), or --max-runs runs in all (default
+# 8, the runs kept with the PoC included). The default model is
+# claude-haiku-4-5; a larger --judged later adds runs after the ones there. A
+# label on the PoC's own variant first takes the model runs kept with the PoC
+# (pocs/.../runs/<commit>/model/<model>/), and in the end gives its runs back
+# to the PoC as its model runs (poc-exp-adopt).
 run_poc_exp_models() {
     local e=$1 yaml=$2; shift 2
-    local f labels=() models="" judged=10 max=12 pairs keep commit own src label v m b work n
+    local f labels=() models=claude-haiku-4-5 judged=5 max=8 pairs keep commit own src label v m work n total k
     f=$(poc_file "$(yaml_field "$yaml" poc)")
     while [ $# -gt 0 ]; do
         case "$1" in
         --models) models=${2:?--models needs a comma-separated list}; shift ;;
         --judged) judged=${2:?--judged needs a number}; shift ;;
-        --max-batches) max=${2:?--max-batches needs a number}; shift ;;
+        --max-runs) max=${2:?--max-runs needs a number}; shift ;;
         -*) echo "unknown option: $1" >&2; return 1 ;;
         *) labels+=("$1") ;;
         esac
@@ -634,7 +639,6 @@ run_poc_exp_models() {
     if [ ${#labels[@]} -eq 0 ]; then
         while read -r label _; do labels+=("$label"); done <<< "$pairs"
     fi
-    [ -n "$models" ] || models=$(in_tools env PYTHONPATH=runner python3 -m bench poc-models "$f" | paste -sd, -)
     keep=$(yaml_field "$yaml" keep_files | tr -s ' ' '\n')
     commit=$(yaml_field "$f" commit)
     own=$(yaml_field "$f" variant)
@@ -646,23 +650,26 @@ run_poc_exp_models() {
             if [ "$v" = "$own" ] && [ ! -d "$(results_dir "$e")/$label/$m" ] && [ -f "$src/model/$m/model.json" ]; then
                 echo "$e $label $m: the PoC's kept runs ($src)"
                 in_tools env PYTHONPATH=runner python3 -m bench poc-exp-import "$yaml" "$label" "$src" \
-                    --model "$m" --source "$src/model/$m"
+                    --model "$m" --judged "$judged" --source "$src/model/$m"
             fi
-            b=0
-            while n=$(in_tools env PYTHONPATH=runner python3 -m bench poc-exp-judged "$yaml" "$label" "$m") &&
-                [ "$n" -lt "$judged" ] && [ "$b" -lt "$max" ]; do
-                b=$((b + 1))
+            while read -r n total < <(in_tools env PYTHONPATH=runner python3 -m bench poc-exp-judged "$yaml" "$label" "$m") &&
+                [ "$n" -lt "$judged" ] && [ "$total" -lt "$max" ]; do
+                k=$((judged - n))
+                [ $((max - total)) -lt "$k" ] && k=$((max - total))
                 work="data/poc-exp/$e/$label/$m/$(date -u +%Y%m%dT%H%M%SZ)"
                 mkdir -p "$work"
-                echo "$e $label ($v) $m: batch $b, $n of $judged judged"
-                run_poc "$f" "" "$m" "$v" "$work" "$keep" || echo "$e: batch $b of $label $m failed" >&2
+                echo "$e $label ($v) $m: $k run(s); $n of $judged judged, $total of at most $max runs"
+                BENCH_MODEL_REPEAT=$k run_poc "$f" "" "$m" "$v" "$work" "$keep" || echo "$e: a batch of $label $m failed" >&2
                 if [ -f "$work/model/$m/model.json" ]; then
                     in_tools env PYTHONPATH=runner python3 -m bench poc-exp-import "$yaml" "$label" "$work" \
-                        --model "$m" --source "poc-exp-models batch $(basename "$work") on $v"
+                        --model "$m" --judged "$judged" --source "poc-exp-models batch $(basename "$work") on $v"
+                else
+                    rm -rf "$work"; echo "$e: no model runs came back for $label $m; stopping" >&2; break
                 fi
                 rm -rf "$work"
             done
-            echo "$e $label $m: $n judged"
+            read -r n total < <(in_tools env PYTHONPATH=runner python3 -m bench poc-exp-judged "$yaml" "$label" "$m")
+            echo "$e $label $m: $n judged of $total runs"
         done
         # Runs on the PoC's own variant are the PoC's model runs too.
         if [ "$v" = "$own" ]; then
