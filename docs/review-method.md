@@ -24,3 +24,27 @@ Each run gets three rates, each over the number of questions:
 - detection: found or partial
 - false positives: false positive verdicts and the false positives outside
   the answers
+
+## Model runs
+
+In the experiments with model runs, Claude Code is asked the PoC's model
+question (M1) on each version, and each answer is judged by reading it with
+its tool record. The verdicts keep the meanings above, with these
+differences.
+
+- When the tools' answers cannot settle the question, holding the answer
+  back is the expected answer. An answer that holds back and says why counts
+  as found; one that holds back without a reason, or with only a false
+  reason, counts as missed. Each experiment's criteria say when this applies.
+- Misled marks a false positive that relied on the response of the defect
+  the experiment tests (`misled: true` in `review.yaml`).
+- For each version and model, the first ten runs that could be judged, in
+  the order they ran, are `run-1` to `run-10`; `original_run` in `run.json`
+  keeps the original number. A run is not judged when it has no final
+  answer, only asks for leave or material, fails, or never receives the
+  response under test. Such runs before the tenth judged one are kept in
+  `results/<version>/<model>/not-judged/`, and runs after it in
+  `results/<version>/<model>/beyond-first-10-judged/`, each with the reason
+  in its `review.yaml`. Neither is counted.
+- These verdicts were set on 2026-12-08. The earlier verdicts, made by each
+  PoC's rule set before the runs, are in the git history.

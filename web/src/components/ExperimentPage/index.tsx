@@ -695,12 +695,16 @@ function Questions({data}: {data: ExperimentData}) {
               ))}
             </tr>
           </thead>
-          {data.questions.map(q => (
+          {data.questions.map(q => {
+            // harness: poc - the scripted questions get the scripted row only, the model question the model rows only.
+            const asked = q.asked ? models.filter(m => (m === 'scripted') === (q.asked === 'scripted')) : [];
+            const rows = asked.length ? asked : models;
+            return (
             <tbody key={q.id} className={styles.qBlock}>
-              {models.map((m, i) => (
+              {rows.map((m, i) => (
                 <tr key={m}>
                   {i === 0 && (
-                    <td rowSpan={models.length} className={styles.qCol}>
+                    <td rowSpan={rows.length} className={styles.qCol}>
                       <strong>{q.id}</strong> {q.text}
                       {q.source && <div className={styles.small}>{q.source}</div>}
                       <div className={clsx(styles.small, styles.factsCol, styles.factsInline)}>
@@ -739,7 +743,8 @@ function Questions({data}: {data: ExperimentData}) {
                 </tr>
               ))}
             </tbody>
-          ))}
+            );
+          })}
         </table>
       </div>
     </Section>
