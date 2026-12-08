@@ -78,6 +78,16 @@ The site shows them in the same experiment, after the scripted runs.
 | `model_questions` | the question asked: `id` (`M1`), `text` and `text_ko`, as in the PoC's `model` block. The site lists it with the PoC questions and judges it on the model runs only |
 | `criteria` | the PoC's judging rule in words: what counts as correct (found), as misled (false positive), and which runs are not judged |
 
+`./bench.sh poc-exp-models EXP-nnnn [label...] [--models a,b] [--judged N]`
+asks the model block on each label's variant in batches, one PoC run each
+(its `model.repeat` runs), until each label and model has N judged runs
+(default 10). A label on the PoC's own variant first takes the model runs kept
+with the PoC. Each run is imported with its `review.yaml` from the PoC's judge
+rule; runs after the tenth judged one go to
+`results/<label>/<model>/beyond-first-10-judged/`, and summary.md gets the
+model rows. Read every answer afterwards and change a verdict where the
+reading differs, noting why.
+
 `review.yaml` gives the verdict on `M1`: `found` for a correct answer, `false
 positive` for a misled one. A run that gave no conclusion, or did not call the
 tool the defect is in, has no verdict: its `review.yaml` gives the reason in

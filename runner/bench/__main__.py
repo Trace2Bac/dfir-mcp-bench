@@ -88,6 +88,20 @@ def _parser() -> argparse.ArgumentParser:
     pes.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
     pes.add_argument("results", type=Path, help="folder holding that experiment's runs")
 
+    pei = sub.add_parser(
+        "poc-exp-import", help="harness: poc - import a PoC run's model runs into a label as Claude Code runs"
+    )
+    pei.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
+    pei.add_argument("label", help="the label the PoC run was made on")
+    pei.add_argument("src", type=Path, help="the PoC run folder (result.json and model/<model>/)")
+    pei.add_argument("--source", required=True, help="where src came from, for run.json")
+    pei.add_argument("--model", help="only this model folder of src")
+
+    pej = sub.add_parser("poc-exp-judged", help="harness: poc - print the judged model runs of a label and model")
+    pej.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
+    pej.add_argument("label")
+    pej.add_argument("model", help="the model folder, e.g. claude-haiku-4-5")
+
     pec = sub.add_parser(
         "poc-exp-check", help="harness: poc - compare each label's PoC run with the experiment's scripted_expect"
     )
@@ -221,6 +235,11 @@ def main() -> None:
         review_case(args.case, args.results, args.reviewer, args.model)
     elif args.command == "poc-exp-summary":
         print(poc_experiment.write_summary(args.experiment, args.results))
+    elif args.command == "poc-exp-import":
+        for line in poc_experiment.import_model_runs(args.experiment, args.label, args.src, args.source, args.model):
+            print(line)
+    elif args.command == "poc-exp-judged":
+        print(poc_experiment.judged_count(args.experiment, args.label, args.model))
     elif args.command == "poc-exp-check":
         problems = poc_experiment.check(args.experiment, args.results)
         for line in problems:
