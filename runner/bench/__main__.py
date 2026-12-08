@@ -97,6 +97,12 @@ def _parser() -> argparse.ArgumentParser:
     pei.add_argument("--source", required=True, help="where src came from, for run.json")
     pei.add_argument("--model", help="only this model folder of src")
 
+    pea = sub.add_parser(
+        "poc-exp-adopt", help="harness: poc - give the PoC the model runs of a label on the PoC's own variant"
+    )
+    pea.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
+    pea.add_argument("label")
+
     pej = sub.add_parser("poc-exp-judged", help="harness: poc - print the judged model runs of a label and model")
     pej.add_argument("experiment", type=Path, help="path to experiments/<id>/experiment.yaml")
     pej.add_argument("label")
@@ -237,6 +243,9 @@ def main() -> None:
         print(poc_experiment.write_summary(args.experiment, args.results))
     elif args.command == "poc-exp-import":
         for line in poc_experiment.import_model_runs(args.experiment, args.label, args.src, args.source, args.model):
+            print(line)
+    elif args.command == "poc-exp-adopt":
+        for line in poc_experiment.adopt_label(args.experiment, args.label):
             print(line)
     elif args.command == "poc-exp-judged":
         print(poc_experiment.judged_count(args.experiment, args.label, args.model))

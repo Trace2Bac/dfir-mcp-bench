@@ -1698,6 +1698,110 @@ def _model_result(spec: dict[str, Any], by_model: dict[str, dict[str, Any]]) -> 
     }
 
 
+def _calls_from_stream(stream: str) -> tuple[list[dict[str, Any]], str]:
+    """The server tool calls and the final answer of a Claude Code stream-json output, as _model_run reads them."""
+    events = []
+    for line in stream.splitlines():
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+    results = {}
+    for e in events:
+        content = e.get("message", {}).get("content", []) if e.get("type") == "user" else []
+        for block in content if isinstance(content, list) else []:
+            if block.get("type") == "tool_result":
+                results[block["tool_use_id"]] = block
+    calls = []
+    for e in events:
+        for block in e.get("message", {}).get("content", []) if e.get("type") == "assistant" else []:
+            if block.get("type") != "tool_use":
+                continue
+            res = results.get(block["id"], {})
+            calls.append(
+                {
+                    "tool": claude_code._tool_name(block["name"]),
+                    "args": block.get("input", {}),
+                    "is_error": bool(res.get("is_error")) if res else True,
+                    "result": claude_code._text(res.get("content")),
+                }
+            )
+    return calls, str(result.get("result") or "")
+
+
+def adopt_model_runs(poc_file: str, out_dir: str, runs_by_model: dict[str, list[Path]]) -> dict[str, Any]:
+    """Takes Claude Code runs made on the PoC's own variant elsewhere (an experiment's
+    label on that variant) as the PoC's model runs, replacing model/<key>/ for each
+    model given. Each run folder holds run.json (with poc_model), answer.md and
+    claude/stream.jsonl and claude/prompt.md; the runs are numbered from 1 in the
+    order given and judged with the PoC's current model block, as rejudge_poc does.
+    """
+    poc = yaml.safe_load(Path(poc_file).read_text())
+    spec = poc["model"]
+    out = Path(out_dir)
+    result = json.loads((out / "result.json").read_text())
+    before = result.get("model_result") or {}
+    if before and before.get("question") != spec["question"]:
+        raise SystemExit(f"{poc_file}: the question changed since the PoC's runs")
+    by_model = dict(before.get("by_model") or {})
+    for key, run_dirs in runs_by_model.items():
+        folder = out / "model" / key
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir(parents=True)
+        runs = []
+        for n, run_dir in enumerate(run_dirs, 1):
+            info = json.loads((run_dir / "run.json").read_text())
+            stored = info.get("poc_model") or {}
+            stream = (run_dir / "claude" / "stream.jsonl").read_text()
+            (folder / f"run-{n}.jsonl").write_text(stream)
+            calls, answer = _calls_from_stream(stream)
+            reached = _reached(spec, calls)
+            calls = [{**c, "result": _kept(c["result"], n)} for c in calls]
+            status = stored.get("status")
+            gave_up = stored.get("reason") in ("no_final_answer", "gave_up")
+            start = "no_answer" if gave_up else (None if status in ("misled", "correct", "not_reached") else status)
+            checks, status, misled = _judge(spec, answer, start, reached, calls)
+            reason = stored.get("reason") or ""
+            if status in ("misled", "correct", "not_reached"):
+                reason = "" if reason in ("no_conclusion", "defect_not_reached") else reason
+                reason = (
+                    "defect_not_reached"
+                    if status == "not_reached"
+                    else _conclusion_reason(spec, answer, status, reason)
+                )
+            prompt = run_dir / "claude" / "prompt.md"
+            runs.append(
+                {
+                    "run": n,
+                    "condition": stored.get("condition") or "default",
+                    "harness": HARNESS_CLAUDE,
+                    "prompt": prompt.read_text() if prompt.is_file() else "",
+                    "answer": answer,
+                    "checks": checks,
+                    "status": status,
+                    "reason": reason,
+                    "misled": misled,
+                    "reached_defect": reached,
+                    **({"pre_steps": stored["pre_steps"]} if stored.get("pre_steps") else {}),
+                    "end_reason": info.get("end_reason"),
+                    "tool_calls": calls,
+                    "turns": info.get("turns"),
+                    "seconds": info.get("seconds"),
+                    "model": (info.get("harness") or {}).get("model") or key,
+                    "claude_code_version": (info.get("harness") or {}).get("claude_code_version"),
+                    "api_cost_usd": info.get("api_cost_usd"),
+                    "stderr": "",
+                    "adopted_from": str(run_dir),
+                }
+            )
+        by_model[key] = _write_model(spec, folder, key, key, False, HARNESS_CLAUDE, len(runs), None, runs)
+    result["model_result"] = _model_result(spec, by_model)
+    (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    return result
+
+
 def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
     """Judges the kept model answers again with the PoC's current model block; no model is run.
 
