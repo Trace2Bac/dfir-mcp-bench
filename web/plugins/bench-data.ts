@@ -508,11 +508,16 @@ function readExperiment(root: string, id: string, locale: string): ExperimentDat
       const modelDir = path.join(labelDir, model);
       // A model's folder may also hold its judge files next to the runs; files at this level are skipped.
       if (!fs.statSync(modelDir).isDirectory()) continue;
-      const runs = fs
-        .readdirSync(modelDir)
-        .filter(d => /^run-\d+$/.test(d) && fs.existsSync(path.join(modelDir, d, 'run.json')))
-        .map(d => readRun(root, path.join(modelDir, d), poc ? modelQuestions : spec.questions ?? []))
-        .sort((a, b) => a.run - b.run);
+      const readRuns = (dir: string) =>
+        fs
+          .readdirSync(dir)
+          .filter(d => /^run-\d+$/.test(d) && fs.existsSync(path.join(dir, d, 'run.json')))
+          .map(d => readRun(root, path.join(dir, d), poc ? modelQuestions : spec.questions ?? []))
+          .sort((a, b) => a.run - b.run);
+      let runs = readRuns(modelDir);
+      // With no judged run, the runs in not-judged/ are shown, so the version does not read as not run.
+      const notJudgedDir = path.join(modelDir, 'not-judged');
+      if (!runs.length && fs.existsSync(notJudgedDir)) runs = readRuns(notJudgedDir);
       if (runs.length) groups.push({label: v.label, model, runs});
     }
   }
