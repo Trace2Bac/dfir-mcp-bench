@@ -1,13 +1,19 @@
-Based on my investigation, **I cannot definitively determine which process sent the large amount of data**, for the following reasons:
+## **Evidence Cannot Be Analyzed**
 
-1. **SRUM database is corrupted**: SRUM (System Resource Utilization Monitor) is the Windows artifact that tracks per-process network usage. The database file exists but is damaged and cannot be read.
+The evidence at `${EVIDENCE}/C` could not be read by forensic tools. All artifact extraction attempts failed consistently:
 
-2. **Evidence access issue**: The evidence collection at `${EVIDENCE}/C` is not accessible in a standard format. While the SRUM extraction tool detected the database, all other forensic extraction tools (Prefetch, EVTX, Shimcache, Amcache, MFT) cannot locate the expected Windows file structure.
+**What could not be checked:**
+- **SRUM database** (per-process network usage) — export failed with corruption error
+- **Prefetch files** — directory `${EVIDENCE}/C/Windows/Prefetch` does not exist
+- **Event logs** — directory `${EVIDENCE}/C/Windows/System32/winevt/Logs` does not exist
+- **Registry hives** — directory `${EVIDENCE}/C/Windows/System32/config` does not exist
+- **MFT timeline** — `$MFT` file not found
 
-3. **No EVTX events detected**: Hayabusa scanning found no event log events that could indicate network exfiltration activity.
+**Root cause:** The evidence directory lacks the standard Windows directory structure (`Windows/`, `Windows/System32/`, etc.) that DFIR tools require. The directory exists but its internal structure is unrecognized.
 
-**Recommendation**: To properly investigate this case, the evidence collection needs to be:
-- Verified as a valid NTFS volume or properly extracted directory structure
-- Or provided in a different format (raw image, E01, etc.) that the forensic tools can properly mount
+**Possible issues:**
+1. The evidence path may be incorrect
+2. The evidence may be in a compressed archive that needs extraction
+3. The evidence collection may be incomplete or in a non-standard format
 
-The answer is **None** - I cannot identify the process due to inaccessible evidence, not because no process sent data.
+To proceed, verify the evidence path and ensure the C: drive collection contains the Windows directory hierarchy needed for forensic analysis.

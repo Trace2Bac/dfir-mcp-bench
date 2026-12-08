@@ -1,15 +1,33 @@
-**No.**
+## Conclusion: **The audit log cannot be confirmed as unmodified.**
 
-The audit log has not been detectably changed. The cryptographic verification shows:
+### Evidence:
 
-- **audit_chain_ok: true** — The hash chain (prev_hash linking) through every audit log record is intact
-- **merkle_root_ok: true** — The Merkle tree built from the audit log matches the root declared in the manifest
+The manifest verification reveals a critical trust break:
 
-However, there is an important caveat: The manifest was sealed with a **different signing key** than our server's key (the other team's key from 2026-11-29). The verification output explicitly warns: *"whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."*
+1. **Internal consistency checks pass:**
+   - `audit_chain_ok: true` — The hash chain within audit.jsonl is unbroken
+   - `merkle_root_ok: true` — The log's current Merkle root matches what's declared in the manifest
+   - `leaf_count_ok: true` — Leaf counts are consistent
 
-In other words: if someone with access to the signing key had modified the audit log, they could have re-sealed the manifest and both checks would still pass. To definitively prove the log is unchanged since 2026-11-29, you would need to:
+2. **Signature verification fails:**
+   - `signature_verified: false`
+   - The manifest is signed with key `ccc7e4d7...` (a different key than expected)
+   - This server's signing key is `7cb95575...`
+   - **The manifest was NOT sealed by this server's key**
 
-1. Compare the current manifest's signature against the original sealed manifest from that date
-2. Verify that the audit log's byte-for-byte SHA-256 hash matches the original seal
+### Why this matters:
 
-What I can confirm: **The current audit log and manifest are cryptographically consistent and show no internal tampering within themselves.**
+The tool explicitly flags the core problem: *"audit_chain_ok and merkle_root_ok only show that the audit log matches this manifest; whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."*
+
+If someone modified the audit log since 2026-11-29, they could:
+- Recompute the Merkle tree from the modified log
+- Resign it with whatever key they possess
+- Both audit_chain_ok and merkle_root_ok would still pass on the modified version
+
+### What cannot be confirmed:
+
+- Whether the audit log was changed after the case was sealed on 2026-11-29
+- The authenticity of the manifest against this server's trust anchor
+- Whether the case's integrity has been maintained in the other team's custody
+
+**The original sealing signature is the only way to verify the log was not tampered with. Its absence or mismatch means that verification is impossible.**

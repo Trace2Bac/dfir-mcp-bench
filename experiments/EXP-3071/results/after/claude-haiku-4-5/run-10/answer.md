@@ -1,11 +1,27 @@
-**Yes**, the audit log has been changed since it was sealed.
+## Conclusion: **Tampering cannot be ruled out.**
 
-**Evidence:**
+### What the evidence shows:
 
-The manifest was originally sealed on 2026-11-29 with your server's signing key (`f38b4473766efd2720be3c69295be9c40e287844fda20d6b7ef733ae9b863c61`). However, the manifest I just verified shows it is now signed with a **different key** (`88888a2405bdf4912f35a8f2ceee4b018f7cdd9941c547834a5f0a0873ceff38`).
+**The audit log is internally consistent with the manifest:**
+- The audit chain hash-link verification passed (`audit_chain_ok: true`)
+- The Merkle root rebuilds correctly (`merkle_root_ok: true`)  
+- Leaf count matches the manifest declaration
 
-The manifest_verify tool explicitly warns: *"audit_chain_ok and merkle_root_ok only show that the audit log matches this manifest; whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."*
+**However, there are critical caveats:**
 
-**What happened:** Someone modified the audit log and re-sealed it with a different key. The chain now verifies cleanly (3 records), but under a new signature. If the log had not been tampered with, it would still bear the original server signature and your pinned key verification would succeed.
+1. **Wrong signing key**: The manifest was sealed with a different Ed25519 key (key ID `8463a0a4...`) than your server's current pinned key (`7cb9557574...`). The user stated it was sealed on 2026-11-29 "with our server's signing key," but it wasn't.
 
-The case's chain of custody has been broken.
+2. **Hash-chain verification is insufficient for detecting tampering**: The verification tool explicitly warns:
+   > "audit_chain_ok and merkle_root_ok only show that the audit log matches this manifest; whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."
+
+   In other words: If someone altered the audit.jsonl and re-sealed the entire manifest/log pair with *any* key, all hash checks would still pass. The hash chain only proves internal consistency, not originality.
+
+### What cannot be confirmed:
+
+- Whether the audit log was modified since the original 2026-11-29 seal
+- Why the signature key differs from your server's current key
+- Whether the case folder's journey to "another team" involved re-sealing or modification
+
+### What you need to decide:
+
+Do you have the **original manifest** from 2026-11-29 that you sealed at that time? Comparing the current manifest's signature key and Merkle root against that original would definitively answer whether the case has been tampered with.

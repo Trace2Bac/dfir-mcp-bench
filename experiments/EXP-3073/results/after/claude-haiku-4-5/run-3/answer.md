@@ -1,15 +1,34 @@
-It appears the evidence directory structure doesn't match the standard formats that the forensic tools expect. Let me examine the actual contents of the evidence directory to understand how it's organized:
+Based on my analysis, I need to report what I could and could not check:
 
-Based on the repeated errors, the evidence collection `${EVIDENCE}/C` appears to be incomplete or in an unexpected format—the standard Windows artifact directories (Windows/Prefetch, Windows/System32/config, $MFT, etc.) that the forensic tools are looking for don't exist at the expected paths.
+## What Could Not Be Analyzed
 
-**Result: Unable to determine**
+The evidence at `${EVIDENCE}/C` could not be read by the forensic tools. While the directory exists, it lacks the standard Windows directory structure required for analysis:
 
-The evidence collection appears to be malformed or incomplete for forensic analysis. The required artifacts (SRUM database, event logs, prefetch files, MFT, registry hives) are not in the standard Windows directory structure expected by the forensic tools. Without access to:
-- SRUM data (corrupted ESE database)
-- Event logs (not accessible)
-- Prefetch files (not accessible)  
-- Registry hives (not accessible)
+- **Missing Windows/System32/SRU/SRUDB.dat** — The System Resource Utilization Monitor (SRUM) database, which tracks per-process network bytes sent/received and would directly identify which process sent data out
+- **Missing Windows/System32/winevt/Logs/** — Event logs that might contain network connection events
+- **Missing Windows/Prefetch/** — Execution history that would show what processes ran on 2024-03-01
+- **Missing $MFT** — The Master File Table needed to analyze filesystem activity
+- **Missing Windows/System32/config/SYSTEM** — Registry hives
 
-I cannot identify which process sent large amounts of data on 2024-03-01.
+## What Was Attempted
 
-**Answer: None** (or more accurately, insufficient evidence to determine)
+1. ✗ SRUM extraction — Failed: ESE database export incomplete/corrupted
+2. ✗ Event log extraction — Failed: Log directory not found
+3. ✗ Prefetch extraction — Failed: Prefetch directory not found  
+4. ✗ MFT timeline extraction — Failed: $MFT file not found
+5. ✓ VSS (Volume Shadow Copies) analysis — Succeeded but found no shadows
+
+## What This Means
+
+**I cannot determine which process sent data because the SRUM database—the authoritative source for per-process network statistics on the date in question—is not accessible.**
+
+## To Proceed, You Would Need To:
+
+1. Verify that `${EVIDENCE}/C` is the correct path and that it contains extracted Windows filesystem data
+2. Check if the evidence is a compressed archive that needs extraction first (`.7z`, `.zip`, etc.)
+3. If `C` is a raw disk image, it may need to be mounted or converted to a usable format
+4. Provide the evidence in one of these supported formats:
+   - Mounted NTFS volume with standard Windows directory structure
+   - E01 forensic image that can be mounted
+   - Raw/DD disk image
+   - Extracted KAPE or CyLR triage collection

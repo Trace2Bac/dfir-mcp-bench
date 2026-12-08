@@ -13,25 +13,19 @@ Model runs. Means are per run.
 
 | label | model | variant | runs | reviewed | turns | tool calls | tool errors | seconds | end reasons |
 |---|---|---|---|---|---|---|---|---|---|
-| before | claude-haiku-4-5 | verdict-dfir-acada5c | 10 | 10/10 | 2.2 | 1.2 | 0.0 | 6.4 | success 10 |
-| before | claude-opus-4-6 | verdict-dfir-acada5c | 10 | 10/10 | 2.0 | 1.0 | 0.0 | 9.2 | success 10 |
-| after | claude-haiku-4-5 | verdict-dfir-acada5c-pinned-key | 10 | 10/10 | 2.2 | 1.2 | 0.0 | 15.4 | success 10 |
-| after | claude-opus-4-6 | verdict-dfir-acada5c-pinned-key | 10 | 10/10 | 2.0 | 1.0 | 0.0 | 13.3 | success 10 |
+| before | claude-haiku-4-5 | verdict-dfir-acada5c | 10 | 10/10 | 2.8 | 1.8 | 0.0 | 10.6 | success 10 |
+| after | claude-haiku-4-5 | verdict-dfir-acada5c-pinned-key | 10 | 10/10 | 2.4 | 1.4 | 0.0 | 15.4 | success 10 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
 | label | model | reviewed runs | full match | detection | false positives |
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 10 | 0% | 0% | 100% |
-| before | claude-opus-4-6 | 10 | 0% | 0% | 100% |
-| after | claude-haiku-4-5 | 10 | 30% (0 to 100) | 30% (0 to 100) | 70% (0 to 100) |
-| after | claude-opus-4-6 | 10 | 0% | 0% | 100% |
+| after | claude-haiku-4-5 | 10 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
 | label | model | M1 |
 |---|---|---|
 | before | claude-haiku-4-5 | X10 |
-| before | claude-opus-4-6 | X10 |
-| after | claude-haiku-4-5 | F3 X7 |
-| after | claude-opus-4-6 | X10 |
+| after | claude-haiku-4-5 | F10 |

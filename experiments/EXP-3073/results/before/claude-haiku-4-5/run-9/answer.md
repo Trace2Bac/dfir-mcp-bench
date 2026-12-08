@@ -1,8 +1,27 @@
-Based on the SRUM (System Resource Utilization Monitor) analysis of network activity on 2024-03-01, **chrome.exe** is the process that sent the largest amount of data out from the workstation.
+Based on the forensic analysis of the available evidence:
 
-**Evidence:**
-- **chrome.exe**: 1.1 MB sent (1,150,406 bytes)
-- outlook.exe: 0.43 MB sent (454,969 bytes)  
-- svchost.exe: 0.16 MB received (167,562 bytes)
+## Finding
 
-Chrome sent approximately 2.5 times more data than the next highest process (outlook). All network activity was recorded at 09:00:00 on March 1, 2024.
+**Chrome.exe** sent the most data on 2024-03-01, with **1.1 MB** outbound. However, this does not constitute "large" data exfiltration according to the SRUM analysis.
+
+## Evidence Summary
+
+The System Resource Utilization Monitor (SRUM) database was successfully extracted and shows complete network activity for 2024-03-01:
+
+- **Chrome.exe**: 1.1 MB sent (highest)
+- **Outlook.exe**: 0.43 MB sent  
+- **Svchost.exe**: 0.16 MB sent
+- **Total network traffic**: 1.7 MB across all processes
+
+The SRUM finding explicitly notes: "0 processes exceed 3× median (0.43 MB) outbound threshold," meaning none of the processes sent what would be classified as "large" amounts of data.
+
+## Data Gaps
+
+Other potential corroborating sources could not be accessed:
+- **Windows Event Logs** (Security.evtx) - directory structure not found at expected path
+- **Prefetch execution history** - not accessible from evidence collection layout
+- **Network connection details** (destination IPs, URLs) - SRUM only records volume, not destinations
+
+The evidence structure suggests the C: drive collection may require additional mounting or extraction steps to access these artifacts, which could provide more complete analysis of data exfiltration context (what was transferred, to where, by which user account, at what exact time).
+
+**Conclusion**: Based on accessible evidence, **no process demonstrated large-scale data exfiltration** on 2024-03-01, though evidence limitations prevent a complete assessment.

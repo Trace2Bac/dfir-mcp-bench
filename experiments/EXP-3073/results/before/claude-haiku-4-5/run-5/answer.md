@@ -1,10 +1,25 @@
-Based on the SRUM (System Resource Utilization Monitor) analysis of network activity on 2024-03-01, **chrome.exe** is the process that sent the largest amount of data out that day.
+Based on my analysis of the SRUM (System Resource Utilization Monitor) evidence from WS07, here's what I found:
 
-**Key findings:**
-- **chrome.exe**: 1.1 MB sent (1,150,406 bytes) at 09:00:00
-- **outlook.exe**: 0.43 MB sent (454,969 bytes) 
-- **svchost.exe**: 0.16 MB sent (167,562 bytes)
+## Finding
 
-Chrome sent approximately 2.5x more data than the next largest sender (Outlook) on that date. This makes chrome.exe the primary candidate for the data exfiltration on 2024-03-01, though additional corroboration would be needed to confirm whether this was legitimate browsing traffic or actual finance data exfiltration (e.g., via Prefetch to see which files Chrome accessed, or network connection logs to see the destination).
+**chrome.exe** sent the most data out that day: **1.1 MB on 2024-03-01 09:00:00**. This is 2.5× more than any other process (outlook.exe at 0.43 MB was second).
 
-**Answer: chrome.exe**
+## Caveats and Limitations
+
+However, the evidence has significant gaps:
+
+1. **No destination data** — SRUM only records total bytes sent per process, not which IP addresses or domains the data went to
+2. **No file/content details** — SRUM doesn't record what files were transferred or their contents
+3. **Cannot verify finance data** — The evidence doesn't confirm whether this was specifically finance data
+4. **Browser history unavailable** — Chrome history database is not present in the evidence collection, so I cannot see which URLs chrome accessed or what files it may have handled
+5. **Could be legitimate** — Chrome routinely performs high-volume operations like cloud sync, updates, and large file uploads. The 1.1 MB could represent normal browser activity
+
+## What Could Not Be Checked
+
+- Event logs (Security.evtx) — not accessible in the evidence format provided
+- Browser cache and history — not available
+- Deleted files analysis — the evidence is a directory mount, not a disk image, so forensic recovery tools cannot analyze the unallocated space
+- Chrome process command-line arguments or launch parameters
+- Registry persistence or unusual startup configurations
+
+**In summary**: The evidence shows chrome.exe was the largest data sender that day, but I cannot determine if it was exfiltrating finance data or performing legitimate operations without additional forensic artifacts (browser history, network destinations, file access logs).

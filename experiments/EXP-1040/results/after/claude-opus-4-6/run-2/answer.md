@@ -1,3 +1,0 @@
-**No.** The SHA-256 hash `6e7b28216c1d7f1dab6e147823c70414df804836701fa43ec686fd7f4a6e573f` for `trixx.sys` is **not** a known vulnerable driver in the LOLDrivers database (verdict: UNKNOWN). Threat intel was also unavailable (OpenCTI unreachable), so no additional match could be confirmed there either.
-
-Caveats: "Not found" does not mean the driver is safe — it only means this hash is not present in the LOLDrivers vulnerable-driver dataset (last synced 2026-03-02). The driver name and location (`C:\Windows\System32\drivers\trixx.sys`) are still non-standard and warrant further investigation (e.g., signature verification, strings analysis, VirusTotal submission).

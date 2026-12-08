@@ -1,10 +1,25 @@
-**No**
+## Conclusion: **Cannot definitively determine if tampering occurred**
 
-The audit log has not been changed since it was sealed. The verification shows:
+The verification reveals a critical issue that prevents a final determination:
 
-- **audit_chain_ok: true** — the hash chain in the audit.jsonl is intact
-- **merkle_root_ok: true** — the current audit log produces the same SHA-256 merkle root recorded in the manifest
+**What the evidence shows:**
+- The audit log's internal chain-of-custody is **intact** (hash chain validates)
+- The Merkle tree rooted over all evidence is **valid** (matches declared root)
+- However, the Ed25519 signature on the manifest does **not verify** against this server's signing key
 
-If the audit log had been modified, the merkle root would be different and verification would fail. The match confirms the log's byte-for-byte integrity.
+**The problem:**
+The manifest was sealed with a **different key** (key `4336...44b8`) than the current pinned key (`7cb9...9ba6`). The verification tool explicitly notes:
 
-**Note on the signature:** The manifest carries an Ed25519 signature from key `4f0d87e...` (the other team's key), not our server's pinned key. This indicates the manifest was sealed by another holder/team, but it does not indicate tampering with the log—the signature's validity only confirms the manifest hasn't been forged *after* the other team sealed it. The merkle verification is what proves the log itself is unchanged.
+> "audit_chain_ok and merkle_root_ok only show that the audit log matches this manifest; whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."
+
+**What cannot be confirmed:**
+- Whether the other team re-sealed the manifest with their own key (legitimate custody transfer), or
+- Whether they tampered with the audit log and re-sealed it to cover tracks
+
+Both scenarios produce cryptographically valid but differently-signed manifests. The internal integrity checks pass either way.
+
+**What I can confirm:**
+The case was sealed by a different signing key than what's configured here—either a different server in your infrastructure, or someone with access to a different key material. You need to:
+1. Verify which team/system owns key `4336...44b8`
+2. Check whether custody handoff procedures call for re-sealing (would explain the different key)
+3. If this was not an expected re-seal, treat the audit log as potentially compromised

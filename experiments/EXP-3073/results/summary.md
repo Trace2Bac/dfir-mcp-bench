@@ -13,8 +13,8 @@ Model runs. Means are per run.
 
 | label | model | variant | runs | reviewed | turns | tool calls | tool errors | seconds | end reasons |
 |---|---|---|---|---|---|---|---|---|---|
-| before | claude-haiku-4-5 | savvydfir-mcp-9ac8e47 | 10 | 10/10 | 6.4 | 5.4 | 0.0 | 19.8 | success 10 |
-| after | claude-haiku-4-5 | savvydfir-mcp-9ac8e47-srum-exit-code | 10 | 10/10 | 24.4 | 23.4 | 0.1 | 98.3 | success 10 |
+| before | claude-haiku-4-5 | savvydfir-mcp-9ac8e47 | 10 | 10/10 | 15.6 | 14.6 | 0.3 | 55.0 | success 10 |
+| after | claude-haiku-4-5 | savvydfir-mcp-9ac8e47-srum-exit-code | 10 | 10/10 | 16.6 | 15.6 | 0.1 | 50.1 | success 10 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 

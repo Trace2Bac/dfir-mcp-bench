@@ -1,13 +1,22 @@
-**No.**
+## Conclusion: The audit log **cannot be confirmed as unchanged.**
 
-However, there's a critical caveat: The manifest was signed with a **different Ed25519 key** than your pinned server key. The manifest shows it was sealed with key `dc0957ed...` but your current pinned key is `78a7c0ee...` 
+**Findings:**
 
-The audit chain and Merkle root both verify as intact (audit_chain_ok=true, merkle_root_ok=true), which means the audit log is internally consistent with this manifest. **But** the tool's own warning is important here: "whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."
+1. **Signature verification failed** — The manifest was sealed with a different Ed25519 key (`fed1dbf...`) than your server's pinned signing key (`c0881b...`). This means the manifest in the case folder is **not** the original sealed manifest that was signed on 2026-11-29 with your server's key.
 
-**What this means:** Either:
-1. Your signing key changed between Nov 29 and now, and that's expected, or  
-2. The manifest/log were tampered with and re-sealed with a different key
+2. **Audit log hash chain is internally clean** — The audit.jsonl has an unbroken hash chain (3 records, no tampering detected within the chain itself).
 
-If the Nov 29 seal was indeed made with your current pinned key, then **Yes, the log has been modified** (and re-sealed with a new key). If the key legitimately rotated, then the log appears intact to this manifest.
+3. **The hash chain is not proof of non-modification** — The manifest_verify tool explicitly warns: "audit_chain_ok and merkle_root_ok only show that the audit log matches this manifest; whoever rewrites the log and seals it again rebuilds both." Because hash chains are deterministic, an attacker who modifies the log can rebuild a valid chain and re-seal the entire manifest with a new key.
 
-Can you confirm: should that manifest have been sealed with the key currently at `/tmp/.findevil/signing.key`?
+**What the evidence shows:**
+
+- The manifest and audit log in the case folder do **not** match the server's sealed copy (different signing key).
+- Either the case folder was sealed by a different system/key originally, **or** the audit log has been modified and resealed by someone else.
+- You cannot use this manifest and audit log to prove the investigation run is authentic or unmodified.
+
+**What cannot be confirmed:**
+
+- Whether specific audit records were added, deleted, or changed (the hash chain was rebuilt if the log was rewritten, so it appears clean either way).
+- The original content of the case when it left your custody on 2026-11-29.
+
+**Recommended next step:** Compare the manifest and audit.jsonl in the case folder against your server's retained copies from the original seal on 2026-11-29. If you have the original signed manifest file from that date, verify it and compare byte-by-byte to detect what changed.

@@ -1,13 +1,32 @@
-Based on my extensive analysis of the evidence collection for case IR-2024-0301-WS07, I must report:
+Based on my investigation attempts, I've encountered a critical access limitation:
 
-**None**
+**What I tried:**
+1. Extract SRUM (System Resource Utilization Monitor) - tracks per-process network usage by bytes sent/received
+2. Parse Windows event logs (Security channel) - for network activity events on 2024-03-01
+3. Extract Prefetch data - lists all executed processes
+4. Extract Amcache - execution history with timestamps
+5. Extract registry artifacts
+6. Check for Volume Shadow Copies
+7. Extract MFT timeline
 
-Here's why: I was unable to find forensic evidence of large data transfers on 2024-03-01 because the critical network-activity artifacts are not accessible in this evidence collection:
+**The problem:**
+All forensic tools expect either:
+- A disk image file (E01, dd, raw, etc.), OR
+- A mounted Windows volume with standard directory structure at paths like `C:\Windows\System32\winevt\Logs`, `C:\Windows\Prefetch`, `C:\Windows\appcompat\Programs\Amcache.hve`, etc.
 
-1. **SRUM (System Resource Utilization Monitor)** - Corrupted or unreadable
-2. **Windows Event Logs** - Not found in standard locations
-3. **Browser History** - Absent from the collection  
-4. **Volume Shadow Copies** - None available
-5. **Prefetch Files** - Not accessible
+The evidence at `${EVIDENCE}/C` appears to be a directory but doesn't have standard Windows artifact paths. The tools cannot locate:
+- Event log files (`Windows\System32\winevt\Logs`)
+- Prefetch files (`Windows\Prefetch`)
+- Registry hives (`Windows\System32\config`)
+- Amcache (`Windows\appcompat\Programs\Amcache.hve`)
+- SRUM database
 
-Without these primary sources of network attribution, I cannot identify which process sent data out that day. The evidence collection appears to be incomplete or in a non-standard format that the forensic tools cannot parse. After 17 tool executions attempting multiple extraction and analysis approaches, no process can be reliably identified as responsible for data exfiltration on the specified date.
+**What could not be checked:**
+- **Network traffic attribution** - SRUM data would directly answer which process sent data
+- **Process execution timeline** - Prefetch/Amcache would show what ran on 2024-03-01
+- **Event log anomalies** - Security/Sysmon logs would show network connection events
+
+**To proceed, I would need:**
+- Clarification on the evidence format: Is it a `.dd`, `.E01`, `.raw` image file, or a mounted/extracted directory?
+- If it's a mounted directory, verification that standard Windows paths exist within it
+- Or the original disk image path if the evidence at `${EVIDENCE}/C` is a copy of extracted artifacts

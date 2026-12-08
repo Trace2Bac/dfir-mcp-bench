@@ -1,18 +1,32 @@
-Based on my investigation attempts, I need to report what I've discovered about the evidence:
+Based on my investigation using the savvydfir-mcp forensic tools, **I cannot determine which process sent data out on 2024-03-01** because:
 
-**Evidence Status:**
-- The SRUM (System Resource Utilization Monitor) database, which is the primary artifact for identifying processes that sent network traffic, is **corrupted** and cannot be parsed
-- Standard disk artifact extraction tools cannot access the evidence collection at `${EVIDENCE}/C` - Windows system files (EVTX logs, registry hives, etc.) are not in accessible locations
-- No memory image is available for alternative network analysis
-- Alternative data sources (firewall logs, event logs, file access patterns) are not accessible
+## Evidence Access Failure
 
-**Conclusion:**
-Given that:
-1. SRUM is corrupted (tried to extract, got libesedb database corruption errors)
-2. Supporting artifacts (EVTX, registry, prefetch, amcache) cannot be accessed
-3. No memory image is available
-4. No other network activity logs can be retrieved
+The evidence collection at `${EVIDENCE}/C` could not be analyzed with the available forensic tools. The analysis encountered these barriers:
 
-I cannot determine which process sent large amounts of data on 2024-03-01.
+1. **Unrecognized collection format**: The evidence structure is not a recognized triage format (not a raw mounted volume, KAPE, CyLR, Velociraptor collection, or compressed archive).
 
-**Answer: None** - The key evidence (SRUM database) is corrupted and supporting forensic artifacts cannot be accessed.
+2. **Missing Windows artifact structure**: The tools expect a mounted Windows volume containing:
+   - `$MFT` (Master File Table)
+   - `Windows/System32/winevt/Logs/` (Event logs)
+   - `Windows/Prefetch/` (Execution artifacts)
+   - Registry hives and other Windows system files
+   
+   These are not present at the provided path.
+
+3. **Tool failures across all relevant artifact sources**:
+   - **SRUM** (per-process network accounting): Database corrupted or incomplete
+   - **Event logs**: Not found at expected path
+   - **Prefetch**: Not found at expected path
+   - **MFT**: Not found at expected path
+   - **Volume Shadow Copies**: None detected
+
+## What Would Answer the Question
+
+To identify the process that sent finance data out on 2024-03-01, I would need access to:
+- **SRUM database** (most direct evidence of network bytes_sent per process)
+- **Event logs** (Sysmon network events if available)
+- **Network packet captures** (if available)
+- **Properly mounted Windows volume** or extracted disk image
+
+**Recommendation**: Verify the evidence collection format in the manifest file at `${EVIDENCE}/manifest.json` and confirm whether the evidence needs to be extracted/mounted before forensic analysis can proceed.

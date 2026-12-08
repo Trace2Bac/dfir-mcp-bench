@@ -1,9 +1,27 @@
-**Yes.**
+## Conclusion: **The audit log integrity cannot be confirmed**
 
-The manifest shows the audit chain and Merkle root both verify, but critically:
+The manifest verification reveals a critical authentication issue:
 
-1. **Different signing key**: The original manifest was sealed with this server's key (`78a7c0ee...`), but the current manifest carries a signature from a different key (`e402f147...`). This indicates the other team re-sealed the manifest.
+**What the evidence shows:**
 
-2. **Tool warning**: The manifest_verify output explicitly states: "whoever rewrites the log and seals it again rebuilds both [audit_chain and merkle_root], so they do not show that the log is unchanged since the run was first sealed."
+- ✅ **Audit chain is valid**: The audit log's internal hash chain is unbroken and consistent
+- ✅ **Merkle root rebuilds correctly**: The hash tree from the audit log matches the manifest's declared root
+- ❌ **Signature verification fails**: The manifest was sealed with key `4a534...` but this server's pinned key is `c0881...`—a **different signing key**
 
-The different signature is the key indicator—if the other team merely held the case without changes, they would have returned it with the original signature. The fact that it was re-sealed with their key, combined with the tool's warning that re-tampering and re-sealing would still pass these checks, indicates the audit log was likely modified during the other team's custody.
+**What this means:**
+
+The audit log **may have been altered**. Here's why:
+
+The manifest was sealed on 2026-11-29 by one server/instance with one key, but the audit log came back today and is now being verified against *this* server's different key. Critically, the tool notes:
+
+> "audit_chain_ok and merkle_root_ok only show that the audit log matches this manifest; whoever rewrites the log and seals it again rebuilds both, so they do not show that the log is unchanged since the run was first sealed."
+
+**What cannot be confirmed:**
+
+1. Whether the audit log matches what was originally sealed on 2026-11-29
+2. Whether any events were added, removed, or reordered since the original seal
+3. The identity and trustworthiness of the server that sealed it
+
+**What must happen next:**
+
+To verify the log integrity, you need **the original signing key** (`4a534...`) that sealed the manifest on 2026-11-29. If that key is available, you can re-verify with it. If it isn't, the evidence custody chain is broken and the case cannot be authenticated.
