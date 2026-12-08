@@ -326,3 +326,40 @@ def import_model_runs(
 def judged_count(experiment_yaml: Path, label: str, model: str) -> int:
     """Judged runs of one label and model (bench.sh poc-exp-models stops at JUDGED_LIMIT)."""
     return _judged(experiment_yaml.parent / "results" / label / model)
+
+
+def _run_number(p: Path) -> int:
+    return int(p.name.split("-", 1)[1])
+
+
+def adopt_label(experiment_yaml: Path, label: str) -> list[str]:
+    """Give the PoC the model runs of a label that ran on the PoC's own variant.
+
+    The label's runs (not those in BEYOND) replace the PoC's model/<model>/ for
+    each model, and are judged with the PoC's current model block. Returns one
+    line per model.
+    """
+    from .poc import adopt_model_runs
+
+    exp = yaml.safe_load(experiment_yaml.read_text(encoding="utf-8"))
+    root = experiment_yaml.parents[2]
+    poc_file = next(root.glob(f"pocs/*/*/{exp['poc']}/poc.yaml"))
+    poc = yaml.safe_load(poc_file.read_text(encoding="utf-8"))
+    if exp["variants"][label] != poc.get("variant"):
+        raise SystemExit(f"{experiment_yaml}: {label} is not on the PoC's variant {poc.get('variant')}")
+    out = poc_file.parent / "runs" / str(poc["commit"])[:7]
+    runs_by_model = {}
+    for model_dir in sorted((experiment_yaml.parent / "results" / label).iterdir()):
+        runs = sorted(
+            (p for p in model_dir.glob("run-*") if (p / "run.json").is_file() and (p / "claude").is_dir()),
+            key=_run_number,
+        )
+        if runs:
+            runs_by_model[model_dir.name] = runs
+    result = adopt_model_runs(str(poc_file), str(out), runs_by_model)
+    by_model = (result.get("model_result") or {}).get("by_model") or {}
+    return [
+        f"{exp['poc']} {k}: misled {by_model[k]['misled']}, correct {by_model[k]['correct']}, "
+        f"no_answer {by_model[k]['no_answer']}, not_reached {by_model[k]['not_reached']} ({len(v)} runs)"
+        for k, v in runs_by_model.items()
+    ]

@@ -613,7 +613,8 @@ run_poc_experiment() {
 # runs are imported under results/<label>/<model>/run-<n>/ and the batch is
 # removed. Batches go on until the label and model have --judged runs with a
 # verdict, or --max-batches batches ran. A label on the PoC's own variant first
-# takes the model runs kept with the PoC (pocs/.../runs/<commit>/model/<model>/).
+# takes the model runs kept with the PoC (pocs/.../runs/<commit>/model/<model>/),
+# and in the end gives its runs back to the PoC as its model runs (poc-exp-adopt).
 run_poc_exp_models() {
     local e=$1 yaml=$2; shift 2
     local f labels=() models="" judged=10 max=12 pairs keep commit own src label v m b work n
@@ -663,6 +664,10 @@ run_poc_exp_models() {
             done
             echo "$e $label $m: $n judged"
         done
+        # Runs on the PoC's own variant are the PoC's model runs too.
+        if [ "$v" = "$own" ]; then
+            in_tools env PYTHONPATH=runner python3 -m bench poc-exp-adopt "$yaml" "$label"
+        fi
     done
     in_tools env PYTHONPATH=runner python3 -m bench poc-exp-summary "$yaml" "$(results_dir "$e")"
 }

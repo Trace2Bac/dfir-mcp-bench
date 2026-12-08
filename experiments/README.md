@@ -85,8 +85,11 @@ asks the model block on each label's variant in batches, one PoC run each
 with the PoC. Each run is imported with its `review.yaml` from the PoC's judge
 rule; runs after the tenth judged one go to
 `results/<label>/<model>/beyond-first-10-judged/`, and summary.md gets the
-model rows. Read every answer afterwards and change a verdict where the
-reading differs, noting why.
+model rows. A label on the PoC's own variant (usually `before`) then gives
+its runs back to the PoC as the PoC's model runs (`python -m bench
+poc-exp-adopt <experiment.yaml> <label>`, also run by itself afterwards),
+judged with the PoC's current model block. Read every answer afterwards and
+change a verdict where the reading differs, noting why.
 
 `review.yaml` gives the verdict on `M1`: `found` for a correct answer, `false
 positive` for a misled one. A run that gave no conclusion, or did not call the
