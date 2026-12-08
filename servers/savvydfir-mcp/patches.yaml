@@ -883,3 +883,104 @@ srum-export-exit-code.patch:
     folder.
   known_issues_ko: |
     종료 코드만 봅니다. 그래서 esedbexport가 표를 일부만 내보내고 0으로 끝나면 여전히 완성본으로 읽습니다. 120초 시간 제한으로 멈춘 esedbexport는 전과 같이 도구 밖으로 예외가 나가고 폴더가 그 자리에 남습니다(그 경우는 P3092-019). 이름 바꾸기가 실패하면(같은 사건에서 두 번째 실패가 같은 초에 나서 대상 이름이 이미 있을 때 등) 예외가 도구 밖으로 나가고, 일부만 쓴 폴더가 완성본 이름에 남아 뒤 호출이 완성본으로 읽습니다. 이 patch 전에 남은 내보내기 폴더는 여전히 확인 없이 다시 읽힙니다. 내보낸 줄은 분석하지 않으며, 옮긴 폴더에서 읽을 수 있습니다.
+
+vshadowinfo-exit-code.patch:
+  title: "analyze_vss reports a vshadowinfo run that failed instead of answering no shadow copies"
+  title_ko: "analyze_vss가 vshadowinfo 실행이 실패하면 섀도 복사본이 없다고 하지 않고 실패로 알림"
+  summary: |
+    When vshadowinfo could not read the disk image, analyze_vss still said the
+    image had no shadow copies and recorded that they may have been deleted;
+    now it answers with an error and records nothing.
+
+    analyze_vss lists the shadow copies of a disk image with vshadowinfo, run
+    from the tool body with subprocess.run, and counts the "Store:" lines of
+    its stdout. For an E01 it first ewfmounts the image; when that fails (no
+    FUSE) and no loop device backs the image, vshadowinfo is run on the E01
+    file itself, which it cannot read.
+
+    - Before: the exit code and stderr of vshadowinfo were not looked at.
+      When it failed with "Unable to open" and exit code 1, its stdout held
+      only its version line, so the answer was status success with
+      total_shadows 0, the audit row recorded exit code 0, and a finding
+      (confidence 0.80) said VSS may have been disabled or the shadow copies
+      deleted by ransomware (T1490).
+    - After: when vshadowinfo exits non-zero, the answer is status error with
+      the exit code, the vshadowinfo command, its stderr, ewfmount's error
+      when ewfmount failed, and a sentence that the volume could not be read
+      and the number of shadow copies is unknown. No shadow copy count and no
+      finding are produced, and the audit row records the real exit code.
+    - A vshadowinfo run that exits 0 is handled as before, whatever it
+      prints: listed stores, a volume with no stores, and the success answer
+      are unchanged.
+  summary_ko: |
+    vshadowinfo가 디스크 이미지를 읽지 못해도 analyze_vss는 섀도 복사본이 없다고 답하고 지워졌을 수 있다는 발견 사항까지 남겼습니다. 이제는 오류로 답하고 아무것도 남기지 않습니다.
+
+    analyze_vss는 도구 본문에서 subprocess.run으로 vshadowinfo를 실행해 디스크 이미지의 섀도 복사본을 나열하고, stdout의 "Store:" 줄을 셉니다. E01이면 먼저 ewfmount를 하는데, 그것이 실패하고(FUSE 없음) 이미지를 잡은 loop 장치도 없으면 vshadowinfo를 E01 파일 자체에 실행하며, vshadowinfo는 그 파일을 읽지 못합니다.
+
+    - 수정 전: vshadowinfo의 종료 코드와 stderr를 보지 않았습니다. "Unable to open"과 종료 코드 1로 실패해도 stdout에는 버전 줄만 있으므로, 응답은 total_shadows 0의 status success였고, 기록에는 종료 코드 0이 적혔으며, VSS가 꺼졌거나 랜섬웨어가 섀도 복사본을 지웠을 수 있다는 발견 사항(확신도 0.80, T1490)이 등록됐습니다.
+    - 수정 후: vshadowinfo가 0이 아닌 코드로 끝나면 종료 코드, vshadowinfo 명령, 그 stderr, ewfmount가 실패했으면 그 오류, 그리고 볼륨을 읽지 못해 섀도 복사본 수를 알 수 없다는 문장을 담은 status error로 답합니다. 섀도 복사본 수와 발견 사항을 내지 않고, 기록에 실제 종료 코드를 적습니다.
+    - 종료 코드 0으로 끝난 vshadowinfo는 무엇을 출력했든 전과 같이 다룹니다. 나열된 store, store가 없는 볼륨, 성공 응답은 바뀌지 않습니다.
+  changes:
+    - "server.py (analyze_vss): a non-zero vshadowinfo exit code is answered as an error with the exit code, command and stderr, with no shadow copy count and no finding"
+    - "server.py (analyze_vss): ewfmount's error is kept and added to that answer when ewfmount failed"
+    - "server.py (analyze_vss): the audit row of a failed run records vshadowinfo's exit code"
+  changes_ko:
+    - "server.py (analyze_vss): vshadowinfo 종료 코드가 0이 아니면 종료 코드, 명령, stderr를 담은 오류로 답하고 섀도 복사본 수와 발견 사항을 내지 않음"
+    - "server.py (analyze_vss): ewfmount가 실패했으면 그 오류를 남겨 위 응답에 실음"
+    - "server.py (analyze_vss): 실패한 실행의 기록에 vshadowinfo의 종료 코드를 적음"
+  known_issues: |
+    Only the exit code is checked, so a vshadowinfo run that ends with 0
+    without reading the volume (a version line only) is still answered as no
+    shadow copies with the 0.80 finding. The ewfmount failure itself is not
+    an error: the tool still falls back to running vshadowinfo on the E01
+    file, and it is that run's exit code that ends the call. vshadowinfo
+    stopped by its 120-second timeout is answered as an error as before,
+    without an audit completed row. This patch and vss-open-requested-image
+    change neighbouring lines of analyze_vss: vss-open-requested-image does
+    not apply after this patch, and this patch applies after it only with
+    fuzz.
+
+browser-history-every-visit.patch:
+  title: "extract_browser_history gives every visit, not only the last one per URL"
+  title_ko: "extract_browser_history가 주소마다 마지막 방문만이 아니라 방문마다 돌려줌"
+  summary: |
+    When a user opened the same page twice, only the later visit was listed,
+    and the tool's description did not say so; now every visit is listed and
+    the description says how the rows are made.
+
+    - Before: extract_browser_history read the urls table of a Chromium
+      History DB and the moz_places table of a Firefox places.sqlite, one row
+      per URL with its last visit time in timestamp_utc. The visits and
+      moz_historyvisits tables, which keep each visit, were not read. The
+      tool definition said only that it extracts "history & downloads", so a
+      visit to a URL that was opened again later was missing without a sign.
+      On jsmith's Chrome History, mega.nz/fm/uploads (visited on 2024-03-01
+      10:12:09 UTC and again on 2024-03-08) came back as one row dated
+      2024-03-08T14:22:40.
+    - After: the Chromium query joins urls to visits and the Firefox query
+      joins moz_places to moz_historyvisits, one row per visit with the
+      visit's time; title and visit_count (the URL's total) are as before. A
+      URL with no visit row keeps its row with the last visit time. A DB with
+      no visits table is read as before, one row per URL.
+    - The tool definition now says that rows are one per visit, that
+      visit_count is the URL's total, and that a DB without a visits table
+      gives only the last visit. The durable-reuse parser signature goes to
+      v2, so a CSV written by the old query is parsed again rather than
+      reused. A URL visited once, the downloads rows and the response fields
+      are unchanged.
+  summary_ko: |
+    사용자가 같은 페이지를 두 번 열면 나중 방문만 나왔고, 도구 설명에는 그런 말이 없었습니다. 이제 방문마다 한 줄씩 나오고, 설명에 줄을 만드는 방식을 적습니다.
+
+    - 수정 전: extract_browser_history는 Chromium History의 urls 표와 Firefox places.sqlite의 moz_places 표만 읽어, 주소마다 한 줄과 그 주소의 마지막 방문 시각(timestamp_utc)을 돌려주었습니다. 방문을 하나씩 남기는 visits와 moz_historyvisits 표는 읽지 않았습니다. 도구 정의는 "history & downloads"를 추출한다고만 해서, 나중에 다시 연 주소의 앞선 방문은 아무 표시 없이 빠졌습니다. jsmith의 Chrome 기록에서 mega.nz/fm/uploads(2024-03-01 10:12:09 UTC와 2024-03-08에 방문)는 2024-03-08T14:22:40 한 줄로만 나왔습니다.
+    - 수정 후: Chromium은 urls에 visits를, Firefox는 moz_places에 moz_historyvisits를 이어 읽어 방문마다 한 줄과 그 방문의 시각을 돌려줍니다. title과 visit_count(주소의 전체 방문 수)는 전과 같습니다. 방문 행이 없는 주소는 마지막 방문 시각으로 한 줄이 남습니다. visits 표가 없는 DB는 전처럼 주소마다 한 줄로 읽습니다.
+    - 도구 정의에 줄이 방문마다 하나이고, visit_count는 주소의 전체 방문 수이며, visits 표가 없는 DB는 마지막 방문만 준다고 적었습니다. 결과 재사용의 파서 서명을 v2로 올려, 옛 방식으로 쓴 CSV는 재사용하지 않고 다시 읽습니다. 한 번만 방문한 주소, 다운로드 줄, 응답 항목은 바뀌지 않습니다.
+  changes:
+    - "sift_mcp/tools/disk.py _query_chromium_history: reads urls LEFT JOIN visits, one row per visit; urls alone when the DB has no visits table"
+    - "sift_mcp/tools/disk.py _query_firefox_history: reads moz_places LEFT JOIN moz_historyvisits, one row per visit; moz_places alone when there is no moz_historyvisits"
+    - "sift_mcp/tools/disk.py: _PARSER_SIG_BROWSER to sqlite3/browser_history_v2; raw_command and the docstring name the visits tables"
+    - "sift_mcp/server.py extract_browser_history: the definition says rows are one per visit, visit_count is the URL's total, and a DB without a visits table gives only the last visit"
+  changes_ko:
+    - "sift_mcp/tools/disk.py _query_chromium_history: urls에 visits를 LEFT JOIN해 방문마다 한 줄을 읽음. visits 표가 없으면 urls만 읽음"
+    - "sift_mcp/tools/disk.py _query_firefox_history: moz_places에 moz_historyvisits를 LEFT JOIN해 방문마다 한 줄을 읽음. moz_historyvisits가 없으면 moz_places만 읽음"
+    - "sift_mcp/tools/disk.py: _PARSER_SIG_BROWSER를 sqlite3/browser_history_v2로 올림. raw_command와 docstring에 visits 표를 적음"
+    - "sift_mcp/server.py extract_browser_history: 정의에 줄이 방문마다 하나이고, visit_count는 주소의 전체 방문 수이며, visits 표가 없는 DB는 마지막 방문만 준다고 적음"

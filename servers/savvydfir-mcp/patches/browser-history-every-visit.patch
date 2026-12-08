@@ -1,0 +1,98 @@
+diff --git a/sift_mcp/server.py b/sift_mcp/server.py
+index 6b0c330..e314161 100644
+--- a/sift_mcp/server.py
++++ b/sift_mcp/server.py
+@@ -2221,6 +2221,11 @@ def extract_browser_history(
+     opening (locks), normalizes timestamps to UTC ISO, merges with provenance.
+     A record proves the browser PROCESS logged the event, NOT that a human did.
+ 
++    History rows are one per visit (Chromium ``visits`` / Firefox
++    ``moz_historyvisits``), so a URL visited several times gives one row per
++    visit; ``visit_count`` is the URL's total. A DB without a visits table
++    gives one row per URL with only its last visit time.
++
+     image_path MUST be a mounted Windows volume root (e.g. /mnt/disk or
+     /mnt/windows_mount after mount_image); a path that is not a Windows volume
+     returns status=error rather than scanning an ambient mount.
+diff --git a/sift_mcp/tools/disk.py b/sift_mcp/tools/disk.py
+index 60cea9d..dd0ec13 100644
+--- a/sift_mcp/tools/disk.py
++++ b/sift_mcp/tools/disk.py
+@@ -151,7 +151,7 @@ _PARSER_SIG_EVTX = "EvtxECmd/evtx_timeline_v1"
+ _PARSER_SIG_SHELLBAGS = "SBECmd/shellbags_v1"
+ _PARSER_SIG_LNK = "LECmd/lnk_files_v1"
+ _PARSER_SIG_JUMPLISTS = "JLECmd/jump_lists_v1"
+-_PARSER_SIG_BROWSER = "sqlite3/browser_history_v1"
++_PARSER_SIG_BROWSER = "sqlite3/browser_history_v2"
+ _PARSER_SIG_REGFILEACCESS = "RECmd-DFIRBatch/registry_fileaccess_v1"
+ #: Native 3.
+ _PARSER_SIG_RECYCLE = "native_recycle_i_v1"
+@@ -6843,9 +6843,21 @@ def _query_chromium_history(
+     try:
+         conn.row_factory = sqlite3.Row
+         try:
+-            for r in conn.execute(
+-                "SELECT url, title, visit_count, last_visit_time FROM urls"
+-            ):
++            # One row per visit from the visits table, so an earlier visit to a
++            # URL visited again later is kept; a URL with no visit row keeps its
++            # last_visit_time. A DB without a visits table gives one row per URL.
++            try:
++                cur = conn.execute(
++                    "SELECT u.url AS url, u.title AS title, u.visit_count AS visit_count, "
++                    "COALESCE(v.visit_time, u.last_visit_time) AS last_visit_time "
++                    "FROM urls u LEFT JOIN visits v ON v.url = u.id "
++                    "ORDER BY u.id, v.visit_time"
++                )
++            except sqlite3.Error:
++                cur = conn.execute(
++                    "SELECT url, title, visit_count, last_visit_time FROM urls"
++                )
++            for r in cur:
+                 visits.append({
+                     "record_type": "visit",
+                     "url": str(r["url"] or ""),
+@@ -6899,9 +6911,19 @@ def _query_firefox_history(
+     try:
+         conn.row_factory = sqlite3.Row
+         try:
+-            for r in conn.execute(
+-                "SELECT url, title, visit_count, last_visit_date FROM moz_places"
+-            ):
++            # One row per visit from moz_historyvisits (see _query_chromium_history).
++            try:
++                cur = conn.execute(
++                    "SELECT p.url AS url, p.title AS title, p.visit_count AS visit_count, "
++                    "COALESCE(h.visit_date, p.last_visit_date) AS last_visit_date "
++                    "FROM moz_places p LEFT JOIN moz_historyvisits h ON h.place_id = p.id "
++                    "ORDER BY p.id, h.visit_date"
++                )
++            except sqlite3.Error:
++                cur = conn.execute(
++                    "SELECT url, title, visit_count, last_visit_date FROM moz_places"
++                )
++            for r in cur:
+                 rows.append({
+                     "record_type": "visit",
+                     "url": str(r["url"] or ""),
+@@ -6954,8 +6976,9 @@ def extract_browser_history(
+     profile, auto-detects Chrome/Edge ``History`` and Firefox ``places.sqlite``
+     DBs (including sub-profiles like ``Default`` / ``Profile N``), copies the
+     DB plus ``-wal``/``-shm`` sidecars to a tmp dir to avoid lock issues, and
+-    queries URL history (last-visit summary from ``urls`` / ``moz_places``,
+-    not a full per-visit timeline from ``visits`` / ``moz_historyvisits``) and
++    queries URL history (one row per visit from ``visits`` /
++    ``moz_historyvisits`` joined to ``urls`` / ``moz_places``; a DB without a
++    visits table gives one row per URL with its last visit time) and
+     downloads. Each DB is wrapped in try/except so one corrupt DB never aborts
+     the tool. Timestamps are normalized to UTC ISO.
+ 
+@@ -7014,7 +7037,7 @@ def extract_browser_history(
+ 
+     exec_id = _audit.next_execution_id()
+     started_at = time.monotonic()
+-    raw_command = "sqlite3(ro) Chromium urls/downloads + Firefox moz_places/moz_annos"
++    raw_command = "sqlite3(ro) Chromium urls+visits/downloads + Firefox moz_places+moz_historyvisits/moz_annos"
+     _audit.log_execution(
+         execution_id=exec_id, tool_name=tool,
+         parameters={"image_path": image_path, "profiles_checked": profiles_checked},

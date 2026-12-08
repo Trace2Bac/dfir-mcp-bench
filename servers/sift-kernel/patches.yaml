@@ -1051,3 +1051,53 @@ verify-needs-ewfverify-verdict.patch:
     generate_timeline stay blocked.
   known_issues_ko: |
     45초 제한은 바꾸지 않았으므로, 45초 안에 다 읽을 수 없는 큰 이미지는 verify_integrity로 검증할 수 없습니다. 이제 호출은 성공 대신 실패하며, 더 긴 실행이나 백그라운드 실행은 없습니다. 실패한 verify_integrity는 앞서 만든 integrity_verified를 지우지 않습니다(revoke-integrity-capability가 지우며, 이 patch와 함께 적용됩니다). 규칙은 ewfverify의 영어 출력 줄("ewfverify: SUCCESS", "<종류> hash stored in file:", "<종류> hash calculated over data:")을 읽으므로, 다른 줄을 내는 빌드에서는 여기서 실패합니다. 다음 작업 제안은 바꾸지 않았으므로 실패 뒤에도 list_directory를 권할 수 있습니다. integrity_verified는 verify_integrity만 만들므로, 이 도구로 검증할 수 없는 이미지(45초 안에 다 읽을 수 없거나, 저장 해시가 없어 ewfverify 자체는 SUCCESS를 내는 이미지)에서는 list_directory, carve_files, generate_timeline이 계속 막힙니다.
+
+category-schema-args.patch:
+  title: "The category tools take the arguments their schemas offer"
+  title_ko: "범주 도구가 스키마에 보여 준 인자를 그대로 받음"
+  summary: |
+    The tool list showed the model one set of arguments while the code behind
+    the tools read another, so some useful arguments were never offered and
+    some offered ones were dropped without a word; now the two agree for the
+    filesystem, registry, persistence and memory tools.
+
+    sift-kernel shows its forensic operations as category tools
+    (filesystem(operation=...), persistence(operation=...)). Their input
+    schemas are rebuilt by hand in getCategoryInputSchema from a list of
+    common arguments and a tool-to-argument table, not from what each
+    handler reads.
+
+    - Before: registry offered no plugin and filesystem no recursive or
+      case_sensitive, though parse_registry_key, list_directory and
+      search_filename read them. persistence and memory offered yara_rules,
+      but scan_yara and scan_memory_yara read rules, so scan_yara always ran
+      yara on the default /usr/share/yara/rules and answered only 'Tool
+      "yara" exited with code 1'. filesystem offered path, but extract_file
+      and get_file_metadata read only inode, so a call with path ran icat or
+      istat with "undefined". scan_yara was offered path too and ignored it.
+    - After: the table lists plugin, recursive and case_sensitive for those
+      operations. scan_yara and scan_memory_yara read yara_rules.
+      extract_file and get_file_metadata turn a path inside the image into
+      its inode, one fls per path segment, and answer PATH_NOT_FOUND when it
+      is not there. scan_yara given a path copies the files under it out of
+      the image (tsk_recover for a folder, icat for a file) under the same
+      path in the output folder and scans those; without path it scans the
+      image file as before. Calls by inode, list_directory and
+      search_filename are unchanged.
+  summary_ko: |
+    도구 목록이 모델에게 보여 준 인자와 그 뒤의 코드가 읽는 인자가 달라서, 쓸 수 있는 인자가 목록에 없거나 목록에 있는 인자가 말없이 버려졌습니다. 이제 filesystem, registry, persistence, memory 도구에서 둘이 같습니다.
+
+    sift-kernel은 포렌식 작업을 범주 도구(filesystem(operation=...), persistence(operation=...))로 보여 줍니다. 범주 도구의 입력 스키마는 처리 함수가 읽는 인자에서 가져오지 않고, getCategoryInputSchema가 공통 인자 목록과 손으로 적은 도구별 인자 표로 다시 만듭니다.
+
+    - 수정 전: registry에는 plugin이, filesystem에는 recursive와 case_sensitive가 없었습니다. parse_registry_key, list_directory, search_filename은 이 인자를 읽는데도 그랬습니다. persistence와 memory는 yara_rules를 보여 주지만 scan_yara와 scan_memory_yara는 rules를 읽어서, scan_yara는 늘 기본 폴더 /usr/share/yara/rules로 yara를 실행하고 'Tool "yara" exited with code 1'만 돌려주었습니다. filesystem은 path를 보여 주지만 extract_file과 get_file_metadata는 inode만 읽어서, path로 부르면 icat이나 istat에 "undefined"가 넘어갔습니다. scan_yara에도 path가 보였지만 읽지 않았습니다.
+    - 수정 후: 인자 표에 그 작업들의 plugin, recursive, case_sensitive를 더했습니다. scan_yara와 scan_memory_yara는 yara_rules를 읽습니다. extract_file과 get_file_metadata는 이미지 안의 경로를 경로 마디마다 fls 한 번으로 inode로 바꾸고, 없으면 PATH_NOT_FOUND로 답합니다. path를 준 scan_yara는 그 아래 파일을 이미지에서 꺼내(폴더는 tsk_recover, 파일은 icat) 출력 폴더의 같은 경로에 두고 검사합니다. path가 없으면 전처럼 이미지 파일을 검사합니다. inode로 부르는 호출, list_directory, search_filename은 바뀌지 않습니다.
+  changes:
+    - "src/dispatcher.ts getCategoryInputSchema: offers recursive and case_sensitive (boolean) and plugin, listed for list_directory, search_filename and parse_registry_key"
+    - "src/server.ts scan_yara, scan_memory_yara: read the rule file from yara_rules, the name the schema offers"
+    - "src/server.ts tools/call: extract_file and get_file_metadata turn path into an inode, or answer PATH_NOT_FOUND"
+    - "src/server.ts tools/call: scan_yara with path scans the files under that path, copied out of the image; PATH_NOT_FOUND or COPY_FAILED when it cannot"
+  changes_ko:
+    - "src/dispatcher.ts getCategoryInputSchema: recursive와 case_sensitive(boolean), plugin을 싣고 list_directory, search_filename, parse_registry_key의 인자로 적음"
+    - "src/server.ts scan_yara, scan_memory_yara: 스키마가 보여 주는 이름인 yara_rules에서 룰 파일을 읽음"
+    - "src/server.ts tools/call: extract_file과 get_file_metadata가 path를 inode로 바꾸고, 없으면 PATH_NOT_FOUND로 답함"
+    - "src/server.ts tools/call: path를 준 scan_yara는 이미지에서 꺼낸 그 경로 아래 파일을 검사하고, 그러지 못하면 PATH_NOT_FOUND나 COPY_FAILED로 답함"
