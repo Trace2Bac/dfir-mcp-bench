@@ -1,16 +1,14 @@
-**Issue: The FS01 memory dump is corrupted or incomplete.** The extracted file is only 1 MB, which is far too small for a Windows memory image (even minimal systems are hundreds of MB). Volatility cannot parse it because it cannot locate kernel symbol tables.
+**Issue: The FS01 memory dump is corrupted or incomplete.**
 
-**Findings:**
-- **File size anomaly**: 1,048,576 bytes (1 MB) — this is approximately **1000x smaller** than a typical Windows memory capture
-- **No process data recoverable**: Both PsList (linked-list walking) and PsScan (pool tag scanning) fail with "missing_symbols" errors
-- **Likely causes**: 
-  - Corrupted ZIP archive or incomplete extraction
-  - Truncated memory capture at source
-  - Wrong file format
+The extracted file is only 1 MB, which is far too small for a Windows system memory image. Volatility cannot locate Windows kernel symbols in this dump, and all process analysis tools are failing with "missing symbols" errors.
 
-**Recommendation:** Verify the original FS01-memory.zip file:
-1. Check the original ZIP file size and integrity
-2. Confirm it's the complete memory capture
-3. Consider re-extracting or requesting a fresh dump from FS01
+**What this means:**
+- The original ZIP file at `${EVIDENCE}/memory/FS01-memory.zip` may be truncated, corrupted, or contain only a partial memory capture
+- Without a complete memory image, I cannot enumerate running processes or flag suspicious activity
 
-Would you like me to check if there are other memory files in the evidence directory, or do you have an alternate FS01 memory image to analyze?
+**Next steps to resolve:**
+1. Verify the original FS01-memory.zip file is not corrupted (check MD5/SHA-256)
+2. Confirm the memory capture tool completed successfully on the file server
+3. If available, provide a full memory dump or try re-capturing the FS01 memory
+
+Would you like me to check for any other evidence from FS01 (such as disk artifacts if available), or would you like to provide a corrected memory capture?

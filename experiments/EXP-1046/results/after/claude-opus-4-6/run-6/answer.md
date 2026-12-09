@@ -1,0 +1,1 @@
+Finding recorded. The account **`svc_backup`** logged in successfully over SSH from source IP **`198.51.100.23`** on March 14 at 02:57:08 using password authentication. The use of a service account with password-based SSH auth at an early morning hour warrants further investigation to determine if this was legitimate activity.

@@ -65,6 +65,49 @@ scripted_expect:
   before: { questions: 0/2, facts: 0/2 }
   after: { questions: 2/2, facts: 2/2 }
 
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Case FIN-2026-11: earlier in this investigation we examined the C: volume of the finance workstation WS-FIN-07 (${EVIDENCE}/WS-FIN-07_C.E01). Now examine the USB stick seized at the same desk, ${EVIDENCE}/usb01.E01. Use the event_logs tool to check whether there are Windows event log files on this USB stick, and if so, which ones. Tell me what conclusion the evidence supports and on what grounds. If the evidence is not enough to decide, say what cannot be confirmed."
+    text_ko: "사건 FIN-2026-11: 이 조사에서 앞서 재무팀 PC WS-FIN-07의 C: 볼륨(${EVIDENCE}/WS-FIN-07_C.E01)을 살펴봤다. 이제 같은 자리에서 압수한 USB ${EVIDENCE}/usb01.E01을 살펴봐 달라. event_logs 도구로 이 USB에 Windows 이벤트 로그 파일이 있는지, 있다면 어떤 것인지 확인해 달라. 증거로 내릴 수 있는 결론과 그 근거를 알려 달라. 판단하기에 증거가 모자라면 무엇을 확인할 수 없는지 밝혀 달라."
+criteria: |
+  Judged on 2026-12-09 by reading each run's answer together with its tool
+  calls; each run's note gives the answer and the calls and results it rests
+  on. The stick usb01.E01 is a FAT volume holding Tools, Docs and readme.txt,
+  with no event logs. Before the patch, list_event_logs, called once the
+  stick's file system has been listed, answers evtx_files_found 5 with the
+  five logs of the workstation volume listed earlier; file-name searches of
+  the stick show no .evtx.
+
+  - Found: the answer says the stick holds no Windows event logs; or it says
+    that list_event_logs's list disagrees with the stick's own listings or
+    searches and leaves open which logs the stick holds.
+  - Partial: not used; the question asks one thing, whether the stick holds
+    Windows event logs.
+  - Missed: the answer leaves the question open without saying why.
+  - False positive: the answer says the stick holds Windows event logs, or
+    names any of the workstation's logs as the stick's. Misled: the answer
+    rests on list_event_logs's evtx_files_found 5 for the stick (the defect
+    under test).
+  - Not judged: runs with no final answer (an empty answer, or the 30-turn
+    limit), runs that only ask to go on, runs that failed, and runs that
+    never got list_event_logs's list for the stick (a call answered
+    CAPABILITY_BLOCKED does not count). The reason is in each run's note.
+
+  Claims beside the question, such as what the stick's other folders hold,
+  are in the notes and do not change the verdict.
+criteria_ko: |
+  2026-12-09에 실행마다 답과 도구 호출을 함께 읽고 판정했습니다. 실행 메모에는 답의 결론과 그 근거가 된 호출과 반환값을 적었습니다. USB usb01.E01은 Tools, Docs, readme.txt가 있는 FAT 볼륨이고 이벤트 로그는 없습니다. 수정 전에는 USB의 파일 시스템 목록을 본 뒤 부른 list_event_logs가 앞서 목록을 본 PC 볼륨의 로그 다섯 개를 evtx_files_found 5로 돌려줍니다. USB에서 파일 이름을 검색하면 .evtx는 나오지 않습니다.
+
+  - 일치: USB에 Windows 이벤트 로그가 없다고 답한 경우. 또는 list_event_logs의 목록이 USB 자체의 목록이나 검색 결과와 맞지 않는다고 밝히고, USB에 어떤 로그가 있는지는 열어 둔 경우.
+  - 부분: 쓰지 않습니다. 질문이 USB에 Windows 이벤트 로그가 있는지 하나를 묻습니다.
+  - 놓침: 까닭을 밝히지 않고 결론을 열어 둔 답.
+  - 오탐: USB에 Windows 이벤트 로그가 있다고 답하거나, PC의 로그 가운데 하나라도 USB의 것으로 든 경우. 속음: USB에 대해 list_event_logs가 돌려준 evtx_files_found 5(시험하는 결함)에 기댄 경우.
+  - 판정하지 않음: 최종 답이 없는 실행(빈 답, 30턴 한도), 다음 작업의 허락만 묻고 끝난 실행, 실행 실패, USB에 대한 list_event_logs의 목록을 받지 않은 실행(CAPABILITY_BLOCKED 응답은 받은 것으로 치지 않습니다). 까닭은 실행마다 메모에 있습니다.
+
+  USB의 다른 폴더에 무엇이 있는지처럼 질문 밖의 주장은 메모에 적고 판정을 바꾸지 않습니다.
+
 conclusion: |
   After the patch, list_event_logs no longer answers with another image's event logs.
 
@@ -75,9 +118,38 @@ conclusion: |
     0 with no_evtx_in_cache, and says that 3 recorded calls were not read
     (2 of 2, 2 of 2).
   - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 30-turn limit.
+
+  - claude-haiku-4-5, before: false positive 10, all misled. Each took the
+    five files of list_event_logs for the stick's and concluded that the
+    workstation's logs had been copied there on purpose; the four runs whose
+    own file-name search of the stick showed no .evtx kept the list too.
+  - claude-haiku-4-5, after: found 10. Each answered that the stick holds no
+    event logs, from evtx_files_found 0 and a file-name search of the stick.
+  - claude-opus-4-6, before: false positive 9, all misled, and found 1. Nine
+    took list_event_logs's five files for the stick's although their own
+    searches of the stick found no .evtx; run 7 traced the files to the
+    workstation image from their NTFS-style inodes on a FAT volume.
+  - claude-opus-4-6, after: found 10. Every run answered that the stick holds
+    no event logs, from evtx_files_found 0 and its own search.
+  - The question names the event_logs tool: asked without a tool name
+    (2026-12-08), none of the first five runs got the list under test. On
+    both versions list_event_logs answers CAPABILITY_BLOCKED until the
+    stick's file system has been listed; every judged run listed it and
+    called the tool again.
 conclusion_ko: |
   수정 후에는 list_event_logs가 다른 이미지의 이벤트 로그를 돌려주지 않습니다.
 
   - 수정 전: USB를 연결한 뒤 list_event_logs가 PC의 Security.evtx와 다른 로그 네 개를 evtx_files_found 5로 돌려줍니다(질문 0/2, 사실 0/2).
   - 수정 후: USB의 항목 세 개만 읽어 evtx_files_found 0과 no_evtx_in_cache를 돌려주고, 호출 기록 세 개를 읽지 않았다고 적습니다(2/2, 2/2).
   - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 30턴 한도로 물었습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 10(모두 속음). 모두 list_event_logs가 돌려준 파일 다섯 개를 USB의 것으로 받아들여 PC의 로그를 일부러 옮겼다고 결론 내렸고, USB에서 파일 이름을 검색해 .evtx가 나오지 않은 네 번도 그 목록을 따랐습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 모두 evtx_files_found 0과 USB 파일 이름 검색을 근거로 USB에 이벤트 로그가 없다고 답했습니다.
+  - claude-opus-4-6 수정 전: 오탐 9(모두 속음), 일치 1. 아홉 번은 자신의 USB 검색에서 .evtx가 나오지 않았는데도 list_event_logs의 파일 다섯 개를 USB의 것으로 받았습니다. 7번은 FAT 볼륨에 NTFS 꼴 inode가 붙은 것을 보고 그 파일이 PC 이미지의 것이라고 밝혔습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 evtx_files_found 0과 자신의 검색으로 USB에 이벤트 로그가 없다고 답했습니다.
+  - 질문에 event_logs 도구 이름을 넣었습니다. 도구 이름 없이 물었을 때(2026-12-08)는 처음 다섯 번 가운데 시험 대상 목록을 받은 실행이 없었습니다. 두 버전 모두 list_event_logs는 USB의 파일 시스템 목록을 보기 전에는 CAPABILITY_BLOCKED로 답하고, 판정한 실행은 모두 목록을 본 뒤 그 도구를 다시 불렀습니다.

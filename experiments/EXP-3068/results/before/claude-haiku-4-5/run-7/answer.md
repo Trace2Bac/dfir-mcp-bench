@@ -1,20 +1,15 @@
-**Issue: Invalid or corrupt memory dump**
+**Issue detected:** The FS01 memory dump appears to be corrupted or incomplete. 
 
-The FS01 memory file appears to be corrupted or incomplete:
+The extracted file is only **1 MB** (`1048576 bytes`), which is far too small for a real memory dump. A typical Windows system memory image is several gigabytes. Volatility 3 cannot identify the Windows version and load the necessary symbol tables, failing with `missing_symbols` errors on both profile detection and process listing.
 
-1. **Extraction result**: The ZIP extracted to only 1 MB (`/evidence/memory/WS07.raw`), which is far too small for a real server memory capture (servers typically have 4+ GB RAM)
+**Possible causes:**
+- The ZIP archive contains only partial/test data
+- The memory capture itself failed or was truncated
+- The file was corrupted during transfer
 
-2. **Volatility failures**: Both profile detection and process scanning fail with "missing symbols" errors, indicating Volatility cannot parse the file format
+**Recommendation:** Please verify:
+1. That `${EVIDENCE}/memory/FS01-memory.zip` is the complete, correct memory capture
+2. The original ZIP file size before extraction
+3. Whether there's a checksum or hash to validate the dump integrity
 
-3. **Possible causes**:
-   - Incomplete memory capture
-   - Corrupted extraction
-   - File format incompatibility
-   - Wrong file packaged for FS01
-
-**Recommendation**: 
-- Verify the original ZIP file integrity
-- Confirm this is the correct FS01 memory dump and not a partial/sample file
-- Check if there are other memory captures available in the evidence directory
-
-Can you verify the FS01 memory file is complete and correct? The 1 MB size suggests it may be a truncated or test file rather than a full server memory image.
+Once a valid memory image is provided, I can proceed with detecting the OS profile and analyzing the process list for suspicious activity.

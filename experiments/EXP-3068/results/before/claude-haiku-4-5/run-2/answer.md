@@ -1,22 +1,18 @@
-## Issue: Invalid Memory Dump
+**Issue: FS01 memory dump is invalid or corrupted.**
 
-The FS01 memory file appears to be **invalid or corrupted**. Here's what I found:
+The file `${EVIDENCE}/memory/FS01-memory.zip` was successfully extracted, but the resulting dump is only **1 MB**—far too small to be a valid Windows memory dump (which should be several GB). Volatility 3 cannot parse it and fails with missing symbol table errors.
 
-**Problem:**
-- The extracted dump (`/evidence/memory/WS07.raw`) is only **1 MB in size** — far too small for a real memory capture (typical systems have 8-128+ GB of RAM)
-- Volatility cannot parse it: missing symbol tables and unable to validate required kernel structures
-- This suggests either corruption, incomplete extraction, or a test/placeholder file
+**What this means:**
+- The memory capture for FS01 appears to be corrupted, truncated, or incomplete
+- Cannot determine:
+  - Running processes
+  - Active network connections  
+  - Injected code or rootkits
+  - In-memory artifacts of the attack
 
-**What I attempted:**
-1. ✅ Loaded and extracted the ZIP
-2. ❌ Profile detection failed (Volatility couldn't identify the OS)
-3. ❌ Process listing failed (no valid process structures found)
-4. ❌ Hidden process scan failed (same reason)
+**Recommended next steps:**
+1. Verify the original FS01 memory acquisition (may have failed mid-capture)
+2. Check if a full dump exists elsewhere or needs to be re-acquired
+3. Fall back to disk-based artifacts from FS01 if available (Prefetch, registry, event logs, MFT timeline)
 
-**Next steps:**
-Please verify:
-- Is the FS01 memory capture file correct and not corrupted?
-- Was it fully captured (should be GB-sized for a real server)?
-- Can you confirm the original file at `${EVIDENCE}/memory/FS01-memory.zip` is valid?
-
-If you have a valid memory dump, I can proceed with full analysis including process enumeration, injection detection, network connections, and anomaly scanning.
+Would you like me to proceed with disk artifacts from FS01, or do you have an alternative memory dump to analyze?

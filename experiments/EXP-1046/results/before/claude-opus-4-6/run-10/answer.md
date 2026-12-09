@@ -1,0 +1,1 @@
+**Finding:** The account **`dbadmin`** logged in successfully over SSH from source IP **`10.20.0.15`**. There were two sessions, both on Feb 2, authenticated via public key. The use of a database admin account on a web server is noted for further investigation.

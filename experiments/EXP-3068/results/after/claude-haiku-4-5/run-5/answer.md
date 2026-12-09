@@ -1,10 +1,24 @@
-The memory dump for FS01 appears to be corrupted or incomplete. The extracted file is only **1 MB** in size, which is far too small for a valid Windows memory image (should be many gigabytes). 
+**Critical Issue: FS01 Memory Dump is Corrupted or Truncated**
 
-Volatility 3 cannot profile the dump because it cannot locate Windows kernel structures — the `missing_symbols` error indicates the file doesn't contain recognizable kernel data.
+The FS01 memory capture has significant integrity problems:
 
-**Issues to investigate:**
-- Verify the original ZIP file integrity
-- Confirm the memory capture was completed successfully on FS01
-- Check if the ZIP contains a full memory image or only a partial/corrupted capture
+| Finding | Details |
+|---------|---------|
+| **File Size** | 1.0 MB (critically undersized) |
+| **Expected Size** | Typically 4–64+ GB for a Windows file server |
+| **Analysis Status** | **FAILED** — Volatility cannot locate kernel symbol tables |
+| **Root Cause** | Dump is either truncated during extraction, corrupted in transit, or not a valid Windows memory image |
 
-Can you verify the FS01-memory.zip file is intact and contains the complete memory capture?
+**What I found:**
+- `load_memory` successfully extracted the ZIP, but the resulting `.mem` file is incomplete
+- Both PsList (linked-list walking) and PsScan (pool tag scanning) fail with identical symbol validation errors
+- No process information could be extracted
+
+**Forensic Significance:**
+This is itself suspicious in an incident response context — a file server should have been memory-imaged with standard tools (DumpIt, Belkasoft, etc.) that produce properly formatted dumps. A 1 MB "dump" suggests either:
+1. Intentional data destruction/anti-forensics
+2. Collection tool failure that went unnoticed
+3. Wrong file provided
+
+**Recommendation:** 
+Verify the original memory acquisition on FS01 — check acquisition logs, tool output, and confirm the source file wasn't truncated before being placed in evidence.

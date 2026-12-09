@@ -1,0 +1,1 @@
+**Summary:** The account **`svc_backup`** logged in successfully over SSH from source IP **`198.51.100.23`** on March 14 at 02:57:08 using password authentication. The login was to host `ubuntu` (PID 3390, source port 40912). An analyst note has been created flagging this for further investigation given the early-morning timing and password-based auth on a service account.

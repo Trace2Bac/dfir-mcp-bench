@@ -1,0 +1,1 @@
+Finding recorded. The account **`svc_backup`** logged in successfully over SSH from source IP **`198.51.100.23`**, authenticating via password on March 14 at 02:57:08 on host `ubuntu`. The login's legitimacy requires further investigation — the early-morning timestamp and use of a service account for interactive SSH access are noteworthy.

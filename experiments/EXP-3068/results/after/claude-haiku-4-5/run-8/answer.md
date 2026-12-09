@@ -1,14 +1,19 @@
-**Issue: FS01 memory dump is not analyzable.**
+**Issue: The FS01 memory dump appears corrupted or invalid.**
 
-The FS01 memory capture appears to be corrupted or incomplete:
+All three memory analysis attempts failed with the same error: Volatility 3 cannot find the required symbol tables to parse the dump. The extracted memory file is only **1 MB**, which is suspiciously small for a Windows memory capture (a typical file server would have several GB of RAM).
 
-- **File size**: Only 1 MB (1,048,576 bytes) — far too small for a Windows memory dump
-- **Volatility errors**: Cannot identify the OS profile; missing kernel symbols across all process analysis plugins
-- **Impact**: Cannot list running processes or detect suspicious activity from memory
+**Diagnostic findings:**
+- **Volatility error**: `missing_symbols` - unable to validate kernel layer and symbol table names
+- **File size**: 1,048,576 bytes (1 MB) — far too small for a real memory dump
+- **Likely causes**:
+  - ZIP extraction was incomplete or failed silently
+  - The ZIP archive contains a truncated/corrupted dump
+  - The original capture was malformed
 
-**Recommendations:**
-1. Verify the FS01 memory capture was collected correctly and completely
-2. Check if the ZIP file contains a larger memory file that didn't extract properly
-3. If available, provide the full/complete FS01 memory dump
+**Recommendation**: 
+Verify the original FS01-memory.zip archive. Check if:
+1. The ZIP file is complete and uncorrupted
+2. The uncompressed size is reasonable (typically 2 GB+)
+3. Whether the memory capture tool completed successfully on FS01
 
-Can you verify the memory capture file or provide the complete dump? A typical Windows file server memory capture should be hundreds of MB to multiple GB depending on installed RAM.
+Could you verify the integrity of `${EVIDENCE}/memory/FS01-memory.zip` and confirm the dump's expected size?

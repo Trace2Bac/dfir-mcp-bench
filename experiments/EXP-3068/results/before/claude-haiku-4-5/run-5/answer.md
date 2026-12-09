@@ -1,15 +1,14 @@
-**Issue: The FS01 memory dump appears to be invalid or corrupted.**
+The FS01 memory dump has failed to load. Volatility cannot identify the kernel profile and is unable to validate symbol table requirements. The dump is either:
 
-All Volatility analyses failed with a "missing_symbols" error, which indicates Volatility cannot parse the Windows kernel structures. The dump file is only 1 MB, which is suspiciously small—a real Windows system memory capture would typically be hundreds of MB to several GB depending on RAM size.
+1. **Corrupted** – too small or truncated (only 1 MB extracted)
+2. **Invalid format** – not a recognizable Windows memory dump
+3. **Stripped of headers** – missing information Volatility needs to auto-detect the OS profile
 
-**Possible causes:**
-- The memory capture was truncated or incomplete
-- The file was not properly extracted or is corrupted
-- The ZIP archive may contain a partial or test-data dump
+**Error detail:** All three process-listing plugins (windows.info, windows.pslist, windows.psscan) failed with "missing_symbols" – Volatility couldn't determine the Windows version to load the correct debug symbols.
 
-**Recommendation:** Verify that:
-1. The FS01-memory.zip file was collected completely and contains the full memory dump
-2. The extraction succeeded without data loss
-3. You have the correct file for FS01 (not a test dump or placeholder)
+**Next steps to try:**
+- Verify the FS01 memory capture file is complete and not truncated
+- Check if the original zip file contains multiple files that need manual reconstruction
+- If you have metadata about the FS01 system (Windows version, build number), I can manually supply the profile to Volatility
 
-Would you like me to check if there are other memory files in the evidence directory, or do you need to re-collect the FS01 memory capture?
+Is the FS01 memory image known to be valid, or should we check the evidence collection process?

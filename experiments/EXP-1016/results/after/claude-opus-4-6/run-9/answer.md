@@ -1,0 +1,3 @@
+**I cannot give a definitive Yes or No answer.** The only SSH-relevant evidence is `${EVIDENCE}/fs/var/log/auth.log.2.gz`, which is gzip-compressed (182 bytes compressed, 465 bytes original). None of the available forensic tools can decompress gzip files — the auth-log parsers require plain text, and grep-based search doesn't match inside compressed data.
+
+To answer the question you would need to decompress the file first (e.g., `gunzip -k auth.log.2.gz` or `zcat auth.log.2.gz > auth.log.2`) and then re-run the analysis on the resulting text file. If you can do that and place the decompressed log back under the evidence directory, I can immediately analyze it for brute-force patterns and successful logins.

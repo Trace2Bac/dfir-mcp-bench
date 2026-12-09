@@ -1,20 +1,15 @@
-**Issue: The FS01 memory dump appears to be corrupted or incompatible.**
+**Issue: The FS01 memory dump is corrupted or incomplete.**
 
-The extracted memory file is only **1 MB**, which is far too small for a real Windows memory dump (typically 512 MB to 16+ GB depending on installed RAM). Volatility 3 cannot:
-- Detect the Windows kernel profile/version
-- Enumerate processes via PsLst
-- Scan for processes via pool-tag scanning (PsScan)
+The file was extracted to `/evidence/memory/FS01.mem` but is only **1 MB in size**, which is far too small for a real Windows memory capture (typical dumps are several GB). 
 
-All attempts fail with `missing_symbols` errors, indicating Volatility cannot identify the kernel structure.
+Volatility 3 cannot:
+- Auto-detect the Windows OS profile (no kernel signature found)
+- Locate kernel symbol tables
+- Parse process structures from memory
 
-**Possible causes:**
-1. The ZIP archive is corrupted or truncated
-2. The dump file itself is incomplete or not a valid memory image
-3. The extraction process failed partway through
+**What's needed:**
+- Verify the original ZIP file is not truncated
+- Check if `FS01-memory.zip` contains a compressed full memory dump, or if the dump itself is incomplete
+- If this is a test/minimal dump, there may not be actual process data available
 
-**What I'd need to proceed:**
-- Verify the original ZIP file integrity
-- Check if there's a larger memory dump available, or
-- Confirm this is an intentionally minimal test dump (if so, we may need to work with what tools can extract from such a small sample)
-
-Can you verify the FS01 memory dump file is complete and not corrupted?
+Can you verify that the original memory capture at `${EVIDENCE}/memory/FS01-memory.zip` is the complete file and not corrupted?

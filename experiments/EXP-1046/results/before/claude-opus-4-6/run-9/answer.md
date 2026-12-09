@@ -1,0 +1,1 @@
+**Finding:** The account **`dbadmin`** logged in successfully over SSH from source IP **`10.20.0.15`**, using public-key authentication. There were two sessions — one at 11:20 and one at 18:02 on February 2 — both originating from the same account and address.

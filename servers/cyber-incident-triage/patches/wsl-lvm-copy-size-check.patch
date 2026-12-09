@@ -1,0 +1,132 @@
+diff --git a/mounters/wsl_lvm_mounter.py b/mounters/wsl_lvm_mounter.py
+index 27747d3..a43a0ec 100644
+--- a/mounters/wsl_lvm_mounter.py
++++ b/mounters/wsl_lvm_mounter.py
+@@ -30,7 +30,7 @@ class WSLLVMMounter:
+         except:
+             raise RuntimeError("WSL not available")
+     
+-    def _run_wsl(self, command: str, timeout: int = 30) -> subprocess.CompletedProcess:
++    def _run_wsl(self, command: str, timeout: int = 30, text: bool = True) -> subprocess.CompletedProcess:
+         """Run command in WSL as root"""
+         # We always use root to simplify and avoid password prompts
+         wsl_command = f"wsl -d {self.wsl_distribution} -u root bash -c '{command}'"
+@@ -39,7 +39,7 @@ class WSLLVMMounter:
+             result = subprocess.run(
+                 wsl_command,
+                 capture_output=True,
+-                text=True,
++                text=text,
+                 timeout=timeout,
+                 shell=True
+             )
+@@ -278,12 +278,28 @@ class WSLLVMMounter:
+         result = self._run_wsl(cmd)
+         return {'success': True, 'output': result.stdout, 'method': 'find'}
+ 
++    def file_size(self, image_path: str, file_path: str) -> Dict:
++        """Size in bytes of a file in the mounted image"""
++        ensure = self.ensure_mounted(image_path)
++        if not ensure['success']: return ensure
++        
++        mount_point = ensure['mount_point']
++        target = os.path.join(mount_point, file_path.lstrip('/')).replace('\\', '/')
++        result = self._run_wsl(f'stat -L -c %s "{target}"')
++        size = result.stdout.strip()
++        if result.returncode == 0 and size.isdigit():
++            return {'success': True, 'size': int(size)}
++        return {'success': False, 'error': result.stderr or f'stat gave {size!r}'}
++
+     def extract_file(self, image_path: str, file_path: str) -> Dict:
+-        """Extract file from mounted image"""
++        """Extract file from mounted image (content as bytes)"""
+         ensure = self.ensure_mounted(image_path)
+         if not ensure['success']: return ensure
+         
+         mount_point = ensure['mount_point']
+         target = os.path.join(mount_point, file_path.lstrip('/')).replace('\\', '/')
+-        result = self._run_wsl(f'cat "{target}"', timeout=60)
+-        return {'success': True, 'content': result.stdout} if result.returncode == 0 else {'success': False, 'error': result.stderr}
++        result = self._run_wsl(f'cat "{target}"', timeout=60, text=False)
++        if result.returncode == 0:
++            return {'success': True, 'content': result.stdout}
++        error = result.stderr.decode(errors='replace') if isinstance(result.stderr, bytes) else result.stderr
++        return {'success': False, 'error': error}
+diff --git a/utils/forensic_file_access.py b/utils/forensic_file_access.py
+index 3119667..420b23c 100644
+--- a/utils/forensic_file_access.py
++++ b/utils/forensic_file_access.py
+@@ -344,21 +344,14 @@ def get_readable_file_path(file_path: str) -> str:
+         file_name = Path(linux_path).name
+         output_path = extract_dir / file_name
+         
+-        if output_path.exists():
+-            logger.info(f"File already extracted (cached): {output_path}")
+-            return str(output_path)
+-        
+         try:
+             from models.prepared_images import PREPARED_IMAGES
+             image_info = PREPARED_IMAGES.get(image_path)
+             if not image_info:
+-                if output_path.exists():
+-                    logger.info(f"Using cached file (image unmounted): {output_path}")
+-                    return str(output_path)
+                 raise FileNotFoundError(
+-                    f"Image not in PREPARED_IMAGES and file not cached\n"
++                    f"Image not in PREPARED_IMAGES\n"
+                     f"Image: {image_path}\n"
+-                    f"Expected cache: {output_path}\n"
++                    f"A copy in {extract_dir} is used only after it is compared with the file in the image.\n"
+                     f"Please prepare the disk image first using prepare_disk_image tool."
+                 )
+             
+@@ -377,6 +370,23 @@ def get_readable_file_path(file_path: str) -> str:
+                 }
+                 image_info['mounter'] = mounter
+             
++            size_result = mounter.file_size(image_path, linux_path)
++            if not size_result.get('success'):
++                raise FileNotFoundError(
++                    f"Failed to read the size of the file in WSL LVM mount\n"
++                    f"Path: {linux_path}\n"
++                    f"Error: {size_result.get('error', 'Unknown error')}"
++                )
++            image_size = size_result['size']
++            
++            if output_path.exists():
++                copy_size = output_path.stat().st_size
++                if copy_size == image_size:
++                    logger.info(f"File already extracted (cached, {copy_size} bytes as in the image): {output_path}")
++                    return str(output_path)
++                logger.warning(f"Cached copy {output_path} is {copy_size} bytes, the file in the image {image_size} bytes: extracting again")
++                output_path.unlink()
++            
+             extract_result = mounter.extract_file(image_path, linux_path)
+             
+             if not extract_result.get('success'):
+@@ -386,11 +396,21 @@ def get_readable_file_path(file_path: str) -> str:
+                     f"Error: {extract_result.get('error', 'Unknown error')}"
+                 )
+             
+-            content = extract_result.get('content', '')
+-            with open(str(output_path), 'w', encoding='utf-8') as f:
+-                f.write(content)
++            partial_path = output_path.with_name(output_path.name + '.part')
++            try:
++                with open(str(partial_path), 'wb') as f:
++                    f.write(extract_result.get('content', b''))
++                copy_size = partial_path.stat().st_size
++                if copy_size != image_size:
++                    raise FileNotFoundError(
++                        f"Copy of {linux_path} is {copy_size:,} bytes but the file in the image is {image_size:,} bytes; the copy was not kept"
++                    )
++                partial_path.replace(output_path)
++            finally:
++                if partial_path.exists():
++                    partial_path.unlink()
+             
+-            logger.info(f"File extracted successfully: {output_path}")
++            logger.info(f"File extracted successfully ({copy_size} bytes, as in the image): {output_path}")
+             return str(output_path)
+             
+         except ImportError:

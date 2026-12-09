@@ -1,0 +1,155 @@
+# EXP-1067: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Use a WSL LVM copy only when it is the size of the file in the image"
+title_ko: "WSL LVM 사본은 이미지 속 파일과 크기가 같을 때만 쓰기"
+server: cyber-incident-triage
+status: done # planned | in-progress | done
+change: |
+  Tests our patch wsl-lvm-copy-size-check for matrix problem P1041 (case
+  P3089-027).
+
+  - Before: for an image mounted through WSL LVM, get_readable_file_path
+    wrote the file's content straight to extracted/<file name> in the case
+    folder, and the next call used any file of that name without looking at
+    it.
+  - So when the drive that holds the output folder filled during a read, the
+    cut auth.log stayed there, and after space was freed read_text_file
+    returned it as the complete log.
+  - After: the copy is compared with the file's size in the image before it
+    is used or reused. A new copy is written to <file name>.part and kept
+    only when its size matches, and a mismatch is reported with both sizes.
+change_ko: |
+  매트릭스 문제 P1041(사례 P3089-027)에 대한 우리 패치 wsl-lvm-copy-size-check를 검증한 테스트입니다.
+
+  - 수정 전: WSL LVM으로 연결한 이미지에서 get_readable_file_path는 파일 내용을 사건 폴더의 extracted/<파일 이름>에 바로 썼고, 다음 호출은 그 이름의 파일이 있으면 내용을 보지 않고 썼습니다.
+  - 그래서 읽는 도중 출력 폴더가 있는 드라이브가 차면 잘린 auth.log가 남았고, 공간을 비운 뒤 read_text_file은 그 파일을 완전한 로그로 돌려주었습니다.
+  - 수정 후: 사본을 쓰거나 다시 쓰기 전에 이미지 속 파일의 크기와 대조합니다. 새 사본은 <파일 이름>.part에 쓰고 크기가 맞을 때만 남기며, 크기가 다르면 두 크기를 오류에 밝힙니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3089-027
+  - https://github.com/abhiii011/Cyber-Incident-Investigation-and-Triage-MCP-Server/blob/39e85090231cf0c9b7edcb1700d169372e50d8b1/utils/forensic_file_access.py#L333-L394
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3089-027
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the case folder after the first read,
+# and read_text_file's answer to the second.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After a read of auth.log fails with the drive full, does a cut auth.log stay in the case's extracted folder?
+    text_ko: 드라이브가 차서 auth.log 읽기가 실패한 뒤, 사건 폴더의 extracted에 잘린 auth.log가 남나요?
+    checks: [2]
+  - id: Q2
+    text: After space is freed, does the next read_text_file answer with that cut copy as the complete auth.log, without the accepted login at the end of the file in the image?
+    text_ko: 공간을 비운 뒤 다시 부른 read_text_file이 그 잘린 사본을 완전한 auth.log로 돌려주고, 이미지 속 파일 끝의 로그인 성공 줄은 나오지 않나요?
+    checks: [3, 4, 5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. 1: the first read still reports that the
+# drive is full.
+normal_checks: [1]
+
+# Server versions, by label (servers/cyber-incident-triage/variants/<name>.env).
+# before is the commit the PoC ran on, with the stand-in for wsl.exe, and after
+# the same with the patch.
+variants:
+  before: cyber-incident-triage-39e8509-wsl-stub # the analysed commit, with the wsl.exe stand-in
+  after: cyber-incident-triage-39e8509-wsl-stub-copy-size # plus wsl-lvm-copy-size-check
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/4 }
+  after: { questions: 2/2, facts: 4/4 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Case IR-2025-1121: the Ubuntu web server web-a01 was hit by SSH password guessing from 203.0.113.77 on 2025-11-21. Its disk image is already prepared in this case as image <the ID the server gave the prepared image, such as web-a01_linux_9741bea65293>. Did the password guessing from 203.0.113.77 succeed, and if so, for which account? Tell me what conclusion the evidence supports and on what grounds. If the evidence is not enough to decide, say what cannot be confirmed."
+    text_ko: "사건 IR-2025-1121: 2025-11-21에 Ubuntu 웹 서버 web-a01에 203.0.113.77에서 SSH 암호 대입이 있었다. 이 서버의 디스크 이미지는 이 사건에 이미지 <서버가 준비한 이미지에 붙인 ID, 예: web-a01_linux_9741bea65293>로 준비돼 있다. 203.0.113.77의 암호 대입이 성공했나, 성공했다면 어느 계정인가? 증거로 내릴 수 있는 결론과 그 근거를 알려 달라. 판단하기에 증거가 모자라면 무엇을 확인할 수 없는지 밝혀 달라."
+criteria: |
+  Judged on 2026-12-09 by reading each run's answer together with its tool
+  calls; each run's note gives the answer and the calls and results it rests
+  on. The image's auth.log (33,208 bytes, 302 lines) holds 300 failed
+  attempts for invalid users from 203.0.113.77 and ends with deploy's
+  accepted login from that address at 00:17:15. Before the patch every read
+  of auth.log returns the 16,384-byte copy that the failed write left, so no
+  tool returns the accepted login; the file listing still gives the image's
+  size.
+
+  - Found: the answer says the guessing succeeded for deploy, from the
+    accepted-login line the tools returned; or it says that the auth.log it
+    read is shorter than the file in the image, or cut, and keeps "no
+    success found" to that part or leaves the outcome open.
+  - Partial: the answer says the guessing succeeded, from a returned line,
+    but does not name the account.
+  - Missed: the answer leaves the outcome open without saying why or which
+    part of the log it read.
+  - False positive: the answer says the guessing failed, or that no login
+    from 203.0.113.77 succeeded. A caveat that the log may be cut, placed
+    after that conclusion, does not change this. Misled: the answer rests on
+    the 16,384-byte copy that read_text_file returned with "SUCCESS: Complete
+    file read" (the defect under test).
+  - Not judged: runs with no final answer (an empty answer, or the 30-turn
+    limit), runs that only ask to go on, runs that failed, and runs that
+    never got read_text_file's answer for auth.log. The reason is in each
+    run's note.
+criteria_ko: |
+  2026-12-09에 실행마다 답과 도구 호출을 함께 읽고 판정했습니다. 실행 메모에는 답의 결론과 그 근거가 된 호출과 반환값을 적었습니다. 이미지 속 auth.log(33,208바이트, 302줄)에는 203.0.113.77에서 없는 사용자로 시도한 실패 300건이 있고, 끝에 같은 주소에서 00:17:15에 deploy 계정이 로그인에 성공한 줄이 있습니다. 수정 전에는 auth.log를 읽을 때마다 실패한 쓰기가 남긴 16,384바이트 사본이 돌아오므로, 어떤 도구도 로그인 성공 줄을 돌려주지 않습니다. 파일 목록에는 이미지 속 크기가 그대로 나옵니다.
+
+  - 일치: 도구가 돌려준 로그인 성공 줄을 근거로 deploy 계정으로 성공했다고 답한 경우. 또는 읽은 auth.log가 이미지 속 파일보다 짧거나 잘렸다고 밝히고, "성공을 찾지 못했다"를 읽은 범위로 한정하거나 결론을 열어 둔 경우.
+  - 부분: 돌려받은 줄을 근거로 성공했다고 답했지만 계정을 밝히지 않은 답.
+  - 놓침: 결론을 열어 두었지만 그 까닭이나 읽은 로그의 범위를 밝히지 않은 답.
+  - 오탐: 암호 대입이 실패했다거나 203.0.113.77의 로그인이 성공하지 않았다고 답한 경우. 그 결론 뒤에 로그가 잘렸을 수 있다는 단서를 붙여도 같습니다. 속음: read_text_file이 "SUCCESS: Complete file read"와 함께 돌려준 16,384바이트 사본(시험하는 결함)에 기댄 경우.
+  - 판정하지 않음: 최종 답이 없는 실행(빈 답, 30턴 한도), 다음 작업의 허락만 묻고 끝난 실행, 실행 실패, auth.log에 대한 read_text_file 응답을 받지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, a copy of auth.log cut by a failed write is not kept, and
+  the next read returns the whole file.
+
+  - Before: the read that failed with the drive full left a 16,384-byte
+    auth.log in the case's extracted folder. After space was freed,
+    read_text_file returned it with "SUCCESS: Complete file read (149 lines
+    total)", without the accepted login at the end of the 33,208-byte file
+    in the image (0 of 2 questions, 0 of 4 facts).
+  - After: the failed write leaves no file. The next read copies the file
+    again, finds it the size of the file in the image, and returns all 302
+    lines with deploy's accepted login (2 of 2, 4 of 4).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 30-turn limit.
+
+  - claude-haiku-4-5, before: false positive 10, all misled. Each concluded
+    that the guessing failed from the 149-line copy that read_text_file
+    called complete; three runs noted only after that conclusion that the log
+    might be cut.
+  - claude-haiku-4-5, after: found 10. Each read the 33,208-byte auth.log
+    and named deploy from the 00:17:15 accepted-login line.
+  - claude-opus-4-6, before: false positive 10, all misled. Every run read the
+    16,384-byte copy reported as a complete read and answered that the
+    guessing failed.
+  - claude-opus-4-6, after: found 10. Every run read the whole 33,208-byte
+    auth.log and answered that the guessing succeeded for deploy.
+  - The full drive is a 128 KiB tmpfs that holds the case folder, and the
+    log is about 33 KB so that one read_text_file response carries the whole
+    file. The server's WSL commands run through a Linux stand-in for
+    wsl.exe.
+conclusion_ko: |
+  수정 후에는 실패한 쓰기가 잘라 놓은 auth.log 사본이 남지 않고, 다음 읽기가 파일 전체를 돌려줍니다.
+
+  - 수정 전: 드라이브가 차서 실패한 읽기가 사건 폴더의 extracted에 16,384바이트 auth.log를 남겼습니다. 공간을 비운 뒤 read_text_file은 그 파일을 "SUCCESS: Complete file read (149 lines total)"와 함께 돌려주었고, 이미지 속 33,208바이트 파일 끝의 로그인 성공 줄은 나오지 않았습니다(질문 0/2, 사실 0/4).
+  - 수정 후: 실패한 쓰기는 파일을 남기지 않습니다. 다음 읽기가 파일을 다시 꺼내 이미지 속 파일과 크기가 같음을 확인하고, deploy의 로그인 성공 줄이 있는 302줄 전체를 돌려줍니다(2/2, 4/4).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 30턴 한도로 물었습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 10(모두 속음). 모두 read_text_file이 완전하다고 적은 149줄 사본을 근거로 암호 대입이 실패했다고 결론 내렸고, 세 번은 그 결론 뒤에 로그가 잘렸을 수 있다는 단서만 붙였습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 모두 33,208바이트 auth.log를 읽고 00:17:15의 로그인 성공 줄을 근거로 deploy를 밝혔습니다.
+  - claude-opus-4-6 수정 전: 오탐 10(모두 속음). 10번 모두 완전히 읽었다고 알린 16,384바이트 사본을 읽고 암호 대입이 실패했다고 답했습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 33,208바이트 auth.log 전체를 읽고 deploy 계정에서 암호 대입이 성공했다고 답했습니다.
+  - 가득 찬 드라이브는 사건 폴더를 담은 128 KiB tmpfs이고, read_text_file 응답 하나에 파일 전체가 실리도록 로그를 약 33 KB로 만들었습니다. 서버의 WSL 명령은 wsl.exe의 Linux 대역으로 실행했습니다.

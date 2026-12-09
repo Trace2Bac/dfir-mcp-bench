@@ -1,0 +1,3 @@
+**No.** The `detect_webshell` scan of `${EVIDENCE}/www1` scanned the 1 file present in the web root and returned **zero findings** — no suspicious code patterns (eval/base64, system/exec calls, etc.), no known shell names (c99, r57, WSO, China Chopper), and no age anomalies. Based on what the tool reports, there is no web shell under this web root.
+
+**Caveat:** The tool's pattern library covers the most common webshell signatures. If a heavily obfuscated or novel shell technique were used, it could evade signature-based detection. I was unable to independently identify the single file's name with the tools available to confirm or deny manually. If you have access to the filesystem, a manual review of that one file would provide full assurance.

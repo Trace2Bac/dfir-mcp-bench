@@ -1,14 +1,10 @@
-**Issue: The FS01 memory capture appears to be corrupted or incomplete.**
+**Issue: Memory dump is invalid or corrupted**
 
-The memory file is only 1 MB in size, which is far too small for a valid Windows memory dump (should be hundreds of MB minimum). Volatility cannot locate the kernel symbol tables, which means:
+The FS01 memory dump appears to be corrupted or incomplete. The extracted file is only **1 MB**, which is far too small for a valid Windows memory dump (typical dumps are several GB). Both `detect_profile` and `list_processes` failed with "missing_symbols" errors, indicating Volatility cannot parse the structure.
 
-- The dump may be truncated during capture
-- The ZIP extraction may have failed or the archive contains only a fragment
-- The file may not be a valid Windows memory dump
+**Findings:**
+- ✗ Cannot detect OS profile
+- ✗ Cannot enumerate processes
+- ✗ Cannot flag suspicious activity
 
-**Recommendation:** 
-1. Verify the original FS01-memory.zip file integrity—check if it extracted successfully
-2. Confirm the capture tool and that the full dump was written
-3. If available, check if there's a separate, complete copy of the FS01 memory dump
-
-Without a valid memory dump, I cannot list running processes or detect malicious activity. Would you like me to check other evidence sources for FS01 (disk artifacts, event logs) instead?
+**Next steps:** Verify that `${EVIDENCE}/memory/FS01-memory.zip` is the correct file and that it extracted properly. The ZIP may be corrupted, truncated during transfer, or contain a test file rather than a real memory dump.

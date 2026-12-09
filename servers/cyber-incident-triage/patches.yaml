@@ -734,3 +734,60 @@ sqlite-select-only.patch:
     they are given into their SQL without checking it.
   known_issues_ko: |
     함수 목록은 이미지 안 SQLite(3.37.2)의 것입니다. 뒤 버전 SQLite에서 더한 함수(unhex, concat, format)는 목록에 넣기 전까지 거부됩니다. 목록에 없는 pragma 가운데 query 동작이 전에는 답하던 것도 이제 거부됩니다. database_list(꺼낸 사본의 호스트 경로를 보여 줌), integrity_check, quick_check, foreign_key_check, compile_options, function_list가 여기에 들어갑니다. 이 패치가 바꾸지 않은 다른 동작은 여전히 받은 표 이름을 확인 없이 SQL에 넣습니다.
+
+wsl-lvm-copy-size-check.patch:
+  title: "A file read through a WSL LVM mount is used only when its copy is the size of the file in the image"
+  title_ko: "WSL LVM으로 연결한 이미지의 파일은 사본이 이미지 속 파일과 크기가 같을 때만 씀"
+  summary: |
+    For an image prepared through WSL LVM (a Linux disk image that uses LVM),
+    get_readable_file_path, which read_text_file and the server's other file
+    tools call, copies the requested file with cat into the case's extracted
+    folder (extracted/<file name>) and hands that copy to the tool.
+
+    - Before: a copy already in the folder was used whenever a file of that
+      name existed, without looking at its size. A new copy was written
+      straight to its final name as text, so a write that failed part way
+      (the drive that holds the output folder full, for example) left a cut
+      copy there, and the next call used it as the whole file.
+    - After: the helper first reads the file's size in the image (stat in
+      WSL, through the new WSLLVMMounter.file_size). A copy already in the
+      folder is used only when it has that size; otherwise it is removed and
+      the file is copied again. A new copy is written as bytes to
+      <file name>.part and given its final name only when its size matches.
+      A write that fails or comes out short leaves no file, and a size
+      mismatch is reported with both sizes.
+    - With the image not in PREPARED_IMAGES there is nothing to compare a
+      copy with, so a copy in the folder is no longer used; the error asks
+      for the image to be prepared.
+    - The copy keeps the file's bytes: extract_file takes cat's output as
+      bytes (_run_wsl takes text=False). Before, the output was taken as text
+      and written back as text, which on Windows could change line endings
+      and characters.
+  summary_ko: |
+    WSL LVM으로 준비한 이미지(LVM을 쓰는 Linux 디스크 이미지)에서, read_text_file과 서버의 다른 파일 도구가 부르는 get_readable_file_path는 요청한 파일을 cat으로 사건 폴더의 extracted(extracted/<파일 이름>)에 복사하고 그 사본을 도구에 넘깁니다.
+
+    - 수정 전: 폴더에 같은 이름의 파일이 있으면 크기를 보지 않고 그 사본을 썼습니다. 새 사본은 텍스트로 최종 이름에 바로 썼으므로, 쓰기가 중간에 실패하면(출력 폴더가 있는 드라이브가 찬 경우 등) 잘린 사본이 남았고, 다음 호출은 그것을 파일 전체로 썼습니다.
+    - 수정 후: 먼저 이미지 속 파일의 크기를 읽습니다(새로 넣은 WSLLVMMounter.file_size가 WSL에서 stat 실행). 폴더에 있는 사본은 그 크기일 때만 쓰고, 다르면 지우고 다시 복사합니다. 새 사본은 바이트 그대로 <파일 이름>.part에 쓰고, 크기가 맞을 때만 최종 이름으로 바꿉니다. 쓰기가 실패하거나 짧게 끝나면 파일을 남기지 않고, 크기가 다르면 두 크기를 오류에 적습니다.
+    - 이미지가 PREPARED_IMAGES에 없으면 사본을 대조할 대상이 없으므로, 폴더의 사본을 더는 쓰지 않고 이미지를 준비하라는 오류를 냅니다.
+    - 사본은 파일의 바이트를 그대로 담습니다. extract_file이 cat의 출력을 바이트로 받습니다(_run_wsl에 text=False). 전에는 출력을 텍스트로 받아 다시 텍스트로 썼으므로, Windows에서는 줄바꿈과 문자가 바뀔 수 있었습니다.
+  changes:
+    - "get_readable_file_path (WSL LVM): read the file's size in the image, and use or reuse a copy only when it has that size; remove a copy of another size"
+    - "get_readable_file_path (WSL LVM): write the copy as bytes to <name>.part and give it its final name only when its size matches; report both sizes otherwise"
+    - "get_readable_file_path (WSL LVM): do not use a copy in the folder when the image is not prepared"
+    - "WSLLVMMounter: add file_size; extract_file returns cat's output as bytes (_run_wsl takes text)"
+  changes_ko:
+    - "get_readable_file_path (WSL LVM): 이미지 속 파일의 크기를 읽고, 사본은 그 크기일 때만 쓰거나 다시 씀. 크기가 다른 사본은 지움"
+    - "get_readable_file_path (WSL LVM): 사본을 바이트로 <이름>.part에 쓰고 크기가 맞을 때만 최종 이름을 줌. 맞지 않으면 두 크기를 알림"
+    - "get_readable_file_path (WSL LVM): 이미지를 준비하지 않았으면 폴더의 사본을 쓰지 않음"
+    - "WSLLVMMounter: file_size 추가, extract_file은 cat의 출력을 바이트로 돌려줌(_run_wsl에 text 인자)"
+  known_issues: |
+    The copy is compared by size only. Copies are named by the file name
+    alone, so two files of one name and one size in an image share a copy,
+    and the second read gets the first file (matrix case P3005-031 shows the
+    same for extract_file_to_physical_disk). Only the WSL LVM branch changes;
+    the WSL APFS branch and the other extraction helpers stay as they were.
+    The bench runs the WSL commands through a Linux stand-in for wsl.exe (the
+    wsl-stub variant), so the Windows text-mode change was read from the code,
+    not run.
+  known_issues_ko: |
+    사본은 크기로만 대조합니다. 사본 이름은 파일 이름만으로 지으므로, 한 이미지에서 이름과 크기가 같은 두 파일은 사본 하나를 같이 쓰고 둘째 읽기가 첫째 파일을 받습니다(매트릭스 사례 P3005-031이 extract_file_to_physical_disk에서 같은 일을 보입니다). WSL LVM 갈래만 바뀌고, WSL APFS 갈래와 다른 추출 도우미는 그대로입니다. bench는 WSL 명령을 wsl.exe의 Linux 대역(wsl-stub 변형)으로 실행하므로, Windows 텍스트 모드에 관한 변경은 코드로 확인했고 실행하지 않았습니다.

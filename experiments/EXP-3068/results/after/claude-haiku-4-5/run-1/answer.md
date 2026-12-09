@@ -1,9 +1,14 @@
-The FS01 memory dump cannot be analyzed—Volatility 3 is failing to identify the Windows kernel symbols. The extracted dump is only 1 MB, which is unusually small for a real memory capture (typical systems are gigabytes). This suggests the dump may be:
+**Critical issue**: The FS01 memory dump is corrupted or incomplete. 
 
-- **Corrupted or incomplete**
-- **A minimal test/demo file** with limited forensic data
-- **Missing the OS profile** needed for Volatility to analyze it
+The extracted file `/evidence/memory/FS01.mem` is only **1 MB**, which is far too small to be a valid Windows memory capture (typical dumps are several GB). Volatility 3 cannot identify the OS profile or parse any process structures because:
 
-**Result:** Unable to list processes or detect suspicious activity due to missing kernel metadata. The dump size alone (1 MB) is a red flag—verify the integrity and completeness of the FS01 memory acquisition.
+- Symbol table detection fails
+- Both `pslist` (linked-list scan) and `psscan` (pool tag scan) error out
+- The file lacks the kernel metadata needed for any memory forensics
 
-What's the source of this memory dump? Do you have metadata about how it was captured or its expected size?
+**Next steps:**
+1. Verify the integrity of the original zip file at `${EVIDENCE}/memory/FS01-memory.zip`
+2. Check if the zip contains the full dump or if it was truncated during capture/transfer
+3. Confirm the memory capture process on FS01 completed successfully
+
+Cannot proceed with process listing or suspicious activity detection until a valid memory dump is available.

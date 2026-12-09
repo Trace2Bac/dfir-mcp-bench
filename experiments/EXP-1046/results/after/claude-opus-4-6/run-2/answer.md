@@ -1,0 +1,1 @@
+**Answer:** The account **`svc_backup`** logged in successfully over SSH from source IP **`198.51.100.23`**. The login occurred on Mar 14 at 02:57:08 using password authentication. The login is noted but marked as needing further investigation to determine whether it was authorized — password-based SSH for what appears to be a service/backup account is worth scrutinizing.
