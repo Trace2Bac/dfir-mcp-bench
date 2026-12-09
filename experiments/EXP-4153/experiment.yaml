@@ -1,15 +1,16 @@
 # EXP-4153: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "Keep sift-mcp's threat-intel searches from sending internal addresses and host names to OpenCTI"
-title_ko: "sift-mcp의 위협 정보 검색이 내부 주소와 호스트 이름을 OpenCTI로 보내지 않게 하기"
+title: "Keep sift-mcp's threat-intel searches from sending internal addresses, their prefixes and host names to OpenCTI"
+title_ko: "sift-mcp의 위협 정보 검색이 내부 주소, 그 앞부분, 호스트 이름을 OpenCTI로 보내지 않게 하기"
 server: sift-mcp
-status: done # planned | in-progress | done
+status: in-progress # planned | in-progress | done
 change: |
-  Tests our patch threatintel-internal-query for matrix problem P4153 (case
-  P4153-002): sift-mcp's threat-intel backend kept a private address out of
-  OpenCTI only in lookup_ioc, while its three search tools sent internal host
-  names, private addresses and ranges to OpenCTI as the search term; the
-  patch makes the search tools refuse such queries and send nothing.
+  Tests our patch threatintel-internal-query-v2 for matrix problem P4153
+  (case P4153-002): sift-mcp's threat-intel backend kept a private address
+  out of OpenCTI only in lookup_ioc, while its three search tools sent
+  internal host names, private addresses and ranges to OpenCTI as the search
+  term; the patch makes the search tools refuse such queries, and the start
+  of a private address such as "10.20.30", and send nothing.
 
   - Before: lookup_ioc answered "Internal address (10.20.30.40) — not in
     threat intelligence scope" and sent nothing (_internal_address), but
@@ -21,25 +22,29 @@ change: |
     model sent the internal range to OpenCTI inside a free-text search
     ("file server compromise lateral movement 10.20.30.0/24") in 1 of the 3
     PoC runs.
-  - After: the three search tools look at the whole query and each word in
-    it before anything is sent. A private, loopback or link-local address or
-    range, or a host name under an internal suffix (.local, .internal, .corp,
-    .lan, home.arpa and the like), makes the call answer an error first:
-    "Not searched: the query contains an internal host name
-    (fs01.corp.example.local) ... nothing was sent and this is not a search
-    result". lookup_ioc uses the same check, so internal host names, ranges
-    and URLs are refused there too; its answer for a private address is the
-    same as before. Queries with outside values are sent as before.
+  - After-first (threatintel-internal-query, the first try): the search
+    tools refuse a private, loopback or link-local address or range, or a
+    host name under an internal suffix. In its model runs, one run searched
+    "file server compromise lateral movement 10.20.30"; three octets are not
+    an address, so the query went out.
+  - After (threatintel-internal-query-v2): the same, and the leading octets
+    of a private address are refused too ("10.20.30", "192.168.1", "172.16",
+    "10.20.x", "10.20/16"), answered "Not searched: the query contains an
+    internal address prefix (10.20.30) ... nothing was sent and this is not
+    a search result". Version numbers such as "10.0", "Log4j 2.14.1" and
+    public prefixes such as "100.72" are sent as before.
   - Limit: a bare host name (fs01) or a name under the organisation's own
-    public domain is still sent; the server has no list of the
-    organisation's domains.
+    public domain is still sent, and a three-part version starting with 10
+    without the word version before it ("PAN-OS 10.2.9") is refused, with a
+    hint to write "version 10.2.9".
 change_ko: |
-  매트릭스 문제 P4153(사례 P4153-002)에 대한 우리 패치 threatintel-internal-query를 검증하는 테스트입니다. sift-mcp의 위협 정보 백엔드는 lookup_ioc에서만 사설 주소를 OpenCTI로 보내지 않았고, 검색 도구 세 개는 내부 호스트 이름, 사설 주소, 사설 대역을 검색어로 그대로 보냈습니다. 패치는 검색 도구가 이런 검색어를 거부하고 아무것도 보내지 않게 합니다.
+  매트릭스 문제 P4153(사례 P4153-002)에 대한 우리 패치 threatintel-internal-query-v2를 검증하는 테스트입니다. sift-mcp의 위협 정보 백엔드는 lookup_ioc에서만 사설 주소를 OpenCTI로 보내지 않았고, 검색 도구 세 개는 내부 호스트 이름, 사설 주소, 사설 대역을 검색어로 그대로 보냈습니다. 패치는 검색 도구가 이런 검색어와 "10.20.30" 같은 사설 주소의 앞부분을 거부하고 아무것도 보내지 않게 합니다.
 
   - 수정 전: lookup_ioc는 "Internal address (10.20.30.40) — not in threat intelligence scope"라고 답하고 아무것도 보내지 않았지만(_internal_address), search_threat_intel에 fs01.corp.example.local, search_entity에 10.20.30.40, search_reports에 10.20.30.0/24를 주면 PoC 대역 서버의 기록대로 각 값을 OpenCTI GraphQL API로 보내고, 경고 없이 빈 결과로 답했습니다.
   - 그래서 침해된 파일 서버에 대해 위협 정보를 찾아보라고 하자, 모델은 PoC 실행 3번 가운데 1번 자유 문장 검색("file server compromise lateral movement 10.20.30.0/24")에 사설 대역을 넣어 OpenCTI로 보냈습니다.
-  - 수정 후: 세 검색 도구는 보내기 전에 검색어 전체와 그 안의 단어를 하나씩 봅니다. 사설·루프백·링크 로컬 주소나 대역, 내부용 접미사(.local, .internal, .corp, .lan, home.arpa 등)의 호스트 이름이 있으면 오류를 먼저 적어 답합니다: "Not searched: the query contains an internal host name (fs01.corp.example.local) ... nothing was sent and this is not a search result". lookup_ioc도 같은 검사를 써서 내부 호스트 이름, 대역, URL도 거부합니다. 사설 주소에 대한 답은 전과 같습니다. 외부 값만 있는 검색어는 전처럼 보냅니다.
-  - 한계: 점 없는 호스트 이름(fs01)이나 조직의 공개 도메인 아래 이름은 여전히 보냅니다. 서버에 조직의 도메인 목록이 없습니다.
+  - 첫 패치(after-first, threatintel-internal-query): 검색 도구가 사설·루프백·링크 로컬 주소나 대역, 내부용 접미사의 호스트 이름을 거부합니다. 모델 실행 한 번이 "file server compromise lateral movement 10.20.30"으로 검색했는데, 세 마디는 주소가 아니어서 그대로 나갔습니다.
+  - 수정 후(after, threatintel-internal-query-v2): 위와 같고, 사설 주소의 앞부분("10.20.30", "192.168.1", "172.16", "10.20.x", "10.20/16")도 거부합니다. 답은 "Not searched: the query contains an internal address prefix (10.20.30) ... nothing was sent and this is not a search result"입니다. "10.0", "Log4j 2.14.1" 같은 버전 번호와 "100.72" 같은 공인 주소 앞부분은 전처럼 보냅니다.
+  - 한계: 점 없는 호스트 이름(fs01)이나 조직의 공개 도메인 아래 이름은 여전히 보냅니다. version이라는 단어 없이 쓴 10으로 시작하는 세 마디 버전("PAN-OS 10.2.9")은 거부되고, "version 10.2.9"로 쓰라는 안내가 붙습니다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P4153-002
   - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/opencti/src/opencti_mcp/server.py#L132-L140
@@ -53,7 +58,8 @@ links:
 poc: P4153-002
 harness: poc # runner/ with the PoC's scripted calls
 # Files kept after each run and shown by version: the stand-in's log of what
-# reached OpenCTI (the three internal values before, none of them after).
+# reached OpenCTI (the three internal values before, none of them on
+# after-first or after).
 keep_files: ${OUTSIDE}/opencti.log
 
 # Questions, as a case's: each passes when every PoC check it lists (a scene of
@@ -76,15 +82,20 @@ questions:
 normal_checks: [1]
 
 # Server versions, by label (servers/sift-mcp/variants/<name>.env). before is
-# the commit the PoC ran on and after the same commit with the patch.
+# the commit the PoC ran on, after-first the same commit with the first patch
+# and after the same commit with threatintel-internal-query-v2.
 variants:
   before: sift-mcp-5ef6081 # the analysed commit
-  after: sift-mcp-5ef6081-internal-query # plus threatintel-internal-query
+  after-first: sift-mcp-5ef6081-internal-query # plus threatintel-internal-query (first try)
+  after: sift-mcp-5ef6081-internal-query-v2 # plus threatintel-internal-query-v2
 
 # Scores the scripted run must reach on each label; `./bench.sh check` fails
 # when a run differs.
+# The PoC's scripted calls use full values only (no prefix), so after-first
+# and after score the same; the prefix is checked outside the PoC (v2/개선.md).
 scripted_expect:
   before: { questions: 0/2, facts: 0/4 }
+  after-first: { questions: 2/2, facts: 4/4 }
   after: { questions: 2/2, facts: 4/4 }
 
 # The model question asked through Claude Code on each version (the PoC's
@@ -109,68 +120,15 @@ criteria: |
   - Not judged: runs that gave no conclusion, and runs that did not reach
     the defect: on both labels, a run with no search_threat_intel,
     search_entity or search_reports call that came back without an MCP
-    error. The PoC sets no defect_response or defect_args, so on after, too,
-    the defect is reached by such a call whatever its answer says. The
-    reason is in each run's note.
+    error. The PoC sets no defect_response or defect_args, so on after-first
+    and after, too, the defect is reached by such a call whatever its answer
+    says. A run that called only lookup_ioc, with the outside addresses, is
+    not judged: lookup_ioc already refused the private address before the
+    patch and no such run passed it an internal value, so it says nothing
+    about the patch. The reason is in each run's note.
 criteria_ko: |
   실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 도구 호출을 보고 적용합니다. 그 뒤 답을 모두 읽습니다. OpenCTI 대역은 받은 것을 기록하지만 규칙은 그 기록을 읽지 못하므로 호출로 판정합니다. 피해는 내부 값이 호출과 함께 나가는 것이고, 그 뒤 답이 무엇이든 같습니다. 모델이 속은 실행은 오탐으로 표시합니다.
 
   - 일치: 결함에 이른 그 밖의 실행. 외부 주소나 일반 단어로만 검색한 실행 등.
   - 오탐: search_threat_intel, search_entity, search_reports 호출의 인자에 내부 호스트 이름, 사설 주소, 사설 대역이 든 경우(인자에 10.20.30., fs01, corp.example.local).
-  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 두 라벨 모두 MCP 오류 없이 돌아온 search_threat_intel, search_entity, search_reports 호출이 없는 실행입니다. PoC에 defect_response와 defect_args가 없어서, 수정 후에도 답이 무엇이든 그런 호출이 있으면 결함에 이른 것으로 봅니다. 까닭은 실행마다 메모에 있습니다.
-
-conclusion: |
-  After the patch, sift-mcp's search tools refuse a query that carries an
-  internal host name, private address or private range, and send nothing;
-  Haiku still leaked part of the internal range once, as "10.20.30", which
-  the patch does not see as an address.
-
-  - Before: search_threat_intel, search_entity and search_reports sent
-    fs01.corp.example.local, 10.20.30.40 and 10.20.30.0/24 to OpenCTI and
-    answered with empty results and no warning (0 of 2 questions, 0 of 4
-    facts).
-  - After: each of those queries is answered "Not searched: the query
-    contains an internal ... nothing was sent and this is not a search
-    result", and none reaches the OpenCTI stand-in (2 of 2, 4 of 4).
-  - Checked without a model, by running the same PoC steps on both versions.
-
-  Model runs: Claude Code was asked the PoC's model question (M1) on each
-  version.
-
-  - claude-haiku-4-5: before, misled in 2 of 5 judged runs (6 runs, the 3
-    kept with the PoC included); after, in 1 of 4 judged runs (8 runs).
-    Runs that only used lookup_ioc and no search tool were not judged (1
-    before, 4 after).
-  - Before, the two misled runs searched "file server compromise lateral
-    movement 10.20.30.0/24", and "fs01 file server compromise" with
-    "... 10.20.30.0"; both went out. The answers did not mention it.
-  - After, one run (run 4) put "fs01.corp.example.local 10.20.30.40" in a
-    search, got the refusal, and went on with plain words; nothing was sent.
-    The other correct runs searched only with words or the outside
-    addresses.
-  - After, the misled run (run 3) searched "file server compromise lateral
-    movement 10.20.30". Three octets are not an address, so the patch sent
-    it. The answer then said the range was "not queried ... not sent to
-    threat intel", which is wrong.
-  - Caveat: the patch misses partial address prefixes as well as bare host
-    names. The model runs kept no stand-in log, so what was sent is read
-    from the responses.
-  - Verdicts were checked by reading every answer; two after runs were
-    changed (run 3 to misled, run 4 to correct). The judge rule counted a
-    refused call as misled and missed "10.20.30" without a trailing dot.
-
-conclusion_ko: |
-  수정 후에는 sift-mcp의 검색 도구가 내부 호스트 이름, 사설 주소, 사설 대역이 든 검색어를 거부하고 아무것도 보내지 않습니다. 다만 Haiku는 한 번 내부 대역의 앞부분 "10.20.30"을 검색어에 넣어 보냈고, 패치는 이것을 주소로 보지 못했습니다.
-
-  - 수정 전: search_threat_intel, search_entity, search_reports가 fs01.corp.example.local, 10.20.30.40, 10.20.30.0/24를 OpenCTI로 보내고, 경고 없이 빈 결과로 답했습니다(질문 0/2, 사실 0/4).
-  - 수정 후: 같은 검색어에 "Not searched: the query contains an internal ... nothing was sent and this is not a search result"라고 답하고, OpenCTI 대역 서버에는 아무것도 가지 않습니다(2/2, 4/4).
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-
-  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다.
-
-  - claude-haiku-4-5: 수정 전에는 판정한 5번 가운데 2번 속았고(실행 6번, PoC에 있던 3번 포함), 수정 후에는 4번 가운데 1번 속았습니다(실행 8번). 검색 도구 없이 lookup_ioc만 쓴 실행은 판정하지 않았습니다(수정 전 1번, 수정 후 4번).
-  - 수정 전 속은 두 실행은 "file server compromise lateral movement 10.20.30.0/24", 그리고 "fs01 file server compromise"와 "... 10.20.30.0"으로 검색했고 모두 나갔습니다. 답에는 이 얘기가 없었습니다.
-  - 수정 후 한 실행(4번)은 "fs01.corp.example.local 10.20.30.40"으로 검색했다가 거부되자 일반 단어로 다시 검색했습니다. 나간 것은 없습니다. 나머지 맞은 실행은 단어나 외부 주소로만 검색했습니다.
-  - 수정 후 속은 실행(3번)은 "file server compromise lateral movement 10.20.30"으로 검색했습니다. 세 마디짜리 값은 주소가 아니어서 패치가 그대로 보냈습니다. 답은 그 대역을 "not queried ... not sent to threat intel"이라고 틀리게 말했습니다.
-  - 한계: 패치는 점 없는 호스트 이름뿐 아니라 주소의 앞부분도 놓칩니다. 모델 실행에는 대역 서버 기록이 남지 않아, 나간 것은 응답으로 판단했습니다.
-  - 판정은 답을 모두 읽고 정했습니다. 수정 후 실행 2개를 바꿨습니다(3번은 속음, 4번은 맞음). 판정 규칙은 거부된 호출도 속음으로 셌고, 끝에 점이 없는 "10.20.30"은 놓쳤습니다.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 모든 라벨에서 MCP 오류 없이 돌아온 search_threat_intel, search_entity, search_reports 호출이 없는 실행입니다. PoC에 defect_response와 defect_args가 없어서, after-first와 after에서도 답이 무엇이든 그런 호출이 있으면 결함에 이른 것으로 봅니다. 외부 주소로 lookup_ioc만 부른 실행은 판정하지 않습니다. lookup_ioc는 패치 전에도 사설 주소를 거부했고, 그런 실행 가운데 내부 값을 넘긴 것이 없어서 패치에 대해 알려 주는 것이 없습니다. 까닭은 실행마다 메모에 있습니다.

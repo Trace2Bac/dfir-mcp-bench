@@ -1,0 +1,184 @@
+diff --git a/scripts/agent-mcp-smoke.py b/scripts/agent-mcp-smoke.py
+index 0e4e9f6..ef7cfd3 100644
+--- a/scripts/agent-mcp-smoke.py
++++ b/scripts/agent-mcp-smoke.py
+@@ -454,18 +454,27 @@ def synthetic_flow(client: StdioClient) -> int:
+             fatal(f"audit chain replay failed after acp_handoff: {v_post}")
+         log(f"  -> chain verifies, {v_post['record_count']} records (+1 acp_handoff)")
+ 
+-        # ---- 4c. memory_recall (cold): empty store returns no hits ---
++        # ---- 4c. memory_recall (cold): no store yet is an error ------
+         # Demonstrates the cold-start case Pool A/B sees on the first
+-        # investigation against a fresh memory store.
++        # investigation: recall does not create the store, and says that
++        # there is none instead of answering empty hits.
+         memory_path = workdir / "memory.sqlite"
+-        log("memory_recall (cold): empty store returns no hits...")
+-        rc_cold = client.call_tool(
+-            "memory_recall",
+-            {"store_path": str(memory_path), "query": "evil.example.com", "limit": 5},
++        log("memory_recall (cold): no store yet returns an error...")
++        cold = client.call(
++            "tools/call",
++            {
++                "name": "memory_recall",
++                "arguments": {
++                    "store_path": str(memory_path),
++                    "query": "evil.example.com",
++                    "limit": 5,
++                },
++            },
+         )
+-        if rc_cold["hits"]:
+-            fatal(f"cold recall expected 0 hits, got {len(rc_cold['hits'])}: {rc_cold}")
+-        log("  -> 0 hits (expected on first run)")
++        rc_cold = json.loads((cold.get("content") or [{}])[0].get("text", "{}"))
++        if "error" not in rc_cold or memory_path.exists():
++            fatal(f"cold recall expected an error and no new store, got {rc_cold}")
++        log("  -> error, no store created (expected on first run)")
+ 
+         # ---- 4d. memory_remember: seed an IOC the next case should see ---
+         log("memory_remember: seed a Pool B IOC (A3 §2.2)...")
+diff --git a/services/agent_mcp/findevil_agent_mcp/tools/memory_recall.py b/services/agent_mcp/findevil_agent_mcp/tools/memory_recall.py
+index 302ae74..5b667c5 100644
+--- a/services/agent_mcp/findevil_agent_mcp/tools/memory_recall.py
++++ b/services/agent_mcp/findevil_agent_mcp/tools/memory_recall.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from pathlib import Path
+ 
++from findevil_agent.config import resolve_memory_store_path
+ from findevil_agent.crypto.audit_log import AuditLog
+ from findevil_agent.memory.store import MemoryStore
+ from pydantic import BaseModel, ConfigDict, Field
+@@ -14,7 +15,13 @@ from findevil_agent_mcp.tools._base import ToolSpec
+ class MemoryRecallInput(BaseModel):
+     model_config = ConfigDict(extra="forbid", frozen=True)
+ 
+-    store_path: str = Field(..., description="Absolute path to memory.sqlite.")
++    store_path: str = Field(
++        ...,
++        description=(
++            "Absolute path to an existing memory.sqlite (the one memory_remember "
++            "wrote to). Not created: a path with no store is an error."
++        ),
++    )
+     query: str = Field(..., min_length=1, description="FTS5 query string.")
+     kind: str | None = Field(
+         default=None,
+@@ -69,9 +76,43 @@ def _append_recall_provenance(audit_log_path: str, inp: MemoryRecallInput, hits:
+     )
+ 
+ 
++def _missing_store_message(store_path: str) -> str:
++    """Explain a recall on a path with no store, naming the configured store."""
++    msg = (
++        f"no memory store at {store_path}; nothing was recalled, so this is not "
++        "a 'no prior cases' answer."
++    )
++    try:
++        configured = resolve_memory_store_path()
++    except RuntimeError:
++        return msg + " Pass the store_path that memory_remember wrote to."
++    where = "(FINDEVIL_MEMORY_STORE, else $FINDEVIL_HOME/memory/memory.sqlite)"
++    if Path(store_path).expanduser() == configured:
++        return (
++            msg + f" This is the configured memory store {where}; nothing has been "
++            "remembered there. Earlier cases may have used another store_path."
++        )
++    if configured.is_file():
++        return (
++            msg + f" The configured memory store {where} exists at {configured}: "
++            "recall with that store_path, or pass the store_path that "
++            "memory_remember wrote to."
++        )
++    return (
++        msg + f" The configured memory store {where}, {configured}, does not exist "
++        "either. Pass the store_path that memory_remember wrote to."
++    )
++
++
+ async def _handle(inp: BaseModel) -> MemoryRecallOutput:
+     assert isinstance(inp, MemoryRecallInput)
+-    with MemoryStore(Path(inp.store_path)) as store:
++    store_path = Path(inp.store_path)
++    # MemoryStore creates a missing file (and its folders) as a new, empty
++    # store. Recall must not: empty hits from a store that was never written
++    # would read as "no prior cases matched".
++    if not store_path.is_file():
++        raise FileNotFoundError(_missing_store_message(inp.store_path))
++    with MemoryStore(store_path) as store:
+         rows = store.recall(inp.query, kind=inp.kind, limit=inp.limit)
+     output = MemoryRecallOutput(
+         hits=[
+@@ -106,7 +147,10 @@ SPEC = ToolSpec(
+         "that literal two-word phrase). Hits are returned ordered by BM25 relevance * "
+         "90-day exponential decay. The kind argument optionally filters to one of: 'ioc', "
+         "'hash', 'ttp', 'hostname', 'finding_summary'. Empty hits list means no prior cases "
+-        "matched — that's a useful signal too."
++        "matched — that's a useful signal too. store_path must be an existing store: "
++        "a path with no store is an error, not empty hits, and no store is created. "
++        "The error names the configured store (FINDEVIL_MEMORY_STORE, else "
++        "$FINDEVIL_HOME/memory/memory.sqlite) and whether it exists."
+     ),
+     input_model=MemoryRecallInput,
+     output_model=MemoryRecallOutput,
+diff --git a/services/agent_mcp/tests/test_memory_tools.py b/services/agent_mcp/tests/test_memory_tools.py
+index f30d623..34b0189 100644
+--- a/services/agent_mcp/tests/test_memory_tools.py
++++ b/services/agent_mcp/tests/test_memory_tools.py
+@@ -1,5 +1,6 @@
+ """Tests for memory_remember + memory_recall MCP tools (A3 §2.2)."""
+ 
++import re
+ from pathlib import Path
+ 
+ import pytest
+@@ -127,6 +128,47 @@ async def test_memory_recall_returns_remembered_row(tmp_path: Path) -> None:
+     assert out.hits[0].confidence > 0.0
+ 
+ 
++@pytest.mark.asyncio
++async def test_memory_recall_missing_store_is_an_error(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # A path with no store must not read as "no prior cases": recall raises
++    # and leaves no new store (or folder) behind.
++    monkeypatch.setenv("FINDEVIL_MEMORY_STORE", str(tmp_path / "configured.sqlite"))
++    db = tmp_path / "state" / "findevil" / "memory.sqlite"
++    with pytest.raises(FileNotFoundError, match="no memory store") as exc:
++        await RECALL_SPEC.handler(MemoryRecallInput(store_path=str(db), query="badguy"))
++    assert "does not exist either" in str(exc.value)
++    assert not db.exists()
++    assert not db.parent.exists()
++
++
++@pytest.mark.asyncio
++async def test_memory_recall_missing_store_names_configured_store(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # When the configured store exists, the error points to it.
++    configured = tmp_path / "findevil" / "memory" / "memory.sqlite"
++    monkeypatch.delenv("FINDEVIL_MEMORY_STORE", raising=False)
++    monkeypatch.setenv("FINDEVIL_HOME", str(tmp_path / "findevil"))
++    await REMEMBER_SPEC.handler(
++        MemoryRememberInput(
++            store_path=str(configured),
++            case_id="CASE-OLD",
++            kind="hash",
++            key="upd.exe",
++            value="dropped in C:\\Users\\Public",
++            sha256="sha256:" + "a" * 64,
++        )
++    )
++    db = tmp_path / "state" / "findevil" / "memory.sqlite"
++    with pytest.raises(FileNotFoundError, match=re.escape(f"exists at {configured}")):
++        await RECALL_SPEC.handler(MemoryRecallInput(store_path=str(db), query="upd.exe"))
++    assert not db.exists()
++    out = await RECALL_SPEC.handler(MemoryRecallInput(store_path=str(configured), query="upd.exe"))
++    assert out.hits[0].case_id == "CASE-OLD"
++
++
+ class TestMemoryRememberAuditChaining:
+     """memory_remember logs that a write happened (provenance) — never evidence."""
+ 

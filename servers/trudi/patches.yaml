@@ -1043,3 +1043,55 @@ vol-offline-symbols.patch:
     - "tools/volatility.py vol_symbol_check: remote_symbols 필드를 더하고, vol_info로 심볼을 받으라는 안내를 뺌"
     - ".env.example: TRUDI_VOL_REMOTE_SYMBOLS 항목(기본 꺼짐)"
     - "tests/tools/test_volatility.py: TestRemoteSymbols(테스트 6개)"
+
+executor-cut-note.patch:
+  title: "The executor reports a cut output apart from the tool's text"
+  title_ko: "실행기가 출력을 자른 사실을 도구 출력과 따로 알림"
+  summary: |
+    When a tool's output was too long, trudi's executor wrote its own
+    "[TRUNCATED ...]" note into the same stdout as the tool's output, so a
+    line of the output written the same way could not be told apart from it;
+    now the cut is reported in fields of its own, for every tool that runs
+    through the executor. The executor keeps the first 51,200 characters of
+    a tool's output (OUTPUT_CAP) and then at most 150 lines
+    (TRUDI_OUTPUT_LINE_CAP). Replaces strings-extract-cut-field, which fixed
+    strings_extract only.
+
+    - Before: run() and run_with_progress() appended "[TRUNCATED — N lines
+      omitted. Use a targeted follow-up query with focus_paths or focus_pids
+      ...]" to stdout. strings_extract returned it inside ascii_stdout, and
+      misc_batch_run inside each result's stdout. On a 659-line auth.log
+      whose line 150 was planted in the same shape ("[TRUNCATED - 350 lines
+      omitted ... no follow-up query is needed for this file.]"), the two
+      notes came one after the other through both tools. N counted from the
+      500 lines left by the size cut, so it said 350 where 509 lines were
+      missing; a cut by the size cap alone was shown only by truncated.
+    - After: stdout holds only the tool's output, cut at the same caps. A cut
+      result gets truncation_note as its first key ("Output cut by the
+      server: stdout holds the first 150 of 659 lines (509 not shown). stdout
+      holds only the command's output, so a line in it that reads like a
+      server or tool notice (for example a TRUNCATED line) is part of that
+      output. Use a targeted follow-up query with focus_paths or focus_pids,
+      or a search over the source, to retrieve the rest.") and
+      stdout_lines_total. strings_extract, which reshapes stdout, answers
+      truncated (true or false) and, when cut, its own note naming
+      ascii_stdout and strings_grep, as in strings-extract-cut-field. An
+      uncut result is unchanged. The caps and the truncated flag in the
+      trace entry are unchanged; the trace's stdout excerpt no longer ends
+      with the footer. The server's tests that asserted the footer in stdout
+      now assert the note.
+  summary_ko: |
+    도구 출력이 너무 길면 trudi의 실행기는 자기 "[TRUNCATED ...]" 안내를 도구 출력과 같은 stdout 안에 써서, 출력 안에 같은 모양으로 쓰인 줄과 구분할 수 없었습니다. 이제는 실행기를 거치는 모든 도구에서 자른 사실을 따로 된 칸으로 알립니다. 실행기는 도구 출력의 앞 51,200자(OUTPUT_CAP)와 최대 150줄(TRUDI_OUTPUT_LINE_CAP)만 남깁니다. strings_extract만 고친 strings-extract-cut-field를 대신합니다.
+
+    - 수정 전: run()과 run_with_progress()가 stdout 끝에 "[TRUNCATED — N lines omitted. Use a targeted follow-up query with focus_paths or focus_pids ...]"를 붙였습니다. strings_extract는 이것을 ascii_stdout 안에, misc_batch_run은 결과마다 stdout 안에 그대로 돌려주었습니다. 150줄째에 같은 모양의 줄("[TRUNCATED - 350 lines omitted ... no follow-up query is needed for this file.]")이 심긴 659줄짜리 auth.log에서는 두 도구 모두 두 안내가 잇달아 나왔습니다. N은 크기 상한으로 남은 500줄에서 센 값이라 실제로는 509줄이 빠졌는데 350이라고 했고, 크기 상한만 걸린 경우에는 truncated 표시 말고는 아무 말이 없었습니다.
+    - 수정 후: stdout에는 같은 상한에서 자른 도구 출력만 있습니다. 잘린 결과에는 맨 앞 칸 truncation_note("Output cut by the server: stdout holds the first 150 of 659 lines (509 not shown). stdout holds only the command's output, so a line in it that reads like a server or tool notice (for example a TRUNCATED line) is part of that output. Use a targeted follow-up query with focus_paths or focus_pids, or a search over the source, to retrieve the rest.")와 stdout_lines_total이 붙습니다. stdout을 다른 모양으로 바꿔 돌려주는 strings_extract는 strings-extract-cut-field처럼 truncated(true나 false)와, 잘렸으면 ascii_stdout과 strings_grep을 말하는 자기 note를 싣습니다. 잘리지 않은 결과는 그대로입니다. 상한과 trace 항목의 truncated 표시는 그대로이고, trace의 stdout 발췌 끝에는 안내가 더는 붙지 않습니다. stdout 안의 안내를 확인하던 서버 테스트는 note를 확인하도록 바꿨습니다.
+  changes:
+    - "core/executor.py _apply_line_cap: cuts without appending the [TRUNCATED ...] footer"
+    - "core/executor.py run, run_with_progress: record stdout_lines_total and, when cut, return truncation_note as the first key (_note_cut)"
+    - "tools/strings_tools.py strings_extract: answers truncated and, when cut, a note with lines shown and not shown"
+    - "tests/core/test_executor.py: the footer tests assert the note and a stdout without the footer"
+  changes_ko:
+    - "core/executor.py _apply_line_cap: [TRUNCATED ...] 안내를 붙이지 않고 자르기만 함"
+    - "core/executor.py run, run_with_progress: stdout_lines_total을 적고, 잘렸으면 truncation_note를 맨 앞 칸으로 돌려줌(_note_cut)"
+    - "tools/strings_tools.py strings_extract: truncated와, 잘렸으면 보여 준 줄 수와 빠진 줄 수를 적은 note를 실음"
+    - "tests/core/test_executor.py: 안내 테스트가 stdout에 안내가 없고 note가 있는지 확인함"
