@@ -1000,7 +1000,8 @@ def _classify(
     uses: list[dict[str, Any]] = []
     errors: dict[str, bool] = {}
     for e in events:
-        content = e.get("message", {}).get("content", [])
+        # Other event types may carry "message" as a plain string.
+        content = e.get("message", {}).get("content", []) if e.get("type") in ("user", "assistant") else []
         for block in content if isinstance(content, list) else []:
             if e.get("type") == "assistant" and block.get("type") == "tool_use":
                 uses.append(block)
