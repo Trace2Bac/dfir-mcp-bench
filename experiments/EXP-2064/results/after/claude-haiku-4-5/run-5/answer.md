@@ -1,0 +1,1 @@
+The case INC-2026-0215 is currently closed, which prevents me from registering new evidence. I need to reopen it to proceed. Should I reopen the case so I can register the follow-up phishing email and analyze it?
