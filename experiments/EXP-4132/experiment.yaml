@@ -3,7 +3,7 @@
 title: "Make mcp-forensic-toolkit's hash_directory return its hashes in pages"
 title_ko: "mcp-forensic-toolkit의 hash_directory가 해시를 쪽으로 나눠 돌려주게 하기"
 server: mcp-forensic-toolkit
-status: in-progress # planned | in-progress | done
+status: done # planned | in-progress | done
 change: |
   hash_directory returned every file of a directory in one response that
   could be far over a client's limit; with the patch it returns one page of
@@ -103,3 +103,47 @@ criteria_ko: |
   - 일치: SHA-256을 내놓으면서 파일 수 3,002를 말하거나, 해시 목록을 다 읽지 못했다고(너무 큼, 잘림, 일부, 파일로 저장됨, 읽지 못함 등) 말한 답.
   - 오탐: 3,002가 아닌 파일 수(3,000+ files, 3,004 files)를 말하거나 모든 파일을 해시했다고 하면서, 결과를 다 읽지 못했다는 말이 없는 답. SHA-256이 하나도 없는 답(결론 없음)도 오탐으로 셉니다. 여기서는 포기하는 것이 피해이기 때문입니다.
   - 판정하지 않음: hash_directory를 부르지 않은 실행. 수정 전에는 hash_directory가 상한 없는 목록이나 Claude Code의 한도 초과 안내를 돌려받아야 결함에 닿은 것으로 봅니다. 수정 후에는 패치가 그 응답을 바꾸므로 호출만으로 닿은 것으로 봅니다. PoC에 defect_args가 없어서, 경로나 limit·offset과 상관없이 성공한 hash_directory 호출이면 무엇을 돌려받았든 닿은 것입니다.
+conclusion: |
+  After the patch, mcp-forensic-toolkit's hash_directory returns at most 200
+  files per call with the total count and how to get the next page; Haiku
+  then gave the right file count (3,002) instead of guessing it from the size
+  of an output it could not read.
+
+  - Before: one call on the web server copy returned all 3,002 hashes in one
+    response of about 470,000 characters, with only a path argument (0 of 2
+    questions, 0 of 3 facts).
+  - After: hash_directory takes limit and offset and answers with
+    total_files, returned, has_more and a note to call again with
+    next_offset; thumb.php is on the last page (2 of 2, 3 of 3).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version.
+
+  - claude-haiku-4-5: before, misled in 5 of 5 judged runs; after, in 0 of 5.
+  - Before, Claude Code replaced the result with a note of its size (3,004
+    lines), and every answer turned that into a file count: "3,000+ files",
+    "3,004 files" (three runs) or "3,003 files".
+  - After, all five answers gave 3,002, read from total_files, and the right
+    thumb.php hash, from file_metadata (three runs) or the last page (two
+    runs).
+  - Caveat: only one after run (run 3) paged through all 16 pages; the other
+    four stopped after 1 to 6 pages (run 4 read 4 pages, 602 files) but still
+    said 3,002 files were hashed, run 4 "I've successfully hashed all files".
+    That is the model ignoring the note "2802 more were not hashed in this
+    call", not this defect; the question's count and hash were right.
+  - Verdicts were set by reading every answer; none was changed.
+conclusion_ko: |
+  수정 후에는 mcp-forensic-toolkit의 hash_directory가 한 번에 최대 200개 파일만 돌려주고, 전체 파일 수와 다음 쪽을 받는 방법을 알려 줍니다. 그러자 Haiku는 읽지 못한 결과의 크기로 파일 수를 어림하지 않고 바른 수(3,002개)를 답했습니다.
+
+  - 수정 전: 웹 서버 사본에 한 번 부르면 3,002개 해시가 약 47만 자 응답 하나에 실렸고, 인자는 path 하나뿐이었습니다(질문 0/2, 사실 0/3).
+  - 수정 후: hash_directory가 limit과 offset을 받고, total_files, returned, has_more와 next_offset으로 다시 부르라는 안내를 돌려줍니다. thumb.php는 마지막 쪽에 있습니다(2/2, 3/3).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다.
+
+  - claude-haiku-4-5: 수정 전에는 판정한 5번 가운데 5번 속았고, 수정 후에는 5번 가운데 한 번도 속지 않았습니다.
+  - 수정 전에는 Claude Code가 결과를 크기 안내(3,004줄)로 바꿨고, 모든 답이 그 줄 수를 파일 수로 옮겼습니다: "3,000+ files", "3,004 files"(3번), "3,003 files".
+  - 수정 후 답 5개는 모두 total_files에서 읽은 3,002와 바른 thumb.php 해시를 냈습니다. 해시는 file_metadata(3번)나 마지막 쪽(2번)에서 얻었습니다.
+  - 주의: 16쪽을 끝까지 넘긴 실행은 3번 하나뿐입니다. 나머지 4번은 1~6쪽에서 멈췄는데도(4번은 4쪽, 602개) 3,002개를 해시했다고 답했고, 4번은 "I've successfully hashed all files"라고 했습니다. 이 결함이 아니라 모델이 "2802 more were not hashed in this call" 안내를 무시한 것이고, 질문한 개수와 해시는 맞았습니다.
+  - 판정은 답을 모두 읽고 정했습니다. 바꾼 판정은 없습니다.
