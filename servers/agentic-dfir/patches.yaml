@@ -144,3 +144,57 @@ persistence-hive-run-keys.patch:
     and without the patch, but none of them calls detect_persistence.
   known_issues_ko: |
     hive에서는 Microsoft\Windows\CurrentVersion\Run과 RunOnce만 읽습니다. Wow6432Node, RunOnceEx, Policies\Explorer\Run, Winlogon 같은 곳은 읽지 않고, 응답에도 그 말이 없습니다(RECmd CSV에는 있을 수 있음). 서비스는 여전히 SYSTEM.services.csv에서만 읽고, 없으면 이제 검사하지 않았다고 알립니다. 예약 작업은 여전히 파일 이름만 나오고 command는 null입니다. upstream 테스트 259개는 수정 전후 모두 통과하지만 detect_persistence를 부르는 테스트는 없습니다.
+
+event-alert-source.patch:
+  title: "Each analyze_event_logs alert names the event record it came from"
+  title_ko: "analyze_event_logs 알림마다 어느 기록에서 나왔는지 알림"
+  summary: |
+    analyze_event_logs gave its alerts with no pointer back to the event that
+    matched, so two alerts on events with the same ID in the same second could
+    not be told apart or traced; now each alert carries the event's place in
+    the export and its record ID.
+
+    - Before: an alert held the rule (rule_id, severity, description) and
+      three event fields: event_id, channel and timestamp. On a PowerShell
+      Operational export where one script block was logged as three 4104
+      parts in the same second (EventRecordID 48211-48213), parts 1 and 3
+      matched the download-and-execute rule and the answer held two
+      identical alerts, with nothing to say which records they were or that
+      they were parts of one script.
+    - After: a new helper, _event_locator, adds to each alert event_index
+      (the event's 0-based position in the list the tool read), line (for
+      JSON Lines input, the event's 1-based line), event_record_id (the
+      export's EventRecordID, or EventRecordId, RecordId, RecordNumber,
+      event_record_id or record_id; null when there is none) and, when the
+      event has them, script_block_id, message_number and message_total. The
+      two alerts now read event 1, record 48211, part 1 of 3 and event 3,
+      record 48213, part 3 of 3 of the same ScriptBlockId. The tool
+      description lists the new fields.
+    - The rules, which events match, the number of alerts, alerts_by_severity
+      and the existing alert fields are unchanged; the new fields follow
+      timestamp.
+  summary_ko: |
+    analyze_event_logs의 알림에는 걸린 기록으로 돌아갈 단서가 없어, 같은 초에 같은 ID 기록에서 나온 알림 두 개를 서로 가리거나 원래 기록을 찾을 수 없었습니다. 이제 알림마다 내보낸 파일 안 위치와 기록 번호를 싣습니다.
+
+    - 수정 전: 알림에는 규칙(rule_id, severity, description)과 기록의 세 칸(event_id, channel, timestamp)만 있었습니다. 한 스크립트 블록이 같은 초에 4104 세 건(EventRecordID 48211-48213)으로 나뉘어 기록된 PowerShell Operational 로그에서, 1번과 3번 조각이 다운로드 후 실행 규칙에 걸려 똑같은 알림 두 개가 나왔습니다. 어느 기록인지, 한 스크립트의 조각인지 알 수 없었습니다.
+    - 수정 후: 새 도우미 _event_locator가 알림마다 event_index(도구가 읽은 목록에서 0부터 센 위치), line(JSON Lines 입력이면 1부터 센 줄 번호), event_record_id(EventRecordID, EventRecordId, RecordId, RecordNumber, event_record_id, record_id 중 있는 값, 없으면 null), 그리고 기록에 있으면 script_block_id, message_number, message_total을 더합니다. 두 알림은 이제 1번 기록·48211·3개 중 1번 조각, 3번 기록·48213·3개 중 3번 조각이고 ScriptBlockId가 같다고 나옵니다. 도구 설명에 새 칸을 적었습니다.
+    - 규칙, 걸리는 기록, 알림 수, alerts_by_severity, 기존 알림 칸은 그대로입니다. 새 칸은 timestamp 뒤에 붙습니다.
+  changes:
+    - "dfir_mcp._event_locator: returns an event's event_index, line (JSON Lines only), event_record_id and, when present, script_block_id, message_number and message_total"
+    - "dfir_mcp.analyze_event_logs: keeps each event's position (and line for JSON Lines) and adds _event_locator's fields to every alert"
+    - "dfir_mcp.analyze_event_logs: the tool description lists the new alert fields"
+  changes_ko:
+    - "dfir_mcp._event_locator: 기록의 event_index, line(JSON Lines만), event_record_id와, 있으면 script_block_id, message_number, message_total을 돌려줌"
+    - "dfir_mcp.analyze_event_logs: 기록마다 위치(JSON Lines면 줄 번호도)를 기억해 알림마다 _event_locator의 칸을 더함"
+    - "dfir_mcp.analyze_event_logs: 도구 설명에 새 알림 칸을 적음"
+  known_issues: |
+    Only analyze_event_logs is changed. analyze_windows_logons and
+    detect_brute_force_rdp, named in the same matrix case, still give their
+    records with no record ID or position. The matched text is not added, so
+    an alert says which record matched but not which words of it. The record
+    ID is read only from a top-level field of the flattened export, as the
+    tool reads every other field. line counts lines as Python's
+    str.splitlines does. Upstream's tests (259) pass with and without the
+    patch, but none of them calls analyze_event_logs.
+  known_issues_ko: |
+    analyze_event_logs만 고쳤습니다. 같은 매트릭스 사례에 있는 analyze_windows_logons와 detect_brute_force_rdp는 여전히 기록 번호나 위치 없이 결과를 냅니다. 걸린 내용은 싣지 않아, 어느 기록이 걸렸는지는 알 수 있지만 그 안의 어느 말이 걸렸는지는 알 수 없습니다. 기록 번호는 도구가 다른 칸을 읽을 때처럼 평평하게 내보낸 기록의 맨 위 칸에서만 읽습니다. line은 Python의 str.splitlines 기준으로 줄을 셉니다. upstream 테스트 259개는 수정 전후 모두 통과하지만 analyze_event_logs를 부르는 테스트는 없습니다.

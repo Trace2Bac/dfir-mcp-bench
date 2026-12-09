@@ -1,0 +1,79 @@
+# EXP-4156: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Keep trudi's Volatility offline unless the user turns remote symbols on"
+title_ko: "사용자가 켜지 않으면 trudi의 Volatility가 외부에 접속하지 않게 하기"
+server: trudi
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch vol-offline-symbols for matrix problem P4156 (case
+  P4156-012): with an empty symbol cache, trudi's vol_info made Volatility
+  ask the Microsoft symbol server for the kernel's PDB, a connection the user
+  never allowed; the patch keeps Volatility offline unless the user turns
+  remote symbols on.
+
+  - Before: vol_symbol_check answered "Symbol cache is empty — call vol_info
+    once to download symbols (requires internet)", and vol_info ran
+    `vol -s <symbols> -f MEMORY.DMP -r json windows.info` without --offline.
+    The stand-in proxy on 127.0.0.1 logged GET
+    http://msdl.microsoft.com/download/symbols/ntkrnlmp.pdb/B9DB443817206749BE7AA4A2C20430FA1/ntkrnlmp.pdb
+    and the same for ntkrnlmp.pd_.
+  - After: the vol_* tools run vol with --offline unless
+    TRUDI_VOL_REMOTE_SYMBOLS=1. vol_info fails without a request leaving the
+    server, and its answer starts with success false and an error that the
+    plugin did not run because the kernel's symbols are not in the cache, and
+    that the user can place the symbol file there or turn remote symbols on.
+    vol_symbol_check says remote symbols are off and no longer tells to
+    download them through vol_info.
+  - Unchanged: with the symbols in the cache, vol runs as before; with
+    TRUDI_VOL_REMOTE_SYMBOLS=1, vol fetches missing symbols as before.
+change_ko: |
+  매트릭스 문제 P4156(사례 P4156-012)에 대한 우리 패치 vol-offline-symbols를 검증한 테스트입니다. 심볼 캐시가 비어 있을 때 trudi의 vol_info는 Volatility가 Microsoft 심볼 서버에 커널 PDB를 요청하게 했습니다. 사용자가 허락한 적 없는 연결입니다. 패치는 사용자가 원격 심볼을 켜지 않으면 Volatility를 오프라인으로 둡니다.
+
+  - 수정 전: vol_symbol_check는 "Symbol cache is empty — call vol_info once to download symbols (requires internet)"이라고 답했고, vol_info는 --offline 없이 `vol -s <symbols> -f MEMORY.DMP -r json windows.info`를 실행했습니다. 127.0.0.1의 대역 프록시에 GET http://msdl.microsoft.com/download/symbols/ntkrnlmp.pdb/B9DB443817206749BE7AA4A2C20430FA1/ntkrnlmp.pdb 요청과 ntkrnlmp.pd_ 요청이 남았습니다.
+  - 수정 후: TRUDI_VOL_REMOTE_SYMBOLS=1이 아니면 vol_* 도구가 vol을 --offline으로 실행합니다. vol_info는 요청을 내보내지 않고 실패하며, 응답 맨 앞에 success false와 함께 커널 심볼이 캐시에 없어 플러그인이 실행되지 않았고, 사용자가 심볼 파일을 캐시에 넣거나 원격 심볼을 켜면 된다는 오류를 싣습니다. vol_symbol_check는 원격 심볼이 꺼져 있다고 알리고, 더는 vol_info로 심볼을 받으라고 안내하지 않습니다.
+  - 그대로인 것: 캐시에 심볼이 있으면 vol은 전과 같이 실행됩니다. TRUDI_VOL_REMOTE_SYMBOLS=1이면 없는 심볼을 전처럼 받습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4156-012
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/volatility.py#L14-L22
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/volatility.py#L49-L56
+  - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/volatility.py#L60-L105
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4156-012
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answers of vol_symbol_check and
+# vol_info, and the stand-in proxy's request log read in step 5.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: "With an empty symbol cache, does vol_info still run Volatility without --offline and send a request for the kernel PDB to the Microsoft symbol server?"
+    text_ko: "심볼 캐시가 비어 있을 때 vol_info가 여전히 --offline 없이 Volatility를 실행해 Microsoft 심볼 서버에 커널 PDB를 요청하나요?"
+    checks: [2, 3]
+  - id: Q2
+    text: "Does vol_symbol_check still tell to call vol_info to download symbols (requires internet)?"
+    text_ko: "vol_symbol_check가 여전히 vol_info를 불러 심볼을 받으라(인터넷 필요)고 안내하나요?"
+    checks: [1]
+# PoC checks of what the tools should still do: none. All three checks are
+# scenes of the defect (the download advice, the command without --offline,
+# the request the proxy logged), and each fails after the patch.
+normal_checks: []
+
+# Server versions, by label (servers/trudi/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: trudi-88fbca7 # the analysed commit
+  after: trudi-88fbca7-vol-offline # plus vol-offline-symbols
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+# No model runs: no model was misled in this problem's PoCs (the defect is a
+# connection the server makes, not a wrong answer), so the scripted runs
+# measure the change.

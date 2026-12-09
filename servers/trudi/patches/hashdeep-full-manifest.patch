@@ -1,0 +1,77 @@
+diff --git a/tools/hashing.py b/tools/hashing.py
+index ca896b8..169d977 100644
+--- a/tools/hashing.py
++++ b/tools/hashing.py
+@@ -388,6 +388,39 @@ def verify_evidence_hash(evidence_path: str, expected_md5: Optional[str] = None,
+     return result
+ 
+ 
++def _hold_full_stdout(keep: dict):
++    """classify hook for run(): keep the stdout before the answer's
++    OUTPUT_CAP cut, so a manifest written to output_path is the whole list.
++    When even that copy is shorter than the output (STDOUT_SIDECAR_CAP),
++    fail the call before its trace entry is written."""
++    def _hook(r: dict, full: str, _err: str) -> None:
++        keep["text"] = full
++        chars = r.get("_stdout_chars", len(full))
++        if chars > len(full) and r.get("success"):
++            r["success"] = False
++            keep["error"] = r["exit_meaning"] = (
++                f"Hash list not saved: the output has {chars} characters and "
++                f"only the first {len(full)} were kept, so a file written from "
++                f"it would miss entries. Hash fewer files per call.")
++    return _hook
++
++
++def _save_full_stdout(result: dict, keep: dict, output_path: str) -> dict:
++    """Write the complete stdout to output_path, or fail without writing."""
++    error = keep.get("error")
++    text = keep.get("text")
++    if text is None and result.get("truncated"):
++        error = ("Hash list not saved: only the cut stdout of the answer was "
++                 "available, so a file written from it would miss entries.")
++    if error:
++        rest = {k: v for k, v in result.items() if k not in ("success", "error")}
++        return {"success": False, "error": error, **rest}
++    if result["success"]:
++        with open(output_path, "w") as f:
++            f.write(result["stdout"] if text is None else text)
++    return result
++
++
+ @mcp.tool()
+ @output_safe
+ def hashdeep_compute(
+@@ -409,11 +442,13 @@ def hashdeep_compute(
+     if recursive and os.path.isdir(target):
+         cmd.append("-r")
+     cmd.append(target)
+-    result = run(cmd, timeout=VOL_TIMEOUT, line_cap=None)
+-    if output_path and result["success"]:
+-        with open(output_path, "w") as f:
+-            f.write(result["stdout"])
+-        result["manifest_path"] = output_path
++    keep: dict = {}
++    result = run(cmd, timeout=VOL_TIMEOUT, line_cap=None,
++                 classify=_hold_full_stdout(keep) if output_path else None)
++    if output_path:
++        result = _save_full_stdout(result, keep, output_path)
++        if result["success"]:
++            result["manifest_path"] = output_path
+     return result
+ 
+ 
+@@ -449,8 +484,9 @@ def md5deep_scan(directory: str, recursive: bool = True, output_path: Optional[s
+     if recursive:
+         cmd.append("-r")
+     cmd.append(directory)
+-    result = run(cmd, timeout=VOL_TIMEOUT, line_cap=None)
+-    if output_path and result["success"]:
+-        with open(output_path, "w") as f:
+-            f.write(result["stdout"])
++    keep: dict = {}
++    result = run(cmd, timeout=VOL_TIMEOUT, line_cap=None,
++                 classify=_hold_full_stdout(keep) if output_path else None)
++    if output_path:
++        result = _save_full_stdout(result, keep, output_path)
+     return result

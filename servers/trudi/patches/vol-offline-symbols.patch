@@ -1,0 +1,201 @@
+diff --git a/.env.example b/.env.example
+index c4bf84a..09f4902 100644
+--- a/.env.example
++++ b/.env.example
+@@ -103,3 +103,8 @@ TRUDI_DAIR_TIMEOUT=600        # DAIR director (Opus can take 2-3 min)
+ # Volatility 3 symbol cache — must be writable by the current user
+ # Default: ~/.cache/volatility3/symbols (auto-created)
+ VOLATILITY_SYMBOLS=
++
++# Volatility runs with --offline unless this is 1: set it to let vol download
++# missing kernel symbols from the Microsoft symbol server (sends the kernel's
++# PDB name and GUID). Default: off.
++TRUDI_VOL_REMOTE_SYMBOLS=
+diff --git a/tests/tools/test_volatility.py b/tests/tools/test_volatility.py
+index a38f150..a3e29b7 100644
+--- a/tests/tools/test_volatility.py
++++ b/tests/tools/test_volatility.py
+@@ -59,6 +59,64 @@ class TestSymbolPathFlag:
+         assert not sym_path.startswith("/opt/volatility3")
+ 
+ 
++class TestRemoteSymbols:
++    """vol runs offline unless TRUDI_VOL_REMOTE_SYMBOLS turns remote symbols on."""
++
++    def test_offline_by_default(self, mock_run, mock_run_progress, monkeypatch):
++        monkeypatch.delenv("TRUDI_VOL_REMOTE_SYMBOLS", raising=False)
++        from tools.volatility import vol_info, vol_psscan
++        vol_info(IMG)
++        assert "--offline" in get_cmd(mock_run)
++        run_async(vol_psscan(IMG, make_mock_ctx()))
++        assert "--offline" in mock_run_progress.call_args[0][0]
++
++    def test_offline_flag_before_plugin(self, mock_run, monkeypatch):
++        monkeypatch.delenv("TRUDI_VOL_REMOTE_SYMBOLS", raising=False)
++        from tools.volatility import vol_info
++        vol_info(IMG)
++        cmd = get_cmd(mock_run)
++        assert cmd.index("--offline") < cmd.index("windows.info")
++
++    def test_remote_symbols_opt_in(self, mock_run, monkeypatch):
++        monkeypatch.setenv("TRUDI_VOL_REMOTE_SYMBOLS", "1")
++        from tools.volatility import vol_info
++        vol_info(IMG)
++        assert "--offline" not in get_cmd(mock_run)
++
++    def test_missing_symbols_labelled_not_a_result(self, mock_run, monkeypatch):
++        monkeypatch.delenv("TRUDI_VOL_REMOTE_SYMBOLS", raising=False)
++        mock_run.return_value = {
++            "success": False, "exit_code": 1, "stderr": "",
++            "stdout": "Unsatisfied requirement plugins.Info.kernel.symbol_table_name:",
++        }
++        from tools.volatility import vol_info
++        r = vol_info(IMG)
++        assert list(r)[:2] == ["success", "error"]
++        assert r["success"] is False
++        assert r["symbols_missing"] is True
++        assert "NOT A RESULT" in r["error"]
++        assert "TRUDI_VOL_REMOTE_SYMBOLS" in r["error"]
++
++    def test_other_failure_unchanged(self, mock_run, monkeypatch):
++        monkeypatch.delenv("TRUDI_VOL_REMOTE_SYMBOLS", raising=False)
++        failed = {"success": False, "exit_code": 2, "stdout": "", "stderr": "usage: vol"}
++        mock_run.return_value = failed
++        from tools.volatility import vol_info
++        assert vol_info(IMG) == failed
++
++    def test_symbol_check_says_remote_off(self, tmp_path, monkeypatch):
++        monkeypatch.delenv("TRUDI_VOL_REMOTE_SYMBOLS", raising=False)
++        monkeypatch.setenv("VOLATILITY_SYMBOLS", str(tmp_path / "symbols"))
++        img = tmp_path / "memory.img"
++        img.write_bytes(b"\x00" * 1024)
++        from tools.volatility import vol_symbol_check
++        r = vol_symbol_check(str(img))
++        assert r["symbols_ready"] is False
++        assert r["remote_symbols"] == "off"
++        assert "download symbols (requires internet)" not in r["note"]
++        assert "TRUDI_VOL_REMOTE_SYMBOLS=1" in r["note"]
++
++
+ class TestVolSymbolCheck:
+     def test_nonexistent_image_returns_failure(self, mock_run):
+         from tools.volatility import vol_symbol_check
+diff --git a/tools/volatility.py b/tools/volatility.py
+index 4b2fb19..c82ffa6 100644
+--- a/tools/volatility.py
++++ b/tools/volatility.py
+@@ -9,6 +9,47 @@ mcp = FastMCP("volatility")
+ VOL = vol3_bin()
+ 
+ 
++def _remote_symbols_allowed() -> bool:
++    """Volatility may fetch symbols from remote servers (the Microsoft symbol
++    server, the Volatility ISF server) only when the user turned it on with
++    TRUDI_VOL_REMOTE_SYMBOLS=1. Read per call so a change takes effect."""
++    return os.environ.get("TRUDI_VOL_REMOTE_SYMBOLS", "").strip().lower() in ("1", "true", "yes", "on")
++
++
++def _vol_base_cmd() -> list[str]:
++    """vol with the local symbol cache, and --offline unless remote symbols are on."""
++    cmd = [VOL, "-s", vol3_symbols()]
++    if not _remote_symbols_allowed():
++        cmd.append("--offline")
++    return cmd
++
++
++_SYMBOLS_MISSING_MARKERS = ("symbol_table_name", "A symbol table requirement was not fulfilled")
++
++
++def _label_missing_symbols(result: dict) -> dict:
++    """When vol ran offline and failed for want of symbols, say so first: the
++    plugin did not run, and the output is not a result."""
++    if result.get("success") or _remote_symbols_allowed():
++        return result
++    text = f"{result.get('stdout', '')}\n{result.get('stderr', '')}"
++    if not any(m in text for m in _SYMBOLS_MISSING_MARKERS):
++        return result
++    return {
++        "success": False,
++        "error": (
++            "NOT A RESULT: the plugin did not run. The symbol cache "
++            f"({vol3_symbols()}) has no symbols for this kernel, and Volatility "
++            "ran offline, so it did not download them. Remote symbol downloads "
++            "(Microsoft symbol server) are off unless the user sets "
++            "TRUDI_VOL_REMOTE_SYMBOLS=1; otherwise place the ISF symbol file for "
++            "this build in the symbol cache. Ask the user; do not report the "
++            "memory image as empty or clean."
++        ),
++        "symbols_missing": True,
++        "remote_symbols": "off",
++        **result,
++    }
+ 
+ 
+ def _vol(image: str, plugin: str, extra: list[str] | None = None,
+@@ -18,8 +59,8 @@ def _vol(image: str, plugin: str, extra: list[str] | None = None,
+     if output_dir:
+         os.makedirs(output_dir, exist_ok=True)   # Volatility refuses a missing -o dir
+     out_flags = ["-o", output_dir] if output_dir else []
+-    cmd = [VOL, "-s", vol3_symbols()] + out_flags + ["-f", image, "-r", "json", plugin] + (extra or [])
+-    return run(cmd, timeout=timeout)
++    cmd = _vol_base_cmd() + out_flags + ["-f", image, "-r", "json", plugin] + (extra or [])
++    return _label_missing_symbols(run(cmd, timeout=timeout))
+ 
+ 
+ def _yara_args(yara_rules: str) -> list[str]:
+@@ -52,8 +93,8 @@ async def _vol_progress(image: str, plugin: str, ctx: Any,
+     if output_dir:
+         os.makedirs(output_dir, exist_ok=True)
+     out_flags = ["-o", output_dir] if output_dir else []
+-    cmd = [VOL, "-s", vol3_symbols()] + out_flags + ["-f", image, "-r", "json", plugin]
+-    return await run_with_progress(cmd, ctx, timeout=timeout)
++    cmd = _vol_base_cmd() + out_flags + ["-f", image, "-r", "json", plugin]
++    return _label_missing_symbols(await run_with_progress(cmd, ctx, timeout=timeout))
+ 
+ 
+ # ── Image info ──────────────────────────────────────────────────────────────
+@@ -73,8 +114,10 @@ def vol_symbol_check(memory_image: str) -> dict:
+     files are cached. Returns the resolved absolute path in the 'image' field
+     so downstream plugins can use it directly without re-expanding ~.
+ 
+-    If symbols_ready is False, call vol_info once (requires internet) to
+-    trigger the download for this kernel build, then retry memory plugins.
++    If symbols_ready is False, the symbols for this kernel build must be put in
++    the cache first. Volatility runs offline unless the user set
++    TRUDI_VOL_REMOTE_SYMBOLS=1, which lets it download them from the Microsoft
++    symbol server; ask the user before relying on that.
+     """
+     expanded = os.path.expanduser(memory_image)
+     if not os.path.exists(expanded):
+@@ -91,17 +134,26 @@ def vol_symbol_check(memory_image: str) -> dict:
+     cached = glob.glob(os.path.join(symbols_dir, "windows", "ntkrnlmp.pdb", "*.json.xz"))
+     cached += glob.glob(os.path.join(symbols_dir, "windows", "ntoskrnl.pdb", "*.json.xz"))
+ 
++    remote = _remote_symbols_allowed()
++    if cached:
++        note = "Symbol cache is populated — proceed with memory plugins."
++    elif remote:
++        note = ("Symbol cache is empty — remote symbols are on (TRUDI_VOL_REMOTE_SYMBOLS), "
++                "so the first vol_* call will download this kernel's symbols from the "
++                "Microsoft symbol server.")
++    else:
++        note = ("Symbol cache is empty and remote symbol downloads are off: vol_* calls "
++                "fail for a kernel without cached symbols. Ask the user to place the ISF "
++                f"symbol file in {symbols_dir} or to set TRUDI_VOL_REMOTE_SYMBOLS=1 to "
++                "allow downloads from the Microsoft symbol server.")
+     return {
+         "success": True,
+         "image": expanded,
+         "symbols_ready": len(cached) > 0,
+         "cached_symbol_count": len(cached),
+         "cached_guids": [os.path.basename(p) for p in cached],
+-        "note": (
+-            "Symbol cache is populated — proceed with memory plugins."
+-            if cached else
+-            "Symbol cache is empty — call vol_info once to download symbols (requires internet)."
+-        ),
++        "remote_symbols": "on" if remote else "off",
++        "note": note,
+     }
+ 
+ 

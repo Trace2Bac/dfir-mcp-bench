@@ -1,0 +1,77 @@
+diff --git a/dfir_mcp/src/dfir_mcp/__init__.py b/dfir_mcp/src/dfir_mcp/__init__.py
+index e30899d..24b919d 100644
+--- a/dfir_mcp/src/dfir_mcp/__init__.py
++++ b/dfir_mcp/src/dfir_mcp/__init__.py
+@@ -675,10 +675,34 @@ EVENT_RULES = [
+ ]
+ 
+ 
++def _event_locator(ev, index, line_numbers=None):
++    """Where an event sits in the export, so an alert can be traced to it."""
++    loc = {"event_index": index}
++    if line_numbers is not None:
++        loc["line"] = line_numbers[index]
++    loc["event_record_id"] = next(
++        (ev[k] for k in ("EventRecordID", "EventRecordId", "RecordId",
++                         "RecordNumber", "event_record_id", "record_id")
++         if ev.get(k) not in (None, "")), None)
++    for key, field in (("script_block_id", "ScriptBlockId"),
++                       ("message_number", "MessageNumber"),
++                       ("message_total", "MessageTotal")):
++        if ev.get(field) not in (None, ""):
++            loc[key] = ev[field]
++    return loc
++
++
+ @tool(
+     name="analyze_event_logs",
+     description="Scan Windows Event Log JSON export with a rule pack. "
+-                "Returns triggered alerts grouped by severity.",
++                "Returns triggered alerts grouped by severity. Each alert "
++                "names the event it came from: event_index (0-based position "
++                "in the export), line (JSON Lines input only), "
++                "event_record_id (the export's EventRecordID, null when "
++                "absent) and, when the event has them, script_block_id, "
++                "message_number and message_total (PowerShell 4104 splits a "
++                "long script block into several events that share one "
++                "ScriptBlockId).",
+     schema={"type": "object", "properties": {
+         "events_json": {"type": "string"},
+         "limit_alerts": {"type": "integer", "default": 500},
+@@ -689,13 +713,15 @@ def analyze_event_logs(events_json, limit_alerts=500):
+     if not p.exists():
+         return {"error": "file_not_found", "path": str(p)}
+     text = p.read_text(encoding="utf-8", errors="replace")
++    line_numbers = None  # JSON Lines input: 1-based line of each event
+     try:
+         events = json.loads(text)
+         if isinstance(events, dict):
+             events = events.get("events") or events.get("results") or [events]
+     except json.JSONDecodeError:
+         events = []
+-        for line in text.splitlines():
++        line_numbers = []
++        for n, line in enumerate(text.splitlines(), 1):
+             line = line.strip()
+             if not line:
+                 continue
+@@ -703,9 +729,10 @@ def analyze_event_logs(events_json, limit_alerts=500):
+                 events.append(json.loads(line))
+             except json.JSONDecodeError:
+                 continue
++            line_numbers.append(n)
+ 
+     alerts = []
+-    for ev in events:
++    for index, ev in enumerate(events):
+         if not isinstance(ev, dict):
+             continue
+         eid = ev.get("EventID") or ev.get("event_id")
+@@ -729,6 +756,7 @@ def analyze_event_logs(events_json, limit_alerts=500):
+                 "description": rule["description"],
+                 "event_id": eid, "channel": channel,
+                 "timestamp": ev.get("TimeCreated") or ev.get("timestamp"),
++                **_event_locator(ev, index, line_numbers),
+             })
+             if len(alerts) >= limit_alerts:
+                 break

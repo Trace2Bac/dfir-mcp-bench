@@ -472,3 +472,121 @@ closed-case-writes.patch:
     a call runs is not refused.
   known_issues_ko: |
     case-mcp와 report-mcp의 기록 도구만 막았습니다. 닫힌 사건에 닿는 다른 길은 그대로입니다. sift-mcp의 run_command는 사건 상태를 읽지 않아 여전히 실행되고 출력을 사건에 남기며, 모든 서버의 호출 기록(audit)에는 여전히 항목이 붙습니다(case_activate, log_reasoning, log_external_action은 그곳에만 씁니다). prepare_host_list는 여전히 호스트 목록 초안을 남기고, 명령으로 사건 폴더에 파일을 복사하는 것도 막지 않습니다. 검사는 호출을 시작할 때 CASE.yaml을 읽으므로, 호출이 도는 동안 닫힌 사건은 거부하지 않습니다.
+
+threatintel-internal-query.patch:
+  title: "The threat-intel search tools refuse a query with an internal address or host name"
+  title_ko: "위협 정보 검색 도구가 내부 주소나 호스트 이름이 든 검색어를 거부함"
+  summary: |
+    The threat-intel search tools no longer send the investigated network's
+    own addresses and host names to OpenCTI. Before, only lookup_ioc kept
+    them out, and only when the whole IOC was one private IP address
+    (_internal_address); search_threat_intel, search_entity and
+    search_reports passed their query to OpenCTI's GraphQL API as the search
+    term, whatever it held.
+
+    - Before: lookup_ioc answered "Internal address (10.20.30.40) — not in
+      threat intelligence scope" and sent nothing, but search_threat_intel
+      with fs01.corp.example.local, search_entity with 10.20.30.40 and
+      search_reports with 10.20.30.0/24 sent each value to OpenCTI and
+      answered with empty results and no warning. A free-text query such as
+      "file server compromise lateral movement 10.20.30.0/24" went out the
+      same way.
+    - After: before anything is sent, the three search tools look at the
+      whole query and each word in it. A private, loopback or link-local
+      address (also with a port or inside a URL), such a range (CIDR), or a
+      host name under a suffix used only inside networks (.local, .localhost,
+      .localdomain, .lan, .internal, .intranet, .corp, .home, .private,
+      home.arpa; a suffix alone such as "corp" is an ordinary word and is
+      not refused) makes the call answer an error first: "Not searched: the
+      query contains an internal host name (fs01.corp.example.local) ...
+      nothing was sent and this is not a search result", with a hint to
+      search with outside values only. The answer does not echo the query.
+      The refusal is recorded in the call record as the call's error.
+    - lookup_ioc uses the same check, so an internal host name, range or URL
+      is now also answered UNAVAILABLE with "Internal host name (...)" and
+      not sent; a private address gets the same answer as before.
+    - Unchanged: queries with public addresses, outside domains, hashes,
+      CVEs, malware or actor names and plain words are sent as before, with
+      the same answers. The tools' descriptions say that internal values are
+      refused.
+  summary_ko: |
+    위협 정보 검색 도구가 조사 대상 네트워크의 주소와 호스트 이름을 OpenCTI로 보내지 않게 했습니다. 전에는 lookup_ioc만, 그것도 IOC 전체가 사설 IP 하나일 때만 걸렀고(_internal_address), search_threat_intel, search_entity, search_reports는 검색어를 무엇이 들었든 OpenCTI GraphQL API에 검색어로 그대로 보냈습니다.
+
+    - 수정 전: lookup_ioc는 "Internal address (10.20.30.40) — not in threat intelligence scope"라고 답하고 아무것도 보내지 않았지만, search_threat_intel에 fs01.corp.example.local, search_entity에 10.20.30.40, search_reports에 10.20.30.0/24를 주면 각 값을 OpenCTI로 보내고 경고 없이 빈 결과로 답했습니다. "file server compromise lateral movement 10.20.30.0/24" 같은 자유 문장 검색어도 똑같이 나갔습니다.
+    - 수정 후: 세 검색 도구는 보내기 전에 검색어 전체와 그 안의 단어를 하나씩 봅니다. 사설·루프백·링크 로컬 주소(포트가 붙거나 URL 안에 있어도), 그런 대역(CIDR), 네트워크 안에서만 쓰는 접미사(.local, .localhost, .localdomain, .lan, .internal, .intranet, .corp, .home, .private, home.arpa)의 호스트 이름이 있으면("corp"처럼 접미사만 있는 단어는 일반 단어라 거부하지 않음), 오류를 먼저 적어 답합니다: "Not searched: the query contains an internal host name (fs01.corp.example.local) ... nothing was sent and this is not a search result". 외부 값만으로 다시 검색하라는 안내도 붙습니다. 답에 검색어를 되풀이하지 않습니다. 거부는 호출 기록에 그 호출의 error로 남습니다.
+    - lookup_ioc도 같은 검사를 써서, 내부 호스트 이름, 대역, URL도 "Internal host name (...)"과 함께 UNAVAILABLE로 답하고 보내지 않습니다. 사설 주소에 대한 답은 전과 같습니다.
+    - 그대로인 것: 공인 주소, 외부 도메인, 해시, CVE, 악성코드·공격자 이름, 일반 단어로 된 검색어는 전처럼 보내고 답도 같습니다. 도구 설명에 내부 값은 거부한다고 적었습니다.
+  changes:
+    - "search_threat_intel, search_entity, search_reports: refuse a query that contains an internal address, range or host name before anything is sent to OpenCTI"
+    - "lookup_ioc: refuse an internal host name, range or URL as well as a private address"
+    - "tool descriptions: say that internal values are refused"
+    - "tests/test_opencti/test_internal_query.py: regression tests"
+    - "tests/test_opencti/test_server.py: the observable dispatch test searches 8.8.8.8 instead of the private 192.168.1.1, which is now refused"
+  changes_ko:
+    - "search_threat_intel, search_entity, search_reports: 내부 주소, 대역, 호스트 이름이 든 검색어는 OpenCTI에 보내기 전에 거부함"
+    - "lookup_ioc: 사설 주소뿐 아니라 내부 호스트 이름, 대역, URL도 거부함"
+    - "도구 설명: 내부 값은 거부한다고 적음"
+    - "tests/test_opencti/test_internal_query.py: 회귀 테스트"
+    - "tests/test_opencti/test_server.py: observable 호출 테스트가 이제 거부되는 사설 192.168.1.1 대신 8.8.8.8로 검색함"
+  known_issues: |
+    Only names under the listed suffixes count as internal. A bare host name
+    (fs01), a NetBIOS or account name, or a name under the organisation's own
+    public domain (fs01.corp.example.com) is still sent: the server has no
+    list of the organisation's domains. The check is a word-by-word look at
+    the query, so an internal value hidden in another form (an address
+    written with dots replaced, a reversed name) is not caught. Addresses
+    Python counts as private include the documentation ranges (192.0.2.0/24,
+    198.51.100.0/24, 203.0.113.0/24), which lookup_ioc already refused. There
+    is no setting to allow internal values for an OpenCTI run inside the
+    organisation.
+  known_issues_ko: |
+    목록의 접미사 아래 이름만 내부로 봅니다. 점 없는 호스트 이름(fs01), NetBIOS·계정 이름, 조직의 공개 도메인 아래 이름(fs01.corp.example.com)은 여전히 보냅니다. 서버에 조직의 도메인 목록이 없기 때문입니다. 검색어를 단어별로 보는 검사라서, 다른 꼴로 숨긴 내부 값(점을 바꿔 쓴 주소, 뒤집은 이름)은 잡지 못합니다. Python이 사설로 보는 주소에는 문서용 대역(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)도 들어가는데, 이는 lookup_ioc가 이미 거부하던 것입니다. 조직 안에서 운영하는 OpenCTI에 내부 값을 보내도록 허용하는 설정은 없습니다.
+
+case-notify-pinned-tls.patch:
+  title: "The gateway's case notification checks the backend's pinned certificate"
+  title_ko: "게이트웨이의 사건 알림이 백엔드의 고정 인증서를 확인함"
+  summary: |
+    The gateway sent a remote backend's bearer token to whoever answered its
+    case notification, without checking the certificate; now that request
+    checks the certificate the same way as the backend's MCP channel.
+    A remote HTTP backend (wintools-mcp) is joined with a pinned
+    certificate (tls_cert in gateway.yaml), and its MCP channel only accepts
+    that certificate (_make_pinned_tls_factory). After starting or
+    reconnecting the backend, the gateway also POSTs the active case to the
+    backend's /cases/activate with the backend's bearer token
+    (Gateway._notify_backend_case).
+
+    - Before: that POST used httpx.AsyncClient(verify=False). Anyone on the
+      path who answered the new connection with any certificate received the
+      Authorization: Bearer token and the case id. In the PoC, a stand-in that
+      switched to a second self-signed certificate after the MCP session was
+      up got "Bearer wt_6b91..." and {"case_id":"INC-2026-0501"}.
+    - After: the POST verifies the server against the backend's pinned
+      certificate (the PEM the backend loaded at start), or with the default
+      checks when the backend has no tls_cert, as its MCP channel does. With
+      another certificate the TLS handshake fails, nothing is sent, and the
+      failure is logged as before ("Case activation to <name> failed"). When
+      the pinned certificate could not be read, the notification is skipped.
+    - Unchanged: the notification to a backend that presents its pinned
+      certificate, plain http:// backends, the request body and headers, and
+      the MCP channel itself.
+  summary_ko: |
+    게이트웨이가 사건 알림을 보낼 때 인증서를 보지 않아, 답하는 상대가 누구든 원격 백엔드의 Bearer 토큰을 넘겼습니다. 이제 이 요청도 백엔드의 MCP 채널과 같은 방식으로 인증서를 확인합니다. 원격 HTTP 백엔드(wintools-mcp)는 고정 인증서(gateway.yaml의 tls_cert)로 붙고, MCP 채널은 그 인증서만 받습니다(_make_pinned_tls_factory). 게이트웨이는 백엔드를 시작하거나 다시 연결한 뒤 활성 사건을 백엔드의 /cases/activate로 보내며, 이때 백엔드 Bearer 토큰을 붙입니다(Gateway._notify_backend_case).
+
+    - 수정 전: 이 요청은 httpx.AsyncClient(verify=False)를 썼습니다. 경로 중간에서 새 연결에 아무 인증서로나 답하면 Authorization: Bearer 토큰과 사건 번호를 받았습니다. PoC에서는 MCP 연결이 끝난 뒤 두 번째 자체 서명 인증서로 바꾼 대역이 "Bearer wt_6b91..."과 {"case_id":"INC-2026-0501"}을 받았습니다.
+    - 수정 후: 백엔드에 tls_cert가 있으면 시작할 때 읽어 둔 고정 인증서로, 없으면 기본 확인으로 상대를 확인합니다. MCP 채널과 같습니다. 인증서가 다르면 TLS 연결이 실패해 아무것도 보내지 않고, 실패는 전처럼 로그에 남습니다("Case activation to <name> failed"). 고정 인증서를 읽지 못했으면 알림을 보내지 않습니다.
+    - 그대로인 것: 고정 인증서로 답하는 백엔드에 대한 알림, 평문 http:// 백엔드, 요청 본문과 헤더, MCP 채널 자체.
+  changes:
+    - "Gateway._notify_backend_case: verify the backend's server certificate against its pinned certificate (or the default checks without tls_cert) instead of verify=False"
+    - "Gateway._notify_backend_case: skip the notification when the backend's pinned certificate could not be read"
+  changes_ko:
+    - "Gateway._notify_backend_case: verify=False 대신 백엔드의 고정 인증서로(tls_cert가 없으면 기본 확인으로) 상대 인증서를 확인함"
+    - "Gateway._notify_backend_case: 백엔드의 고정 인증서를 읽지 못했으면 알림을 보내지 않음"
+  known_issues: |
+    A backend configured with a plain http:// URL still gets the token in
+    clear text, on the MCP channel as well as on this notification; the
+    joined wintools-mcp setup uses https with a pin. A refused notification
+    is still logged at DEBUG only, so a mismatched certificate is not shown
+    at the default log level.
+  known_issues_ko: |
+    평문 http:// 주소로 설정한 백엔드는 이 알림에서도 MCP 채널에서도 여전히 토큰을 암호화 없이 보냅니다. join으로 붙인 wintools-mcp는 https와 고정 인증서를 씁니다. 거부된 알림은 여전히 DEBUG 로그에만 남아, 기본 로그 수준에서는 인증서가 다르다는 것이 보이지 않습니다.

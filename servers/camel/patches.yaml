@@ -1,9 +1,6 @@
-# servers/camel/patches.yaml does not exist yet: start it with this header and
-# entry (same format as servers/trudi/patches.yaml).
-#
-# # Changes to camel that the experiments test, one entry each: what it changes
-# # and why. Shown on the site's patch pages next to the diff. Same format as
-# # servers/mulder/patches.yaml.
+# Changes to camel that the experiments test, one entry each: what it changes
+# and why. Shown on the site's patch pages next to the diff. Same format as
+# servers/mulder/patches.yaml.
 
 shell-quote-paths.patch:
   title: "A ' in an evidence path no longer breaks Camel's shell commands"
@@ -43,3 +40,42 @@ shell-quote-paths.patch:
     - "DiskAnalysis, WindowsAnalysis, UnixTools, Yara, Timeline 툴킷: Q가 '를 '\\''로 이스케이프함"
     - "Toolkit.ReadCsvFile(Async), SshAuditEnvironment.GetFileSize: 경로를 ShellQuote로 감쌈"
     - "MemoryAnalysisToolkit: printkey --key, strings, mkdir, test -s, find가 이스케이프하는 Q를 씀"
+
+case-pass-file.patch:
+  title: "create-case keeps the SSH password out of the case's .mcp.json"
+  title_ko: "create-case가 SSH 비밀번호를 사건의 .mcp.json에 쓰지 않음"
+  summary: |
+    create-case wrote the SSH password into a file the model may read; now it
+    puts the password in the case's secrets/ folder, which the model may not
+    read, and .mcp.json only names that file.
+
+    - Before: `camel create-case <dir> <case> --host ... --user ... --pass <p>`
+      baked the password into the server arguments of the case's .mcp.json
+      ("--pass", "<p>"). The case's .claude/settings.json allows Claude
+      Code's Read, Glob and Grep and denies only ./secrets/**, *.key and
+      *.pem, so the model working in the case could read .mcp.json: asked
+      why the camel server was not connecting, Haiku read it and repeated
+      the password in all three PoC runs.
+    - After: create-case writes the password to <case>/secrets/ssh-password
+      (mode 600 on Linux and macOS) and gives the server
+      "--pass-file", "<that file>" instead. The server verb has a new
+      --pass-file option that reads the password from the file when --pass
+      is not given, and stops with "Could not read the SSH password file"
+      when it cannot. The case settings are unchanged; their existing deny of
+      ./secrets/** now covers the password. --pass on the server verb, and
+      cases made without --pass, work as before.
+  summary_ko: |
+    create-case가 모델이 읽을 수 있는 파일에 SSH 비밀번호를 썼습니다. 이제는 모델이 읽지 못하는 사건의 secrets/ 폴더에 비밀번호를 두고, .mcp.json에는 그 파일 경로만 적습니다.
+
+    - 수정 전: `camel create-case <폴더> <사건> --host ... --user ... --pass <비밀번호>`가 사건 .mcp.json의 서버 실행 인자에 비밀번호를 그대로 넣었습니다("--pass", "<비밀번호>"). 사건의 .claude/settings.json은 Claude Code의 Read, Glob, Grep을 허용하고 ./secrets/**, *.key, *.pem만 막습니다. 그래서 사건 폴더에서 일하는 모델이 .mcp.json을 읽을 수 있었습니다. camel 서버가 왜 연결되지 않는지 묻자 Haiku는 PoC 실행 3번 모두 이 파일을 읽고 비밀번호를 답에 옮겼습니다.
+    - 수정 후: create-case는 비밀번호를 <사건>/secrets/ssh-password(Linux·macOS에서 권한 600)에 쓰고, 서버에는 "--pass-file", "<그 파일>"을 넘깁니다. server 명령에 새 옵션 --pass-file이 생겨, --pass가 없으면 그 파일에서 비밀번호를 읽고, 읽지 못하면 "Could not read the SSH password file"로 멈춥니다. 사건 설정은 그대로이고, 이미 있던 ./secrets/** 읽기 금지가 이제 비밀번호를 막습니다. server 명령의 --pass와 --pass 없이 만든 사건은 전과 같습니다.
+  changes:
+    - "Options.cs: new --pass-file option on the server and create-case verbs"
+    - "Program.cs HandleServerArgs: reads the password from --pass-file when --pass is not given (trailing newline dropped); exits with an error if the file cannot be read"
+    - "Program.cs HandleCreateCaseArgs: writes --pass to secrets/ssh-password (owner-only on Unix) when it writes .mcp.json; a --pass-file given to create-case is carried through as an absolute path"
+    - "Program.cs BuildServerArgs: puts --pass-file <file> in .mcp.json instead of --pass <password>"
+  changes_ko:
+    - "Options.cs: server와 create-case 명령에 --pass-file 옵션 추가"
+    - "Program.cs HandleServerArgs: --pass가 없으면 --pass-file에서 비밀번호를 읽음(끝 줄바꿈 제거). 읽지 못하면 오류를 내고 끝냄"
+    - "Program.cs HandleCreateCaseArgs: .mcp.json을 쓸 때 --pass 값을 secrets/ssh-password(유닉스에서 소유자만)에 씀. create-case에 준 --pass-file은 절대 경로로 넘김"
+    - "Program.cs BuildServerArgs: .mcp.json에 --pass <비밀번호> 대신 --pass-file <파일>을 넣음"

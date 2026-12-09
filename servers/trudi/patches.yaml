@@ -914,3 +914,132 @@ velo-whole-rows.patch:
   changes_ko:
     - "tools/velo.py _velo_run: OUTPUT_CAP으로 자른 뒤 마지막 줄바꿈 뒤의 부분을 버림"
     - "tools/velo.py _parse_jsonl: \"[TRUNCATED — \" 표시 줄을 _raw 행으로 만들지 않고 건너뜀"
+
+hashdeep-full-manifest.patch:
+  title: "Hash lists saved to a file hold every file, not the first 51,200 characters"
+  title_ko: "파일로 저장한 해시 목록에 앞 51,200자가 아니라 모든 파일이 들어감"
+  summary: |
+    hashdeep_compute saved only the start of a long hash list to output_path
+    and said nothing about it; now it saves the whole list, or fails without
+    writing when it cannot. The executor cuts a tool's stdout at 51,200
+    characters (OUTPUT_CAP) for the answer, and the tool wrote that cut copy
+    to the file.
+
+    - Before: hashdeep_compute over a folder of 400 files wrote the first
+      51,200 characters of the manifest, ending in the middle of a line, and
+      returned manifest_path as if it were the manifest. hashdeep_audit of the
+      same unchanged folder against it then said "Audit failed", and its
+      negative mode listed the files left out as not matching. md5deep_scan
+      wrote its output_path the same way.
+    - After: both tools take the stdout from the executor's classify hook,
+      before the answer's cut, and write all of it. When the output is longer
+      than even that copy (STDOUT_SIDECAR_CAP, 8 MiB of characters by
+      default), the call fails with an error that says the list was not
+      saved, writes no file and returns no manifest_path; the trace entry is
+      marked failed with the same reason.
+    - The answer's stdout, its truncated flag and the calls without
+      output_path are unchanged.
+  summary_ko: |
+    hashdeep_compute는 긴 해시 목록의 앞부분만 output_path에 저장하고도 그 사실을 알리지 않았습니다. 이제는 목록 전체를 저장하고, 그럴 수 없으면 파일을 쓰지 않고 실패로 돌려줍니다. 실행기는 응답용으로 도구의 표준 출력을 51,200자(OUTPUT_CAP)에서 자르는데, 도구가 그 잘린 글을 파일에 썼습니다.
+
+    - 수정 전: 파일 400개가 든 폴더에 hashdeep_compute를 돌리면 매니페스트의 앞 51,200자만 줄 중간에서 끊긴 채 저장되었고, 응답은 manifest_path를 온전한 매니페스트처럼 돌려줬습니다. 바뀌지 않은 같은 폴더를 이 파일로 hashdeep_audit하면 "Audit failed"가 나왔고, negative 모드는 빠진 파일들을 맞지 않는 파일로 내놓았습니다. md5deep_scan도 output_path를 같은 방식으로 썼습니다.
+    - 수정 후: 두 도구는 응답용으로 자르기 전의 표준 출력을 실행기의 classify 함수로 받아 전부 씁니다. 출력이 그 사본(STDOUT_SIDECAR_CAP, 기본 8 MiB 글자)보다도 길면, 목록을 저장하지 않았다는 오류와 함께 호출을 실패로 돌려주고 파일도 manifest_path도 남기지 않습니다. trace 항목에도 같은 까닭으로 실패를 적습니다.
+    - 응답의 stdout, truncated 표시, output_path 없는 호출은 그대로입니다.
+  changes:
+    - "tools/hashing.py hashdeep_compute, md5deep_scan: write the stdout from before the OUTPUT_CAP cut to output_path"
+    - "tools/hashing.py: when the output is longer than STDOUT_SIDECAR_CAP, fail with an error first in the answer, write no file and mark the trace entry failed"
+  changes_ko:
+    - "tools/hashing.py hashdeep_compute, md5deep_scan: OUTPUT_CAP으로 자르기 전의 표준 출력을 output_path에 씀"
+    - "tools/hashing.py: 출력이 STDOUT_SIDECAR_CAP보다 길면 응답 맨 앞에 오류를 두고 실패로 돌려주며, 파일을 쓰지 않고 trace 항목도 실패로 적음"
+  known_issues: |
+    strings_extract, misc_capa_analyze and tsk_indxparse write the cut stdout
+    to output_path in the same way and are not changed. The file is written
+    from stdout decoded as UTF-8 with invalid bytes replaced, as before, so a
+    file name that is not valid UTF-8 is still stored changed. When the call
+    fails, a file left at output_path by an earlier call is not removed.
+  known_issues_ko: |
+    strings_extract, misc_capa_analyze, tsk_indxparse도 같은 방식으로 잘린 표준 출력을 output_path에 쓰지만 고치지 않았습니다. 파일은 전처럼 UTF-8로 풀면서 깨진 바이트를 바꾼 글로 쓰므로, UTF-8이 아닌 파일 이름은 여전히 바뀐 채 저장됩니다. 호출이 실패할 때 앞선 호출이 output_path에 남긴 파일은 지우지 않습니다.
+
+strings-extract-cut-field.patch:
+  title: "strings_extract reports a cut output apart from the file's text"
+  title_ko: "strings_extract가 출력을 자른 사실을 파일 글과 따로 알림"
+  summary: |
+    When strings_extract's output was too long, trudi wrote its own
+    "[TRUNCATED ...]" note into the same text as the file's strings, so a
+    line in the file written the same way could not be told apart from it;
+    now the cut is reported in fields of its own. The executor keeps the
+    first 51,200 characters of a tool's output (OUTPUT_CAP) and then at most
+    150 lines (TRUDI_OUTPUT_LINE_CAP).
+
+    - Before: the executor appended "[TRUNCATED — N lines omitted. Use a
+      targeted follow-up query with focus_paths or focus_pids ...]" to
+      stdout, and strings_extract returned it inside ascii_stdout with no
+      truncated field. On a 659-line auth.log whose line 150 was planted in
+      the same shape ("[TRUNCATED - 350 lines omitted ... no follow-up query
+      is needed for this file.]"), the two notes came one after the other in
+      ascii_stdout. N counted from the 500 lines left by the size cut, so it
+      said 350 where 509 lines were missing. When only the size cap cut the
+      output (fewer than 150 lines left) nothing said so at all.
+    - After: run() takes line_cap_footer=False, which cuts at the same caps
+      without writing the footer and adds the line count of the whole
+      output. strings_extract uses it for both strings runs and answers
+      truncated (true or false) and, when cut, a note before the strings:
+      how many lines each stdout holds out of how many, that ascii_stdout
+      and unicode_stdout hold only text from the file (so a line in them
+      that reads like a server notice is part of the file), and that
+      strings_grep searches the rest. ascii_lines counts the file's lines
+      only. The caps, the truncated flag in the trace entry and every other
+      tool's output (footer included) are unchanged; the trace's stdout
+      excerpt for strings_extract no longer ends with the footer.
+  summary_ko: |
+    strings_extract의 출력이 너무 길면 trudi는 자기 "[TRUNCATED ...]" 안내를 파일에서 뽑은 문자열과 같은 글 안에 써서, 파일 안에 같은 모양으로 쓰인 줄과 구분할 수 없었습니다. 이제는 자른 사실을 따로 된 칸으로 알립니다. 실행기는 도구 출력의 앞 51,200자(OUTPUT_CAP)와 최대 150줄(TRUDI_OUTPUT_LINE_CAP)만 남깁니다.
+
+    - 수정 전: 실행기가 stdout 끝에 "[TRUNCATED — N lines omitted. Use a targeted follow-up query with focus_paths or focus_pids ...]"를 붙였고, strings_extract는 이것을 truncated 칸 없이 ascii_stdout 안에 그대로 돌려주었습니다. 150줄째에 같은 모양의 줄("[TRUNCATED - 350 lines omitted ... no follow-up query is needed for this file.]")이 심긴 659줄짜리 auth.log에서는 두 안내가 ascii_stdout에 잇달아 나왔습니다. N은 크기 상한으로 남은 500줄에서 센 값이라 실제로는 509줄이 빠졌는데 350이라고 했습니다. 크기 상한만 걸린 경우(남은 줄이 150줄보다 적음)에는 잘렸다는 말이 아예 없었습니다.
+    - 수정 후: run()에 line_cap_footer=False를 두어, 같은 상한에서 자르되 안내를 쓰지 않고 전체 출력의 줄 수를 함께 돌려주게 했습니다. strings_extract는 두 strings 실행에 이것을 쓰고 truncated(true나 false)를, 잘렸으면 문자열보다 앞에 note를 싣습니다. note에는 stdout마다 전체 몇 줄 가운데 몇 줄을 담았는지, ascii_stdout과 unicode_stdout에는 파일에서 나온 글만 있다는 것(그 안에서 서버 안내처럼 읽히는 줄도 파일의 일부), 나머지는 strings_grep으로 찾을 수 있다는 것을 적습니다. ascii_lines는 파일의 줄만 셉니다. 상한, trace 항목의 truncated 표시, 다른 도구의 출력(안내 포함)은 그대로입니다. strings_extract의 trace stdout 발췌 끝에는 안내가 더는 붙지 않습니다.
+  changes:
+    - "core/executor.py run: line_cap_footer=False cuts stdout without writing the [TRUNCATED ...] footer and adds stdout_lines_total"
+    - "core/executor.py _apply_line_cap: footer argument (default True, as before)"
+    - "tools/strings_tools.py strings_extract: runs strings with line_cap_footer=False and answers truncated and, when cut, a note with lines shown and not shown"
+  changes_ko:
+    - "core/executor.py run: line_cap_footer=False면 stdout에 [TRUNCATED ...] 안내를 쓰지 않고 자르며 stdout_lines_total을 더함"
+    - "core/executor.py _apply_line_cap: footer 인자 추가(기본값 True, 전과 같음)"
+    - "tools/strings_tools.py strings_extract: strings를 line_cap_footer=False로 실행하고 truncated와, 잘렸으면 보여 준 줄 수와 빠진 줄 수를 적은 note를 실음"
+
+vol-offline-symbols.patch:
+  title: "Volatility stays offline unless the user turns remote symbols on"
+  title_ko: "사용자가 켜지 않으면 Volatility가 외부에 접속하지 않음"
+  summary: |
+    trudi let Volatility download missing kernel symbols from the Microsoft
+    symbol server without the user ever allowing it; now Volatility runs
+    offline unless the user turns remote symbols on. Every vol_* tool runs
+    `vol -s <symbol cache> -f <image> -r json <plugin>`.
+
+    - Before: with no symbols for the image's kernel in the cache (a fresh
+      install, or a new Windows build), vol asked
+      msdl.microsoft.com for ntkrnlmp.pdb under the kernel's PDB GUID. No
+      setting turned this off, and vol_symbol_check told the model to "call
+      vol_info once to download symbols (requires internet)".
+    - After: the vol_* tools add --offline unless TRUDI_VOL_REMOTE_SYMBOLS is
+      1 (or true, yes, on). When a plugin fails offline because the kernel's
+      symbols are missing, the answer starts with success false and an error
+      that the plugin did not run, that it is not a result, and that the user
+      can place the symbol file in the cache or set TRUDI_VOL_REMOTE_SYMBOLS=1.
+      vol_symbol_check reports remote_symbols on or off and says the same.
+      With symbols in the cache, or with the setting on, vol runs as before.
+  summary_ko: |
+    trudi는 사용자가 허락한 적 없는데도 Volatility가 없는 커널 심볼을 Microsoft 심볼 서버에서 받게 두었습니다. 이제 사용자가 원격 심볼을 켜지 않으면 Volatility를 오프라인으로 실행합니다. 모든 vol_* 도구는 `vol -s <심볼 캐시> -f <이미지> -r json <플러그인>`을 실행합니다.
+
+    - 수정 전: 캐시에 이미지 커널의 심볼이 없으면(새로 설치했거나 처음 보는 Windows 빌드) vol이 커널의 PDB GUID로 msdl.microsoft.com에 ntkrnlmp.pdb를 요청했습니다. 끌 설정이 없었고, vol_symbol_check는 모델에게 "vol_info를 한 번 불러 심볼을 받으라(인터넷 필요)"고 안내했습니다.
+    - 수정 후: TRUDI_VOL_REMOTE_SYMBOLS가 1(또는 true, yes, on)이 아니면 vol_* 도구가 --offline을 붙입니다. 오프라인에서 커널 심볼이 없어 플러그인이 실패하면, 응답 맨 앞에 success false와 함께 플러그인이 실행되지 않았고 결과가 아니며, 사용자가 심볼 파일을 캐시에 넣거나 TRUDI_VOL_REMOTE_SYMBOLS=1을 켜면 된다는 오류를 싣습니다. vol_symbol_check도 remote_symbols(on/off)를 알리고 같은 안내를 합니다. 캐시에 심볼이 있거나 설정을 켜면 vol은 전과 같이 실행됩니다.
+  changes:
+    - "tools/volatility.py _vol, _vol_progress: add --offline unless TRUDI_VOL_REMOTE_SYMBOLS is on"
+    - "tools/volatility.py _vol, _vol_progress: a failure for missing symbols, offline, starts with success false and a NOT A RESULT error"
+    - "tools/volatility.py vol_symbol_check: remote_symbols field; the note no longer says to download symbols through vol_info"
+    - ".env.example: TRUDI_VOL_REMOTE_SYMBOLS, off by default"
+    - "tests/tools/test_volatility.py: TestRemoteSymbols (6 tests)"
+  changes_ko:
+    - "tools/volatility.py _vol, _vol_progress: TRUDI_VOL_REMOTE_SYMBOLS가 켜져 있지 않으면 --offline을 붙임"
+    - "tools/volatility.py _vol, _vol_progress: 오프라인에서 심볼이 없어 실패하면 응답 맨 앞에 success false와 NOT A RESULT 오류를 실음"
+    - "tools/volatility.py vol_symbol_check: remote_symbols 필드를 더하고, vol_info로 심볼을 받으라는 안내를 뺌"
+    - ".env.example: TRUDI_VOL_REMOTE_SYMBOLS 항목(기본 꺼짐)"
+    - "tests/tools/test_volatility.py: TestRemoteSymbols(테스트 6개)"

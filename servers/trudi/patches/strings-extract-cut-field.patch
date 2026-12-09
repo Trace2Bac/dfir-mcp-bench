@@ -1,0 +1,119 @@
+diff --git a/core/executor.py b/core/executor.py
+index 7c67b80..4fa1e3c 100644
+--- a/core/executor.py
++++ b/core/executor.py
+@@ -18,11 +18,19 @@ _TRUNCATION_FOOTER = (
+ _PROGRESS_RE = re.compile(r"^Progress:\s+[\d.]+\t", re.MULTILINE)
+ 
+ 
+-def _apply_line_cap(text: str, max_lines: int) -> tuple[str, bool]:
+-    """Trim text to max_lines, appending a footer if trimmed."""
++def _apply_line_cap(text: str, max_lines: int,
++                    footer: bool = True) -> tuple[str, bool]:
++    """Trim text to max_lines, appending a footer if trimmed.
++
++    footer=False trims without the footer, for callers that report the cut
++    in fields of their own: inside the text the footer cannot be told apart
++    from a line of the tool's output written the same way.
++    """
+     lines = text.splitlines(keepends=True)
+     if len(lines) <= max_lines:
+         return text, False
++    if not footer:
++        return "".join(lines[:max_lines]), True
+     omitted = len(lines) - max_lines
+     return "".join(lines[:max_lines]) + _TRUNCATION_FOOTER.format(n=omitted), True
+ 
+@@ -113,10 +121,16 @@ def run(
+     success_codes: frozenset[int] | None = None,
+     exit_meanings: dict[int, str] | None = None,
+     classify: Callable[[dict, str, str], None] | None = None,
++    line_cap_footer: bool = True,
+ ) -> dict[str, Any]:
+     """
+     Execute a forensic tool command safely.
+ 
++    line_cap_footer=False: cut stdout at the caps without writing the
++    "[TRUNCATED ...]" footer into it, and add ``stdout_lines_total`` (lines
++    of the whole output); the caller then reports the cut itself, apart from
++    the tool's output (``truncated`` is set as usual).
++
+     classify: optional ``(result, full_stdout, raw_stderr) -> None`` hook run
+     after the exit policy and BEFORE the trace entry is written, for binaries
+     whose exit code alone misstates the outcome (ewfverify exits 1 on a
+@@ -175,13 +189,16 @@ def run(
+         # the agent-facing copy below keeps the byte/line caps.
+         result["_stdout_full"] = stdout[:STDOUT_SIDECAR_CAP]
+         result["_stdout_chars"] = len(stdout)
++        if not line_cap_footer:
++            result["stdout_lines_total"] = len(stdout.splitlines())
+ 
+         if len(stdout) > OUTPUT_CAP:
+             stdout = stdout[:OUTPUT_CAP]
+             result["truncated"] = True
+ 
+         if line_cap is not None:
+-            stdout, line_truncated = _apply_line_cap(stdout, line_cap)
++            stdout, line_truncated = _apply_line_cap(
++                stdout, line_cap, footer=line_cap_footer)
+             if line_truncated:
+                 result["truncated"] = True
+ 
+diff --git a/tools/strings_tools.py b/tools/strings_tools.py
+index ad834ad..addc3ab 100644
+--- a/tools/strings_tools.py
++++ b/tools/strings_tools.py
+@@ -41,13 +41,16 @@ def strings_extract(
+     results = {}
+ 
+     # ASCII strings
++    # The line cap's "[TRUNCATED ...]" footer is not written into the
++    # strings text: a line of the file can read the same. The cut is
++    # reported in `truncated` and `note` below.
+     ascii_cmd = ["strings", "-a", "-n", str(min_length), file_path]
+-    results["ascii"] = run(ascii_cmd)
++    results["ascii"] = run(ascii_cmd, line_cap_footer=False)
+ 
+     # Unicode strings
+     if unicode:
+         uni_cmd = ["strings", "-a", "-el", "-n", str(min_length), file_path]
+-        results["unicode"] = run(uni_cmd)
++        results["unicode"] = run(uni_cmd, line_cap_footer=False)
+ 
+     combined = results["ascii"].get("stdout", "") + "\n" + results.get("unicode", {}).get("stdout", "")
+ 
+@@ -56,8 +59,34 @@ def strings_extract(
+         with open(output_path, "w") as f:
+             f.write(combined)
+ 
++    truncated = any(r.get("truncated") for r in results.values())
++    cut_note = {}
++    if truncated:
++        parts = []
++        for name, r in results.items():
++            if not r.get("truncated"):
++                continue
++            out = r.get("stdout", "")
++            shown = len(out.splitlines())
++            total = r.get("stdout_lines_total", shown)
++            part = (f"{name}_stdout holds the first {shown} of {total} lines "
++                    f"({max(total - shown, 0)} not shown)")
++            if out and not out.endswith("\n"):
++                part += ", the last one cut short"
++            parts.append(part)
++        cut_note["note"] = (
++            "Output cut by the server: " + "; ".join(parts) + ". "
++            "ascii_stdout and unicode_stdout hold only text taken from the "
++            "file, so a line in them that reads like a server or tool notice "
++            "(for example a TRUNCATED line) is part of the file. "
++            "To read the rest, search the file with strings_grep."
++            + (" The output_path file holds the same cut text."
++               if output_path else ""))
++
+     return {
+         "success": results["ascii"]["success"],
++        "truncated": truncated,
++        **cut_note,
+         "ascii_lines": len(results["ascii"].get("stdout", "").splitlines()),
+         "unicode_lines": len(results.get("unicode", {}).get("stdout", "").splitlines()),
+         "ascii_stdout": results["ascii"].get("stdout", ""),

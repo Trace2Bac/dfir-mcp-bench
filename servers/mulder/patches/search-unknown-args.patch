@@ -1,0 +1,71 @@
+diff --git a/src/mulder/server/app.py b/src/mulder/server/app.py
+index 93f89ca..1eb6a4f 100644
+--- a/src/mulder/server/app.py
++++ b/src/mulder/server/app.py
+@@ -12,10 +12,12 @@ import time
+ from collections.abc import Awaitable, Callable
+ from dataclasses import dataclass
+ from pathlib import Path
+-from typing import Any, ParamSpec, TypeVar
++from typing import Any, ParamSpec, TypeVar, cast
+ 
+ import anyio
+ from mcp.server.mcpserver import MCPServer
++from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
++from pydantic import ConfigDict
+ 
+ from mulder.audit import AuditLog
+ from mulder.db import CaseDB
+@@ -98,6 +100,27 @@ def _concurrent_tool(**kwargs: Any) -> Callable[..., Any]:
+ mcp.tool = _concurrent_tool  # type: ignore[assignment]
+ 
+ 
++def forbid_unknown_arguments(tool_name: str) -> None:
++    """Make the registered tool *tool_name* reject arguments it does not define.
++
++    MCPServer's argument models ignore keys they do not know, so a misnamed
++    argument (``source_name`` for ``source``) is dropped and the tool runs
++    with that parameter's default.  With ``extra="forbid"`` the call fails
++    with a validation error that names the unknown argument, and the input
++    schema says ``additionalProperties: false``.
++    """
++    tool = mcp._tool_manager.get_tool(tool_name)
++    if tool is None:
++        raise ValueError(f"Tool {tool_name!r} is not registered")
++    base = tool.fn_metadata.arg_model
++    strict = cast(
++        "type[ArgModelBase]",
++        type(base.__name__, (base,), {"model_config": ConfigDict(extra="forbid")}),
++    )
++    tool.fn_metadata.arg_model = strict
++    tool.parameters = strict.model_json_schema(by_alias=True)
++
++
+ # ---------------------------------------------------------------------------
+ # Resource-aware throttle: every tool call checks memory/CPU before running.
+ # ---------------------------------------------------------------------------
+diff --git a/src/mulder/server/tools/core.py b/src/mulder/server/tools/core.py
+index 0a89659..2ad90f2 100644
+--- a/src/mulder/server/tools/core.py
++++ b/src/mulder/server/tools/core.py
+@@ -20,7 +20,7 @@ from sqlalchemy import select as sa_select
+ 
+ from mulder.db import windows_t
+ from mulder.server import source_names as _sn
+-from mulder.server.app import get_ctx, mcp
++from mulder.server.app import forbid_unknown_arguments, get_ctx, mcp
+ from mulder.server.helpers import (
+     _DEFAULT_SEARCH_LIMIT,
+     _HINT_CHAR_LIMIT,
+@@ -380,6 +380,11 @@ def search(
+     return response
+ 
+ 
++# Other results name a source source_name, so a scoped search may be sent with
++# that name; reject it instead of searching every source.
++forbid_unknown_arguments("search")
++
++
+ @mcp.tool()
+ @tool_access(Role.CROSS_EXECUTOR | Role.NARRATIVE_EXECUTOR)
+ def correlate_across_sources(

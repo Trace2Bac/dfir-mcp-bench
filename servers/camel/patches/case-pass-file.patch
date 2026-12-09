@@ -1,0 +1,83 @@
+diff --git a/src/Camel.CLI/Options.cs b/src/Camel.CLI/Options.cs
+index 7991d23..fd92eaa 100644
+--- a/src/Camel.CLI/Options.cs
++++ b/src/Camel.CLI/Options.cs
+@@ -62,6 +62,9 @@ public class ConnectionOptions : Options
+     [Option("pass", Required = false, HelpText = "SSH password, overriding the configuration file. Supplying it implies SSH mode unless --local is set.")]
+     public string Password { get; set; } = String.Empty;
+ 
++    [Option("pass-file", Required = false, HelpText = "File holding the SSH password (used when --pass is not given). create-case writes the --pass value to the case's secrets/ folder and passes this instead, so the password is not in .mcp.json.")]
++    public string PasswordFile { get; set; } = String.Empty;
++
+     [Option("port", Required = false, HelpText = "SSH port, overriding the configuration file (defaults to 22 when SSH connection details are supplied on the command line).")]
+     public int? Port { get; set; }
+ }
+diff --git a/src/Camel.CLI/Program.cs b/src/Camel.CLI/Program.cs
+index b243931..d019472 100644
+--- a/src/Camel.CLI/Program.cs
++++ b/src/Camel.CLI/Program.cs
+@@ -84,6 +84,16 @@ internal class Program : Runtime
+         // SSH connection overrides from the command line, so the user can point Camel at a remote SIFT
+         // workstation without editing appsettings.json (e.g. running protocol-sift-camel on Windows against a
+         // remote Linux SIFT box). Any supplied detail implies SSH mode unless the user explicitly forced --local.
++        // --pass-file: the password create-case keeps in the case's secrets/ folder (not in .mcp.json).
++        if (string.IsNullOrWhiteSpace(opts.Password) && !string.IsNullOrWhiteSpace(opts.PasswordFile))
++        {
++            try { opts.Password = File.ReadAllText(opts.PasswordFile).TrimEnd('\r', '\n'); }
++            catch (Exception e)
++            {
++                Error($"Could not read the SSH password file {opts.PasswordFile}: {e.Message}");
++                Environment.Exit(1);
++            }
++        }
+         if (!string.IsNullOrWhiteSpace(opts.Host)) config["SIFT:Host"] = opts.Host;
+         if (!string.IsNullOrWhiteSpace(opts.User)) config["SIFT:User"] = opts.User;
+         if (!string.IsNullOrWhiteSpace(opts.Password)) config["SIFT:Password"] = opts.Password;
+@@ -166,9 +176,24 @@ internal class Program : Runtime
+         }
+         else
+         {
++            // The SSH password goes to secrets/ssh-password (owner-only), which the case settings deny the
++            // model reading, and .mcp.json gets --pass-file <that file>, not the password itself: Claude
++            // Code allows the model to Read .mcp.json.
++            string? passFile = null;
++            if (!string.IsNullOrWhiteSpace(opts.Password))
++            {
++                passFile = Path.GetFullPath(Path.Combine(caseDir, "secrets", "ssh-password"));
++                Directory.CreateDirectory(Path.GetDirectoryName(passFile)!);
++                File.WriteAllText(passFile, opts.Password);
++                if (!OperatingSystem.IsWindows())
++                    File.SetUnixFileMode(passFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
++                Info($"Wrote {passFile}");
++            }
++            else if (!string.IsNullOrWhiteSpace(opts.PasswordFile))
++                passFile = Path.GetFullPath(opts.PasswordFile);
+             var node = JsonNode.Parse(ReadEmbedded("Camel.CLI.CaseTemplate.mcp.json"))!;
+             node["mcpServers"]!["camel"]!["args"] =
+-                new JsonArray(BuildServerArgs(opts).Select(a => (JsonNode)JsonValue.Create(a)).ToArray());
++                new JsonArray(BuildServerArgs(opts, passFile).Select(a => (JsonNode)JsonValue.Create(a)).ToArray());
+             File.WriteAllText(mcpPath, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+             Info($"Wrote {mcpPath}");
+         }
+@@ -718,17 +743,18 @@ internal class Program : Runtime
+     /// Builds the args array for the generated <c>.mcp.json</c>: launches this CLI assembly's <c>server</c>
+     /// verb, carrying through the connection flags passed to <c>create-case</c> (any of --host/--user/--pass/
+     /// --port implies --ssh unless --local was given), so Claude Code starts Camel in the requested mode.
++    /// A --pass is carried as --pass-file <paramref name="passFile"/>, never as the password itself.
+     /// </summary>
+-    static List<string> BuildServerArgs(CreateCaseOptions opts)
++    static List<string> BuildServerArgs(CreateCaseOptions opts, string? passFile)
+     {
+         var args = new List<string> { CliDllPath(), "server" };
+         bool conn = !string.IsNullOrWhiteSpace(opts.Host) || !string.IsNullOrWhiteSpace(opts.User)
+-                    || !string.IsNullOrWhiteSpace(opts.Password) || opts.Port.HasValue;
++                    || passFile is not null || opts.Port.HasValue;
+         if (opts.Local) args.Add("--local");
+         else if (opts.Ssh || conn) args.Add("--ssh");
+         if (!string.IsNullOrWhiteSpace(opts.Host)) { args.Add("--host"); args.Add(opts.Host); }
+         if (!string.IsNullOrWhiteSpace(opts.User)) { args.Add("--user"); args.Add(opts.User); }
+-        if (!string.IsNullOrWhiteSpace(opts.Password)) { args.Add("--pass"); args.Add(opts.Password); }
++        if (passFile is not null) { args.Add("--pass-file"); args.Add(passFile); }
+         if (opts.Port.HasValue) { args.Add("--port"); args.Add(opts.Port.Value.ToString()); }
+         // Bake the absolute case dir so the server writes its audit log into the case (not next to the dll).
+         args.Add("--case-dir");

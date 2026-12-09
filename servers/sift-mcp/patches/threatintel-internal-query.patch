@@ -1,0 +1,268 @@
+diff --git a/packages/opencti/src/opencti_mcp/server.py b/packages/opencti/src/opencti_mcp/server.py
+index 9799f78..81dfac6 100644
+--- a/packages/opencti/src/opencti_mcp/server.py
++++ b/packages/opencti/src/opencti_mcp/server.py
+@@ -15,8 +15,10 @@ import asyncio
+ import ipaddress
+ import json
+ import logging
++import re
+ import time
+ from typing import Any
++from urllib.parse import urlsplit
+ 
+ from mcp.server import Server
+ from mcp.types import TextContent, Tool
+@@ -129,17 +131,99 @@ _OPENCTI_TOOLS = frozenset(
+ )
+ 
+ 
+-def _internal_address(ioc: str) -> str:
+-    """The reason an IP address isn't looked up, or "" for anything else."""
++# The tools whose query is sent to OpenCTI as the search term.
++_QUERY_TOOLS = frozenset({"search_threat_intel", "search_entity", "search_reports"})
++
++# Name suffixes that only resolve inside a network (RFC 6762 .local,
++# RFC 8375 home.arpa, .internal and names in common use for intranets).
++_INTERNAL_SUFFIXES = (
++    "local",
++    "localhost",
++    "localdomain",
++    "lan",
++    "internal",
++    "intranet",
++    "corp",
++    "home",
++    "private",
++    "home.arpa",
++)
++_HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
++_SEPARATORS = re.compile(r"[\s,;\"'`()<>\[\]{}|=@\\]+")
++
++
++def _internal_ip(value: str) -> bool:
++    """Whether *value* is a private, loopback or link-local address or range."""
+     try:
+-        ip = ipaddress.ip_address(ioc)
++        net = ipaddress.ip_network(value, strict=False)
+     except ValueError:
++        return False
++    return net.is_private or net.is_loopback or net.is_link_local
++
++
++def _internal_token(token: str) -> str:
++    """What *token* is when it names something inside the network, else ""."""
++    token = token.strip(".:")
++    if "://" in token:
++        try:
++            token = urlsplit(token).hostname or ""
++        except ValueError:
++            return ""
++    if not token:
+         return ""
+-    if ip.is_private or ip.is_loopback or ip.is_link_local:
+-        return f"Internal address ({ioc}) — not in threat intelligence scope."
++    if _internal_ip(token):
++        return "range" if "/" in token else "address"
++    head, sep, port = token.rpartition(":")
++    if sep and port.isdigit() and head.count(":") == 0 and _internal_ip(head):
++        return "address"
++    host = token.split("/", 1)[0].lower().rstrip(".")
++    if host != token.lower() and _internal_ip(host):
++        return "address"
++    # A suffix alone ("corp", "internal") is an ordinary search word.
++    if _HOST_NAME.fullmatch(host) and (
++        host == "localhost"
++        or any(host.endswith("." + s) for s in _INTERNAL_SUFFIXES)
++    ):
++        return "host name"
+     return ""
+ 
+ 
++def _internal_value(text: str) -> tuple[str, str]:
++    """(kind, value) for the first internal address, range or host name in
++    *text*, or ("", "") when there is none."""
++    for token in [text.strip(), *_SEPARATORS.split(text)]:
++        kind = _internal_token(token)
++        if kind:
++            return kind, token.strip(".:")
++    return "", ""
++
++
++def _internal_address(ioc: str) -> str:
++    """The reason an IOC isn't looked up, or "" for anything else."""
++    kind, value = _internal_value(ioc)
++    if not kind:
++        return ""
++    return f"Internal {kind} ({value}) — not in threat intelligence scope."
++
++
++def _internal_query(query: str) -> dict[str, Any] | None:
++    """The refusal for a search query that carries an internal value, which
++    isn't sent to OpenCTI, or None for a query that can be sent."""
++    kind, value = _internal_value(query)
++    if not kind:
++        return None
++    return {
++        "error": "internal_value_not_sent",
++        "message": (
++            f"Not searched: the query contains an internal {kind} ({value}). "
++            "Internal addresses, ranges and host names are not sent to "
++            "OpenCTI, so nothing was sent and this is not a search result. "
++            "Search again with outside values only (public addresses, "
++            "domains, hashes, malware or actor names)."
++        ),
++    }
++
++
+ def _opencti_summary(ioc: str, answer: dict) -> dict[str, Any]:
+     """The keys lookup_ioc carried before providers, summarised over the
+     OpenCTI records that matched and aren't revoked (a revoked indicator is
+@@ -281,7 +365,7 @@ class OpenCTIMCPServer:
+                 ),
+                 Tool(
+                     name="search_threat_intel",
+-                    description="Broad search across all OpenCTI entity types: indicators, threat actors, malware, techniques, CVEs, and reports. Returns up to limit results per entity type (default 5, max 20). Use confidence_min (0-100) to filter low-quality matches. For type-specific searches with more results, use search_entity instead. Supports offset pagination (max 500).",
++                    description="Broad search across all OpenCTI entity types: indicators, threat actors, malware, techniques, CVEs, and reports. Returns up to limit results per entity type (default 5, max 20). Use confidence_min (0-100) to filter low-quality matches. For type-specific searches with more results, use search_entity instead. Supports offset pagination (max 500). A query containing an internal address, range or host name (private IPs, .local, .internal, .corp and the like) is refused and not sent.",
+                     inputSchema={
+                         "type": "object",
+                         "properties": {
+@@ -329,7 +413,7 @@ class OpenCTIMCPServer:
+                 ),
+                 Tool(
+                     name="search_entity",
+-                    description="Search OpenCTI entities filtered by a single type. More precise than search_threat_intel — returns up to 50 results for one entity type instead of 20 across all types. Use for focused queries like 'all malware associated with APT28' or 'all vulnerabilities matching CVE-2024'. Supports confidence_min, label filtering, date range, and offset pagination (max 500). Valid types: threat_actor, malware, attack_pattern, vulnerability, campaign, tool, infrastructure, incident, observable, sighting, organization, sector, location, course_of_action, grouping, note.",
++                    description="Search OpenCTI entities filtered by a single type. More precise than search_threat_intel — returns up to 50 results for one entity type instead of 20 across all types. Use for focused queries like 'all malware associated with APT28' or 'all vulnerabilities matching CVE-2024'. Supports confidence_min, label filtering, date range, and offset pagination (max 500). Valid types: threat_actor, malware, attack_pattern, vulnerability, campaign, tool, infrastructure, incident, observable, sighting, organization, sector, location, course_of_action, grouping, note. A query containing an internal address, range or host name (private IPs, .local, .internal, .corp and the like) is refused and not sent.",
+                     inputSchema={
+                         "type": "object",
+                         "properties": {
+@@ -377,7 +461,7 @@ class OpenCTIMCPServer:
+                 ),
+                 Tool(
+                     name="lookup_ioc",
+-                    description="Look up one IOC (IP, hash, domain, or URL) in every configured threat-intel platform. Each platform's records for an exact match are returned under providers.<name> as the platform holds them (for OpenCTI: revoked, valid_from, valid_until, x_opencti_score, confidence, labels and relationships; an empty relationships list with relationships_unavailable means they were not retrieved, not that there are none), with outcome MATCH, NO_MATCH or UNAVAILABLE (the platform couldn't be asked, which is not a not-found). This is each platform's record, not a verdict. The top-level outcome is MATCH when any platform matched. found is true for MATCH, false for NO_MATCH and null when UNAVAILABLE. confidence, labels, created, related_threat_actors, related_malware and mitre_techniques are compatibility summaries of OpenCTI's matching records that aren't revoked (absent when none is current); providers.* is the authoritative answer.",
++                    description="Look up one IOC (IP, hash, domain, or URL) in every configured threat-intel platform. An internal address or host name is not sent and comes back UNAVAILABLE. Each platform's records for an exact match are returned under providers.<name> as the platform holds them (for OpenCTI: revoked, valid_from, valid_until, x_opencti_score, confidence, labels and relationships; an empty relationships list with relationships_unavailable means they were not retrieved, not that there are none), with outcome MATCH, NO_MATCH or UNAVAILABLE (the platform couldn't be asked, which is not a not-found). This is each platform's record, not a verdict. The top-level outcome is MATCH when any platform matched. found is true for MATCH, false for NO_MATCH and null when UNAVAILABLE. confidence, labels, created, related_threat_actors, related_malware and mitre_techniques are compatibility summaries of OpenCTI's matching records that aren't revoked (absent when none is current); providers.* is the authoritative answer.",
+                     inputSchema={
+                         "type": "object",
+                         "properties": {
+@@ -459,7 +543,7 @@ class OpenCTIMCPServer:
+                 ),
+                 Tool(
+                     name="search_reports",
+-                    description="Search threat intelligence reports by keyword (campaign name, threat actor, malware family, CVE). Returns report metadata, publication date, and associated entities. Reports often contain the analytical narrative that individual IOCs lack. Supports offset pagination, label filtering, confidence threshold, and date range.",
++                    description="Search threat intelligence reports by keyword (campaign name, threat actor, malware family, CVE). Returns report metadata, publication date, and associated entities. Reports often contain the analytical narrative that individual IOCs lack. Supports offset pagination, label filtering, confidence threshold, and date range. A query containing an internal address, range or host name (private IPs, .local, .internal, .corp and the like) is refused and not sent.",
+                     inputSchema={
+                         "type": "object",
+                         "properties": {
+@@ -857,6 +941,11 @@ class OpenCTIMCPServer:
+                 "message": self._opencti_reason,
+             }
+ 
++        if name in _QUERY_TOOLS:
++            refusal = _internal_query(str(arguments.get("query") or ""))
++            if refusal is not None:
++                return refusal
++
+         if name == "get_health":
+             available = await asyncio.to_thread(self.client.is_available)
+             return {
+diff --git a/tests/test_opencti/test_internal_query.py b/tests/test_opencti/test_internal_query.py
+new file mode 100644
+index 0000000..b9c2271
+--- /dev/null
++++ b/tests/test_opencti/test_internal_query.py
+@@ -0,0 +1,81 @@
++"""Search queries that carry an internal value are not sent to OpenCTI.
++
++lookup_ioc already refuses a private address; search_threat_intel,
++search_entity and search_reports pass their query to OpenCTI as the search
++term, so they refuse an internal address, range or host name in it too.
++"""
++
++from __future__ import annotations
++
++from unittest.mock import MagicMock
++
++import pytest
++
++from .threatintel_rig import lookup, recorded, server
++
++SEARCHES = [
++    ("search_threat_intel", {}, "unified_search"),
++    ("search_entity", {"type": "observable"}, "search_observables"),
++    ("search_entity", {"type": "malware"}, "search_malware"),
++    ("search_reports", {}, "search_reports"),
++]
++
++
++def _server():
++    srv = server()
++    srv.client = MagicMock()
++    return srv
++
++
++@pytest.mark.parametrize("tool, extra, method", SEARCHES)
++@pytest.mark.parametrize(
++    "query, kind",
++    [
++        ("fs01.corp.example.local", "host name"),
++        ("10.20.30.40", "address"),
++        ("10.20.30.0/24", "range"),
++        ("lateral movement from 192.168.4.7", "address"),
++        ("http://10.0.0.5:8080/drop", "address"),
++        ("dc01.ad.internal", "host name"),
++    ],
++)
++async def test_an_internal_value_is_refused_and_not_sent(
++    tool, extra, method, query, kind
++):
++    srv = _server()
++    resp = await srv._dispatch_tool(tool, {**extra, "query": query})
++    assert resp["error"] == "internal_value_not_sent"
++    assert f"internal {kind}" in resp["message"]
++    assert "not a search result" in resp["message"]
++    assert "query" not in resp
++    getattr(srv.client, method).assert_not_called()
++
++
++@pytest.mark.parametrize("tool, extra, method", SEARCHES)
++@pytest.mark.parametrize(
++    "query",
++    [
++        "100.72.14.18",
++        "APT28",
++        "evil.example.com",
++        "CVE-2024-3400",
++        "LockBit 3.0",
++        "corp",
++        "internal reconnaissance",
++    ],
++)
++async def test_an_outside_value_is_searched(tool, extra, method, query):
++    srv = _server()
++    getattr(srv.client, method).return_value = []
++    srv.client.unified_search.return_value = {"query": query}
++    resp = await srv._dispatch_tool(tool, {**extra, "query": query})
++    assert "error" not in resp
++    assert getattr(srv.client, method).call_args.args[0] == query
++
++
++async def test_lookup_ioc_refuses_an_internal_host_name(provider_transport):
++    t = provider_transport(recorded("6"))
++    resp = await lookup(server(), "fs01.corp.example.local")
++    assert resp["outcome"] == "UNAVAILABLE" and resp["found"] is None
++    assert "Internal host name (fs01.corp.example.local)" in resp["reason"]
++    assert t.requests == []
+diff --git a/tests/test_opencti/test_server.py b/tests/test_opencti/test_server.py
+index c3b68bc..fbc3e71 100644
+--- a/tests/test_opencti/test_server.py
++++ b/tests/test_opencti/test_server.py
+@@ -326,7 +326,7 @@ class TestSearchEntity:
+     async def test_search_entity_observable(self, mock_server: OpenCTIMCPServer):
+         """search_entity with type=observable dispatches correctly."""
+         result = await mock_server._dispatch_tool(
+-            "search_entity", {"type": "observable", "query": "192.168.1.1"}
++            "search_entity", {"type": "observable", "query": "8.8.8.8"}
+         )
+         assert result["type"] == "observable"
+         assert "results" in result

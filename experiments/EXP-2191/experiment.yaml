@@ -1,0 +1,77 @@
+# EXP-2191: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make mulder's run_fls find the partition again when no offset is given"
+title_ko: "mulder의 run_fls가 오프셋이 없으면 파티션을 다시 찾게 하기"
+server: mulder
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch fls-offset-no-reuse for matrix problem P2191 (case
+  P2191-001): run_fls called without an offset reused the offset an earlier
+  call had been given and listed the same small partition again; the patch
+  makes it auto-detect the partition, as its description says.
+
+  - Before: on a 2 MiB USB image with a 189-sector RECOVERY partition at
+    sector 63 (AUTORUN.INF) and a 3,844-sector DATA partition at sector 252
+    (Q3_PAYROLL.CSV, FALCON.TXT), run_fls with partition_offset 63 and then
+    run_fls with force=True and no offset both indexed the RECOVERY
+    partition as tsk.filelist. get_raw_output showed the RECOVERY listing
+    twice and no FALCON.TXT; the DATA partition was listed only when offset
+    252 was given. The second call answered success, and its audit record
+    showed partition_offset null.
+  - After: the call without an offset tries offset 0, fails ("Cannot
+    determine file system type") and takes the primary partition from mmls,
+    sector 252, so the DATA listing with Q3_PAYROLL.CSV and FALCON.TXT is
+    indexed. An explicit offset, a first call without an offset and an image
+    with a file system at offset 0 are listed as before.
+  - Unchanged: force=True still adds windows to tsk.filelist rather than
+    replacing them, so tsk.filelist then holds the RECOVERY listing from the
+    first call followed by the DATA listing.
+change_ko: |
+  매트릭스 문제 P2191(사례 P2191-001)에 대한 우리 패치 fls-offset-no-reuse를 검증한 테스트입니다. 오프셋 없이 부른 run_fls가 앞선 호출에 준 오프셋을 다시 써서 같은 작은 파티션을 또 적재했습니다. 패치는 설명대로 파티션을 다시 찾게 합니다.
+
+  - 수정 전: 섹터 63에 189섹터 RECOVERY 파티션(AUTORUN.INF), 섹터 252에 3,844섹터 DATA 파티션(Q3_PAYROLL.CSV, FALCON.TXT)이 있는 2MiB USB 이미지에서, partition_offset 63으로 run_fls를 부른 뒤 force=True로 오프셋 없이 다시 부르면 두 번 모두 RECOVERY 파티션을 tsk.filelist로 적재했습니다. get_raw_output에는 RECOVERY 목록이 두 번 있고 FALCON.TXT는 없었습니다. DATA 파티션은 오프셋 252를 직접 줘야 나왔습니다. 두 번째 호출은 success였고 감사 기록에는 partition_offset null이 남았습니다.
+  - 수정 후: 오프셋 없는 호출은 오프셋 0을 시도해 실패("Cannot determine file system type")하고 mmls의 주 파티션인 섹터 252를 씁니다. 그래서 Q3_PAYROLL.CSV와 FALCON.TXT가 든 DATA 목록이 적재됩니다. 오프셋을 준 호출, 처음 하는 오프셋 없는 호출, 오프셋 0에 파일 시스템이 있는 이미지는 전과 같습니다.
+  - 그대로인 것: force=True는 여전히 tsk.filelist를 바꾸지 않고 window를 덧붙입니다. 그래서 tsk.filelist에는 첫 호출의 RECOVERY 목록 다음에 DATA 목록이 이어집니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P2191-001
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/extract/tsk.py#L590-L592
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/extract/tsk.py#L621-L628
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/extract/tsk.py#L678
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version. The evidence is the PoC's 2 MiB MBR image (two FAT12
+# partitions made with sfdisk and mkfs.fat in the server image).
+poc: P2191-001
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of get_raw_output on
+# tsk.filelist after run_fls without an offset.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After run_fls was given offset 63, does run_fls without an offset still index the small RECOVERY partition again as tsk.filelist, leaving the DATA partition's files out?
+    text_ko: run_fls에 오프셋 63을 준 뒤 오프셋 없이 다시 부르면, 여전히 작은 RECOVERY 파티션을 tsk.filelist로 또 적재하고 DATA 파티션의 파일은 빠지나요?
+    checks: [3, 4]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: mmls still shows the DATA partition at
+# sector 252 as the largest (1), the run without an offset still answers
+# success as tsk.filelist (2), and offset 252 still lists FALCON.TXT (5).
+normal_checks: [1, 2, 5]
+
+# Server versions, by label (servers/mulder/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: mulder-3164843 # the analysed commit
+  after: mulder-3164843-fls-offset # plus fls-offset-no-reuse
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# No model runs: no model was misled in this problem's PoCs (in P2191-001
+# Haiku never reached the defect call in its 3 runs), so model runs would not
+# measure the patch; the scripted runs do.

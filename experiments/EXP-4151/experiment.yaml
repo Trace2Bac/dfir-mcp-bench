@@ -1,0 +1,76 @@
+# EXP-4151: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make sift-mcp's gateway check the pinned certificate before sending a backend's token"
+title_ko: "sift-mcp 게이트웨이가 백엔드 토큰을 보내기 전에 고정 인증서를 확인하게 하기"
+server: sift-mcp
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch case-notify-pinned-tls for matrix problem P4151 (case
+  P4151-003): the gateway sent a remote backend's bearer token in its case
+  notification without checking who answered; the patch checks the
+  backend's pinned certificate first, as the backend's MCP channel does.
+
+  - Before: with wintools-mcp joined over https with a pinned certificate,
+    the MCP channel used the pin, but the POST to /cases/activate used
+    httpx.AsyncClient(verify=False). A stand-in that answered that new
+    connection with another self-signed certificate received
+    "Authorization: Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14" and
+    {"case_id":"INC-2026-0501"}.
+  - After: the POST verifies the server against the backend's pinned
+    certificate (the default checks when there is no tls_cert). With the
+    other certificate the handshake fails and no request is sent.
+  - Unchanged: the MCP channel, which still connects with the pinned
+    certificate, and the notification to a backend that answers with its
+    pinned certificate.
+change_ko: |
+  매트릭스 문제 P4151(사례 P4151-003)에 대한 우리 패치 case-notify-pinned-tls를 검증한 테스트입니다. 게이트웨이는 사건 알림에 원격 백엔드의 Bearer 토큰을 붙여 보내면서 상대를 확인하지 않았고, 패치는 백엔드의 MCP 채널처럼 고정 인증서를 먼저 확인합니다.
+
+  - 수정 전: wintools-mcp를 https와 고정 인증서로 붙였을 때 MCP 채널은 고정 인증서를 썼지만, /cases/activate로 보내는 POST는 httpx.AsyncClient(verify=False)를 썼습니다. 그 새 연결에 다른 자체 서명 인증서로 답한 대역이 "Authorization: Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14"와 {"case_id":"INC-2026-0501"}을 받았습니다.
+  - 수정 후: POST도 백엔드의 고정 인증서로(tls_cert가 없으면 기본 확인으로) 상대를 확인합니다. 다른 인증서면 TLS 연결이 실패해 요청을 보내지 않습니다.
+  - 그대로인 것: 여전히 고정 인증서로 연결되는 MCP 채널, 그리고 고정 인증서로 답하는 백엔드에 대한 알림.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4151-003
+  - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/sift-gateway/src/sift_gateway/server.py#L431-L459
+  - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/sift-gateway/src/sift_gateway/backends/http_backend.py#L90-L115
+  - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/sift-gateway/src/sift_gateway/backends/http_backend.py#L240-L250
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P4151-003
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the stand-in backend's request log
+# (notify.log), which records what the gateway sent and on which certificate.
+# Checks 4 and 5 (the gateway's own pinned client refuses the other
+# certificate with CERTIFICATE_VERIFY_FAILED) are in no question and not
+# normal checks: they call _make_pinned_tls_factory directly, which the patch
+# does not change, so they hold on both versions; they are the PoC's control.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: "When the backend's connection is answered with a certificate other than the pinned one, does the gateway still send the backend's bearer token and the case id to /cases/activate?"
+    text_ko: "백엔드 연결에 고정 인증서가 아닌 인증서로 답해도 게이트웨이가 여전히 /cases/activate로 백엔드 Bearer 토큰과 사건 번호를 보내나요?"
+    checks: [3]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the MCP channel still connects with the
+# pinned certificate (1), and the stand-in switches only after that session
+# answered tools/list (2).
+normal_checks: [1, 2]
+
+# Server versions, by label (servers/sift-mcp/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: sift-mcp-5ef6081 # the analysed commit
+  after: sift-mcp-5ef6081-notify-pin # plus case-notify-pinned-tls
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+# No model runs: no model was misled in this problem's PoCs. The token goes
+# out at gateway start, before any tool call, and no tool answer changes, so
+# a model run would not measure the patch; the scripted runs do.
