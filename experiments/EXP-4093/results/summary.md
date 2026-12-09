@@ -6,6 +6,7 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 |---|---|---|---|---|---|
 | before | savvydfir-mcp-9ac8e47 | 0/2 | 0/3 | 3 | 0 |
 | after-first | savvydfir-mcp-9ac8e47-vss-exit-code | 2/2 | 3/3 | 3 | 0 |
+| after | savvydfir-mcp-9ac8e47-vss-exit-labelled | 2/2 | 3/3 | 3 | 0 |
 
 Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
 
