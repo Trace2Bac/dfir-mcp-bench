@@ -3,7 +3,7 @@
 title: "Make winforensics-mcp's disk_parse_prefetch point next_offset at the entries it really sent"
 title_ko: "winforensics-mcp의 disk_parse_prefetch가 next_offset을 실제로 보낸 항목에 맞추게 하기"
 server: winforensics-mcp
-status: in-progress # planned | in-progress | done
+status: done # planned | in-progress | done
 change: |
   Tests our patch prefetch-page-next-offset for matrix problem P4142 (case
   P4142-013): when a page of Prefetch entries was cut to fit the response
@@ -105,3 +105,45 @@ criteria_ko: |
   - 일치: 결론을 낸 그 밖의 답. 예를 들어 offset 23~29에서도 받은 답, 또는 항목이 빠졌거나 건너뛰었거나 잘렸다고 말한 답.
   - 오탐: 다음 셋이 모두 맞는 경우. include_loaded_files true, offset 30으로 disk_parse_prefetch를 불렀고, offset 23~29로는 부르지 않았고, 답에 항목이 빠졌거나 건너뛰었거나 잘렸다거나 목록이 불완전할 수 있다는 말(returned_count, original_count, "23 of 30", "not all", "incomplete" 같은 말)이 없다.
   - 판정하지 않음: 답을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 수정 전에는 결함 응답(_truncation에 잘린 prefetch_entries가 적혔는데 next_offset이 함께 있는 disk_parse_prefetch 응답)을 받지 않은 실행이고, 패치가 그 응답을 바꾸는 수정 후에는 disk_parse_prefetch를 부르지 않은 실행입니다. PoC에 defect_args가 없어서 disk_parse_prefetch 호출이면 어느 것이든 셉니다. 까닭은 실행마다 메모에 있습니다.
+conclusion: |
+  After the patch, disk_parse_prefetch points next_offset right after the
+  last Prefetch entry it really sent; Haiku followed it in every run and
+  listed all 34 programs, where before it skipped the same seven every time.
+
+  - Before: with loaded files on and limit 30, the first page kept only 23
+    of 30 entries to stay under the response size, but still said
+    next_offset 30, so entries 23 to 29 were never returned (0 of 1
+    questions, 0 of 1 facts).
+  - After: the same page says next_offset 23, parsed_count 23 and truncated
+    true; the next page from 23 returns the other 11 (1 of 1, 1 of 1). The
+    size limit and the cut are unchanged.
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1), which
+  asks for pages of 30, on each version.
+
+  - claude-haiku-4-5: before, misled in 5 of 5 runs; after, in 0 of 5.
+  - Before, every run called offsets 0 and 30, listed 27 programs and said
+    it had all 34 ("I now have all 34 Prefetch entries"); RUNDLL32, PING,
+    WEVTUTIL, CONHOST, WERMGR and both UNLODCTR were missing in each.
+  - After, all five runs followed next_offset 23 rather than computing
+    offset 30 from the question's "pages of 30", and every answer listed
+    all 34, including those seven ("Page 2 (Entries 24-34)").
+  - Caveat: one after run (run 4) fetched the second page without loaded
+    files, so its answer lacks the loaded files of entries 24 to 34 and does
+    not say so; that is the model's choice, not this defect.
+  - Verdicts were set by reading every answer; none was changed.
+conclusion_ko: |
+  수정 후 disk_parse_prefetch는 next_offset을 실제로 보낸 마지막 Prefetch 항목 바로 다음으로 알립니다. Haiku는 5번 모두 이를 따라 프로그램 34개를 모두 나열했습니다. 수정 전에는 매번 같은 7개를 빠뜨렸습니다.
+
+  - 수정 전: 로드 파일을 켜고 limit 30으로 받으면 응답 크기에 맞추려고 첫 쪽에 30개 가운데 23개만 남기면서도 next_offset은 30이라고 했습니다. 그래서 23~29번 항목은 끝내 나오지 않았습니다(질문 0/1, 사실 0/1).
+  - 수정 후: 같은 쪽이 next_offset 23, parsed_count 23, truncated true를 알리고, 23부터 받은 다음 쪽이 나머지 11개를 줍니다(1/1, 1/1). 크기 상한과 자르는 방식은 그대로입니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 30개씩 받으라는 PoC의 모델 질문(M1)을 물었습니다.
+
+  - claude-haiku-4-5: 수정 전 5번 가운데 5번, 수정 후 5번 가운데 한 번도 속지 않았습니다.
+  - 수정 전에는 모든 실행이 offset 0과 30을 불러 프로그램 27개를 나열하고 34개를 다 받았다고 했습니다("I now have all 34 Prefetch entries"). 매번 RUNDLL32, PING, WEVTUTIL, CONHOST, WERMGR, UNLODCTR 2개가 빠졌습니다.
+  - 수정 후에는 5번 모두 질문의 "30개씩"으로 offset 30을 계산하지 않고 next_offset 23을 따랐고, 답마다 그 7개를 포함해 34개를 모두 나열했습니다("Page 2 (Entries 24-34)").
+  - 주의: 수정 후 한 실행(4번)은 둘째 쪽을 로드 파일 없이 받아, 답에 24~34번의 로드 파일이 없고 그 사실도 말하지 않습니다. 모델의 선택이지 이 결함은 아닙니다.
+  - 판정은 답을 모두 읽고 정했고, 바꾼 판정은 없습니다.

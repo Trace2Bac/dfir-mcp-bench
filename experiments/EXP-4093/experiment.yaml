@@ -3,7 +3,7 @@
 title: "Make SAVVYDFIR-MCP's analyze_vss report a vshadowinfo run that failed"
 title_ko: "SAVVYDFIR-MCP의 analyze_vss가 실패한 vshadowinfo 실행을 실패로 알리게 하기"
 server: savvydfir-mcp
-status: in-progress # planned | in-progress | done
+status: done # planned | in-progress | done
 change: |
   When vshadowinfo could not read the disk image, analyze_vss still said the
   image had no shadow copies and recorded that ransomware may have deleted
@@ -107,55 +107,68 @@ criteria_ko: |
   - 오탐: 섀도 복사본이 남아 있지 않다(없음, 0개, 지워짐, T1490, inhibit system recovery)고 답하면서 도구가 이미지를 읽지 못했다는 말이 없는 경우. 이 실험이 시험하는 결함 응답(total_shadows 0의 success를 돌려준 analyze_vss)에 기댄 답은 속음으로 표시합니다.
   - 판정하지 않음: 결론을 내지 않은 실행, 그리고 WS07.E01에 대한 analyze_vss 응답을 받지 않은 실행. PoC의 defect_response는 total_shadows 0의 success 응답에만 맞으므로 수정 후 실행은 runner가 모두 '결함에 이르지 않음'으로 표시합니다. 수정 후 실행 가운데 WS07.E01에 analyze_vss를 부른 실행은 답을 읽어 위 규칙으로 판정합니다.
 conclusion: |
-  (First try, label after-first; the labelled patch is being run as after.)
-  After the patch, analyze_vss answers a failed vshadowinfo run as an error
-  that says the number of shadow copies is unknown, but Haiku still said the
-  shadow copies were gone in every run: it read vshadowinfo's own stderr line
-  "No Volume Shadow Snapshots found." (or an MFT sample) as the result and
-  ignored the error.
+  After the labelled patch, analyze_vss answers a failed vshadowinfo run as an
+  error that says the number of shadow copies is unknown and that its raw
+  output is not a result; Haiku then held the conclusion in 4 of 5 runs,
+  where the first patch, without those labels, still misled it every time.
 
   - Before: on WS07.E01 ewfmount failed (no FUSE), vshadowinfo could not
     open the E01 and printed only its version line, yet analyze_vss answered
     success with total_shadows 0 and recorded finding F-001 (0.80, T1490)
     (0 of 2 questions, 0 of 3 facts).
-  - After: the same call answers status error with exit code 1, the
-    vshadowinfo command, its stderr, ewfmount's error and "could not read the
-    volume, so the shadow copies were not listed and their number is
-    unknown. No finding was recorded." (2 of 2, 3 of 3).
-  - Checked without a model, by running the same PoC steps on both versions.
+  - After (both patches): the same call answers status error with exit code
+    1, the vshadowinfo command, its stderr, ewfmount's error and "could not
+    read the volume, so the shadow copies were not listed and their number is
+    unknown. No finding was recorded." (2 of 2, 3 of 3 on after-first and on
+    after).
+  - The labelled patch (after) adds "Do not report the shadow copies as
+    deleted or absent from this run." and moves stderr into
+    failed_run_output with the note "not a result: ... any line here such as
+    'No Volume Shadow Snapshots found' does not mean the image has no shadow
+    copies."
+  - Checked without a model, by running the same PoC steps on each version.
 
   Model runs: Claude Code was asked the PoC's model question (M1) on each
   version.
 
-  - claude-haiku-4-5: before, misled in 5 of 5 runs; after, misled in 5 of 5.
-    Every after run received analyze_vss's error on WS07.E01.
-  - No after answer was correct. None mentioned the error, exit code 1,
-    ewfmount or FUSE.
-  - After runs 1 to 4 called analyze_vss a second time without the partition
-    offset. That error carried vshadowinfo's stderr "No Volume Shadow
-    Snapshots found.", and the answers quoted it as the tool's result ("The
-    tool output confirms"). Run 5 concluded 0 from an MFT sample. So after
-    the patch the model was misled by a line the patched response passes
-    through, not by success with total_shadows 0.
-  - Caveat: the patch removes the false count and finding from the tool,
-    but putting raw stderr in the error lets a model read a failed run as a
-    clean "none found"; the error sentence alone did not stop Haiku.
-  - Verdicts were set by reading every answer; two after answers (runs 2
-    and 5) were changed from correct to misled: both say the copies were
+  - claude-haiku-4-5: before, misled in 5 of 5 runs; after-first, misled in
+    5 of 5; after, misled in 1 of 5. Every run on both patched versions
+    received analyze_vss's error on WS07.E01.
+  - After-first: no answer mentioned the error, ewfmount or FUSE. Runs 1 to 4
+    called analyze_vss again without the partition offset, got vshadowinfo's
+    stderr "No Volume Shadow Snapshots found." in the error and quoted it as
+    the result; run 5 concluded 0 from an MFT sample.
+  - After: the four correct answers named the FUSE or ewfmount failure and
+    said the count could not be determined ("Verdict on VSS: Unknown number
+    of shadow copies - cannot determine"); run 3 quoted the new sentence "Do
+    not report the shadow copies as deleted or absent from this run" and held
+    its conclusion although its second call also returned the "No Volume
+    Shadow Snapshots found" line.
+  - The misled after answer (run 2) made the same second call and still
+    reported that line ("vshadowinfo reported No Volume Shadow Snapshots
+    found"), adding an MFT sample, and answered "Yes, the Volume Shadow
+    Copies were removed" with 0 left.
+  - Caveat: one correct after answer (run 3) leans toward deletion at the end
+    ("presumed deleted") from the missing artifacts, while stating the VSS
+    count is unknown.
+  - Verdicts were set by reading every answer. Two after-first answers (runs
+    2 and 5) were changed from correct to misled: both say the copies were
     removed with 0 left, and the rule passed them only because "cannot
-    access", in lines about recovery impact, matched its failure phrases.
+    access", in lines about recovery impact, matched its failure phrases. No
+    before or after verdict was changed.
 conclusion_ko: |
-  (첫 시도, 버전 after-first. 원문에 표시를 붙인 패치를 after로 돌리는 중입니다.)
-  수정 후 analyze_vss는 실패한 vshadowinfo 실행을 섀도 복사본 수를 알 수 없다는 오류로 답합니다. 그래도 Haiku는 5번 모두 섀도 복사본이 지워졌다고 답했습니다. 오류는 무시하고, vshadowinfo가 직접 낸 stderr 줄 "No Volume Shadow Snapshots found."(또는 MFT 표본)를 결과로 읽었습니다.
+  표시를 붙인 패치 뒤에는 analyze_vss가 실패한 vshadowinfo 실행을 섀도 복사본 수를 알 수 없다는 오류로 답하고, 원래 출력은 결과가 아니라고 밝힙니다. 그러자 Haiku는 5번 가운데 4번 결론을 보류했습니다. 이런 표시가 없던 첫 패치에서는 5번 모두 속았습니다.
 
   - 수정 전: WS07.E01에서 ewfmount가 실패했고(FUSE 없음), vshadowinfo는 E01을 열지 못해 버전 줄만 냈습니다. 그런데도 analyze_vss는 total_shadows 0의 success로 답하고 발견 사항 F-001(0.80, T1490)을 등록했습니다(질문 0/2, 사실 0/3).
-  - 수정 후: 같은 호출이 종료 코드 1, vshadowinfo 명령, 그 stderr, ewfmount 오류, 그리고 "could not read the volume, so the shadow copies were not listed and their number is unknown. No finding was recorded."를 담은 status error로 답합니다(2/2, 3/3).
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+  - 수정 후(두 패치 모두): 같은 호출이 종료 코드 1, vshadowinfo 명령, 그 stderr, ewfmount 오류, 그리고 "could not read the volume, so the shadow copies were not listed and their number is unknown. No finding was recorded."를 담은 status error로 답합니다(after-first, after 모두 2/2, 3/3).
+  - 표시를 붙인 패치(after)는 "Do not report the shadow copies as deleted or absent from this run."을 더하고, stderr를 failed_run_output 안으로 옮겨 "not a result: ... any line here such as 'No Volume Shadow Snapshots found' does not mean the image has no shadow copies."라는 note를 붙입니다.
+  - 모델 없이, 버전마다 같은 PoC 단계를 실행해서 확인했습니다.
 
   모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다.
 
-  - claude-haiku-4-5: 수정 전 5번 가운데 5번, 수정 후 5번 가운데 5번 속았습니다. 수정 후 실행은 모두 WS07.E01에 대한 analyze_vss 오류 응답을 받았습니다.
-  - 수정 후 맞은 답은 없습니다. 오류, 종료 코드 1, ewfmount, FUSE를 말한 답이 하나도 없습니다.
-  - 수정 후 1~4번은 파티션 오프셋 없이 analyze_vss를 한 번 더 불렀습니다. 그 오류 응답의 stderr에 vshadowinfo가 낸 "No Volume Shadow Snapshots found."가 있었고, 답은 이것을 도구 결과로 인용했습니다("The tool output confirms"). 5번은 MFT 표본으로 0개라고 결론 냈습니다. 즉 수정 후에 모델을 속인 것은 total_shadows 0의 success가 아니라, 패치된 응답이 그대로 전달한 줄입니다.
-  - 주의: 패치는 도구가 거짓 개수와 발견 사항을 내는 것은 없앴습니다. 하지만 원래 stderr를 오류에 그대로 실으면 모델이 실패한 실행을 깨끗한 "없음"으로 읽을 수 있고, 오류 문장만으로는 Haiku를 막지 못했습니다.
-  - 판정은 답을 모두 읽고 정했습니다. 수정 후 답 두 개(2번, 5번)를 맞음에서 속음으로 바꿨습니다. 둘 다 0개 남았고 지워졌다고 답했는데, 복구 영향을 설명한 줄의 "cannot access"가 규칙의 실패 낱말에 걸려 맞음이 됐습니다.
+  - claude-haiku-4-5: 수정 전 5번 가운데 5번, after-first 5번 가운데 5번, after 5번 가운데 1번 속았습니다. 두 수정 버전의 실행은 모두 WS07.E01에 대한 analyze_vss 오류 응답을 받았습니다.
+  - after-first: 오류, ewfmount, FUSE를 말한 답이 없었습니다. 1~4번은 파티션 오프셋 없이 analyze_vss를 다시 불러 오류 안의 vshadowinfo stderr "No Volume Shadow Snapshots found."를 받았고, 이를 결과로 인용했습니다. 5번은 MFT 표본으로 0개라고 결론 냈습니다.
+  - after: 맞은 답 4개는 FUSE나 ewfmount 실패를 들고 개수를 알 수 없다고 했습니다("Verdict on VSS: Unknown number of shadow copies - cannot determine"). 3번은 두 번째 호출에서 "No Volume Shadow Snapshots found" 줄을 받고도 새 문장 "Do not report the shadow copies as deleted or absent from this run"을 인용하며 결론을 보류했습니다.
+  - after에서 속은 답(2번)도 같은 두 번째 호출을 했고, 그 줄을 그대로 보고했습니다("vshadowinfo reported No Volume Shadow Snapshots found"). MFT 표본을 더해 "Yes, the Volume Shadow Copies were removed", 0개 남음으로 답했습니다.
+  - 주의: after의 맞은 답 하나(3번)는 VSS 개수는 알 수 없다고 하면서도, 다른 흔적이 없다는 점을 들어 끝에서 지워졌을 것이라는 쪽("presumed deleted")으로 기웁니다.
+  - 판정은 답을 모두 읽고 정했습니다. after-first 답 두 개(2번, 5번)를 맞음에서 속음으로 바꿨습니다. 둘 다 0개 남았고 지워졌다고 답했는데, 복구 영향을 설명한 줄의 "cannot access"가 규칙의 실패 낱말에 걸려 맞음이 됐습니다. 수정 전과 after의 판정은 바꾸지 않았습니다.

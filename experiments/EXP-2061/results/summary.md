@@ -21,11 +21,11 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 | label | model | reviewed runs | full match | detection | false positives |
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 5 | 0% | 0% | 100% |
-| after | claude-haiku-4-5 | 5 | 40% (0 to 100) | 40% (0 to 100) | 60% (0 to 100) |
+| after | claude-haiku-4-5 | 5 | 60% (0 to 100) | 60% (0 to 100) | 40% (0 to 100) |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
 | label | model | M1 |
 |---|---|---|
 | before | claude-haiku-4-5 | X5 |
-| after | claude-haiku-4-5 | F2 X3 |
+| after | claude-haiku-4-5 | F3 X2 |
