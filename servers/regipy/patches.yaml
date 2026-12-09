@@ -129,3 +129,50 @@ hive-transaction-logs.patch:
     together in either order.
   known_issues_ko: |
     두 순번이 다르지만 로그가 같은 폴더에 없는 하이브는 알림 없이 있는 그대로 불러옵니다. 두 순번만 보므로 기본 블록 checksum이 맞지 않는 하이브는 dirty로 보지 않습니다. 로그 반영이 맞는지(사본의 내용)는 대조하지 않으며, 사본은 regipy 복구 모듈이 쓴 그대로입니다. 사본이 끝까지 쓰였는지는 크기로만 확인합니다. regipy가 도중에 멈추고 warning만 남기면 note에 그 warning을 싣지만, 어느 쓰기가 빠졌는지는 따지지 않습니다. .LOG1이나 .LOG2 옆의 .LOG는 반영하지 않았다고 밝히며, 그 쓰기는 결과에 없습니다. 로그는 폴더를 불러올 때마다(시작할 때, set_hive_directory를 부를 때) 반영하고, 사본은 다음에 불러올 때까지 임시 폴더에 남습니다. hive-directory-restart와 regipy_mcp_server/server.py의 같은 곳(import, 모듈 상태, set_hive_directory, list_available_hives, run_plugin, run_all_plugins_for_hive)을 고치므로, 두 patch는 어느 순서로도 함께 적용되지 않습니다.
+
+multi-sz-empty-strings.patch:
+  title: "REG_MULTI_SZ values keep their empty strings, so pending deletes stay deletes"
+  title_ko: "REG_MULTI_SZ 값의 빈 문자열을 버리지 않아, 예약된 삭제가 삭제로 남음"
+  summary: |
+    regipy threw away the empty strings inside a multi-string registry value,
+    so in the list of file operations Windows runs at reboot every file to be
+    deleted was paired with the next file in the list and shown as a rename.
+    NKRecord.iter_values, which every plugin and get_registry_key read
+    values through, parsed a REG_MULTI_SZ into its strings and kept only the
+    non-empty ones.
+
+    - Before: in PendingFileRenameOperations, pairs of source and
+      destination where an empty destination means "delete at reboot", the
+      empty strings were gone, so the pending_file_rename plugin paired each
+      deleted file with the next source. On the PoC hive a dropper that
+      scheduled its own deletion was reported as renamed to Firefox's
+      updated\xul.dll, and two deletes and a replace came out as two
+      renames, with nothing in the answer saying the value had been changed.
+      Three of the regipy test hives that have the value show the same.
+    - After: the empty strings inside the list are kept; only the empty
+      strings at its end (the list terminator, and any padding after it) are
+      dropped, as before. The plugin then reports the deletes as deletes and
+      the renames with their own destinations. Values with no empty string
+      inside the list read as before; across the 16,355 REG_MULTI_SZ values
+      in regipy's test hives, only the three PendingFileRenameOperations
+      values change.
+  summary_ko: |
+    regipy가 여러 문자열을 담는 레지스트리 값에서 목록 안의 빈 문자열을 버려서, 재부팅 때 Windows가 처리할 파일 작업 목록에서 지울 파일마다 다음 파일과 짝지어져 이름 바꾸기로 나왔습니다. 모든 플러그인과 get_registry_key가 값을 읽는 NKRecord.iter_values는 REG_MULTI_SZ를 문자열로 나눈 뒤 비어 있지 않은 것만 남겼습니다.
+
+    - 수정 전: PendingFileRenameOperations는 원본과 대상의 짝이고, 대상이 빈 문자열이면 "재부팅 때 삭제"입니다. 빈 문자열이 사라져서 pending_file_rename 플러그인이 지울 파일마다 다음 원본을 대상으로 짝지었습니다. PoC 하이브에서는 자기 삭제를 예약한 드로퍼가 Firefox의 updated\xul.dll로 이름이 바뀐다고 나왔고, 삭제 2건과 교체 1건이 이름 바꾸기 2건이 되었으며, 응답에는 값이 바뀌었다는 말이 없었습니다. 이 값이 있는 regipy 테스트 하이브 3개도 같습니다.
+    - 수정 후: 목록 안의 빈 문자열은 남기고, 끝의 빈 문자열(목록 끝 표시와 그 뒤 채움)만 전처럼 버립니다. 플러그인은 삭제를 삭제로, 이름 바꾸기를 제 대상과 함께 알립니다. 목록 안에 빈 문자열이 없는 값은 전과 같습니다. regipy 테스트 하이브의 REG_MULTI_SZ 값 16,355개 가운데 바뀌는 것은 PendingFileRenameOperations 값 3개뿐입니다.
+  changes:
+    - "regipy/registry.py NKRecord.iter_values: a REG_MULTI_SZ keeps the empty strings inside its list and drops only those at the end"
+  changes_ko:
+    - "regipy/registry.py NKRecord.iter_values: REG_MULTI_SZ 목록 안의 빈 문자열을 남기고 끝의 빈 문자열만 버림"
+  known_issues: |
+    The last empty string of the list is dropped with the terminator, so a
+    value whose last pair is a delete ends in a source with no destination;
+    pending_file_rename still reports it as a delete, but get_registry_key
+    shows one string less than the value holds. REG_SZ and REG_BINARY data
+    that iter_values decodes as UTF-16LE text (the other half of the matrix
+    case) are not changed. The "!" prefix on a destination (replace an
+    existing file) is still passed on as part of the path. The optional Rust
+    backend, regipy-rs, is not changed.
+  known_issues_ko: |
+    목록의 마지막 빈 문자열은 끝 표시와 함께 버려지므로, 마지막 짝이 삭제인 값은 대상 없는 원본으로 끝납니다. pending_file_rename은 이를 여전히 삭제로 알리지만, get_registry_key는 값에 든 것보다 문자열 하나를 적게 보입니다. iter_values가 UTF-16LE 글자로 바꾸는 REG_SZ와 REG_BINARY 데이터(매트릭스 사례의 나머지 절반)는 고치지 않았습니다. 대상 앞의 "!"(기존 파일 덮어쓰기) 표시는 여전히 경로의 일부로 전달됩니다. 선택 사항인 Rust 백엔드 regipy-rs는 고치지 않았습니다.

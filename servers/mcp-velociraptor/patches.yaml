@@ -1,0 +1,44 @@
+# Changes to mcp-velociraptor that the experiments test, one entry each: what it changes
+# and why. Shown on the site's patch pages next to the diff. Same format as
+# servers/mulder/patches.yaml.
+
+# Changes to mcp-velociraptor that the experiments test, one entry each: what
+# it changes and why. Shown on the site's patch pages next to the diff. Same
+# format as servers/mulder/patches.yaml.
+
+realtime-collection-timeout.patch:
+  title: "Realtime collections stop waiting after 45 seconds"
+  title_ko: "실시간 수집이 45초가 지나면 기다리기를 멈춤"
+  summary: |
+    A realtime collection tool such as linux_pslist now waits at most 45
+    seconds for the endpoint, then says it got no result and that the
+    endpoint may be offline. The 62 realtime tools go through
+    realtime_collection, which schedules the collection and then waits, in
+    one gRPC Query, for the flow's completion event
+    (watch_monitoring(artifact='System.Flow.Completion')). That Query had no
+    deadline.
+
+    - Before: on an endpoint that is registered but offline the completion
+      event never comes, so the tool never answers. The tools are async but
+      call this synchronously, so the wait also blocks the event loop and the
+      server answers no other call until it is restarted.
+    - After: realtime_collection passes a deadline to the Query (45 seconds,
+      under the 60 seconds many MCP clients wait for a tool; the environment
+      variable VELOCIRAPTOR_REALTIME_TIMEOUT changes it). When it passes, the
+      tool answers ok false with "No result: the collection of <artifact> on
+      <client> did not finish within 45 seconds", that the endpoint may be
+      offline or not responding, and that a long-running artifact should go
+      through collect_artifact and get_collection_results. A collection that
+      finishes in time answers as before, and run_vql and the other queries
+      keep no deadline.
+  summary_ko: |
+    linux_pslist 같은 실시간 수집 도구가 이제 단말을 최대 45초만 기다리고, 그 뒤에는 결과를 받지 못했고 단말이 꺼져 있을 수 있다고 알립니다. 실시간 수집 도구 62개는 realtime_collection을 거칩니다. 이 함수는 수집을 예약한 뒤 gRPC Query 하나 안에서 flow의 완료 이벤트(watch_monitoring(artifact='System.Flow.Completion'))를 기다리는데, 그 Query에 시한이 없었습니다.
+
+    - 수정 전: 등록은 됐지만 연결되지 않은 단말에서는 완료 이벤트가 오지 않아 도구가 끝내 답하지 않습니다. 도구는 async인데 이 함수를 동기로 부르므로, 기다리는 동안 이벤트 루프도 막혀 서버를 다시 띄울 때까지 다른 호출에도 답하지 않습니다.
+    - 수정 후: realtime_collection이 Query에 시한을 줍니다(45초. 많은 MCP 클라이언트가 도구 응답을 기다리는 60초보다 짧게 잡았고, 환경 변수 VELOCIRAPTOR_REALTIME_TIMEOUT으로 바꿀 수 있습니다). 시한이 지나면 도구는 ok false와 함께 "No result: the collection of <artifact> on <client> did not finish within 45 seconds", 단말이 꺼져 있거나 응답하지 않을 수 있다는 말, 오래 걸리는 아티팩트는 collect_artifact와 get_collection_results로 받으라는 말을 돌려줍니다. 시한 안에 끝나는 수집은 전과 같이 답하고, run_vql과 다른 쿼리에는 시한을 두지 않습니다.
+  changes:
+    - "velociraptor_api.py run_vql_query: optional timeout, passed to stub.Query as the gRPC deadline (default None, as before)"
+    - "velociraptor_api.py realtime_collection: waits at most REALTIME_COLLECTION_TIMEOUT (45 s, VELOCIRAPTOR_REALTIME_TIMEOUT) and raises a TimeoutError that says the endpoint may be offline or not responding"
+  changes_ko:
+    - "velociraptor_api.py run_vql_query: 선택 인자 timeout을 받아 stub.Query의 gRPC 시한으로 넘김(기본값 None, 전과 같음)"
+    - "velociraptor_api.py realtime_collection: 최대 REALTIME_COLLECTION_TIMEOUT(45초, VELOCIRAPTOR_REALTIME_TIMEOUT)만 기다리고, 넘으면 단말이 꺼져 있거나 응답하지 않을 수 있다는 TimeoutError를 냄"

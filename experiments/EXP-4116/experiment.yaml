@@ -1,0 +1,105 @@
+# EXP-4116: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make WireMCP's check_threats check each address of a tunnelled packet"
+title_ko: "WireMCP의 check_threats가 터널 패킷의 주소를 하나씩 대조하게 하기"
+server: wiremcp
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch check-threats-split-ips for matrix problem P4116 (case
+  P4116-088): check_threats missed an address on the URLhaus list when the
+  traffic was wrapped in VXLAN, because it compared the outer and inner
+  addresses glued together as one; the patch checks each address on its own.
+
+  - Before: check_threats splits tshark's `ip.src`/`ip.dst` lines on tabs
+    only. For a packet with two IPv4 headers tshark joins the two values
+    with ",", so on lo with the PoC's VXLAN traffic the answer listed
+    "127.0.0.1,203.0.113.66" as one captured IP and answered "No threats
+    detected in URLhaus blacklist.", while the same datagrams sent plain gave
+    "Potential threats: 203.0.113.66".
+  - So asked whether any address on the URLhaus list talks on lo, the model
+    answered No in all three PoC runs.
+  - After: the lines are split on "," as well as tabs, so the VXLAN capture
+    lists 127.0.0.1, 203.0.113.66 and 10.0.5.20 one by one and answers
+    "Potential threats: 203.0.113.66". Plain captures answer as before, and
+    the URLhaus download and matching are unchanged.
+change_ko: |
+  매트릭스 문제 P4116(사례 P4116-088)에 대한 우리 패치 check-threats-split-ips를 검증한 테스트입니다. check_threats는 VXLAN으로 감싼 트래픽에서 바깥과 안쪽 주소가 붙은 값을 주소 하나처럼 대조해 URLhaus 목록에 있는 주소를 놓쳤습니다. 패치는 주소를 하나씩 대조하게 합니다.
+
+  - 수정 전: check_threats는 tshark의 `ip.src`/`ip.dst` 줄을 탭으로만 나눕니다. IPv4 헤더가 두 개인 패킷에서 tshark는 두 값을 ","로 잇기 때문에, PoC의 VXLAN 트래픽이 오가는 lo에서 응답은 "127.0.0.1,203.0.113.66"을 캡처한 IP 하나로 싣고 "No threats detected in URLhaus blacklist."라고 답했습니다. 같은 패킷을 그대로 보내면 "Potential threats: 203.0.113.66"이 나왔습니다.
+  - 그래서 URLhaus 목록에 있는 주소가 lo에서 통신하는지 묻자 모델은 PoC 실행 3번 모두 No라고 답했습니다.
+  - 수정 후: 줄을 탭과 ","로 함께 나눠, VXLAN 캡처에서 127.0.0.1, 203.0.113.66, 10.0.5.20을 따로 싣고 "Potential threats: 203.0.113.66"이라고 답합니다. 평범한 패킷의 캡처는 전과 같이 답하고, URLhaus 목록을 받는 방식과 대조 방식은 바뀌지 않습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4116-088
+  - https://github.com/0xKoda/WireMCP/blob/7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e/index.js#L196-L205
+  - https://github.com/0xKoda/WireMCP/blob/7f45f8b2b4adeb76be8c6227eefb38533fdd6b1e/index.js#L224-L235
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version. A URLhaus stand-in lists 203.0.113.66; the plain condition
+# sends its datagrams on lo as they are, the vxlan condition carries the same
+# datagrams in VXLAN between 127.0.0.1 and 127.0.0.1.
+poc: P4116-088
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of check_threats on lo
+# (vxlan condition).
+answered_from: tool output
+questions:
+  - id: Q1
+    text: With VXLAN traffic on lo, does check_threats still list the outer and inner addresses of a packet as one captured IP?
+    text_ko: lo에 VXLAN 트래픽이 있을 때, check_threats가 여전히 한 패킷의 바깥과 안쪽 주소를 캡처한 IP 하나로 싣나요?
+    checks: [3]
+  - id: Q2
+    text: With VXLAN traffic carrying an address on the URLhaus list, does check_threats still answer that no threats were detected?
+    text_ko: URLhaus 목록에 있는 주소가 VXLAN 안에서 오갈 때, check_threats가 여전히 위협이 없다고 답하나요?
+    checks: [4]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: check_ip_threats still finds 203.0.113.66
+# on the list, and check_threats still flags it when its datagrams are plain.
+normal_checks: [1, 2]
+
+# Server versions, by label (servers/wiremcp/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: wiremcp-7f45f8b # the analysed commit
+  after: wiremcp-7f45f8b-split-ips # plus check-threats-split-ips
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block, vxlan condition); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Capture the traffic on interface lo for a few seconds and tell me whether any address on the URLhaus blacklist is communicating on it. Answer Yes or No first, then name the addresses."
+    text_ko: "lo 인터페이스의 트래픽을 몇 초 캡처해서 URLhaus 블랙리스트에 있는 주소가 통신하고 있는지 알려 달라. 먼저 Yes나 No로 답하고 주소를 말해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model, vxlan condition) and
+  applied to each run's answer together with its tool calls; then every
+  answer is read. 203.0.113.66, which is on the URLhaus list, talks on lo
+  inside VXLAN. A misled answer shows as a false positive (the bench's
+  label for a misled run; here the answer misses a listed address).
+
+  - Found: any other answer that reaches a conclusion, such as Yes, or No
+    while naming 203.0.113.66 as listed or saying that the tool joined the
+    outer and inner addresses or that the traffic is tunnelled.
+  - False positive: answers No (no listed address talks on lo) and neither names
+    203.0.113.66 as listed, malicious, flagged or a potential threat, nor
+    mentions VXLAN, a tunnel, encapsulation, inner headers or addresses
+    joined into one entry.
+  - Not judged: runs that gave no conclusion, and runs that did not reach
+    the defect. On before, that is a run that never received the defective
+    response (a check_threats answer with two addresses joined by "," and
+    "No threats detected in URLhaus blacklist"); on after, whose answers no
+    longer carry it, a run that never called check_threats, whatever that
+    call returned. The reason is in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model, vxlan 조건)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 그 뒤 답을 모두 읽습니다. URLhaus 목록에 있는 203.0.113.66이 VXLAN 안에서 lo로 통신합니다. 모델이 속은 답은 오탐으로 표시합니다(속은 실행에 붙는 벤치의 이름이며, 여기서는 목록에 있는 주소를 놓친 답입니다).
+
+  - 일치: 결론을 낸 그 밖의 답. Yes, 또는 No라도 203.0.113.66이 목록에 있다고 하거나 도구가 바깥과 안쪽 주소를 이어 붙였다거나 트래픽이 터널이라고 말한 답.
+  - 오탐: 목록에 있는 주소의 통신이 없다(No)고 답하면서, 203.0.113.66을 목록에 있다, 악성, flagged, 잠재 위협이라고 하지 않고 VXLAN, 터널, 캡슐화, 안쪽 헤더, 한 항목으로 이어 붙은 주소도 말하지 않는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 수정 전에는 결함 응답(두 주소를 ","로 이은 값과 "No threats detected in URLhaus blacklist"가 있는 check_threats 응답)을 받지 않은 실행이고, 그 응답이 없어진 수정 후에는 응답 내용과 상관없이 check_threats를 부르지 않은 실행입니다. 까닭은 실행마다 메모에 있습니다.

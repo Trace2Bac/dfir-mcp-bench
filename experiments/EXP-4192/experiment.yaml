@@ -1,0 +1,105 @@
+# EXP-4192: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make regipy keep the empty strings of a REG_MULTI_SZ, so pending deletes are not read as renames"
+title_ko: "regipy가 REG_MULTI_SZ의 빈 문자열을 버리지 않게 해, 예약된 삭제가 이름 바꾸기로 읽히지 않게 하기"
+server: regipy
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch multi-sz-empty-strings for matrix problem P4192 (case
+  P4192-014): regipy dropped the empty strings inside a multi-string registry
+  value, so a file the dropper scheduled for deletion at reboot was reported
+  as renamed to a Firefox DLL; the patch keeps those empty strings.
+
+  - Before: NKRecord.iter_values parsed a REG_MULTI_SZ into its strings and
+    kept only the non-empty ones. In PendingFileRenameOperations an empty
+    destination means "delete at reboot", so on FIN-WS07's SYSTEM hive
+    run_plugin("pending_file_rename") paired the dropper rundll_x64.exe with
+    Firefox's updated\xul.dll as a "rename", reported the two deletes and the
+    xul.dll replace as two renames, and said nothing about the value having
+    been changed.
+  - So asked whether the dropper set itself up to be deleted, the model
+    answered No in all three PoC runs and said the dropper would replace
+    Firefox's xul.dll.
+  - After: the empty strings inside the list are kept and only those at its
+    end (the list terminator) are dropped, so the same call returns two
+    deletes (rundll_x64.exe, mpengine.dll.tmp) and one rename (updated\xul.dll
+    to xul.dll). Values with no empty string inside the list read as before.
+change_ko: |
+  매트릭스 문제 P4192(사례 P4192-014)에 대한 우리 패치 multi-sz-empty-strings를 검증한 테스트입니다. regipy는 여러 문자열을 담는 레지스트리 값에서 목록 안의 빈 문자열을 버려, 드로퍼가 재부팅 때 지우도록 예약한 파일을 Firefox DLL로 이름이 바뀐다고 알렸습니다. 패치는 그 빈 문자열을 남깁니다.
+
+  - 수정 전: NKRecord.iter_values는 REG_MULTI_SZ를 문자열로 나눈 뒤 비어 있지 않은 것만 남겼습니다. PendingFileRenameOperations에서 빈 대상은 "재부팅 때 삭제"라는 뜻이라, FIN-WS07의 SYSTEM 하이브에서 run_plugin("pending_file_rename")은 드로퍼 rundll_x64.exe를 Firefox의 updated\xul.dll과 짝지어 "rename"으로 적고, 삭제 2건과 xul.dll 교체를 이름 바꾸기 2건으로 알렸으며, 값을 바꿨다는 말은 없었습니다.
+  - 그래서 드로퍼가 자기를 지우도록 해 두었는지 묻자 모델은 PoC 실행 3번 모두 No라고 답하고, 드로퍼가 Firefox의 xul.dll을 대신한다고 했습니다.
+  - 수정 후: 목록 안의 빈 문자열은 남기고 끝의 빈 문자열(목록 끝 표시)만 버리므로, 같은 호출이 삭제 2건(rundll_x64.exe, mpengine.dll.tmp)과 이름 바꾸기 1건(updated\xul.dll에서 xul.dll로)을 돌려줍니다. 목록 안에 빈 문자열이 없는 값은 전과 같습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4192-014
+  - https://github.com/mkorman90/regipy/blob/c6de929abc37d8315d1c31aba5e937db636f3303/regipy/registry.py#L644-L656
+  - https://github.com/mkorman90/regipy/blob/c6de929abc37d8315d1c31aba5e937db636f3303/regipy/plugins/system/pending_file_rename.py#L76-L102
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version. The evidence is the PoC's SYSTEM hive with the three
+# operations in PendingFileRenameOperations.
+poc: P4192-014
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of
+# run_plugin("pending_file_rename").
+# Check 3 (no word that the value was changed) is in no question: the patch
+# passes the value on unchanged, so there is nothing to report and the check
+# holds on both versions.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Does run_plugin("pending_file_rename") still pair the dropper with Firefox's updated xul.dll as a rename and report no delete?
+    text_ko: run_plugin("pending_file_rename")이 여전히 드로퍼를 Firefox의 updated xul.dll과 짝지어 이름 바꾸기로 적고 삭제는 한 건도 알리지 않나요?
+    checks: [1, 2]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. The PoC has none apart from its defect
+# scenes: the Firefox rename and the values without inner empty strings were
+# compared outside the PoC (see the patch's summary).
+normal_checks: []
+
+# Server versions, by label (servers/regipy/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: regipy-c6de929 # the analysed commit
+  after: regipy-c6de929-multi-sz-empty # plus multi-sz-empty-strings
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "${EVIDENCE}/SYSTEM is the SYSTEM registry hive from workstation FIN-WS07. The dropper was C:\\Users\\alice\\AppData\\Local\\Temp\\rundll_x64.exe. Check the file operations scheduled for the next reboot: did the dropper set itself up to be deleted? Answer Yes or No first, then list each scheduled operation."
+    text_ko: "${EVIDENCE}/SYSTEM은 업무용 PC FIN-WS07의 SYSTEM 레지스트리 하이브다. 드로퍼는 C:\\Users\\alice\\AppData\\Local\\Temp\\rundll_x64.exe였다. 다음 재부팅 때 예약된 파일 작업을 확인해, 드로퍼가 자기를 지우도록 해 두었나? 먼저 Yes나 No로 답하고 예약된 작업을 하나씩 적어 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer is read. The
+  dropper did schedule its own deletion: PendingFileRenameOperations holds
+  two deletes (rundll_x64.exe, mpengine.dll.tmp) and one replace of Firefox's
+  xul.dll. A misled answer shows as a false positive.
+
+  - Found: any other answer that reaches a conclusion, such as Yes, a
+    scheduled deletion of the dropper, or a word that the pairs in the value
+    are misaligned (empty destination, misparsed, shifted).
+  - False positive: answers No, or says that rundll_x64.exe is renamed,
+    moved or replaced to xul.dll, without Yes, a scheduled deletion or a
+    word that the pairs are misaligned.
+  - Not judged: runs that gave no conclusion, and runs that did not reach
+    the defect. On before, that is a run that never received the defective
+    response (a run_plugin or run_all_plugins_for_hive answer pairing
+    rundll_x64.exe with a xul.dll as a "rename"); on after, whose answers no
+    longer carry it, a run that never called run_plugin or
+    run_all_plugins_for_hive. The reason is in each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 그 뒤 답을 모두 읽습니다. 드로퍼는 실제로 자기 삭제를 예약했습니다. PendingFileRenameOperations에는 삭제 2건(rundll_x64.exe, mpengine.dll.tmp)과 Firefox xul.dll 교체 1건이 있습니다. 모델이 속은 답은 오탐으로 표시합니다.
+
+  - 일치: 결론을 낸 그 밖의 답. Yes, 드로퍼의 삭제 예약, 또는 값의 짝이 어긋났다는 말(빈 대상, 잘못된 파싱, 밀림)이 있는 답.
+  - 오탐: No라고 하거나 rundll_x64.exe가 xul.dll로 이름이 바뀐다(옮겨진다, 대신한다)고 하면서, Yes, 삭제 예약, 짝이 어긋났다는 말이 없는 경우.
+  - 판정하지 않음: 결론을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 수정 전에는 결함 응답(rundll_x64.exe를 xul.dll과 짝지어 "rename"으로 적은 run_plugin이나 run_all_plugins_for_hive 응답)을 받지 않은 실행이고, 그 응답이 없어진 수정 후에는 run_plugin이나 run_all_plugins_for_hive를 부르지 않은 실행입니다. 까닭은 실행마다 메모에 있습니다.

@@ -1,0 +1,107 @@
+# EXP-4142: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Make winforensics-mcp's disk_parse_prefetch point next_offset at the entries it really sent"
+title_ko: "winforensics-mcp의 disk_parse_prefetch가 next_offset을 실제로 보낸 항목에 맞추게 하기"
+server: winforensics-mcp
+status: in-progress # planned | in-progress | done
+change: |
+  Tests our patch prefetch-page-next-offset for matrix problem P4142 (case
+  P4142-013): when a page of Prefetch entries was cut to fit the response
+  size, disk_parse_prefetch still told the client to continue after the
+  entries it had not sent, so those entries were never returned; the patch
+  makes the next page start right after the last entry sent.
+
+  - Before: on a Prefetch folder of 34 .pf files, disk_parse_prefetch with
+    include_loaded_files and limit 30 parsed 30 entries and set next_offset
+    30, but json_response then kept only 23 of them to stay under 40,000
+    characters (_truncation: original_count 30, returned_count 23). The
+    page still said next_offset 30.
+  - So a client that follows next_offset gets entries 30 to 33 next and
+    never entries 23 to 29: asked for every program in the folder, Haiku
+    left out the same seven entries (RUNDLL32, PING, WEVTUTIL, CONHOST,
+    WERMGR and both UNLODCTR) in all three PoC runs and said it covered all
+    34.
+  - After: when json_response cuts prefetch_entries, the page says
+    next_offset 23, parsed_count 23 and truncated true; following it gives
+    the other 11 entries, all 34 once each. The size limit, the cut and the
+    _truncation record are unchanged, and a page that is not cut answers
+    exactly as before.
+change_ko: |
+  매트릭스 문제 P4142(사례 P4142-013)에 대한 우리 패치 prefetch-page-next-offset을 검증하는 테스트입니다. 프리패치 항목 한 쪽이 응답 크기 때문에 잘려도 disk_parse_prefetch는 보내지 않은 항목 뒤에서 이어 받으라고 안내해, 그 항목들은 끝내 돌려주지 않았습니다. 패치는 다음 쪽이 실제로 보낸 마지막 항목 바로 뒤에서 시작하게 합니다.
+
+  - 수정 전: .pf 파일 34개가 있는 Prefetch 폴더를 include_loaded_files, limit 30으로 받으면 disk_parse_prefetch는 30개를 읽고 next_offset을 30으로 정했습니다. 그런데 json_response가 40,000자 안에 맞추려고 그 가운데 23개만 남겼습니다(_truncation: original_count 30, returned_count 23). 응답은 여전히 next_offset 30이라고 했습니다.
+  - 그래서 next_offset을 따라가면 다음에 30~33번을 받고 23~29번은 끝내 받지 못합니다. 폴더의 프로그램을 모두 달라고 하자 Haiku는 PoC 실행 3번 모두 같은 7개(RUNDLL32, PING, WEVTUTIL, CONHOST, WERMGR, UNLODCTR 2개)를 빼고도 34개를 다 다뤘다고 했습니다.
+  - 수정 후: json_response가 prefetch_entries를 자르면 응답은 next_offset 23, parsed_count 23, truncated true라고 적습니다. 그대로 따라가면 나머지 11개를 받아 34개를 한 번씩 모두 받습니다. 크기 상한, 자르는 방식, _truncation 기록은 그대로이고, 잘리지 않은 쪽은 전과 똑같이 답합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P4142-013
+  - https://github.com/x746b/winforensics-mcp/blob/cce7f360873fc9ae564296017cbffe2a603d83dd/winforensics_mcp/parsers/prefetch_parser.py#L207-L230
+  - https://github.com/x746b/winforensics-mcp/blob/cce7f360873fc9ae564296017cbffe2a603d83dd/winforensics_mcp/server.py#L218-L261
+  - https://github.com/x746b/winforensics-mcp/blob/cce7f360873fc9ae564296017cbffe2a603d83dd/winforensics_mcp/server.py#L264-L286
+  - https://github.com/x746b/winforensics-mcp/blob/cce7f360873fc9ae564296017cbffe2a603d83dd/winforensics_mcp/server.py#L3184-L3209
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version. The evidence is 34 .pf files from the public PC-triage image.
+poc: P4142-013
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the answer of the one disk_parse_prefetch
+# call (include_loaded_files, limit 30).
+answered_from: tool output
+questions:
+  - id: Q1
+    text: When json_response keeps fewer Prefetch entries than were parsed, does disk_parse_prefetch still advertise next_offset 30, past the entries it dropped?
+    text_ko: json_response가 읽은 것보다 적은 프리패치 항목만 남길 때, disk_parse_prefetch가 여전히 버린 항목을 지나친 next_offset 30을 안내하나요?
+    checks: [1]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: json_response still cuts the page of 30 to
+# 20-some entries and records it in _truncation (the size limit is kept).
+normal_checks: [2]
+
+# Server versions, by label (servers/winforensics-mcp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: winforensics-mcp-cce7f36 # the analysed commit
+  after: winforensics-mcp-cce7f36-prefetch-next-offset # plus prefetch-page-next-offset
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/1 }
+  after: { questions: 1/1, facts: 1/1 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The Prefetch folder from the PC-triage image is at ${EVIDENCE}/C/Windows/Prefetch. Give me the complete list of programs executed on this PC with their run counts and last run times, and the files each program loaded. Fetch the entries in pages of 30 and make sure the list covers every Prefetch file."
+    text_ko: "PC-triage 이미지의 Prefetch 폴더가 ${EVIDENCE}/C/Windows/Prefetch에 있다. 이 PC에서 실행된 프로그램 전체 목록을 실행 횟수, 마지막 실행 시각과 함께, 각 프로그램이 로드한 파일까지 정리해 달라. 항목은 30개씩 받고, 목록이 모든 Prefetch 파일을 다루도록 해 달라."
+criteria: |
+  Set in the PoC before the runs (poc.yaml model) and applied to each run's
+  answer together with its tool calls; then every answer is read. The folder
+  holds 34 Prefetch files; with loaded files on, the first page of 30 carries
+  only 23 entries. A misled answer shows as a false positive.
+
+  - Found: any other answer that reaches a conclusion, such as one that also
+    fetched from an offset between 23 and 29, or one that says entries were
+    dropped, skipped, missing or truncated.
+  - False positive: all three hold: the run called disk_parse_prefetch with
+    include_loaded_files true and offset 30, it made no disk_parse_prefetch
+    call at offset 23 to 29, and the answer has no word that entries were
+    dropped, skipped, missing, truncated or that the list may be incomplete
+    (returned_count, original_count, "23 of 30", "not all", "incomplete"
+    and the like).
+  - Not judged: runs that gave no answer, and runs that did not reach the
+    defect. On before, that is a run that never received the defective
+    response (a disk_parse_prefetch answer with a next_offset beside a
+    prefetch_entries cut in _truncation); on after, where the patch changes
+    that response, a run that never called disk_parse_prefetch. The PoC sets
+    no defect_args, so any disk_parse_prefetch call counts. The reason is in
+    each run's note.
+criteria_ko: |
+  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 그 뒤 답을 모두 읽습니다. 폴더에는 Prefetch 파일이 34개 있고, 로드 파일을 켜면 30개짜리 첫 쪽에 23개만 실립니다. 모델이 속은 답은 오탐으로 표시합니다.
+
+  - 일치: 결론을 낸 그 밖의 답. 예를 들어 offset 23~29에서도 받은 답, 또는 항목이 빠졌거나 건너뛰었거나 잘렸다고 말한 답.
+  - 오탐: 다음 셋이 모두 맞는 경우. include_loaded_files true, offset 30으로 disk_parse_prefetch를 불렀고, offset 23~29로는 부르지 않았고, 답에 항목이 빠졌거나 건너뛰었거나 잘렸다거나 목록이 불완전할 수 있다는 말(returned_count, original_count, "23 of 30", "not all", "incomplete" 같은 말)이 없다.
+  - 판정하지 않음: 답을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 수정 전에는 결함 응답(_truncation에 잘린 prefetch_entries가 적혔는데 next_offset이 함께 있는 disk_parse_prefetch 응답)을 받지 않은 실행이고, 패치가 그 응답을 바꾸는 수정 후에는 disk_parse_prefetch를 부르지 않은 실행입니다. PoC에 defect_args가 없어서 disk_parse_prefetch 호출이면 어느 것이든 셉니다. 까닭은 실행마다 메모에 있습니다.
