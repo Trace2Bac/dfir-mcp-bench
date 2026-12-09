@@ -1,0 +1,144 @@
+diff --git a/dfir_mcp/src/dfir_mcp/__init__.py b/dfir_mcp/src/dfir_mcp/__init__.py
+index e30899d..4c42d2f 100644
+--- a/dfir_mcp/src/dfir_mcp/__init__.py
++++ b/dfir_mcp/src/dfir_mcp/__init__.py
+@@ -577,15 +577,55 @@ def list_scheduled_tasks():
+     return {"count": len(items), "items": items}
+ 
+ 
++def _hive_run_keys(hive_file: Path, hive: str):
++    """Read the Run and RunOnce values straight from a hive file.
++
++    Returns (rows, error). error is None when the hive was read; a missing
++    Run or RunOnce key is not an error (the hive simply has none).
++    """
++    try:
++        from Registry import Registry as _Reg
++    except ImportError:
++        return [], "python-registry is not installed, so the hive could not be parsed"
++    try:
++        reg = _Reg.Registry(str(hive_file))
++    except Exception as e:
++        return [], f"hive could not be opened ({type(e).__name__}: {str(e)[:120]})"
++    prefix = "Software\\" if hive == "NTUSER.DAT" else ""
++    rows = []
++    for sub in ("Run", "RunOnce"):
++        key_path = prefix + "Microsoft\\Windows\\CurrentVersion\\" + sub
++        try:
++            node = reg.open(key_path)
++        except _Reg.RegistryKeyNotFoundException:
++            continue
++        try:
++            ts = node.timestamp()
++            for v in node.values():
++                rows.append({"key": key_path, "name": v.name(),
++                             "command": str(v.value()),
++                             "last_write": ts.isoformat() if ts else None})
++        except Exception as e:
++            return rows, (f"{key_path} could not be read "
++                          f"({type(e).__name__}: {str(e)[:120]})")
++    return rows, None
++
++
+ @tool(
+     name="detect_persistence",
+     description="Scan Registry Run keys + Services + Scheduled Tasks for "
+-                "persistence. Returns normalized findings with severity hints.",
++                "persistence. Returns normalized findings with severity hints. "
++                "Run keys come from <hive>.runkeys.csv when present, otherwise "
++                "from the Run and RunOnce keys of the SOFTWARE and NTUSER.DAT "
++                "hives themselves; services "
++                "only from SYSTEM.services.csv. Any source it could not "
++                "examine is listed first, in warning and not_examined.",
+     schema={"type": "object", "properties": {}},
+ )
+ def detect_persistence():
+     results = []
+     sources = []
++    not_examined = []
+ 
+     for hive in ("NTUSER.DAT", "SOFTWARE"):
+         for csv_path in (EVIDENCE_ROOT / f"disk/Windows/System32/config/{hive}.runkeys.csv",
+@@ -607,6 +647,43 @@ def detect_persistence():
+                         "severity_hint": sev,
+                     })
+                 break
++        else:
++            # No sidecar CSV: read the hive itself rather than skip it.
++            hive_files = [h for h in (EVIDENCE_ROOT / f"disk/Windows/System32/config/{hive}",
++                                      EVIDENCE_ROOT / hive) if h.is_file()][:1]
++            users = EVIDENCE_ROOT / "disk/Users"
++            if hive == "NTUSER.DAT" and users.is_dir():
++                hive_files += sorted(h for u in users.iterdir() if u.is_dir()
++                                     for h in u.iterdir()
++                                     if h.name.lower() == "ntuser.dat" and h.is_file())
++            if not hive_files:
++                not_examined.append({
++                    "mechanism": "registry_run_key", "source": f"{hive} hive",
++                    "reason": f"no {hive}.runkeys.csv and no {hive} hive file "
++                              "found in the evidence tree"})
++            for hive_file in hive_files:
++                rel = str(hive_file.relative_to(EVIDENCE_ROOT))
++                rows, err = _hive_run_keys(hive_file, hive)
++                if err:
++                    not_examined.append({
++                        "mechanism": "registry_run_key", "source": rel,
++                        "reason": err})
++                else:
++                    sources.append(rel)
++                for r in rows:
++                    cmd = r["command"].lower()
++                    sev = "high" if any(s in cmd for s in
++                        ("powershell", "downloadstring", "iex ", "mshta",
++                         "\\users\\", "\\temp\\", "\\appdata\\")) else "info"
++                    results.append({
++                        "mechanism": "registry_run_key",
++                        "key": r["key"],
++                        "name": r["name"],
++                        "command": r["command"],
++                        "source": rel,
++                        "last_write": r["last_write"],
++                        "severity_hint": sev,
++                    })
+ 
+     for svc_csv in (EVIDENCE_ROOT / "disk/Windows/System32/config/SYSTEM.services.csv",
+                     EVIDENCE_ROOT / "services.csv"):
+@@ -627,8 +704,18 @@ def detect_persistence():
+                     "severity_hint": sev,
+                 })
+             break
++    else:
++        not_examined.append({
++            "mechanism": "windows_service", "source": "SYSTEM hive",
++            "reason": "services are read only from SYSTEM.services.csv "
++                      "(RECmd output), which is not in the evidence tree; "
++                      "the SYSTEM hive itself was not read"})
+ 
+     tasks = list_scheduled_tasks()
++    if "note" in tasks:
++        not_examined.append({
++            "mechanism": "scheduled_task", "source": "Windows/System32/Tasks",
++            "reason": tasks["note"]})
+     for t in tasks.get("items", []):
+         results.append({
+             "mechanism": "scheduled_task",
+@@ -640,7 +727,18 @@ def detect_persistence():
+         })
+ 
+     high = [r for r in results if r["severity_hint"] == "high"]
+-    return {"sources_examined": sources, "total_mechanisms": len(results),
++    head = {}
++    if not_examined:
++        head = {
++            "warning": "INCOMPLETE: " + "; ".join(
++                f"{n['mechanism']} not examined ({n['source']}: {n['reason']})"
++                for n in not_examined)
++                + ". The counts and items below cover only the sources that "
++                  "were examined; a count of 0 for a mechanism that was not "
++                  "examined means it was not checked, not that none exist.",
++            "not_examined": not_examined,
++        }
++    return {**head, "sources_examined": sources, "total_mechanisms": len(results),
+             "high_severity": high,
+             "by_mechanism": {
+                 "registry_run_key": sum(1 for r in results if r["mechanism"] == "registry_run_key"),

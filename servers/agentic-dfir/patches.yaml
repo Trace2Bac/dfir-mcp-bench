@@ -88,3 +88,59 @@ webshell-content-any-extension.patch:
     - "dfir_mcp.WEBSHELL_SCRIPT_OPEN_TAG: 서버 스크립트 여는 표시"
     - "dfir_mcp.detect_webshell: max_file_size 이하의 모든 파일을 읽고, 목록 확장자이거나 내용에 스크립트 여는 표시가 있으면 내용 서명을 대조함"
     - "dfir_mcp.detect_webshell: 대조한 파일 수(content_checked)와 세었지만 대조하지 못한 파일(content_not_checked_count, content_not_checked)을 알림"
+
+persistence-hive-run-keys.patch:
+  title: "detect_persistence reads Run keys from the hive itself and says which sources it could not examine"
+  title_ko: "detect_persistence가 Run 키를 hive에서 직접 읽고, 검사하지 못한 자료를 알림"
+  summary: |
+    detect_persistence said it scanned Run keys, services and scheduled tasks,
+    but when the evidence had only the registry hives it skipped the registry
+    without a word; now it reads the Run keys from the hive and says what it
+    could not check. It reads Run keys only from SOFTWARE.runkeys.csv and
+    NTUSER.DAT.runkeys.csv and services only from SYSTEM.services.csv, files
+    another tool (RECmd) has to write next to the hives.
+
+    - Before: on files pulled from a disk (a SOFTWARE hive whose Run key starts
+      a PowerShell download cradle, and one Edge update task) the answer was
+      sources_examined [], total_mechanisms 1, registry_run_key 0 and an empty
+      high_severity list. Nothing said the registry was not read, so the 0
+      reads as "no Run keys".
+    - After: when a runkeys.csv is missing, the Run and RunOnce keys are read
+      from the hive itself with python-registry (already a dependency of
+      parse_registry_hive): SOFTWARE under config/, and NTUSER.DAT under
+      config/ or in each disk/Users/<user>/ folder. The cradle is listed as a
+      high registry_run_key item with the hive in sources_examined.
+    - When a source still cannot be examined (no CSV and no hive, a hive that
+      will not open, services without SYSTEM.services.csv, no Tasks folder),
+      the answer starts with warning, which begins "INCOMPLETE:" and says
+      that a count of 0 for that mechanism means it was not checked, and
+      not_examined, one entry per source with the reason.
+    - When every CSV is there the answer is as before, with no new keys;
+      the severity rules and the scheduled task items are unchanged.
+  summary_ko: |
+    detect_persistence는 Run 키, 서비스, 예약 작업을 검사한다고 했지만, 증거에 레지스트리 hive만 있으면 레지스트리를 아무 말 없이 건너뛰었습니다. 이제 hive에서 Run 키를 직접 읽고, 검사하지 못한 것을 알립니다. Run 키는 SOFTWARE.runkeys.csv와 NTUSER.DAT.runkeys.csv에서만, 서비스는 SYSTEM.services.csv에서만 읽었습니다. 이 파일들은 다른 도구(RECmd)가 hive 옆에 만들어 두어야 생깁니다.
+
+    - 수정 전: 디스크에서 꺼낸 파일(Run 키가 PowerShell 다운로드 명령을 실행하는 SOFTWARE hive와 Edge 업데이트 예약 작업 하나)에서 응답은 sources_examined [], total_mechanisms 1, registry_run_key 0, 빈 high_severity였습니다. 레지스트리를 읽지 않았다는 말이 없어서 0이 "Run 키 없음"으로 읽혔습니다.
+    - 수정 후: runkeys.csv가 없으면 hive에서 Run, RunOnce 키를 python-registry(parse_registry_hive가 이미 쓰는 의존성)로 직접 읽습니다. SOFTWARE는 config/에서, NTUSER.DAT는 config/나 disk/Users/<사용자>/ 폴더마다 찾습니다. 다운로드 명령은 high인 registry_run_key 항목으로 나오고, hive가 sources_examined에 들어갑니다.
+    - 그래도 검사하지 못한 자료가 있으면(CSV도 hive도 없음, 열리지 않는 hive, SYSTEM.services.csv 없는 서비스, Tasks 폴더 없음) 응답 맨 앞에 warning과 not_examined를 둡니다. warning은 "INCOMPLETE:"로 시작하고, 그 장치의 0은 검사하지 않았다는 뜻이지 없다는 뜻이 아니라고 말합니다. not_examined에는 자료마다 까닭을 적습니다.
+    - CSV가 모두 있으면 응답은 전과 같고 새 칸도 없습니다. 심각도 규칙과 예약 작업 항목은 바뀌지 않습니다.
+  changes:
+    - "dfir_mcp._hive_run_keys: reads the Run and RunOnce values of a SOFTWARE or NTUSER.DAT hive with python-registry and returns the rows or why the hive could not be read"
+    - "dfir_mcp.detect_persistence: with no runkeys.csv, reads the hive itself (config/ or disk/Users/*/NTUSER.DAT) instead of skipping the registry"
+    - "dfir_mcp.detect_persistence: lists every source it could not examine in not_examined and puts a warning first, saying a 0 there means not checked"
+    - "dfir_mcp.detect_persistence: the tool description says where Run keys and services are read from and that gaps are listed first"
+  changes_ko:
+    - "dfir_mcp._hive_run_keys: SOFTWARE나 NTUSER.DAT hive의 Run, RunOnce 값을 python-registry로 읽어 항목이나 읽지 못한 까닭을 돌려줌"
+    - "dfir_mcp.detect_persistence: runkeys.csv가 없으면 레지스트리를 건너뛰지 않고 hive(config/나 disk/Users/*/NTUSER.DAT)를 직접 읽음"
+    - "dfir_mcp.detect_persistence: 검사하지 못한 자료를 not_examined에 적고, 맨 앞 warning에 그 0은 검사하지 않았다는 뜻이라고 알림"
+    - "dfir_mcp.detect_persistence: 도구 설명에 Run 키와 서비스를 어디서 읽는지, 빠진 자료를 맨 앞에 알린다는 것을 적음"
+  known_issues: |
+    From the hive only Microsoft\Windows\CurrentVersion\Run and RunOnce are
+    read; Wow6432Node, RunOnceEx, Policies\Explorer\Run, Winlogon and the
+    like are not, and the answer does not say so (a RECmd CSV may hold them).
+    Services are still read only from SYSTEM.services.csv; without it the
+    answer now says services were not examined. Scheduled tasks are still
+    listed by file name with command null. Upstream's tests (259) pass with
+    and without the patch, but none of them calls detect_persistence.
+  known_issues_ko: |
+    hive에서는 Microsoft\Windows\CurrentVersion\Run과 RunOnce만 읽습니다. Wow6432Node, RunOnceEx, Policies\Explorer\Run, Winlogon 같은 곳은 읽지 않고, 응답에도 그 말이 없습니다(RECmd CSV에는 있을 수 있음). 서비스는 여전히 SYSTEM.services.csv에서만 읽고, 없으면 이제 검사하지 않았다고 알립니다. 예약 작업은 여전히 파일 이름만 나오고 command는 null입니다. upstream 테스트 259개는 수정 전후 모두 통과하지만 detect_persistence를 부르는 테스트는 없습니다.

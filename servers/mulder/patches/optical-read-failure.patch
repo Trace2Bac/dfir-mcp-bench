@@ -1,0 +1,159 @@
+diff --git a/src/mulder/extractors/disk.py b/src/mulder/extractors/disk.py
+index b60a7a9..5839ee3 100644
+--- a/src/mulder/extractors/disk.py
++++ b/src/mulder/extractors/disk.py
+@@ -192,18 +192,22 @@ def _run(cmd: list[str], timeout: int) -> bool:
+ 
+     xmount reports errors on stdout, so stdout is logged when stderr is empty.
+     """
++    return _run_capture(cmd, timeout)[0]
++
++
++def _run_capture(cmd: list[str], timeout: int) -> tuple[bool, str]:
++    """Like :func:`_run`, but also return the error output (empty on success)."""
+     try:
+         proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+         logger.warning("%s failed: %s", cmd[0], exc)
+-        return False
+-    if proc.returncode != 0:
+-        output = (proc.stderr.strip() or proc.stdout).decode("utf-8", errors="replace")
+-        output = " ".join(output.split())[:600]
+-        logger.warning(
+-            "%s exited %d: %s (argv: %s)", cmd[0], proc.returncode, output, shlex.join(cmd)
+-        )
+-    return proc.returncode == 0
++        return False, f"{cmd[0]} failed: {exc}"
++    if proc.returncode == 0:
++        return True, ""
++    output = (proc.stderr.strip() or proc.stdout).decode("utf-8", errors="replace")
++    output = " ".join(output.split())[:600]
++    logger.warning("%s exited %d: %s (argv: %s)", cmd[0], proc.returncode, output, shlex.join(cmd))
++    return False, output
+ 
+ 
+ #: First segment of an EWF (EnCase ``.E01``) or SMART (``.s01``) image, both of
+@@ -242,19 +246,24 @@ def _ewf_segments(first: Path) -> list[Path]:
+     segments = [first]
+     while (nxt := segments[-1].with_suffix(_next_ewf_suffix(segments[-1].suffix))).exists():
+         segments.append(nxt)
+-    sibling = re.compile(re.escape(first.stem + first.suffix[:2]) + r"\w\w$")
+-    strays = sum(1 for p in first.parent.iterdir() if sibling.match(p.name)) - len(segments)
+-    if strays > 0:
++    gap = _ewf_gap(first, segments)
++    if gap:
+         logger.warning(
+-            "%s is missing but %d later segment(s) exist; mounting %d segment(s) up to %s",
+-            nxt.name,
+-            strays,
+-            len(segments),
+-            segments[-1].name,
++            "%s; mounting %d segment(s) up to %s", gap, len(segments), segments[-1].name
+         )
+     return segments
+ 
+ 
++def _ewf_gap(first: Path, segments: list[Path]) -> str | None:
++    """Name the segment missing after *segments* when later ones exist, else None."""
++    sibling = re.compile(re.escape(first.stem + first.suffix[:2]) + r"\w\w$")
++    strays = sum(1 for p in first.parent.iterdir() if sibling.match(p.name)) - len(segments)
++    if strays <= 0:
++        return None
++    nxt = segments[-1].with_suffix(_next_ewf_suffix(segments[-1].suffix))
++    return f"{nxt.name} is missing but {strays} later segment(s) exist"
++
++
+ def _mount_image(image_path: Path, mount_point: Path) -> bool:
+     """Mount *image_path* (E01 or raw) read-only at *mount_point*.
+ 
+diff --git a/src/mulder/extractors/optical.py b/src/mulder/extractors/optical.py
+index 574936e..6b3f931 100644
+--- a/src/mulder/extractors/optical.py
++++ b/src/mulder/extractors/optical.py
+@@ -35,8 +35,9 @@ from typing import BinaryIO
+ 
+ from mulder.extractors.disk import (
+     _EWF_FIRST_SEGMENT,
++    _ewf_gap,
+     _ewf_segments,
+-    _run,
++    _run_capture,
+     _unmount_path,
+ )
+ 
+@@ -59,6 +60,10 @@ class OpticalError(RuntimeError):
+     """The image is not a readable UDF/ISO 9660 disc."""
+ 
+ 
++class ImageOpenError(OpticalError):
++    """The image itself could not be opened, so whether it is a disc is unknown."""
++
++
+ @dataclass
+ class _FileEntry:
+     """The parts of a UDF (Extended) File Entry the walker needs."""
+@@ -165,16 +170,26 @@ def raw_image(image_path: str) -> Iterator[Path]:
+         yield path
+         return
+     if not shutil.which("xmount"):
+-        raise OpticalError("xmount not found; cannot read an E01 disc image")
++        raise ImageOpenError("xmount not found; cannot read an E01 disc image")
+     raw_dir = Path(tempfile.mkdtemp(prefix="mulder_optical_"))
+-    cmd = ["xmount", "--in", "ewf", *map(str, _ewf_segments(path)), "--out", "raw", str(raw_dir)]
+-    if not _run(cmd, timeout=120):
++    segments = _ewf_segments(path)
++    cmd = ["xmount", "--in", "ewf", *map(str, segments), "--out", "raw", str(raw_dir)]
++    ok, output = _run_capture(cmd, timeout=120)
++    if not ok:
+         shutil.rmtree(raw_dir, ignore_errors=True)
+-        raise OpticalError(f"xmount could not expose {path.name}")
++        reason = f"xmount could not expose {path.name}"
++        gap = _ewf_gap(path, segments)
++        if gap:
++            reason += f": EWF segment {gap}; every segment must be in the same folder"
++        if output:
++            # xmount prints FUSE warnings before its error; keep the error.
++            error = output[output.find("ERROR") :] if "ERROR" in output else output
++            reason += f" (xmount error: {error})"
++        raise ImageOpenError(reason)
+     try:
+         raw = next(raw_dir.glob("*.dd"), None)
+         if raw is None:
+-            raise OpticalError(f"xmount exposed no .dd file for {path.name}")
++            raise ImageOpenError(f"xmount exposed no .dd file for {path.name}")
+         yield raw
+     finally:
+         _unmount_path(raw_dir, lazy=True)
+diff --git a/src/mulder/server/tools/extract/optical.py b/src/mulder/server/tools/extract/optical.py
+index 28e1833..02983c0 100644
+--- a/src/mulder/server/tools/extract/optical.py
++++ b/src/mulder/server/tools/extract/optical.py
+@@ -13,6 +13,7 @@ import time
+ from pathlib import Path
+ 
+ from mulder.extractors.optical import (
++    ImageOpenError,
+     OpticalEntry,
+     OpticalError,
+     extract_optical,
+@@ -82,7 +83,19 @@ def run_optical_listing(image_path: str, force: bool = False) -> dict[str, objec
+     try:
+         with raw_image(image_path) as raw:
+             listing = list_optical(raw)
+-    except (OpticalError, OSError) as exc:
++    except (ImageOpenError, OSError) as exc:
++        return error_response(
++            tc_id,
++            "run_optical_listing",
++            params,
++            f"Could not read the image, so no files were listed: {exc}",
++            error_type="image_read_failed",
++            suggestion=(
++                "This is a failure to read the image, not a finding that it is not an "
++                "optical disc. Fix the cause in error_message and call again."
++            ),
++        )
++    except OpticalError as exc:
+         return error_response(
+             tc_id,
+             "run_optical_listing",

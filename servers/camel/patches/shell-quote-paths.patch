@@ -1,0 +1,167 @@
+diff --git a/src/Camel.Environments/AuditEnvironment.cs b/src/Camel.Environments/AuditEnvironment.cs
+--- a/src/Camel.Environments/AuditEnvironment.cs
++++ b/src/Camel.Environments/AuditEnvironment.cs
+@@ -341,8 +341,8 @@ public abstract class AuditEnvironment : Runtime, IDisposable
+             return rw.IsCompleted ? ExtractCertutilHash(rw.Output) : "";
+         }
+         var cmd = type switch { HashType.MD5 => "md5sum", HashType.SHA256 => "sha256sum", _ => "sha1sum" };
+-        var r = await ExecuteCommandAsync(cmd, $"'{path}'");
+-        if (!r.IsCompleted && IsUnix) r = await ExecuteCommandAsync(cmd, $"'{path}'", admin: true);   // root-owned evidence
++        var r = await ExecuteCommandAsync(cmd, ShellQuote(path));
++        if (!r.IsCompleted && IsUnix) r = await ExecuteCommandAsync(cmd, ShellQuote(path), admin: true);   // root-owned evidence
+         if (!r.IsCompleted) return "";
+         // coreutils sum tools print "<hex>␣␣<path>"; take the leading hex token.
+         var tok = r.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+@@ -362,7 +362,7 @@ public abstract class AuditEnvironment : Runtime, IDisposable
+     {
+         var algo = type switch { HashType.MD5 => "md5", HashType.SHA256 => "sha256", _ => "sha1" };
+         // -q keeps the progress chatter down but still prints the hash summary; -d adds the non-MD5 digest.
+-        var args = (type == HashType.MD5 ? "" : $"-d {algo} ") + $"-q '{path}'";
++        var args = (type == HashType.MD5 ? "" : $"-d {algo} ") + $"-q {ShellQuote(path)}";
+         var hash = ParseEwfDigest((await ExecuteCommandAsync("ewfverify", args)).Output, algo);
+         if (hash.Length == 0 && IsUnix)
+             hash = ParseEwfDigest((await ExecuteCommandAsync("ewfverify", args, admin: true)).Output, algo);
+@@ -430,6 +430,12 @@ public abstract class AuditEnvironment : Runtime, IDisposable
+         }
+     }
+ 
++    /// <summary>
++    /// Quotes <paramref name="value"/> as one bash word: wraps it in single quotes and writes each ' inside it
++    /// as '\'' so the shell cannot end the quote early (e.g. a path such as "Bob's USB/usb01.dd").
++    /// </summary>
++    public static string ShellQuote(string value) => $"'{value.Replace("'", "'\\''")}'";
++
+     public async Task<CommandResult> ExecuteCommandAsync(string command, string arguments, bool admin = false)
+     {
+         // Concurrency limiting is enforced in ExecuteAsync (the primitive both this wrapper and any direct
+diff --git a/src/Camel.Environments/SshAuditEnvironment.cs b/src/Camel.Environments/SshAuditEnvironment.cs
+--- a/src/Camel.Environments/SshAuditEnvironment.cs
++++ b/src/Camel.Environments/SshAuditEnvironment.cs
+@@ -205,7 +205,7 @@ public class SshAuditEnvironment : AuditEnvironment
+     {
+         EnsureConnected();
+         // stat -c %s prints the size in bytes for a regular file. Quote the path so spaces / NTFS '$' names survive.
+-        SshCommand stat_cmd = sshClient.RunCommand($"stat -c %s '{path}'");
++        SshCommand stat_cmd = sshClient.RunCommand($"stat -c %s {ShellQuote(path)}");
+         if (long.TryParse(stat_cmd.Result?.Trim(), out var size))
+         {
+             Debug("stat -c %s {0} returned {1}.", path, size);
+diff --git a/src/Camel.Toolkits/Toolkit.cs b/src/Camel.Toolkits/Toolkit.cs
+--- a/src/Camel.Toolkits/Toolkit.cs
++++ b/src/Camel.Toolkits/Toolkit.cs
+@@ -467,12 +467,12 @@ public abstract class Toolkit : Runtime
+ 
+     /// <summary>Reads a CSV file on the audit environment and maps its rows; null on read failure.</summary>
+     public T[]? ReadCsvFile<T>(string path, Func<IReadOnlyDictionary<string, string>, T> map) =>
+-        auditEnvironment.ExecuteCommand("cat", $"'{path}'", out string csv, false) ? ParseCsv(csv).Select(map).ToArray() : null;
++        auditEnvironment.ExecuteCommand("cat", AuditEnvironment.ShellQuote(path), out string csv, false) ? ParseCsv(csv).Select(map).ToArray() : null;
+ 
+     /// <summary>Reads a CSV file on the audit environment and maps its rows; null on read failure.</summary>
+     public async Task<T[]?> ReadCsvFileAsync<T>(string path, Func<IReadOnlyDictionary<string, string>, T> map)
+     {
+-        var r = await auditEnvironment.ExecuteCommandAsync("cat", $"'{path}'", false);
++        var r = await auditEnvironment.ExecuteCommandAsync("cat", AuditEnvironment.ShellQuote(path), false);
+         if (r.IsCompleted)
+         {
+             return ParseCsv(r.Output).Select(map).ToArray();
+diff --git a/src/Camel.Toolkits/DiskAnalysis/DiskAnalysisToolkit.cs b/src/Camel.Toolkits/DiskAnalysis/DiskAnalysisToolkit.cs
+--- a/src/Camel.Toolkits/DiskAnalysis/DiskAnalysisToolkit.cs
++++ b/src/Camel.Toolkits/DiskAnalysis/DiskAnalysisToolkit.cs
+@@ -509,7 +509,7 @@ public class DiskAnalysisToolkit : Toolkit
+     #endregion
+ 
+     // Single-quote a path so spaces in image/file names survive the shell.
+-    private static string Q(string path) => $"'{path}'";
++    private static string Q(string path) => $"'{path.Replace("'", "'\\''")}'";
+     private static string Offset(int? offset) => offset is not null ? $"-o {offset} " : "";
+ 
+     #region Carving helpers
+diff --git a/src/Camel.Toolkits/MemoryAnalysis/MemoryAnalysisToolkit.cs b/src/Camel.Toolkits/MemoryAnalysis/MemoryAnalysisToolkit.cs
+--- a/src/Camel.Toolkits/MemoryAnalysis/MemoryAnalysisToolkit.cs
++++ b/src/Camel.Toolkits/MemoryAnalysis/MemoryAnalysisToolkit.cs
+@@ -61,7 +61,7 @@ public class MemoryAnalysisToolkit : Toolkit
+ 
+     public Task<WindowsRegistryHiveList[]?> WindowsRegistryHiveListAsync(string filename) => ExecuteToolAsync<WindowsRegistryHiveList[]>("Volatility3", $"-f {filename} -r json windows.registry.hivelist");
+ 
+-    public Task<WindowsRegistryPrintKey[]?> WindowsRegistryPrintKeyAsync(string filename, string key) => ExecuteToolAsync<WindowsRegistryPrintKey[]>("Volatility3", $"-f {filename} -r json windows.registry.printkey --key '{key}'");
++    public Task<WindowsRegistryPrintKey[]?> WindowsRegistryPrintKeyAsync(string filename, string key) => ExecuteToolAsync<WindowsRegistryPrintKey[]>("Volatility3", $"-f {filename} -r json windows.registry.printkey --key {Q(key)}");
+ 
+     public Task<WindowsRegistryUserAssist[]?> WindowsRegistryUserAssistAsync(string filename) => ExecuteToolAsync<WindowsRegistryUserAssist[]>("Volatility3", $"-f {filename} -r json windows.registry.userassist");
+ 
+@@ -230,10 +230,10 @@ public class MemoryAnalysisToolkit : Toolkit
+         // Ensure the destination directory exists (created as the login user so strings can write into it).
+         int slash = outputFile.LastIndexOf('/');
+         if (slash > 0)
+-            await auditEnvironment.ExecuteCommandAsync("mkdir", $"-p '{outputFile[..slash]}'", false);
++            await auditEnvironment.ExecuteCommandAsync("mkdir", $"-p {Q(outputFile[..slash])}", false);
+ 
+         var r = await auditEnvironment.ExecuteCommandAsync("strings",
+-            $"-a {(unicode ? "-el " : "")}-n {minLength} '{inputFile}' > '{outputFile}'", false);
++            $"-a {(unicode ? "-el " : "")}-n {minLength} {Q(inputFile)} > {Q(outputFile)}", false);
+         return r.IsCompleted;
+     }
+ 
+@@ -258,7 +258,7 @@ public class MemoryAnalysisToolkit : Toolkit
+             await auditEnvironment.ExecuteCommandAsync("chown", $"-R $(id -un):$(id -gn) {outputDir}", true);
+ 
+         var bodyfile = $"{outputDir.TrimEnd('/')}/volatility.body";
+-        var test = await auditEnvironment.ExecuteCommandAsync("test", $"-s '{bodyfile}'", false);
++        var test = await auditEnvironment.ExecuteCommandAsync("test", $"-s {Q(bodyfile)}", false);
+         return test.IsCompleted ? bodyfile : null;
+     }
+ 
+@@ -295,7 +295,7 @@ public class MemoryAnalysisToolkit : Toolkit
+ 
+         // Drop 0-byte dumps: vol still writes a file when a PE image / region was paged out of RAM, but it
+         // has no content. Ask the workstation which dumped files are non-empty (single call, by basename).
+-        var find = await auditEnvironment.ExecuteCommandAsync("find", $"'{outputDir}' -maxdepth 1 -type f -size +0c -printf '%f\\n'", false);
++        var find = await auditEnvironment.ExecuteCommandAsync("find", $"{Q(outputDir)} -maxdepth 1 -type f -size +0c -printf '%f\\n'", false);
+         var nonEmpty = find.IsCompleted
+             ? find.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet()
+             : names.ToHashSet(); // if the size check itself failed, don't silently drop everything
+diff --git a/src/Camel.Toolkits/Timeline/TimelineToolkit.cs b/src/Camel.Toolkits/Timeline/TimelineToolkit.cs
+--- a/src/Camel.Toolkits/Timeline/TimelineToolkit.cs
++++ b/src/Camel.Toolkits/Timeline/TimelineToolkit.cs
+@@ -280,7 +280,7 @@ public class TimelineToolkit : Toolkit
+                 }) + '\n')
+         """;
+ 
+-    private static string Q(string path) => $"'{path}'";
++    private static string Q(string path) => $"'{path.Replace("'", "'\\''")}'";
+     // hayabusa source selector: -f for a single .evtx file, -d for a directory.
+     private static string Src(string path, bool directory) => $"{(directory ? "-d" : "-f")} {Q(path)}";
+     // Double-quote a value that may itself need single quotes (e.g. psort filter expressions).
+diff --git a/src/Camel.Toolkits/UnixTools/UnixToolsToolkit.cs b/src/Camel.Toolkits/UnixTools/UnixToolsToolkit.cs
+--- a/src/Camel.Toolkits/UnixTools/UnixToolsToolkit.cs
++++ b/src/Camel.Toolkits/UnixTools/UnixToolsToolkit.cs
+@@ -225,7 +225,7 @@ public class UnixToolsToolkit : Toolkit
+     }
+ 
+     // Single-quote a path so spaces in image/archive names survive the shell.
+-    private static string Q(string path) => $"'{path}'";
++    private static string Q(string path) => $"'{path.Replace("'", "'\\''")}'";
+ 
+     // The parent directory of an absolute path, or "" when there is no parent to create (a root-level or
+     // relative bare name). Trailing slashes are ignored so "/mnt/cases/" yields "/mnt".
+diff --git a/src/Camel.Toolkits/WindowsAnalysis/WindowsAnalysisToolkit.cs b/src/Camel.Toolkits/WindowsAnalysis/WindowsAnalysisToolkit.cs
+--- a/src/Camel.Toolkits/WindowsAnalysis/WindowsAnalysisToolkit.cs
++++ b/src/Camel.Toolkits/WindowsAnalysis/WindowsAnalysisToolkit.cs
+@@ -499,7 +499,7 @@ public class WindowsAnalysisToolkit : Toolkit
+     #endregion
+ 
+     // Single-quote a path so spaces and NTFS '$' names (e.g. $MFT) survive the shell literally.
+-    private static string Q(string path) => $"'{path}'";
++    private static string Q(string path) => $"'{path.Replace("'", "'\\''")}'";
+ 
+     public override string[] ToolList { get; } =
+     [
+diff --git a/src/Camel.Toolkits/Yara/YaraToolkit.cs b/src/Camel.Toolkits/Yara/YaraToolkit.cs
+--- a/src/Camel.Toolkits/Yara/YaraToolkit.cs
++++ b/src/Camel.Toolkits/Yara/YaraToolkit.cs
+@@ -58,5 +58,5 @@ public class YaraToolkit : Toolkit
+     public override string[] ToolList { get; } = ["Scan", "Compile"];
+ 
+     // Single-quote a path so spaces survive the shell.
+-    private static string Q(string path) => $"'{path}'";
++    private static string Q(string path) => $"'{path.Replace("'", "'\\''")}'";
+ }

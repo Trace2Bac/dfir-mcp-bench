@@ -411,3 +411,64 @@ denylist-wrapped-program.patch:
     records see the tool behind sudo --user and time -o.
   known_issues_ko: |
     서버가 이미 정한 감싸는 명령 목록만 벗깁니다. 이 이미지에 있는, 다른 프로그램을 실행하는 다른 명령(setsid, chrt, taskset, ionice, flock, setarch, chroot, nsenter, runuser, su, xargs)은 벗기지 않습니다. patch 뒤에도 setsid -w printenv, chrt -o 0 printenv, taskset 1 printenv가 환경 변수를 돌려주었습니다(나머지는 실행하지 않았습니다). 셸 문자열(bash -c printenv)과 인터프리터 코드(python -c)는 들여다보지 않으며, 이번에 다루지 않았습니다. 거부 응답은 여전히 이 제한은 풀 수 없다고 적고, 도구 설명은 여전히 거부 대상 가운데 일부만 적습니다. tool_of를 고쳐 마운트와 수집 기록도 sudo --user와 time -o 뒤의 도구를 알아봅니다.
+
+closed-case-writes.patch:
+  title: "case-mcp and report-mcp refuse to write into a closed case, as forensic-mcp does"
+  title_ko: "case-mcp와 report-mcp가 forensic-mcp처럼 닫힌 사건에 쓰기를 거부함"
+  summary: |
+    A case closed with vhir can no longer be changed through case-mcp or
+    report-mcp, only through forensic-mcp, which already refused it. `vhir
+    case close` writes status: closed into the case's CASE.yaml. forensic-mcp
+    checks that status on every call (CaseManager._require_active_case, "Safety
+    belt: refuse closed cases"), but case-mcp and report-mcp find the case
+    with their own _resolve_case_dir, which never reads it. case_activate
+    makes a closed case active again without refusing it.
+
+    - Before: with a closed case active, add_todo was refused ("Case
+      INC-2026-0215 is closed"), while evidence_register added a new file to
+      the case's evidence registry and save_report wrote a report into its
+      reports/ folder, both with a success answer. record_action,
+      import_bundle and set_case_metadata wrote into the closed case the same
+      way. case_status still said closed afterwards.
+    - After: those five tools read the case's CASE.yaml after resolving the
+      case, and when it says status: closed they write nothing and answer
+      {"error": "Case <id> is closed: <what was not done>. Run 'vhir case
+      reopen <id>' to work on it, or 'vhir case activate <id>' to work on a
+      different case."}. The error says what was left undone (the file was
+      not registered and the evidence registry is unchanged; the report was
+      not saved and no file was written), so it is not read as a result. The
+      check is one helper in sift-common (sift_common.case_state), used by
+      both servers. Each tool's description says a closed case is refused.
+    - Unchanged: reading a closed case (case_status, evidence_list,
+      list_reports, get_case_metadata, generate_report), every tool on an open case or on a CASE.yaml with no
+      status, and case_activate, which still activates a closed case. As in
+      forensic-mcp, a CASE.yaml that does not parse is not taken as closed.
+  summary_ko: |
+    vhir로 닫은 사건을 이제 case-mcp나 report-mcp로도 바꿀 수 없습니다. 전에는 forensic-mcp만 거부했습니다. `vhir case close`는 사건의 CASE.yaml에 status: closed를 씁니다. forensic-mcp는 호출마다 이 상태를 확인하지만(CaseManager._require_active_case, "Safety belt: refuse closed cases"), case-mcp와 report-mcp는 각자의 _resolve_case_dir로 사건을 찾고 이 상태를 읽지 않습니다. case_activate는 닫힌 사건도 거부하지 않고 다시 활성으로 만듭니다.
+
+    - 수정 전: 닫힌 사건이 활성일 때 add_todo는 "Case INC-2026-0215 is closed"로 거부됐지만, evidence_register는 새 파일을 사건의 증거 목록에 넣고 save_report는 reports/ 폴더에 보고서를 썼습니다. 둘 다 성공으로 답했습니다. record_action, import_bundle, set_case_metadata도 같은 식으로 닫힌 사건에 썼습니다. 그 뒤에도 case_status는 closed라고 했습니다.
+    - 수정 후: 이 다섯 도구는 사건을 찾은 뒤 CASE.yaml을 읽고, status가 closed이면 아무것도 쓰지 않고 {"error": "Case <id> is closed: <하지 않은 일>. Run 'vhir case reopen <id>' to work on it, or 'vhir case activate <id>' to work on a different case."}로 답합니다. 오류에 하지 않은 일(파일을 등록하지 않았고 증거 목록은 그대로임, 보고서를 저장하지 않았고 파일을 쓰지 않았음)을 적어 결과로 읽히지 않게 했습니다. 검사는 sift-common의 함수 하나(sift_common.case_state)이고 두 서버가 같이 씁니다. 각 도구 설명에 닫힌 사건은 거부한다고 적었습니다.
+    - 그대로인 것: 닫힌 사건 읽기(case_status, evidence_list, list_reports, get_case_metadata, generate_report), 열린 사건이나 status가 없는 CASE.yaml에서의 모든 도구, 그리고 닫힌 사건도 활성으로 만드는 case_activate. forensic-mcp처럼 읽을 수 없는 CASE.yaml은 닫힌 것으로 보지 않습니다.
+  changes:
+    - "sift-common: closed_case_refusal, which reads CASE.yaml and returns the refusal for a closed case"
+    - "case-mcp: evidence_register, import_bundle and record_action refuse a closed case before writing"
+    - "report-mcp: save_report and set_case_metadata refuse a closed case before writing"
+    - "tool descriptions of those five tools say that a closed case is refused"
+    - "tests/test_case_mcp/test_closed_case_writes.py: the refusals, reads of a closed case, and writes to an open case"
+  changes_ko:
+    - "sift-common: CASE.yaml을 읽어 닫힌 사건이면 거부 문구를 돌려주는 closed_case_refusal"
+    - "case-mcp: evidence_register, import_bundle, record_action이 쓰기 전에 닫힌 사건을 거부함"
+    - "report-mcp: save_report, set_case_metadata가 쓰기 전에 닫힌 사건을 거부함"
+    - "다섯 도구의 설명에 닫힌 사건은 거부한다고 적음"
+    - "tests/test_case_mcp/test_closed_case_writes.py: 거부, 닫힌 사건 읽기, 열린 사건 쓰기를 확인"
+  known_issues: |
+    Only case-mcp's and report-mcp's writers are covered. Other ways into a
+    closed case are not: sift-mcp's run_command does not read the case's
+    status, so it still runs and keeps its output in the case, every server's audit trail still
+    gets entries (case_activate, log_reasoning and log_external_action
+    write only there), prepare_host_list still stages a host-list draft, and
+    a file copied into the case folder by a command is not stopped. The
+    check reads CASE.yaml at the start of the call, so a case closed while
+    a call runs is not refused.
+  known_issues_ko: |
+    case-mcp와 report-mcp의 기록 도구만 막았습니다. 닫힌 사건에 닿는 다른 길은 그대로입니다. sift-mcp의 run_command는 사건 상태를 읽지 않아 여전히 실행되고 출력을 사건에 남기며, 모든 서버의 호출 기록(audit)에는 여전히 항목이 붙습니다(case_activate, log_reasoning, log_external_action은 그곳에만 씁니다). prepare_host_list는 여전히 호스트 목록 초안을 남기고, 명령으로 사건 폴더에 파일을 복사하는 것도 막지 않습니다. 검사는 호출을 시작할 때 CASE.yaml을 읽으므로, 호출이 도는 동안 닫힌 사건은 거부하지 않습니다.

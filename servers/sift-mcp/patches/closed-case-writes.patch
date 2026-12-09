@@ -1,0 +1,282 @@
+diff --git a/packages/case-mcp/src/case_mcp/server.py b/packages/case-mcp/src/case_mcp/server.py
+index bf8f840..3209fa5 100644
+--- a/packages/case-mcp/src/case_mcp/server.py
++++ b/packages/case-mcp/src/case_mcp/server.py
+@@ -17,6 +17,7 @@ from sift_common import file_identity as fi
+ from sift_common import host_proposal as hp
+ from sift_common.approvals import mark_approvals
+ from sift_common.audit import AuditWriter, resolve_examiner
++from sift_common.case_state import closed_case_refusal
+ from sift_common.host_identity import HostLogError, ensure_case_uuid
+ from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
+ from sift_common.oplog import setup_logging
+@@ -491,10 +492,18 @@ def create_server() -> FastMCP:
+         by the AI, and the examiner sees that root when approving a finding.
+         Files the case's tools made (under extractions/, or recorded as an
+         operation's output) are refused: register the original they came from.
++        A closed case (CASE.yaml status: closed) is refused: nothing is
++        registered.
+         """
+         try:
+             _validate_str_length(description, "description", _MAX_TEXT, free_text=True)
+             case_dir = _resolve_case_dir()
++            refusal = closed_case_refusal(
++                case_dir,
++                "the file was not registered and the evidence registry is unchanged",
++            )
++            if refusal:
++                return {"error": refusal}
+             examiner = resolve_examiner()
+             result = register_evidence_data(
+                 case_dir=case_dir,
+@@ -601,10 +610,14 @@ def create_server() -> FastMCP:
+         "ledger", to compare with the other box.
+ 
+         Confirm with the examiner before importing — this modifies case
+-        findings and timeline data.
++        findings and timeline data. A closed case is refused: nothing is
++        merged.
+         """
+         try:
+             case_dir = _resolve_case_dir()
++            refusal = closed_case_refusal(case_dir, "nothing was merged")
++            if refusal:
++                return {"error": refusal}
+             bundle_file = Path(bundle_path).resolve()
+             allowed_parents = [case_dir, Path("/tmp")]
+             if not any(bundle_file.is_relative_to(p) for p in allowed_parents):
+@@ -657,13 +670,17 @@ def create_server() -> FastMCP:
+     ) -> dict:
+         """Log a supplemental action note to the case record.
+         Auto-committed, no approval needed. Note: MCP tool calls are
+-        already captured by the automatic audit trail."""
++        already captured by the automatic audit trail. A closed case is
++        refused: nothing is recorded."""
+         try:
+             _validate_str_length(description, "description", _MAX_TEXT, free_text=True)
+             _validate_str_length(tool, "tool", _MAX_SHORT)
+             _validate_str_length(command, "command", _MAX_TEXT, free_text=True)
+             _validate_str_length(analyst_override, "analyst_override", _MAX_SHORT)
+             case_dir = _resolve_case_dir()
++            refusal = closed_case_refusal(case_dir, "the action was not recorded")
++            if refusal:
++                return {"error": refusal}
+             examiner = analyst_override or resolve_examiner()
+             ts = datetime.now(timezone.utc).isoformat()
+ 
+diff --git a/packages/report-mcp/src/report_mcp/server.py b/packages/report-mcp/src/report_mcp/server.py
+index cac1888..7e6b519 100644
+--- a/packages/report-mcp/src/report_mcp/server.py
++++ b/packages/report-mcp/src/report_mcp/server.py
+@@ -16,6 +16,7 @@ from pathlib import Path
+ 
+ from mcp.server.fastmcp import FastMCP
+ from sift_common.audit import AuditWriter
++from sift_common.case_state import closed_case_refusal
+ from sift_common.defang import refang
+ from sift_common.host_identity import HostLogError, update_case_meta
+ from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
+@@ -975,6 +976,7 @@ def create_server() -> FastMCP:
+ 
+         Protected fields (case_id, status, name, etc.) are rejected.
+         Unknown fields are rejected with a list of valid options.
++        A closed case is refused: nothing is set.
+         """
+         try:
+             _validate_str_length(field, "field", _MAX_FIELD)
+@@ -1032,6 +1034,11 @@ def create_server() -> FastMCP:
+                 }
+ 
+             case_dir = _resolve_case_dir()
++            refusal = closed_case_refusal(
++                case_dir, "the field was not set and CASE.yaml is unchanged"
++            )
++            if refusal:
++                return {"error": refusal}
+             # Under the case identity's lock, so the UUID mint isn't lost
+             update_case_meta(case_dir, {field: value})
+ 
+@@ -1095,6 +1102,7 @@ def create_server() -> FastMCP:
+ 
+         Filename is sanitized: only alphanumeric characters, hyphens,
+         underscores, and dots are allowed. Path traversal is blocked.
++        A closed case (CASE.yaml status: closed) is refused: nothing is saved.
+         """
+         try:
+             _validate_str_length(filename, "filename", _MAX_FILENAME)
+@@ -1110,6 +1118,11 @@ def create_server() -> FastMCP:
+                 return {"error": "Filename is empty after sanitization."}
+ 
+             case_dir = _resolve_case_dir()
++            refusal = closed_case_refusal(
++                case_dir, "the report was not saved and no file was written"
++            )
++            if refusal:
++                return {"error": refusal}
+             reports_dir = case_dir / "reports"
+             reports_dir.mkdir(exist_ok=True)
+ 
+diff --git a/packages/sift-common/src/sift_common/case_state.py b/packages/sift-common/src/sift_common/case_state.py
+new file mode 100644
+index 0000000..6f9ec51
+--- /dev/null
++++ b/packages/sift-common/src/sift_common/case_state.py
+@@ -0,0 +1,33 @@
++"""Whether a case is closed, for the tools that write into it.
++
++forensic-mcp refuses a closed case in CaseManager._require_active_case
++(CASE.yaml status: closed, as `vhir case close` writes it). case-mcp and
++report-mcp resolve the case on their own, so their writers ask here to
++refuse it the same way.
++"""
++
++from __future__ import annotations
++
++from pathlib import Path
++
++import yaml
++
++
++def closed_case_refusal(case_dir: Path, not_done: str) -> str | None:
++    """The refusal for a write into `case_dir` when its CASE.yaml says
++    status: closed, else None. `not_done` says what was left undone, so the
++    refusal is not read as a result. As in forensic-mcp, a CASE.yaml that is
++    missing or does not parse is not taken as closed."""
++    meta_file = Path(case_dir) / "CASE.yaml"
++    try:
++        meta = yaml.safe_load(meta_file.read_text()) or {}
++    except (OSError, yaml.YAMLError):
++        return None
++    if not isinstance(meta, dict) or meta.get("status") != "closed":
++        return None
++    case_id = meta.get("case_id") or Path(case_dir).name
++    return (
++        f"Case {case_id} is closed: {not_done}. "
++        f"Run 'vhir case reopen {case_id}' to work on it, or "
++        f"'vhir case activate <id>' to work on a different case."
++    )
+diff --git a/tests/test_case_mcp/test_closed_case_writes.py b/tests/test_case_mcp/test_closed_case_writes.py
+new file mode 100644
+index 0000000..171c24b
+--- /dev/null
++++ b/tests/test_case_mcp/test_closed_case_writes.py
+@@ -0,0 +1,119 @@
++"""case-mcp and report-mcp refuse to write into a closed case, as forensic-mcp
++does (CASE.yaml status: closed, as `vhir case close` writes it). Reading a
++closed case still works."""
++
++import json
++
++import pytest
++import yaml
++
++CASE_ID = "INC-2026-0215"
++
++
++@pytest.fixture
++def closed_case(tmp_path, monkeypatch):
++    cd = tmp_path / CASE_ID
++    for sub in ("evidence", "extractions", "reports", "audit"):
++        (cd / sub).mkdir(parents=True)
++    meta = {
++        "case_id": CASE_ID,
++        "name": "wks02 phishing",
++        "status": "closed",
++        "closed": "2026-02-20T17:42:10.118204+00:00",
++        "examiner": "examiner",
++    }
++    (cd / "CASE.yaml").write_text(yaml.dump(meta, default_flow_style=False))
++    (cd / "findings.json").write_text("[]")
++    (cd / "timeline.json").write_text("[]")
++    (cd / "todos.json").write_text("[]")
++    (cd / "evidence.json").write_text('{"files": []}')
++    (cd / "actions.jsonl").write_text("")
++    (cd / "evidence" / "mail.eml").write_text("From: a@example.com\n\nhello\n")
++
++    for var in ("VHIR_CASE_DIR", "VHIR_ACTIVE_CASE", "VHIR_AUDIT_DIR"):
++        monkeypatch.delenv(var, raising=False)
++    monkeypatch.setenv("VHIR_CASES_DIR", str(tmp_path))
++    monkeypatch.setenv("VHIR_CASE_DIR", str(cd))
++    monkeypatch.setenv("VHIR_EXAMINER", "tester")
++    import case_mcp.server as cs
++    import report_mcp.server as rs
++
++    monkeypatch.setattr(cs, "_ACTIVE_CASE_FILE", tmp_path / "no_active_case")
++    monkeypatch.setattr(rs, "_ACTIVE_CASE_FILE", tmp_path / "no_active_case")
++    return cd
++
++
++def _tools(module):
++    srv = module.create_server()
++    return {n: t.fn for n, t in srv._tool_manager._tools.items()}
++
++
++def _reopen(cd):
++    meta = yaml.safe_load((cd / "CASE.yaml").read_text())
++    meta["status"] = "open"
++    (cd / "CASE.yaml").write_text(yaml.dump(meta, default_flow_style=False))
++
++
++def _refused(result, not_done):
++    assert set(result) == {"error"}
++    assert result["error"].startswith(f"Case {CASE_ID} is closed: {not_done}")
++    assert f"vhir case reopen {CASE_ID}" in result["error"]
++
++
++def test_evidence_register_refuses_a_closed_case(closed_case):
++    import case_mcp.server as cs
++
++    result = _tools(cs)["evidence_register"](
++        path=str(closed_case / "evidence" / "mail.eml"), description="follow-up"
++    )
++    _refused(result, "the file was not registered")
++    assert json.loads((closed_case / "evidence.json").read_text()) == {"files": []}
++
++
++def test_record_action_and_import_bundle_refuse_a_closed_case(closed_case, tmp_path):
++    import case_mcp.server as cs
++
++    tools = _tools(cs)
++    _refused(tools["record_action"](description="note"), "the action was not recorded")
++    assert (closed_case / "actions.jsonl").read_text() == ""
++    bundle = tmp_path / "bundle.json"
++    bundle.write_text(json.dumps({"findings": [], "timeline": []}))
++    _refused(tools["import_bundle"](bundle_path=str(bundle)), "nothing was merged")
++
++
++def test_save_report_and_metadata_refuse_a_closed_case(closed_case):
++    import report_mcp.server as rs
++
++    tools = _tools(rs)
++    before = (closed_case / "CASE.yaml").read_text()
++    result = tools["save_report"](filename="followup.md", content="# Follow-up\n")
++    _refused(result, "the report was not saved")
++    assert list((closed_case / "reports").iterdir()) == []
++    result = tools["set_case_metadata"](field="severity", value="high")
++    _refused(result, "the field was not set")
++    assert (closed_case / "CASE.yaml").read_text() == before
++
++
++def test_a_closed_case_can_still_be_read(closed_case):
++    import case_mcp.server as cs
++    import report_mcp.server as rs
++
++    ctools, rtools = _tools(cs), _tools(rs)
++    assert ctools["case_status"]()["status"] == "closed"
++    assert ctools["evidence_list"]()["evidence"] == []
++    assert rtools["list_reports"]() == {"reports": []}
++    assert rtools["get_case_metadata"](field="status")["value"] == "closed"
++
++
++def test_an_open_case_is_written_as_before(closed_case):
++    import case_mcp.server as cs
++    import report_mcp.server as rs
++
++    _reopen(closed_case)
++    result = _tools(cs)["evidence_register"](
++        path=str(closed_case / "evidence" / "mail.eml"), description="follow-up"
++    )
++    assert "error" not in result and len(result["sha256"]) == 64
++    result = _tools(rs)["save_report"](filename="followup.md", content="# Follow-up\n")
++    assert result["status"] == "saved"
++    assert (closed_case / "reports" / "followup.md").is_file()
