@@ -599,6 +599,24 @@ export function readPocs(root: string, locale: string, repos: (server: string, v
     .sort((a, b) => a.server.localeCompare(b.server) || caseOrder(a.caseId, b.caseId));
 }
 
+// Old case IDs and the IDs they were renamed to (pocs/case_renames.csv, a copy of
+// the matrix's problems/_data/case_renames.csv), with chains followed to the
+// newest ID.
+export function readCaseRenames(root: string): [string, string][] {
+  const file = path.join(root, 'pocs', 'case_renames.csv');
+  if (!fs.existsSync(file)) return [];
+  const to = new Map<string, string>();
+  for (const line of fs.readFileSync(file, 'utf8').split('\n').slice(1)) {
+    const m = /^"([^"]+)","([^"]+)"/.exec(line);
+    if (m) to.set(m[1], m[2]);
+  }
+  return [...to.keys()].map(old => {
+    let id = to.get(old)!;
+    for (let i = 0; i < 10 && to.has(id); i++) id = to.get(id)!;
+    return [old, id];
+  });
+}
+
 export function summarizePoc(p: PocData): PocSummary {
   const {caseId, problem, server, summary, realism} = p;
   const out: PocSummary = {caseId, problem, server, summary, realism};

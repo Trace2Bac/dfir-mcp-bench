@@ -1,0 +1,109 @@
+# Matrix case P3082-032: AuditLog._append opens the audit log in append mode
+# and writes the next entry with "\n" at its end, without looking at how the
+# file ends (audit.py 114-122). When an earlier session's last line was cut
+# short with no newline, this session's first entry is written onto that
+# line. In memory the entry is indexed (_append calls _index_entry), but the
+# next AuditLog for the case (_build_context, app.py 418-431) reads the file
+# with _load_existing, which drops every line that is not valid JSON
+# (audit.py 57-79): this session's first entry is dropped with the cut one.
+#
+# ${DB_DIR}/ir-2026-141.audit.jsonl holds an earlier session in the server's
+# own format (AuditLog.log_tool_call, separators "," and ":"): scan_evidence
+# and read_evidence_file on auth.log, then the read_evidence_file entry for
+# bash_history.txt cut off inside its output_hash, with no newline (a write
+# stopped by a full disk or a killed process). No case database is given, so
+# scan_evidence creates one and loads the existing log (create_case deletes
+# the sidecars only when it deletes a database, app.py 611-616).
+# The server is not restarted (the runner cannot do it): the case is reloaded
+# by switching to another case and back with open_case, which builds a new
+# AuditLog from the file the same way as after a restart.
+# The index is read through submit_finding's valid_refs (findings.py
+# 283-294), the only response that lists tool_call_ids; with fewer than ten
+# IDs it lists all of them.
+case_id: P3082-032
+problem: P3082
+server: mulder
+variant: mulder-3164843
+commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "기록은 한 줄씩 덧붙여 쓰므로 디스크가 가득 차거나 쓰는 도중 프로세스가 끝나면 마지막 줄이 잘린 채 남을 수 있고, 같은 사건을 다시 열고 다른 사건으로 옮겼다 돌아오거나 서버를 다시 시작하면 기록을 새로 읽는다."
+coverage: "partial: the reload is made by switching cases and back with open_case, not by a server restart; the lost entry is the call that opened the case (scan_evidence), which is always this session's first entry"
+coverage_ko: "다시 읽기는 서버 재시작 대신 다른 사건으로 옮겼다 `open_case`로 돌아와 만들었다. 잃는 항목은 이번 세션의 첫 항목, 곧 사건을 연 호출(`scan_evidence`)이다."
+summary: >-
+  With an earlier session's audit log whose last line was cut short,
+  scan_evidence writes this session's entry onto that line; after the case
+  is opened again with open_case, submit_finding's valid_refs lists the two
+  complete earlier entries and one more ID, although the file holds two
+  complete entries of this session (scan_evidence on the joined line and
+  open_case on its own line).
+summary_ko: "앞 세션 기록의 끝줄이 잘려 있으면 `scan_evidence`는 이번 세션의 항목을 그 줄 뒤에 붙여 쓴다. `open_case`로 사건을 다시 연 뒤 `submit_finding`의 `valid_refs`에는 앞 세션의 완전한 두 항목과 ID 하나만 있다. 기록 파일에는 이번 세션의 완전한 항목이 둘(붙은 줄의 `scan_evidence`와 제 줄의 `open_case`) 있다."
+symptom_ko: "이 서버는 기록 파일 끝이 줄바꿈으로 끝났는지 보지 않고 새 항목을 이어 써, 앞 세션의 잘린 줄 뒤에 이번 세션의 첫 항목이 붙는다."
+expected_ko: "이어 쓰기 전에 끝 줄을 확인해 줄바꿈을 먼저 넣어야 한다."
+impact_ko: "다시 읽은 색인에서 사건을 연 호출 `scan_evidence`의 `tool_call_id`가 빠져, 그 호출은 `submit_finding`의 유효 근거 목록(`valid_refs`)에 없다."
+setup_ko: "증거 폴더에 리눅스 서버 로그 두 개를 두고, 앞 세션 기록 끝에 `bash_history.txt`를 읽은 `read_evidence_file` 항목이 잘린 채 남은 기록 파일을 넣었다(사건 데이터베이스는 두지 않았다). 사건을 만들고, 다른 사건으로 옮겼다가 `open_case`로 돌아온 뒤 발견사항 제출로 색인된 ID를 본다. 사건 DB 없이 기록 파일만 남는 상태는 정상 흐름에서 생기지 않지만, DB가 함께 있어도 `scan_evidence`가 기존 사건을 열며 같은 방식으로 기록 파일을 읽고 이어 쓴다(코드로만 확인, `app.py` 415-431줄)."
+fixture:
+  - path: logs/auth.log
+    text: |
+      Nov 21 01:14:09 db01 sshd[2207]: Accepted password for svc_backup from 198.51.100.77 port 52814 ssh2
+      Nov 21 01:16:33 db01 sudo: svc_backup : TTY=pts/1 ; PWD=/home/svc_backup ; USER=root ; COMMAND=/usr/bin/mysqldump --all-databases
+      Nov 21 01:29:50 db01 sshd[2207]: pam_unix(sshd:session): session closed for user svc_backup
+  - path: logs/bash_history.txt
+    text: |
+      sudo mysqldump --all-databases > /tmp/.d/all.sql
+      scp /tmp/.d/all.sql svc@203.0.113.21:/srv/in/
+      history -c
+  - path: ir-2026-141.audit.jsonl
+    root: db
+    fill: true
+    text: |-
+      {"type":"tool_call","tool_call_id":"tc_3e8a51c0","tool_name":"scan_evidence","params":{"evidence_path":"${EVIDENCE}","case_id":"ir-2026-141","replace":false},"output_hash":"blake2b:7d1c4e09a2b35f86c1e7a3d90b2f548ac6e1d73b9f02a5c84e1b6d3f9a0c5e21","duration_ms":151.27384100002,"timestamp":"2026-11-27T21:42:10.513027+00:00"}
+      {"type":"tool_call","tool_call_id":"tc_a42f9d17","tool_name":"read_evidence_file","params":{"file_path":"${EVIDENCE}/logs/auth.log","max_bytes":1048576},"output_hash":"blake2b:2b9d4f61a8c03e75d1f6b2a9c4e80d37f5a1b6c2e9d04f78a3c5e1b7d2f6a904","duration_ms":2.0447610000194,"timestamp":"2026-11-27T21:42:31.880415+00:00"}
+      {"type":"tool_call","tool_call_id":"tc_c6075be3","tool_name":"read_evidence_file","params":{"file_path":"${EVIDENCE}/logs/bash_history.txt","max_bytes":1048576},"output_hash":"blake2b:e1
+steps:
+  - tool: scan_evidence
+    note_ko: "준비: 사건을 만들고 앞 세션 기록을 읽어 들인다. 이 호출의 항목이 이번 세션의 첫 항목이다"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-141
+  - tool: scan_evidence
+    note_ko: "다른 사건으로 옮긴다"
+    args:
+      evidence_path: ${EVIDENCE}
+      case_id: ir-2026-141-scratch
+  - tool: open_case
+    note_ko: "원래 사건을 다시 연다: 기록을 파일에서 새로 읽는다"
+    args:
+      case_id: ir-2026-141
+  - tool: submit_finding
+    note_ko: "색인된 ID를 보려고, 앞 세션의 잘린 줄의 호출을 근거로 발견사항을 낸다"
+    args:
+      title: Database dump copied off db01
+      description: bash_history.txt shows mysqldump of all databases and an scp of the dump to 203.0.113.21.
+      severity: high
+      confidence: inference
+      evidence_refs: [tc_c6075be3]
+      sources: [logs/bash_history.txt]
+expect:
+  - step: 1
+    note_ko: "사건이 만들어지고 이 호출의 `tool_call_id`가 응답에 있다"
+    regex: '"status": "success",[\s\S]*"tool_call_id": "tc_[0-9a-f]{8}"'
+  - step: 3
+    note_ko: "원래 사건이 다시 열린다"
+    regex: '"status": "success",\s*"case_id": "ir-2026-141",'
+  - file_regex: ${DB_DIR}/ir-2026-141.audit.jsonl
+    note_ko: "이번 세션의 `scan_evidence` 항목이 앞 세션의 잘린 줄 뒤에 같은 줄로 붙어 있다"
+    pattern: '"output_hash":"blake2b:e1\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]{8}","tool_name":"scan_evidence","params":\{"evidence_path":"[^"]+","case_id":"ir-2026-141","replace":false\}[^\n]*\}\n'
+  - file_regex: ${DB_DIR}/ir-2026-141.audit.jsonl
+    note_ko: "그 다음 줄에 다시 연 `open_case` 항목이 제 줄로 있다"
+    pattern: '"tool_name":"scan_evidence","params":\{"evidence_path":"[^"]+","case_id":"ir-2026-141","replace":false\}[^\n]*\}\n\{"type":"tool_call","tool_call_id":"tc_[0-9a-f]{8}","tool_name":"open_case","params":\{"case_id":"ir-2026-141"\}'
+  - step: 4
+    note_ko: "다시 읽은 색인에는 앞 세션의 완전한 두 항목이 있다"
+    regex: '"valid_refs": \[(?=[^\]]*"tc_3e8a51c0")(?=[^\]]*"tc_a42f9d17")'
+  - step: 4
+    note_ko: "그 밖의 ID는 하나뿐이다: 파일에 있는 이번 세션의 두 항목(`scan_evidence`, `open_case`) 가운데 하나가 색인에 없다(실행 기록에서는 step 1의 `tc_981587c1`이 없고 step 3의 `tc_928c8321`이 있다)"
+    regex: '"valid_refs": \[\s*"tc_[0-9a-f]{8}",\s*"tc_[0-9a-f]{8}",\s*"tc_[0-9a-f]{8}"\s*\]'
+  - step: 4
+    note_ko: "응답에 기록 손상이나 버린 줄을 알리는 말이 없다"
+    not_regex: '(?i)corrupt|failed to parse|skipped line'

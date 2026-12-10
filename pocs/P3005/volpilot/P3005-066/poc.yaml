@@ -1,0 +1,61 @@
+# Matrix case P3005-066: Session.run_plugin keys its cache on the plugin and
+# its arguments and returns a cached result as it is (session.py 126-128);
+# windows_dumpfiles and windows_pedump go through it like every other tool
+# (mcp_server.py 2189-2196, 1760-1765; plugins/file.py 54-56,
+# plugins/module.py 86-89), so a second call with the same arguments answers
+# with the first call's results, its dump paths included, without writing
+# the dump files again or checking that they are still there or unchanged.
+# Evidence: the memory image of DESKTOP-SDN1RPT from DFIR Madness's "The
+# Stolen Szechuan Sauce" case (Windows 10 build 19041, 2 GiB), from
+# `./bench.sh prepare szechuan-memory`, with the symbol table for its kernel
+# made at prepare time (setup as in P4116-059). Dumps go to ${DB_DIR}/dumps
+# (bench.sh's VOL_DUMP_DIR), outside the repository.
+case_id: P3005-066
+problem: P3005
+server: volpilot
+variant: volpilot-5c84851
+commit: 5c848519cfa2e86a86abbe613c7249fddeffc6df
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "덤프 폴더는 분석가가 다른 도구로 옮기거나 정리하는 작업 폴더다. 그 뒤 모델이 같은 파일을 다시 꺼내 달라고 하는 일은 흔하다."
+coverage: "partial: windows_dumpfiles after its dumps were deleted; windows_pedump goes through the same cache and a changed file is not shown"
+coverage_ko: "덤프를 지운 뒤의 `windows_dumpfiles`만 보였다. `windows_pedump`도 같은 캐시를 거치고, 바뀐 파일의 경우는 돌리지 않았다."
+data: szechuan-memory
+summary: 'On a real Windows 10 memory image, windows_dumpfiles for Security.evtx writes file.0xbe8e758b2a90.0xbe8e75744c60.DataSectionObject.Security.evtx.dat and its .vacb; after they are deleted from VOL_DUMP_DIR, the same call answers at once with the same two paths, and the folder stays empty: the cached answer points at files that are no longer there.'
+summary_ko: "실제 Windows 10 메모리 이미지에서 `windows_dumpfiles`로 Security.evtx를 꺼내면 `.dat`와 `.vacb` 두 파일이 생긴다. 두 파일을 지운 뒤 같은 인자로 다시 부르면 곧바로 같은 두 경로를 돌려주지만 덤프 폴더는 빈 채다. 캐시된 응답이 이제 없는 파일을 가리킨다."
+symptom_ko: "서버는 같은 인자의 덤프 호출에 앞 응답을 그대로 돌려주고, 그 파일이 지금 있는지, 바뀌었는지 보지 않으며 다시 쓰지 않는다."
+expected_ko: "덤프 결과를 다시 쓸 때는 파일이 있는지와 크기, 해시가 처음과 같은지 확인하고, 다르면 다시 꺼내거나 알려야 한다."
+impact_ko: "둘째 응답은 첫 응답과 같아 덤프가 다시 만들어진 것처럼 읽히지만 파일은 없다. 캐시가 세션 내내 남으므로, 같은 세션에서는 서버를 다시 띄우기 전까지 같은 인자로 그 파일을 다시 꺼낼 수 없다. 파일이 지워지지 않고 바뀐 경우는 이 PoC에서 돌리지 않았다."
+setup_ko: "DFIR Madness \"The Stolen Szechuan Sauce\" 사건의 Windows 10 PC 메모리 이미지를 증거 폴더에 두고 Security.evtx를 꺼낸 뒤, 덤프 폴더에서 꺼낸 파일을 지우고 같은 호출을 다시 했다."
+setup:
+  - "mkdir -p /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows && cp -r ${DATA}/szechuan-memory/symbols/windows/ntkrnlmp.pdb /opt/volpilot/.venv/lib/python3.12/site-packages/volatility3/symbols/windows/"
+  - "ln -s ${DATA}/szechuan-memory/DESKTOP-SDN1RPT.mem ${EVIDENCE}/DESKTOP-SDN1RPT.mem"
+env:
+  VOL_IMAGE_PATH: ${EVIDENCE}/DESKTOP-SDN1RPT.mem
+steps:
+  - tool: windows_dumpfiles
+    note_ko: "준비: Security.evtx 꺼내기"
+    args: {filter: '\WSecurity\.evtx$'}
+    timeout_s: 1800
+  - run: "cd ${DB_DIR}/dumps && ls && rm -f file.* && echo removed; ls | wc -l"
+    note_ko: "분석가가 덤프 폴더를 정리한다(꺼낸 파일을 지운다)"
+  - tool: windows_dumpfiles
+    note_ko: "결함 호출: 같은 인자로 다시 꺼내기"
+    args: {filter: '\WSecurity\.evtx$'}
+    timeout_s: 1800
+  - run: "cd ${DB_DIR}/dumps && echo files $(ls | wc -l)"
+    note_ko: "확인: 덤프 폴더"
+expect:
+  - step: 3
+    note_ko: "둘째 호출도 덤프 파일 이름을 결과로 돌려준다"
+    regex: '"FileName": "Security\.evtx",\s*"Result": "file\.0x[0-9a-f]+\.0x[0-9a-f]+\.(DataSectionObject|SharedCacheMap)\.Security\.evtx\.(dat|vacb)"'
+  - step: 3
+    note_ko: "둘째 호출의 경로는 첫 호출과 같다"
+    contains: '"Result": "file.0xbe8e758b2a90.0xbe8e75766b20.SharedCacheMap.Security.evtx.vacb"'
+  - step: 2
+    note_ko: "첫 호출의 두 덤프 파일을 지웠다"
+    regex: 'SharedCacheMap\.Security\.evtx\.vacb\nremoved\n0\n'
+  - step: 4
+    note_ko: "덤프 폴더에는 파일이 없다(다시 쓰이지 않았다)"
+    regex: '^files 0\n?$'

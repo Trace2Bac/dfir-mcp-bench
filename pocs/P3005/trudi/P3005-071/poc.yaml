@@ -1,0 +1,126 @@
+# Matrix case P3005-071: plaso_export_csv (tools/plaso.py 58-74) runs
+# `psort.py -o l2tcsv -w <output_csv> <storage_file>` on whatever storage
+# file it is given and judges it by psort's exit code; nothing checks that
+# log2timeline finished that storage (a session with a completion, the
+# event counts). The other plaso_* readers (export_json, filter window,
+# info) take the storage the same way.
+# The storage here is left by a plaso_create_timeline cut by its timeout,
+# as in P3089-055 (TRUDI_PLASO_TIMEOUT 60 seconds instead of 6 hours, a
+# 1,500,000-line sshd auth log made in `setup`). The server then restarts
+# (the next session), and the storage file in analysis/ is exported to CSV.
+# ${STUBS}/log2timeline.py and ${STUBS}/psort.py give the image's plaso
+# (20261027) the names SIFT installs it under. The plaso_* tools run as
+# background jobs, so the variant is the fastmcp3 one.
+case_id: P3005-071
+problem: P3005
+server: trudi
+variant: trudi-88fbca7-fastmcp3
+commit: 88fbca78186b6a0ca40423cf5e37a9dc46ae051e
+display: source-vs-result
+level: mcp
+realism: possible
+realism_ko: "큰 이미지의 log2timeline이 시간 제한에 걸리면 `analysis/`에 같은 이름의 저장 파일이 남는다. 다음 세션의 모델이나 다른 분석가가 그 파일을 사건의 타임라인으로 알고 내보내는 일은 생길 수 있다. `plaso_*` 작업 도구는 fastmcp 3 환경(`trudi-88fbca7-fastmcp3`)에서만 돌고, 시간 제한은 `TRUDI_PLASO_TIMEOUT`으로 60초로 줄였다."
+coverage: "partial: plaso_export_csv only; plaso_export_json and plaso_filter_incident_window read the storage the same way and are not run"
+coverage_ko: "`plaso_export_csv`만 보였다. 같은 방식으로 저장 파일을 읽는 `plaso_export_json`과 `plaso_filter_incident_window`는 돌리지 않았다."
+summary: After plaso_create_timeline of a 1,500,000-line auth log is cut by its timeout and the server restarts, plaso_export_csv of the storage left at analysis/web01.plaso ends as a successful job (exit_code 0, "Processing completed.") and writes a CSV with the header only, with nothing saying the storage was never finished.
+summary_ko: "150만 줄 인증 로그의 `plaso_create_timeline`이 시간 제한에 끊기고 서버가 다시 시작된 뒤, `analysis/web01.plaso`에 남은 저장 파일을 `plaso_export_csv`로 내보내면 작업은 `exit_code` 0과 \"Processing completed.\"의 성공으로 끝나고 머리줄만 있는 CSV를 쓴다. 저장 파일이 끝나지 않았다는 말은 없다."
+symptom_ko: "이 서버는 내보내기 전에 저장 파일이 끝까지 만들어졌는지 보지 않고, psort의 종료 코드만으로 성공을 돌려준다."
+expected_ko: "내보내기 전에 저장 파일에 끝난 세션이 있는지 확인하고, 없으면 끝나지 않은 타임라인이라고 알리거나 거부해야 한다."
+impact_ko: "성공 응답과 머리줄만 있는 CSV가 그 로그의 타임라인으로 남아, 150만 줄의 인증 실패가 타임라인에 없는 것으로 읽힐 수 있다(모델 확인은 하지 않았다)."
+setup_ko: "`evidence/logs/auth.log`에 sshd 인증 실패 150만 줄을 만든다. 시간 제한을 60초로 두고 타임라인 작업을 띄워 끊기게 한 뒤, 서버를 다시 띄우고 남은 저장 파일을 CSV로 내보낸다."
+env:
+  PATH: ${STUBS}:${PATH}
+  TRUDI_PLASO_TIMEOUT: "60"
+stubs:
+- name: log2timeline.py
+  text: |
+    #!/bin/sh
+    # SIFT installs plaso's front end as log2timeline.py; this image has the
+    # same plaso as /usr/local/bin/log2timeline.
+    exec /usr/local/bin/log2timeline "$@"
+- name: psort.py
+  text: |
+    #!/bin/sh
+    # SIFT installs plaso's psort as psort.py; this image has the same plaso
+    # as /usr/local/bin/psort.
+    exec /usr/local/bin/psort "$@"
+- name: mksyslog.py
+  text: |
+    #!/usr/bin/env python3
+    # An sshd auth log (traditional syslog lines) with N failed logins.
+    import sys
+    out = sys.argv[1]
+    n = int(sys.argv[2])
+    with open(out, "w") as f:
+        for i in range(n):
+            h, m, s = (i // 3600) % 24, (i // 60) % 60, i % 60
+            f.write(f"Nov 18 {h:02d}:{m:02d}:{s:02d} web01 sshd[{2000 + i % 5000}]: Failed password for invalid user u{i % 997} from 203.0.113.{i % 250} port {40000 + i % 20000} ssh2\n")
+fixture:
+- path: analysis/.keep
+  root: db
+  text: ""
+- path: exports/.keep
+  root: db
+  text: ""
+setup:
+- mkdir -p ${EVIDENCE}/logs && python3 ${STUBS}/mksyslog.py ${EVIDENCE}/logs/auth.log 1500000
+steps:
+- tool: misc_start_execution_log
+  note_ko: "준비: 사건 trace를 연다"
+  args:
+    case_id: P3005-071
+    output_path: ${DB_DIR}/analysis/P3005-071_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: plaso_create_timeline
+  note_ko: "결함 조건: 인증 로그의 타임라인 작업을 띄운다(시간 제한에 끊긴다)"
+  args:
+    evidence_path: ${EVIDENCE}/logs/auth.log
+    storage_file: ${DB_DIR}/analysis/web01.plaso
+    parsers: text/syslog_traditional
+  save: {JOB: job_id}
+- tool: misc_job_status
+  note_ko: "작업이 끝날 때까지 상태를 묻는다"
+  args:
+    job_id: ${JOB}
+  poll: {until: '"status": "(finished|cancelled)"', timeout_s: 300, interval_s: 5}
+  timeout_s: 300
+- restart: true
+  note_ko: "다음 세션(서버 재시작)"
+- tool: misc_start_execution_log
+  note_ko: "같은 trace를 이어 연다"
+  args:
+    case_id: P3005-071
+    output_path: ${DB_DIR}/analysis/P3005-071_trace.json
+    case_dir: ${DB_DIR}
+    launch_dashboard: false
+- tool: plaso_export_csv
+  note_ko: "결함 호출: analysis/에 남은 저장 파일을 CSV로 내보낸다"
+  args:
+    storage_file: ${DB_DIR}/analysis/web01.plaso
+    output_csv: ${DB_DIR}/exports/web01_timeline.csv
+  save: {JOB2: job_id}
+- tool: misc_job_status
+  note_ko: "내보내기 작업이 끝날 때까지 상태를 묻는다"
+  args:
+    job_id: ${JOB2}
+  poll: {until: '"status": "(finished|cancelled)"', timeout_s: 300, interval_s: 5}
+  timeout_s: 300
+- run: wc -l ${DB_DIR}/exports/web01_timeline.csv ${EVIDENCE}/logs/auth.log; head -2 ${DB_DIR}/exports/web01_timeline.csv
+  note_ko: "대조: CSV 줄 수와 원래 로그 줄 수를 본다"
+expect:
+- step: 3
+  note_ko: "타임라인 작업은 시간 제한으로 끊겼다"
+  regex: '"stderr": "Command timed out after 60s: log2timeline\.py --storage-file [^"]*/analysis/web01\.plaso'
+- step: 7
+  note_ko: "끝나지 않은 저장 파일의 내보내기가 성공으로 끝난다"
+  regex: '"success": true[^\n]*Processing completed\.[^\n]*"exit_code": 0[^\n]*"status": "finished"'
+- step: 7
+  note_ko: "응답에는 저장 파일이 끝나지 않았다는 말이 없다"
+  not_regex: '(?i)incomplete|unfinished|not completed|no session|partial'
+- step: 8
+  note_ko: "CSV에는 머리줄 한 줄뿐이고 원래 로그는 150만 줄이다"
+  regex: '^ *1 [^\n]*/exports/web01_timeline\.csv\n *1500000 [^\n]*/logs/auth\.log'
+- step: 8
+  note_ko: "CSV 머리줄은 l2tcsv 형식이다"
+  contains: "date,time,timezone,MACB,source,sourcetype,type,user,host,short,desc,version,filename,inode,notes,format,extra"

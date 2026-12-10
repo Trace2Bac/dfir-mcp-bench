@@ -1,0 +1,72 @@
+# Matrix case P3083-017: manifest_finalize (manifest_finalize.py 154,
+# 172-180) opens the audit log with AuditLog, whose _load_tail and
+# iter_records (audit_log.py 137-140, 196-199) treat a missing file as an
+# empty log, and build_manifest (manifest.py 204) seals whatever it reads.
+# Here the case's audit.jsonl holds three records, but manifest_finalize is
+# given a path with the case id mistyped: it answers success with an
+# ed25519-signed manifest of audit_log_record_count 0, leaf_count 0.
+case_id: P3083-017
+problem: P3083
+server: verdict-dfir
+variant: verdict-dfir-acada5c
+commit: acada5c6b91545639d5a470ba0d92c0e29e73063
+display: multi-call
+level: mcp
+realism: possible
+realism_ko: "`audit_log_path`는 모델이 사건 ID를 이어 붙여 만드는 긴 경로다. 한 글자를 틀리거나 다른 사건 폴더를 가리키는 실수는 있을 수 있다."
+coverage: full
+summary: "With audit_log_path naming a file that does not exist (case id mistyped), manifest_finalize answers success with an ed25519-signed manifest of audit_log_record_count 0 and leaf_count 0, while the case's real audit.jsonl holds three records."
+summary_ko: "`manifest_finalize`에 없는 기록 파일 경로를 주면 오류 없이 기록 0건의 manifest를 만들어 서명한다."
+symptom_ko: "사건 기록에는 세 건이 있다. 사건 ID를 한 글자 틀린 경로로 `manifest_finalize`를 부르자 `audit_log_record_count: 0`, `leaf_count: 0`, `signer_effective: ed25519`인 성공 응답이 나온다."
+expected_ko: "기록 파일이 없으면 봉인을 거부하고 경로를 확인하라고 알려야 한다."
+impact_ko: "사건 폴더에 기록 0건을 봉인한 서명된 manifest가 실제 기록 세 건 옆에 남는다. 응답은 오류 없이 성공이고 건수 0만 실린다. 이 manifest에 `manifest_verify`를 부르면 옆의 기록과 건수가 달라 실패로 나온다(코드 확인, 실행하지 않음)."
+setup_ko: "사건 기록 파일에 세 건을 남긴 뒤, 사건 ID의 한 글자를 틀린 경로로 봉인을 요청했다."
+fixture:
+- path: findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+  root: db
+  dir: true
+steps:
+- tool: audit_append
+  note_ko: "준비: 도구 호출 결과"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: tool_call_output
+    payload:
+      tool: evtx_query
+      tool_call_id: tc-0003
+      output_hash: 3f9a1c0e5b7d2a4c6e8f0a1b3c5d7e9f1a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d
+- tool: audit_append
+  note_ko: "준비: 발견사항 승인"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: finding_approved
+    payload:
+      finding_id: f-A-rdp-logon
+      tool_call_id: tc-0003
+- tool: audit_append
+  note_ko: "준비: 분석 메모"
+  args:
+    path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl
+    kind: agent_message
+    payload:
+      text: RDP logon from 185.220.101.47 confirmed
+- tool: manifest_finalize
+  note_ko: "결함 호출: 사건 ID를 한 글자 틀린 기록 경로로 봉인"
+  args:
+    case_id: 4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64
+    run_id: 01JDR4S7K2M8Q9V3X5Y6Z7A8B9
+    started_at: "2026-11-29T09:00:00Z"
+    audit_log_path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b46/audit.jsonl
+    output_path: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/run.manifest.json
+- run: wc -l < ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/audit.jsonl; ls ${DB_DIR}/findevil/cases
+  note_ko: "실제 기록 줄 수와 사건 폴더 목록"
+expect:
+- step: 4
+  note_ko: "없는 기록으로 0건 manifest를 서명해 성공으로 답한다"
+  regex: '"audit_log_record_count":0,"fallback_reason":null,"leaf_count":0,.*"signer_effective":"ed25519"'
+- step: 5
+  note_ko: "실제 사건 기록에는 세 건이 있고, 틀린 ID의 폴더는 없다"
+  regex: '^3\n4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64\n$'
+- file_contains: ${DB_DIR}/findevil/cases/4b7e2c19-6d3a-4f85-9e21-0c8a5d7f3b64/run.manifest.json
+  text: '"leaves": []'
+  note_ko: "써진 manifest의 leaf 목록이 비어 있다"

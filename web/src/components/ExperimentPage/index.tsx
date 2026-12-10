@@ -244,13 +244,13 @@ function Conditions({data}: {data: ExperimentData}) {
                           .split(/\s+/)
                           .filter(Boolean)
                           .map(p => (
-                            <Link key={p} to={`/patches/${p.replace(/\.patch$/, '')}`} className={styles.link}>
+                            <Link key={p} to={`/patches/${v.server}/${p.replace(/\.patch$/, '')}`} className={styles.link}>
                               <code>{p}</code>
                             </Link>
                           )),
                         ...v.upstream.map(u => (
                           <Link key={u.slug} to={`/patches/${u.slug}`} className={styles.link}>
-                            {u.pr ? `#${u.pr}` : u.slug}
+                            {u.pr ? `#${u.pr}` : u.slug.split('/').pop()}
                           </Link>
                         )),
                       ]

@@ -1,0 +1,58 @@
+# Matrix case P3201-019: case-mcp's case_init takes name, description,
+# case_id, share_wintools and cases_dir (case_mcp/server.py 274-316), but its
+# audit entry is written with params={"name", "description"} only (server.py
+# 343-347). Its result_summary is the whole result (sift_common audit.py
+# 326-329: a dict is kept as it is), so the case id and folder it made are
+# there; whether case_id was given or generated, and share_wintools, are
+# not. Two case_init calls, one with case_id and share_wintools=false and
+# one with neither, leave entries whose params are the same shape. The
+# second case's id is generated from the clock (Valhuntir main.py 1091-1092),
+# so its entries are read back with grep over the cases folder.
+case_id: P3201-019
+problem: P3201
+server: sift-mcp
+variant: sift-mcp-5ef6081
+commit: 5ef6081a35252380ffe5456dca1a5f3355fbe01a
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "사건 번호를 정해 사건을 만드는 것과 번호 없이 만드는 것 모두 흔하다."
+coverage: "partial: case_id and share_wintools are given; cases_dir is not, and wintools is not configured so share_wintools changes nothing in this run"
+coverage_ko: "`case_id`와 `share_wintools`만 주었다. `cases_dir`는 주지 않았고, wintools가 설정되지 않은 환경이라 `share_wintools` 값은 이 실행의 동작을 바꾸지 않았다."
+summary: case_init(name="wks01 intrusion", case_id="INC-2026-0302", share_wintools=false) and case_init(name="wks02 phishing") both leave audit entries whose params are just name and description; the given case_id and share_wintools are not recorded, so the entry of a case made with a chosen id looks like one whose id was generated.
+summary_ko: "`case_id`와 `share_wintools`를 준 `case_init`과 둘 다 주지 않은 `case_init`의 기록 항목은 `params`가 모두 `name`과 `description`뿐이다. 사건 번호를 받았는지 만들었는지와 `share_wintools` 값이 기록에 남지 않는다."
+symptom_ko: "`case_init`은 받은 `case_id`와 `share_wintools`를 기록의 `params`에 적지 않는다. 만들어진 사건 번호와 폴더(`cases_dir` 포함)는 결과 칸에 남지만, 그 번호를 호출이 정했는지 서버가 만들었는지는 알 수 없다."
+expected_ko: "기록의 `params`에는 호출이 받은 인자를 모두 적어야 한다."
+impact_ko: "기록을 검토하는 분석가는 사건 번호가 지정된 것인지 자동으로 붙은 것인지 구분하지 못하고, 기록의 `params`대로 다시 보내면 다른 번호의 사건이 만들어진다. wintools가 설정된 설치에서는 공유를 끄라고 한 호출과 공유가 실패 없이 생략된 호출도 구분하지 못한다(이 실행에서는 wintools가 없어 보이지 않았다)."
+setup_ko: "사건 번호와 `share_wintools=false`를 준 사건 하나와, 둘 다 주지 않은 사건 하나를 차례로 만들었다."
+fixture:
+  - path: .keep
+    text: ""
+steps:
+  - tool: case_init
+    note_ko: "결함 호출: 사건 번호와 `share_wintools`를 주어 사건 만들기"
+    args: {name: "wks01 intrusion", case_id: "INC-2026-0302", share_wintools: false}
+  - tool: case_init
+    note_ko: "비교 호출: 사건 번호 없이 사건 만들기"
+    args: {name: "wks02 phishing"}
+  - tool: run_command
+    note_ko: "확인: 두 사건의 `case_init` 기록 줄 읽기"
+    args:
+      command: [grep, "-rh", "\"tool\": \"case_init\"", "${DB_DIR}/home/cases"]
+      purpose: "Read the case_init audit entries"
+expect:
+  - step: 1
+    note_ko: "첫 사건은 받은 번호 INC-2026-0302로 만들어졌다"
+    regex: '"case_id":\s*"INC-2026-0302"'
+  - step: 2
+    note_ko: "둘째 사건은 서버가 번호를 만들었다"
+    regex: '"case_id":\s*"INC-\d{4}-\d{10}"'
+  - file_regex: ${DB_DIR}/home/cases/INC-2026-0302/audit/case-mcp.jsonl
+    note_ko: "번호를 준 호출의 기록 `params`는 `name`과 `description`뿐이다"
+    pattern: '"tool": "case_init", [^\n]*"params": \{"name": "wks01 intrusion", "description": ""\}, "result_summary"'
+  - step: 3
+    note_ko: "번호를 주지 않은 호출의 기록 `params`도 같은 모양이다"
+    regex: '\\"params\\": \{\\"name\\": \\"wks02 phishing\\", \\"description\\": \\"\\"\}, \\"result_summary\\"'
+  - step: 3
+    note_ko: "두 기록 어디에도 `share_wintools`가 없다"
+    not_contains: "share_wintools"

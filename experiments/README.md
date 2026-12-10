@@ -47,7 +47,7 @@ experiment (EXP-001), with these fields in place of `case`. Numbering:
 | Field | Meaning |
 |---|---|
 | `harness` | `poc` |
-| `poc` | the PoC's case ID, for example `P3075-065` |
+| `poc` | the PoC's case ID, for example `P3201-008` |
 | `questions` | what the test answers, as a case's questions: `id`, `text` (and `text_ko`) and `checks`, the PoC checks (its `expect` entries, counted from 1) that show the defect. A question passes when all of them fail, that is when the defect's scene is gone; those checks are its facts |
 | `normal_checks` | PoC checks of what the tools should still do; `./bench.sh check` fails when one of them fails on any label. They are not scored or shown |
 | `variants`, `scripted_expect` | as for a scripted case: label to variant, and the questions and facts each label must reach |

@@ -22,6 +22,14 @@ pocs/<problem>/<server>/<case-id>/
 of a problem ID is its chapter (`P2049`, `P4192`), and a case ID adds a number
 within the problem (`P4192-010`).
 
+When the matrix moves a case to another problem, the case takes the next
+number of that problem and its folder moves with it. `pocs/case_renames.csv`
+is a copy of the matrix's `problems/_data/case_renames.csv`: each old ID with
+its new one. The page of an old ID (`/pocs/<old ID>`) shows the renamed case.
+Only `case_id` in `result.json` takes the new ID; the rest of a run's record
+(`transcript.json`, `model/`) and the experiments' `results/` keep the ID the
+case had when it ran.
+
 ## poc.yaml
 
 | Field | Meaning |

@@ -2,11 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import YAML from 'yaml';
 import type {LoadContext, Plugin} from '@docusaurus/types';
-import {readPocs, summarizePoc, visible, type PocData} from './poc-data';
+import {readCaseRenames, readPocs, summarizePoc, visible, type PocData} from './poc-data';
 
 // Reads experiments/, cases/, datasets/ and servers/<server>/ (variants,
 // patches) at build time and adds one page per experiment (/experiments/<id>),
-// per case (/cases/<id>), per patch (/patches/<name>) and per PoC
+// per case (/cases/<id>), per patch (/patches/<server>/<name>) and per PoC
 // (/pocs/<case-id>, read in poc-data.ts). The list pages get a short summary of each through global
 // data. Nothing is fetched in the browser.
 
@@ -134,7 +134,7 @@ export type Upstream = {
   mergedAt?: string;
 };
 export type PatchData = {
-  slug: string; // the page path: the patch file name without .patch, or the entry's key
+  slug: string; // the page path under /patches/: <server>/<the patch file name without .patch, or the entry's key>
   name: string; // file name, or the key of a change already upstream
   kind: 'patch' | 'upstream'; // a patch in patches/, or a change already in the upstream server
   server: string;
@@ -212,7 +212,7 @@ function upstreamChanges(root: string, server: string, variant: string): {slug: 
   const meta = YAML.parse(fs.readFileSync(file, 'utf8')) ?? {};
   return Object.entries<any>(meta)
     .filter(([name, m]) => !name.endsWith('.patch') && m?.diff && (m.variants ?? []).map(String).includes(variant))
-    .map(([name, m]) => ({slug: name, pr: m.upstream?.pr != null ? Number(m.upstream.pr) : undefined}));
+    .map(([name, m]) => ({slug: `${server}/${name}`, pr: m.upstream?.pr != null ? Number(m.upstream.pr) : undefined}));
 }
 
 // Same rule as the runner: a review counts only when every question has a verdict.
@@ -667,7 +667,7 @@ function readServerPatches(root: string, server: string, locale: string, experim
     const files = diffFiles(diff);
     const m = meta[name] ?? {};
     return {
-      slug: name.replace(/\.patch$/, ''),
+      slug: `${server}/${name.replace(/\.patch$/, '')}`,
       name,
       kind,
       server,
@@ -730,7 +730,7 @@ function summarize(c: ExperimentData): ExperimentSummary {
 
 export default function benchDataPlugin(
   context: LoadContext,
-): Plugin<{experiments: ExperimentData[]; cases: CaseData[]; patches: PatchData[]; pocs: PocData[]}> {
+): Plugin<{experiments: ExperimentData[]; cases: CaseData[]; patches: PatchData[]; pocs: PocData[]; renames: [string, string][]}> {
   const root = path.resolve(context.siteDir, '..');
   return {
     name: 'bench-data',
@@ -746,6 +746,7 @@ export default function benchDataPlugin(
         path.join(root, 'servers', '*', 'upstream', '*.diff'),
         path.join(root, 'pocs', '**', '*.{json,yaml}'),
         path.join(root, 'manual-pocs', '**', '*.{json,yaml}'),
+        path.join(root, 'pocs', 'case_renames.csv'),
       ];
     },
 
@@ -768,11 +769,11 @@ export default function benchDataPlugin(
         (variant && fs.existsSync(path.join(root, 'servers', server, 'variants', `${variant}.env`))
           ? readVariant(root, '', variant).repo
           : '') || (SERVER_REPOS[server] ?? '');
-      return {experiments, cases, patches: readPatches(root, locale, experiments), pocs: readPocs(root, locale, repo)};
+      return {experiments, cases, patches: readPatches(root, locale, experiments), pocs: readPocs(root, locale, repo), renames: readCaseRenames(root)};
     },
 
     async contentLoaded({content, actions}) {
-      const {experiments, cases, patches, pocs} = content;
+      const {experiments, cases, patches, pocs, renames} = content;
       actions.setGlobalData({
         experiments: experiments.map(summarize),
         cases: cases.map(
@@ -788,9 +789,12 @@ export default function benchDataPlugin(
           ({diff, summary, knownIssues, ...p}): PatchSummary => ({...p, experimentCodes: p.experiments.map(e => e.code)}),
         ),
         pocs: pocs.map(summarizePoc),
+        caseRenames: Object.fromEntries(renames),
       });
+      const pocData = new Map<string, string>();
       for (const p of pocs) {
         const data = await actions.createData(`poc-${p.caseId}.json`, JSON.stringify(p));
+        pocData.set(p.caseId, data);
         actions.addRoute({
           path: `${context.baseUrl}pocs/${p.caseId}`,
           component: '@site/src/components/PocPage',
@@ -798,8 +802,23 @@ export default function benchDataPlugin(
           exact: true,
         });
       }
+      // Old addresses (links in older notes) go on to the current page; see MovedPage.
+      const moved = async (route: string, from: string, targets: {to: string; label: string}[]) => {
+        const data = await actions.createData(`moved-${route.replace(/\//g, '--')}.json`, JSON.stringify({from, targets}));
+        actions.addRoute({
+          path: `${context.baseUrl}${route}`,
+          component: '@site/src/components/MovedPage',
+          modules: {data},
+          exact: true,
+        });
+      };
+      // A renamed case's old ID.
+      for (const [oldId, newId] of renames) {
+        if (!pocData.has(newId) || pocData.has(oldId)) continue;
+        await moved(`pocs/${oldId}`, oldId, [{to: `/pocs/${newId}`, label: newId}]);
+      }
       for (const p of patches) {
-        const data = await actions.createData(`patch-${p.slug}.json`, JSON.stringify(p));
+        const data = await actions.createData(`patch-${p.slug.replace(/\//g, '--')}.json`, JSON.stringify(p));
         actions.addRoute({
           path: `${context.baseUrl}patches/${p.slug}`,
           component: '@site/src/components/PatchPage',
@@ -807,6 +826,14 @@ export default function benchDataPlugin(
           exact: true,
         });
       }
+      // A patch page's address before the server was part of it (/patches/<name>);
+      // a name more than one server uses lists those servers.
+      const byName = new Map<string, {to: string; label: string}[]>();
+      for (const p of patches) {
+        const name = p.slug.split('/').slice(1).join('/');
+        byName.set(name, [...(byName.get(name) ?? []), {to: `/patches/${p.slug}`, label: `${p.server} / ${name}`}]);
+      }
+      for (const [name, targets] of byName) await moved(`patches/${name}`, name, targets);
       for (const c of cases) {
         const data = await actions.createData(`case-${c.id}.json`, JSON.stringify(c));
         actions.addRoute({

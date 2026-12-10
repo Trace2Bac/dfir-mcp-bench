@@ -1,0 +1,64 @@
+# Matrix case P3199-010: exec_stream records the command it ran as
+# " ".join(command_list) (docker_manager.py 82-88), with no quoting, so an
+# argument with a space or an empty argument leaves no boundary in the
+# command history. Every container tool (run_grep here, file_search.py 52)
+# goes through it.
+case_id: P3199-010
+problem: P3199
+server: mcp-dfir
+variant: mcp-dfir-305fcad
+commit: 305fcadb784f4f3e80cc8f8287b0ea57a007f8a5
+display: multi-call
+level: mcp
+realism: common
+realism_ko: "Windows 증거의 경로에는 `Program Files`, `User Data`처럼 공백이 흔하고, grep 패턴도 여러 낱말로 된 문구가 보통이다. 모델은 이런 인자를 그대로 넘긴다."
+coverage: "partial: shown with run_grep; the other container tools share exec_stream and are not run"
+coverage_ko: "컨테이너 명령 도구는 모두 같은 `exec_stream`을 거치지만, PoC는 `run_grep`으로만 보였다."
+summary: run_grep with the pattern "Initialization Sequence Completed" over "/evidence/Program Files/OpenVPN/log" and run_grep with the same words as six separate arguments are recorded with the same command string, though the first found the line and the second failed with exit code 2; an empty pattern is recorded as two spaces.
+summary_ko: "공백이 든 패턴과 경로로 부른 grep과, 같은 낱말을 따로따로 넘긴 grep이 기록에 똑같은 명령 문자열로 남는다. 앞의 것은 일치를 찾았고 뒤의 것은 종료 코드 2로 실패했다. 빈 패턴은 공백 두 칸으로만 남는다."
+symptom_ko: "`get_command_history`의 1번과 3번 `command`가 `grep -r Initialization Sequence Completed /evidence/Program Files/OpenVPN/log`로 같다. 1번은 종료 코드 0, 3번은 2다. 빈 패턴을 준 2번은 `grep -c  /evidence/...`처럼 공백 두 칸만 남는다."
+expected_ko: "실행한 인자 목록을 경계가 남는 형태(목록 그대로, 또는 셸 따옴표 처리)로 기록해야 한다."
+impact_ko: "기록만 보고는 어떤 인자로 무엇을 찾았는지 되짚을 수 없다. 같은 명령 문자열로 남은 두 실행은 종료 코드(0과 2)만 다르고, 어느 실행이 인자를 어떻게 나눠 받았기에 결과가 달랐는지는 기록에 없다. 기록의 문자열을 공백으로 나눠 다시 실행하면 종료 코드 2로 끝난 쪽의 명령이 된다."
+setup_ko: "Windows 노트북 사본의 `Program Files/OpenVPN/log/client.log`에 VPN 접속 로그를 두었다. 공백이 든 문구와 경로로 grep하고, 빈 패턴으로 줄 수를 세고, 같은 낱말을 따로 넘긴 grep을 차례로 불렀다."
+fixture:
+  - path: Program Files/OpenVPN/log/client.log
+    text: |
+      2026-03-14 01:12:40 OpenVPN 2.6.9 [git:v2.6.9/6640a10bf6d84eee] Windows-MSVC [SSL (OpenSSL)] [LZO] [LZ4] [PKCS11] [AEAD] [DCO] built on Feb 13 2026
+      2026-03-14 01:12:40 TCP/UDP: Preserving recently used remote address: [AF_INET]198.51.100.23:1194
+      2026-03-14 01:12:41 [vpn.example-corp.net] Peer Connection Initiated with [AF_INET]198.51.100.23:1194
+      2026-03-14 01:12:43 Initialization Sequence Completed
+      2026-03-14 03:40:02 SIGTERM[hard,] received, process exiting
+steps:
+  - tool: run_grep
+    note_ko: "결함 호출: 공백이 든 문구를 공백이 든 경로에서 찾기"
+    args:
+      arguments: ["-r", "Initialization Sequence Completed", "/evidence/Program Files/OpenVPN/log"]
+  - tool: run_grep
+    note_ko: "결함 호출: 빈 패턴으로 줄 수 세기"
+    args:
+      arguments: ["-c", "", "/evidence/Program Files/OpenVPN/log/client.log"]
+  - tool: run_grep
+    note_ko: "비교 호출: 같은 낱말을 따로따로 넘기기(기록 문자열을 공백으로 다시 나눈 것과 같다)"
+    args:
+      arguments: ["-r", "Initialization", "Sequence", "Completed", "/evidence/Program", "Files/OpenVPN/log"]
+  - tool: get_command_history
+    note_ko: "확인: 세 실행이 어떻게 기록됐는지 보기"
+  - tool: get_command_result
+    note_ko: "확인: 1번 결과"
+    args: {command_number: 1, head: null, head_bytes: null, tail: null, tail_bytes: null, regex: null}
+expect:
+  - step: 1
+    note_ko: "1번은 종료 코드 0으로 끝난다"
+    regex: '"exit_code": 0'
+  - step: 3
+    note_ko: "3번은 파일을 찾지 못해 종료 코드 2로 끝난다"
+    regex: '"exit_code": 2'
+  - step: 4
+    note_ko: "1번과 3번의 명령 문자열이 똑같다"
+    regex: '"number": 1,\s*"command": "(grep -r Initialization Sequence Completed /evidence/Program Files/OpenVPN/log)"[\s\S]*"number": 3,\s*"command": "\1"'
+  - step: 4
+    note_ko: "빈 패턴은 공백 두 칸으로만 남는다"
+    contains: '"command": "grep -c  /evidence/Program Files/OpenVPN/log/client.log"'
+  - step: 5
+    note_ko: "1번은 실제로 줄을 찾았다"
+    contains: "client.log:2026-03-14 01:12:43 Initialization Sequence Completed"

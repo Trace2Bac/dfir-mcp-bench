@@ -1,0 +1,118 @@
+# Matrix case P3088-062: TimelineAnalysisWorkflow.CreateSuperTimelineAsync
+# (TimelineAnalysisWorkflow.cs 56-70) passes the storage file to
+# TimelineToolkit.Log2TimelineAsync (TimelineToolkit.cs 27-59) without
+# looking at whether it exists; log2timeline then appends to it (the
+# toolkit's own comment says so). FinalizeAsync (473-500) reports pinfo's
+# total for the whole file as TotalEventsInStorage and in the message
+# ("N event(s) collected"), and exports every event in it.
+# The SDK reference's examples use one fixed storage name
+# (/cases/host.plaso, docs/Camel.core.md 130, 519, 760). Here two hosts'
+# filesystem bodyfiles (fls -m format) are turned into timelines one after
+# the other with the same storage file, as a model following the examples
+# would. ws01 has 2 files, ws02 has 1.
+# Camel runs in SSH mode (variant camel-63f4cb2-ssh, set up as P4151-001
+# does, on port 22), so log2timeline runs on the SIFT host as its own user
+# in that user's home folder. (In local mode Camel runs log2timeline in
+# /usr/bin, LocalEnvironment.cs 106-109, where a user other than root cannot
+# write plaso's log file, and the warning plaso logs on appending then ends
+# the run with a PermissionError; run as root, local mode appends the same
+# way.) The storage file is /cases/host.plaso, the name in the examples.
+case_id: P3088-062
+problem: P3088
+server: camel
+variant: camel-63f4cb2-ssh
+commit: 63f4cb2e26a2469a35f847bee607516cf6184e91
+display: multi-call
+level: mcp
+run_as: root
+realism: common
+realism_ko: "사건 폴더마다 넣는 절차 파일 `src/Camel.CLI/CaseTemplate/CLAUDE.md` 246줄과 SDK 문서의 예시가 저장 파일 이름을 `/cases/host.plaso` 하나로 쓴다. 같은 SIFT 호스트에서 다음 사건이나 다음 호스트를 볼 때 앞서 만든 같은 이름의 파일이 남아 있다."
+coverage: "partial: a storage file left by an earlier input is shown; one left by a failed Log2TimelineAsync is not run"
+coverage_ko: "앞 입력이 남긴 저장 파일만 보였다. 실패한 `Log2TimelineAsync`가 남긴 저장 파일은 돌리지 않았다."
+summary: >-
+  CreateSuperTimelineAsync on ws02's bodyfile with the storage file
+  already used for ws01 reports ws01's events as collected from ws02: the
+  message and TotalEventsInStorage count both hosts' events, and Events
+  holds ws01's files next to ws02's.
+summary_ko: "ws01 타임라인을 만든 저장 파일로 ws02 타임라인을 만들었더니, 결과가 ws01의 사건까지 이번에 모은 것으로 보고했다. 내보낸 사건에도 ws01 파일이 섞였다."
+symptom_ko: "`CreateSuperTimelineAsync(ws02.body, host.plaso)`는 이미 ws01로 만든 `host.plaso`에 이어 쓴다. 메시지와 `TotalEventsInStorage`는 두 호스트의 사건 수를 합친 18을 싣고(ws01만일 때 11), `Events`에는 ws02의 `invoice.pdf.exe` 옆에 ws01의 `notes.txt`, `backup.zip`이 있다. 저장 파일에 앞 내용이 있었다는 말은 없다."
+expected_ko: "저장 파일이 이미 있으면 거부하거나 새 이름을 쓰고, 이어 쓸 때는 그 사실과 이번 입력에서 나온 사건 수를 따로 보고해야 한다."
+impact_ko: "결과만 보면 ws01의 파일 활동이 ws02의 타임라인에 들어 있고 이번 입력에서 모은 사건 수도 실제(7)보다 많은 18로 적혀 있어, 모델이 ws01의 활동을 ws02의 것으로 읽을 수 있다(추론)."
+setup_ko: "Camel을 SSH 모드로 띄우고 같은 컨테이너의 OpenSSH를 SIFT 호스트로 썼다. 두 업무용 PC(ws01, ws02)의 파일 시스템 bodyfile을 두고, SDK 예시의 이름 `/cases/host.plaso`로 차례로 타임라인을 만들었다. 비밀번호는 지어낸 값이다."
+server_command: "/opt/dotnet9/dotnet /opt/camel/src/Camel.CLI/bin/Release/net9.0/Camel.CLI.dll server --ssh --case-dir ${DB_DIR}"
+setup:
+  - "useradd -m -s /bin/bash sansforensics && echo 'sansforensics:Wint3r-Harbor-77' | chpasswd"
+  - "mkdir -p /run/sshd && ssh-keygen -q -t ed25519 -N '' -f ${STUBS}/sift_host_key"
+  - "chmod 755 ${TMP} && mkdir -p /cases && chown sansforensics: /cases"
+  - "python3 ${STUBS}/configure.py /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json && chmod 600 /opt/camel/src/Camel.CLI/bin/Release/net9.0/appsettings.json"
+stubs:
+  - name: sshd_config
+    text: |
+      # The SIFT workstation stand-in: OpenSSH on 127.0.0.1:22, password login.
+      Port 22
+      ListenAddress 127.0.0.1
+      HostKey ${STUBS}/sift_host_key
+      PasswordAuthentication yes
+      KbdInteractiveAuthentication no
+      UsePAM no
+      PermitRootLogin no
+      PidFile ${TMP}/sshd.pid
+  - name: configure.py
+    text: |
+      # The analyst's step 2 of Camel's README: set the SIFT environment and its
+      # SSH login in appsettings.json (here the stand-in on 127.0.0.1:22).
+      import json, sys
+      p = sys.argv[1]
+      c = json.load(open(p, encoding="utf-8-sig"))
+      c["SIFT"].update({"Environment": "Ssh", "Host": "127.0.0.1", "Port": 22,
+                        "User": "sansforensics", "Password": "Wint3r-Harbor-77"})
+      json.dump(c, open(p, "w"), indent=2)
+services:
+  - name: sshd
+    text: |
+      #!/bin/sh
+      exec /usr/sbin/sshd -D -e -f ${STUBS}/sshd_config
+    ready_port: 22
+fixture:
+  - path: ws01/ws01.body
+    text: |
+      0|/Users/jkim/Documents/notes.txt|1042-128-1|r/rrwxrwxrwx|0|0|5120|1741939200|1741939200|1741939200|1741939200
+      0|/Users/jkim/Desktop/backup.zip|1077-128-1|r/rrwxrwxrwx|0|0|884736|1741942800|1741942800|1741942800|1741942800
+  - path: ws02/ws02.body
+    text: |
+      0|/Users/mlee/Downloads/invoice.pdf.exe|2210-128-1|r/rrwxrwxrwx|0|0|241664|1741960800|1741960800|1741960800|1741960800
+steps:
+  - tool: Execute
+    note_ko: "ws01의 타임라인을 만든다"
+    timeout_s: 900
+    args:
+      script: |
+        const t = await TimelineAnalysisWorkflow.CreateSuperTimelineAsync("${EVIDENCE}/ws01/ws01.body", "/cases/host.plaso");
+        log(t.Message);
+        log("total=" + t.Result.TotalEventsInStorage + " files=" + [...new Set(t.Result.Events.map(e => e.Filename || e.DisplayName))].sort().join(","));
+  - tool: Execute
+    note_ko: "결함 호출: 같은 저장 파일 이름으로 ws02의 타임라인을 만든다"
+    timeout_s: 900
+    args:
+      script: |
+        const t = await TimelineAnalysisWorkflow.CreateSuperTimelineAsync("${EVIDENCE}/ws02/ws02.body", "/cases/host.plaso");
+        log(t.Message);
+        log("total=" + t.Result.TotalEventsInStorage + " files=" + [...new Set(t.Result.Events.map(e => e.Filename || e.DisplayName))].sort().join(","));
+  - run: "ls -l /cases; grep -h -a 'Appending to an already existing storage file' /home/sansforensics/log2timeline-*.log.gz 2>/dev/null; for f in /home/sansforensics/log2timeline-*.log.gz; do zcat $f | grep -o 'Appending to an already existing storage file.'; done"
+    note_ko: "SIFT 호스트의 저장 파일과 log2timeline 자체 로그의 경고"
+expect:
+  - step: 1
+    note_ko: "ws01 결과는 ws01 파일 두 개다"
+    regex: 'total=(\d+) files=/Users/jkim/Desktop/backup\.zip,/Users/jkim/Documents/notes\.txt,[^,\n]*/ws01/ws01\.body\n'
+  - step: 2
+    note_ko: "ws02 결과의 메시지는 앞 사건까지 합친 수를 이번에 모은 것으로 적는다"
+    regex: 'Built timeline \x27/cases/host\.plaso\x27: 18 event\(s\) collected\.'
+  - step: 2
+    note_ko: "ws02 결과의 `Events`에 ws01의 파일이 섞인다"
+    regex: 'total=18 files=/Users/jkim/Desktop/backup\.zip,/Users/jkim/Documents/notes\.txt,/Users/mlee/Downloads/invoice\.pdf\.exe,'
+  - step: 2
+    note_ko: "앞 내용에 이어 썼다는 말이 응답에 없다"
+    not_regex: '(?i)append|existing|already'
+  - step: 3
+    note_ko: "log2timeline은 자기 로그에만 이어 쓴다는 경고를 남겼다"
+    contains: "Appending to an already existing storage file."

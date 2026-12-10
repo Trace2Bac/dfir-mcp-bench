@@ -100,7 +100,7 @@ function Select({
 }
 
 export default function Pocs() {
-  const {pocs} = usePluginData('bench-data') as {pocs: PocSummary[]};
+  const {pocs, caseRenames} = usePluginData('bench-data') as {pocs: PocSummary[]; caseRenames: Record<string, string>};
   const {i18n} = useDocusaurusContext();
   const problemName = (id: string) => (i18n.currentLocale === 'en' ? '' : (names[id] ?? ''));
   const history = useHistory();
@@ -130,7 +130,9 @@ export default function Pocs() {
   const filtered = shown.length !== all.length;
 
   // The case in the URL; on a wide screen with none, the first one shown.
-  const fromUrl = isBrowser ? new URLSearchParams(location.search).get('case') : null;
+  // A renamed case's old ID shows the case under its new ID.
+  const asked = isBrowser ? new URLSearchParams(location.search).get('case') : null;
+  const fromUrl = asked ? (caseRenames[asked] ?? asked) : null;
   const selected = fromUrl && all.some(p => p.caseId === fromUrl) ? fromUrl : null;
   const current = selected ?? (wide ? (shown[0]?.caseId ?? null) : null);
 

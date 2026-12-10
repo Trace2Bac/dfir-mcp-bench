@@ -1,0 +1,103 @@
+# Matrix case P1029-024: mount_evidence sets investigationState.evidenceType
+# to pcap for a capture and returns early (server.ts 1625-1641); only the
+# disk success branch calls methodology.setEvidenceType (server.ts
+# 1750-1752). The methodology tracker keeps "unknown", so its baseline is the
+# Windows disk one (methodology.ts 437-449): remaining_steps lists
+# parse_prefetch and the rest, and in TRIAGE it suggests list_directory.
+# Here a real HTTP capture is mounted, verify_integrity and list_partitions
+# fail on it as they must, and suggest_next_action is asked. The memory side
+# (vol windows.info) is not shown: vol is in /usr/local/bin, ahead of any
+# stand-in on the server's PATH.
+case_id: P1029-024
+problem: P1029
+server: sift-kernel
+variant: sift-kernel-ea51bec
+commit: ea51bec90d4cb543e4aa6063af6e85ae3e4d9396
+display: multi-call
+level: mcp
+realism: common
+realism_ko: 네트워크 사건에서 패킷 캡처만 받아 분석하는 일은 흔하고, 서버도 캡처를 `mount_evidence`로 열게 되어 있다.
+coverage: 'partial: the memory-dump branch is not shown (vol cannot be replaced by a stand-in: /usr/local/bin comes first on the server''s PATH)'
+coverage_ko: 메모리 덤프 쪽은 보이지 않았다. `vol`이 서버 PATH 맨 앞의 `/usr/local/bin`에 있어 대역으로 바꿀 수 없다.
+summary: A pcap is mounted as evidence_type pcap, but suggest_next_action then suggests list_directory and remaining_steps lists the Windows disk baseline (parse_prefetch, parse_amcache, ...) with no network tool.
+summary_ko: 패킷 캡처를 연결했는데 다음 행동 권고는 디스크 목록 조회와 Windows 디스크 기준선을 내놓는다.
+symptom_ko: '연결 응답은 `evidence_type: pcap`이다. `suggest_next_action`은 `list_directory`를 권하고 `remaining_steps`에 `parse_prefetch`, `parse_amcache` 같은 Windows 디스크 기준선 18개를 보인다. `parse_pcap_summary` 같은 네트워크 도구는 없다.'
+expected_ko: 캡처와 메모리 덤프를 연결할 때도 진척 관리에 증거 유형을 넘겨 그 유형의 기준선을 써야 한다.
+impact_ko: '모델은 캡처 파일에 디스크 도구를 부르라는 권고를 받고, 남은 작업 목록이 캡처 분석과 맞지 않는다. 범위 수치가 디스크 범주로 계산되는 것은 코드로 확인했다.'
+setup_ko: HTTP 요청 여섯 건이 든 패킷 캡처 하나를 연결하고 서버 권고를 따라 검증과 파티션 조회를 거친 뒤 다음 행동을 묻는다.
+fixture:
+  - path: web.pcap
+    # libpcap capture (Ethernet, 30 frames) from 10.20.4.17 on 2025-11-24, the
+    # capture of P4093-018: six HTTP/1.1 requests with their handshakes and 200
+    # responses, the last two GET /v2/ping?id=WS-0417 and POST
+    # /v2/upload/WS-0417.zip (update-check.net, 198.51.100.44).
+    base64: |
+      1MOyoQIABAAAAAAAAAAAAP//AAABAAAAkB4kaQAAAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABvfjChQEEV241w7C
+      lQBQAAAD6AAAAABQAvrwqzgAAJAeJGnoAwAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAb341241w4KFAQRAFDClQAA
+      E4gAAAPpUBL68JefAACQHiRp0AcAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAG9+MKFAQRXbjXDsKVAFAAAAPpAAAT
+      iVAQ+vCXoAAAkB4kabgLAACjAAAAowAAAABQVoobLAAMKaoB8wgARQAAlQABQABABvd2ChQEEV241w7ClQBQAAAD6QAAE4lQGPrw
+      olMAAEdFVCAvIEhUVFAvMS4xDQpIb3N0OiB3d3cuZXhhbXBsZS5jb20NClVzZXItQWdlbnQ6IE1vemlsbGEvNS4wIChXaW5kb3dz
+      IE5UIDEwLjA7IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KDQqQHiRpoA8AAFwAAABcAAAAAFBWihssAAwpqgHzCABFAABOAAFA
+      AEAG971duNcOChQEEQBQwpUAABOJAAAEVlAY+vDoBgAASFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQq1HiRp
+      AAAAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAG9+MKFAQRXbjXDsKWAFAAAYqIAAAAAFAC+vAklgAAtR4kaegDAAA2
+      AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABvfjXbjXDgoUBBEAUMKWAAATiAABiolQEvrwEP0AALUeJGnQBwAANgAAADYA
+      AAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAb34woUBBFduNcOwpYAUAABiokAABOJUBD68BD+AAC1HiRpuAsAAK4AAACuAAAAAFBW
+      ihssAAwpqgHzCABFAACgAAFAAEAG92sKFAQRXbjXDsKWAFAAAYqJAAATiVAY+vAHZwAAR0VUIC9mYXZpY29uLmljbyBIVFRQLzEu
+      MQ0KSG9zdDogd3d3LmV4YW1wbGUuY29tDQpVc2VyLUFnZW50OiBNb3ppbGxhLzUuMCAoV2luZG93cyBOVCAxMC4wOyBXaW42NDsg
+      eDY0KQ0KQWNjZXB0OiAqLyoNCg0KtR4kaaAPAABcAAAAXAAAAABQVoobLAAMKaoB8wgARQAATgABQABABve9XbjXDgoUBBEAUMKW
+      AAATiQABiwFQGPrwYVkAAEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDANCg0K2h4kaQAAAAA2AAAANgAAAABQVoob
+      LAAMKaoB8wgARQAAKAABQABABpQAChQEEZdlAUXClwBQAAMRKAAAAABQAvrwOhAAANoeJGnoAwAANgAAADYAAAAAUFaKGywADCmq
+      AfMIAEUAACgAAUAAQAaUAJdlAUUKFAQRAFDClwAAE4gAAxEpUBL68CZ3AADaHiRp0AcAADYAAAA2AAAAAFBWihssAAwpqgHzCABF
+      AAAoAAFAAEAGlAAKFAQRl2UBRcKXAFAAAxEpAAATiVAQ+vAmeAAA2h4kabgLAADHAAAAxwAAAABQVoobLAAMKaoB8wgARQAAuQAB
+      QABABpNvChQEEZdlAUXClwBQAAMRKQAAE4lQGPrwAVsAAEdFVCAvbnBtL2pxdWVyeUAzLjcuMS9kaXN0L2pxdWVyeS5taW4uanMg
+      SFRUUC8xLjENCkhvc3Q6IGNkbi5qc2RlbGl2ci5uZXQNClVzZXItQWdlbnQ6IE1vemlsbGEvNS4wIChXaW5kb3dzIE5UIDEwLjA7
+      IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KDQraHiRpoA8AAFwAAABcAAAAAFBWihssAAwpqgHzCABFAABOAAFAAEAGk9qXZQFF
+      ChQEEQBQwpcAABOJAAMRulAY+vB2ugAASFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQr/HiRpAAAAADYAAAA2
+      AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGMFUKFAQRjFJwA8KYAFAABJfIAAAAAFAC+vBPwgAA/x4kaegDAAA2AAAANgAAAABQ
+      VoobLAAMKaoB8wgARQAAKAABQABABjBVjFJwAwoUBBEAUMKYAAATiAAEl8lQEvrwPCkAAP8eJGnQBwAANgAAADYAAAAAUFaKGywA
+      DCmqAfMIAEUAACgAAUAAQAYwVQoUBBGMUnADwpgAUAAEl8kAABOJUBD68DwqAAD/HiRpuAsAAKMAAACjAAAAAFBWihssAAwpqgHz
+      CABFAACVAAFAAEAGL+gKFAQRjFJwA8KYAFAABJfJAAATiVAY+vCMegAAR0VUIC9sb2dpbiBIVFRQLzEuMQ0KSG9zdDogZ2l0aHVi
+      LmNvbQ0KVXNlci1BZ2VudDogTW96aWxsYS81LjAgKFdpbmRvd3MgTlQgMTAuMDsgV2luNjQ7IHg2NCkNCkFjY2VwdDogKi8qDQoN
+      Cv8eJGmgDwAAXAAAAFwAAAAAUFaKGywADCmqAfMIAEUAAE4AAUAAQAYwL4xScAMKFAQRAFDCmAAAE4kABJg2UBj68IyQAABIVFRQ
+      LzEuMSAyMDAgT0sNCkNvbnRlbnQtTGVuZ3RoOiAwDQoNCiQfJGkAAAAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAYC
+      SwoUBBHGM2QswpkAUAAGHmgAAAAAUAL68JsVAAAkHyRp6AMAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGAkvGM2Qs
+      ChQEEQBQwpkAABOIAAYeaVAS+vCHfAAAJB8kadAHAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABgJLChQEEcYzZCzC
+      mQBQAAYeaQAAE4lQEPrwh30AACQfJGm4CwAAtgAAALYAAAAAUFaKGywADCmqAfMIAEUAAKgAAUAAQAYBywoUBBHGM2QswpkAUAAG
+      HmkAABOJUBj68JhpAABHRVQgL3YyL3Bpbmc/aWQ9V1MtMDQxNyBIVFRQLzEuMQ0KSG9zdDogdXBkYXRlLWNoZWNrLm5ldA0KVXNl
+      ci1BZ2VudDogTW96aWxsYS81LjAgKFdpbmRvd3MgTlQgMTAuMDsgV2luNjQ7IHg2NCkNCkFjY2VwdDogKi8qDQoNCiQfJGmgDwAA
+      XAAAAFwAAAAAUFaKGywADCmqAfMIAEUAAE4AAUAAQAYCJcYzZCwKFAQRAFDCmQAAE4kABh7pUBj68NfQAABIVFRQLzEuMSAyMDAg
+      T0sNCkNvbnRlbnQtTGVuZ3RoOiAwDQoNCkkfJGkAAAAANgAAADYAAAAAUFaKGywADCmqAfMIAEUAACgAAUAAQAYCSwoUBBHGM2Qs
+      wpoAUAAHpQgAAAAAUAL68BRzAABJHyRp6AMAADYAAAA2AAAAAFBWihssAAwpqgHzCABFAAAoAAFAAEAGAkvGM2QsChQEEQBQwpoA
+      ABOIAAelCVAS+vAA2gAASR8kadAHAAA2AAAANgAAAABQVoobLAAMKaoB8wgARQAAKAABQABABgJLChQEEcYzZCzCmgBQAAelCQAA
+      E4lQEPrwANsAAEkfJGm4CwAALQEAAC0BAAAAUFaKGywADCmqAfMIAEUAAR8AAUAAQAYBVAoUBBHGM2QswpoAUAAHpQkAABOJUBj6
+      8KXrAABQT1NUIC92Mi91cGxvYWQvV1MtMDQxNy56aXAgSFRUUC8xLjENCkhvc3Q6IHVwZGF0ZS1jaGVjay5uZXQNClVzZXItQWdl
+      bnQ6IE1vemlsbGEvNS4wIChXaW5kb3dzIE5UIDEwLjA7IFdpbjY0OyB4NjQpDQpBY2NlcHQ6ICovKg0KQ29udGVudC1UeXBlOiBh
+      cHBsaWNhdGlvbi96aXANCkNvbnRlbnQtTGVuZ3RoOiA2NA0KDQpQSwMEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASR8kaaAPAABcAAAAXAAAAABQVoobLAAMKaoB8wgARQAATgABQABABgIlxjNkLAoU
+      BBEAUMKaAAATiQAHpgBQGPrwULcAAEhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDANCg0K
+steps:
+- tool: mount_evidence
+  note_ko: 패킷 캡처 연결
+  args:
+    image_path: ${EVIDENCE}/web.pcap
+- tool: verify_integrity
+  note_ko: 권고된 무결성 확인(캡처라 실패)
+- tool: acquisition
+  note_ko: 권고된 파티션 조회(캡처라 실패)
+  args:
+    operation: list_partitions
+- tool: suggest_next_action
+  note_ko: '결함 확인: 다음 행동 권고'
+expect:
+- step: 1
+  note_ko: 응답은 캡처로 분류했다
+  contains: '"evidence_type":"pcap"'
+- step: 4
+  note_ko: 디스크 목록 조회를 권한다
+  contains: '"suggestion":{"tool":"list_directory"'
+- step: 4
+  note_ko: 남은 작업은 Windows 디스크 기준선이다
+  regex: '"remaining_steps":\{"count":18,"tools":\["parse_prefetch","parse_amcache"'
+- step: 4
+  note_ko: 남은 작업에 네트워크 도구가 없다
+  not_regex: '"remaining_steps":\{[^}]*parse_pcap_summary'

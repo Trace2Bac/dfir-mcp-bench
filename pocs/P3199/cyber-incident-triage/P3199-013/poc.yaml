@@ -1,0 +1,279 @@
+# Matrix case P3199-013, with P3106-007 gathered into it (one shape: the
+# server log records the KAPE command it runs as ' '.join(cmd), one unquoted
+# string, so with a space in the evidence path the record does not keep the
+# argument boundaries). analyze_registry (execute_registry_module) and
+# analyze_lnk_files (execute_lnk_module) on folders under 'HR LT14/Triage
+# Output' are shown.
+#
+# --- P3199-013 (representative) ---
+# Matrix case P3199-013: execute_registry_module logs the KAPE command it runs
+# with ' '.join(cmd) (handlers/registry_forensics_handler.py 364), so with a
+# space in the hive's folder the server log loses the argument boundaries. The
+# server log (forensic_output/logs/mcp_server_<start time>.log) is the only
+# record of this command (analyze_registry writes no kape_operations.log
+# entry); a run step prints its line.
+# Evidence: SAM and SECURITY in a triage collection folder with spaces in its
+# name, from regipy's test data (mkorman90/regipy at c6de929, regipy_tests/data/<name>.xz), real Windows hives, kept xz-compressed as in regipy and decompressed in setup.
+# The variant puts a stand-in for kape.exe where the config names it
+# (Tools/kape_binaries/kape.exe; KAPE is Windows-only): it runs RECmd_<batch>
+# modules as KAPE runs RECmd's batch mode, writes RECmd's batch CSV and exits 0,
+# and fails any other module with exit code 1.
+#
+# --- P3106-007 (analyze_lnk_files) ---
+# Matrix case P3106-007: execute_lnk_module logs the KAPE command it is about
+# to run with ' '.join(command) (handlers/lnk_forensics_handler.py 447), so
+# with a space in the folder's path the server log loses the argument
+# boundaries. The line is written before KAPE starts (451); a run step prints
+# it from the server log, the only record of this command. A collection
+# folder outside any image is taken as it is (lnk_forensics_handler.py 134-162,
+# 310-313), so --msource is that folder.
+# Evidence: a user's Recent folder in a triage collection folder with spaces
+# in its name, holding two shell links written for this PoC in MS-SHLLINK
+# format (ShellLinkHeader with HasLinkInfo, LinkInfo with a VolumeID and an
+# ANSI LocalBasePath; ciit2_work/mklnk.py).
+# The variant puts a stand-in for kape.exe where the config names it
+# (Tools/kape_binaries/kape.exe; KAPE is Windows-only): it runs RECmd_<batch>
+# modules as KAPE runs RECmd's batch mode, writes RECmd's batch CSV and exits 0,
+# and fails any other module with exit code 1.
+# analyze_lnk_files runs KAPE's LECmd module, which the stand-in does not
+# stand in: the KAPE run itself fails with exit code 1. The logged line does
+# not depend on KAPE; it is the line KAPE would be started with on Windows.
+case_id: P3199-013
+problem: P3199
+server: cyber-incident-triage
+variant: cyber-incident-triage-39e8509-kape-stub
+commit: 39e85090231cf0c9b7edcb1700d169372e50d8b1
+display: multi-call
+level: mcp
+realism: common
+realism_ko: 수집본 폴더 이름(`HR LT14`, `Triage Output`)에 공백이 있는 일은 흔하다. kape.exe는 Windows 전용이라 RECmd 배치 출력을 흉내 내는 대역을 썼다.
+coverage: "partial: the logged command lines of analyze_registry and analyze_lnk_files are shown; the LNK analysis itself is not completed, since the KAPE stand-in does not stand in LECmd"
+coverage_ko: "두 도구가 서버 기록에 남긴 명령 줄을 보였다. KAPE 대역이 LECmd 모듈을 흉내 내지 않아 이 PoC에서 LNK 분석 자체는 실패한다. LNK 쪽 기록 줄은 KAPE를 띄우기 전에 적혀 그 실패와 관계없다."
+summary: "analyze_registry on a SAM hive and analyze_lnk_files on a Recent folder, both under '.../HR LT14/Triage Output/...', make the server log record each KAPE command as one unquoted string ('... --msource .../HR LT14/Triage Output/... --mdest ...'), so the record does not show which words were one argument."
+summary_ko: "공백이 든 경로의 SAM 하이브를 레지스트리 분석하고 최근 문서 폴더를 LNK 분석하면, 서버 기록에 두 KAPE 명령이 따옴표 없이 이어 적혀 어디까지가 한 인자인지 알 수 없다."
+symptom_ko: "레지스트리 분석은 `Status: SUCCESS`로 끝나고 서버 기록에는 `Executing KAPE: .../kape.exe --msource /.../evidence/HR LT14/Triage Output/C/Windows/System32/config --mdest ... --module RECmd_DFIRBatch --mef csv`가 남는다. LNK 분석의 기록에는 `Executing KAPE command: .../kape.exe --msource /.../evidence/HR LT14/Triage Output/C/Users/jpark/AppData/Roaming/Microsoft/Windows/Recent --mdest ... --module LECmd --mflush`가 남는다. 두 줄 모두 공백이 든 경로에 따옴표나 구분이 없다."
+expected_ko: "실제 실행한 인자를 경계가 남는 꼴(`shlex.join`이나 인자 목록)로 기록해야 한다."
+impact_ko: "기록의 명령 줄을 그대로 셸에 붙여 다시 실행하면 `--msource .../HR`처럼 잘린 인자로 실행될 수 있다. 명령 줄만으로는 `--msource` 값이 어디까지인지 정해지지 않는다(같은 로그의 `Tool called` 줄에 받은 경로가 따옴표와 함께 남아 있어 그 줄과 맞춰 보면 가릴 수 있다)."
+setup_ko: "트리아지 수집본 폴더 `HR LT14/Triage Output` 아래의 SAM 하이브를 `dfir_batch` 모듈로, 사용자 `jpark`의 `Recent` 폴더(바로 가기 파일 두 개)를 `lnk_all` 모듈로 분석했다. 하이브는 정상이다. kape.exe 자리에는 Windows 전용 KAPE 대신 RECmd 배치 CSV를 쓰는 대역을 두었는데, 대역은 LECmd 모듈을 흉내 내지 않는다."
+fixture:
+- root: outside
+  path: SAM.xz
+  base64: |
+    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
+    2rHEZ/sCAAAAAARZWg==
+- root: outside
+  path: SECURITY.xz
+  base64: |
+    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
+- path: HR LT14/Triage Output/C/Users/jpark/AppData/Roaming/Microsoft/Windows/Recent/Q3 payroll.xlsx.lnk
+  base64: |
+    TAAAAAEUAgAAAAAAwAAAAAAAAEYCAAAAIAAAAICUUtPEVNwBgJRS08RU3AGAlFLTxFTcAVW8AAAA
+    AAAAAQAAAAAAAAAAAAAAAAAAAFcAAAAcAAAAAQAAABwAAAAtAAAAAAAAAFYAAAARAAAAAwAAAD0r
+    GlwQAAAAAEM6XFVzZXJzXGpwYXJrXERvY3VtZW50c1xRMyBwYXlyb2xsLnhsc3gAAAAAAAA=
+  mtime: '2025-11-13T17:42:05Z'
+- path: HR LT14/Triage Output/C/Users/jpark/AppData/Roaming/Microsoft/Windows/Recent/hr_dump.7z.lnk
+  base64: |
+    TAAAAAEUAgAAAAAAwAAAAAAAAEYCAAAAIAAAAIANgDY9VdwBgA2ANj1V3AGADYA2PVXcAYA2iwAA
+    AAAAAQAAAAAAAAAAAAAAAAAAAEMAAAAcAAAAAQAAABwAAAAtAAAAAAAAAEIAAAARAAAAAgAAABBq
+    Ty4QAAAAAEU6XGV4cG9ydFxocl9kdW1wLjd6AAAAAAAA
+  mtime: '2025-11-14T08:03:51Z'
+setup:
+- mkdir -p "${EVIDENCE}/HR LT14/Triage Output/C/Windows/System32/config" && for h in SAM SECURITY; do xz -dc ${OUTSIDE}/$h.xz > "${EVIDENCE}/HR LT14/Triage Output/C/Windows/System32/config/$h"; done && ls "${EVIDENCE}/HR LT14/Triage Output/C/Windows/System32/config"
+steps:
+- tool: analyze_registry
+  timeout_s: 180
+  note_ko: '결함 호출: 공백이 든 경로의 SAM 하이브'
+  args:
+    paths:
+    - ${EVIDENCE}/HR LT14/Triage Output/C/Windows/System32/config/SAM
+    modules:
+    - dfir_batch
+- run: grep -h 'Executing KAPE' ${DB_DIR}/forensic_output/logs/mcp_server_*.log | sed 's/^.* - INFO - //'
+  note_ko: 서버 기록의 KAPE 명령 줄
+- tool: analyze_lnk_files
+  timeout_s: 180
+  note_ko: "[`analyze_lnk_files`] 결함 호출: 공백이 든 경로의 최근 문서 폴더 LNK 분석"
+  args:
+    paths:
+    - ${EVIDENCE}/HR LT14/Triage Output/C/Users/jpark/AppData/Roaming/Microsoft/Windows/Recent
+    modules:
+    - lnk_all
+- run: grep -h 'Executing KAPE command' ${DB_DIR}/forensic_output/logs/mcp_server_*.log | sed 's/^.* - INFO - //'
+  note_ko: "[`analyze_lnk_files`] 서버 기록의 KAPE 명령 줄"
+expect:
+- step: 1
+  note_ko: 분석은 성공한다
+  regex: 'File: SAM\n\s*Status: SUCCESS\n'
+- step: 2
+  note_ko: 서버 기록의 명령 줄이 공백 경로를 따옴표 없이 잇는다
+  regex: '^Executing KAPE: /opt/cyber-incident-triage/Tools/kape_binaries/kape\.exe --msource /\S+/evidence/HR LT14/Triage Output/C/Windows/System32/config --mdest /\S+ --module RECmd_DFIRBatch --mef csv\n$'
+- step: 4
+  note_ko: 서버 기록의 명령 줄이 공백 경로를 따옴표 없이 잇는다
+  regex: '^Executing KAPE command: /opt/cyber-incident-triage/Tools/kape_binaries/kape\.exe --msource /\S+/evidence/HR LT14/Triage Output/C/Users/jpark/AppData/Roaming/Microsoft/Windows/Recent --mdest /\S+ --module LECmd --mflush\n$'
