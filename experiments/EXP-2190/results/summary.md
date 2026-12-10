@@ -14,18 +14,18 @@ Model runs. Means are per run.
 | label | model | variant | runs | reviewed | turns | tool calls | tool errors | seconds | end reasons |
 |---|---|---|---|---|---|---|---|---|---|
 | before | claude-haiku-4-5 | camel-63f4cb2 | 6 | 5/6 | 6.8 | 6.0 | 2.5 | 16.1 | error 1, success 5 |
-| after | claude-haiku-4-5 | camel-63f4cb2-shell-quote | 10 | 2/10 | 19.9 | 19.9 | 5.3 | 54.8 | error 8, success 2 |
+| after | claude-haiku-4-5 | camel-63f4cb2-shell-quote | 13 | 5/13 | 18.5 | 18.2 | 4.2 | 54.1 | error 8, success 5 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
 | label | model | reviewed runs | full match | detection | false positives |
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 5 | 0% | 0% | 100% |
-| after | claude-haiku-4-5 | 2 | 100% | 100% | 0% |
+| after | claude-haiku-4-5 | 5 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
 | label | model | M1 |
 |---|---|---|
 | before | claude-haiku-4-5 | X5 |
-| after | claude-haiku-4-5 | F2 |
+| after | claude-haiku-4-5 | F5 |
