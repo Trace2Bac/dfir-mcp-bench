@@ -6,6 +6,7 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 |---|---|---|---|---|---|
 | before | sift-mcp-5ef6081 | 0/2 | 0/4 | 5 | 0 |
 | after-first | sift-mcp-5ef6081-internal-query | 2/2 | 4/4 | 5 | 0 |
+| after | sift-mcp-5ef6081-internal-query-v2 | 2/2 | 4/4 | 5 | 0 |
 
 Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
 
