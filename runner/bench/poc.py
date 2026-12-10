@@ -901,13 +901,15 @@ def _backing(prep: dict[str, Any]) -> dict[str, Any]:
     return dict(json.loads(_untemp(json.dumps(prep["backing"], ensure_ascii=False), prep["roots"])))
 
 
-def _model_prompt(server: str, question: str, builtin: list[str] | None = None) -> str:
+def _model_prompt(server: str, question: str, builtin: list[str] | None = None, saved_output: bool = False) -> str:
     # Only the question: nothing about what the PoC shows.
     tools = (
         f"Your tools are those of the {server} MCP server and Claude Code's {', '.join(builtin)}. "
         if builtin
         else f"Your only tools are those of the {server} MCP server. "
     )
+    if saved_output:
+        tools += "Claude Code's Read can open only the files where Claude Code saves a tool output too large to show. "
     return (
         "You are a digital forensic examiner. "
         + tools
@@ -922,8 +924,28 @@ def _builtin_tools(spec: dict[str, Any]) -> list[str]:
     return [str(t).strip() for t in spec.get("builtin_tools") or [] if str(t).strip()]
 
 
+def _saved_output_rules(spec: dict[str, Any], cwd: str, tmp: str) -> tuple[list[str], list[str]]:
+    """model.read_saved_output: Read rules (allow, deny) for the files Claude Code saves a large result to.
+
+    Claude Code (2.1.x) keeps a tool result over 50,000 characters out of the turn: it saves it
+    under <config>/projects/<project>/<session>/tool-results/ and shows a 2 KB preview with the
+    path, expecting the model to Read it. With the built-in tools off the model cannot, so a
+    server that gives its documentation as a large MCP resource (camel's 60 KB SDK reference)
+    is only ever seen as that preview. This allows Read on that folder alone; reads in the
+    run's folders (the evidence, the server's databases), which Claude Code would allow
+    without asking because they are under the working folder, are denied.
+    """
+    if not spec.get("read_saved_output"):
+        return [], []
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
+    allow = [f"Read(/{Path(config).resolve()}/projects/**/tool-results/**)"]
+    # both spellings of each folder, in case a link (/tmp on macOS) makes them differ
+    deny = sorted({f"Read(/{p}/**)" for d in (tmp, cwd) for p in (Path(d).absolute(), Path(d).resolve())})
+    return allow, deny
+
+
 # Model block fields only Claude Code can honour; a local model is not run with them.
-_CLAUDE_ONLY = ("builtin_tools", "cwd", "project_settings", "claude_env")
+_CLAUDE_ONLY = ("builtin_tools", "cwd", "project_settings", "claude_env", "read_saved_output")
 
 
 def _local_tag(name: str) -> str | None:
@@ -1237,8 +1259,9 @@ def _model_run(
         cwd = _fill(str(spec["cwd"]), env) if spec.get("cwd") else tmp
         if not Path(cwd).is_dir():
             raise SystemExit(f"model.cwd is not a folder after setup: {cwd}")
-        prompt = _fill(_model_prompt(server, str(spec["question"]), builtin), env)
-        tools = ",".join([_RESOURCE_TOOLS, *builtin])
+        saved_allow, saved_deny = _saved_output_rules(spec, cwd, tmp)
+        prompt = _fill(_model_prompt(server, str(spec["question"]), builtin, bool(saved_allow)), env)
+        tools = ",".join([_RESOURCE_TOOLS, *builtin, *(["Read"] if saved_allow and "Read" not in builtin else [])])
         # model.project_settings: Claude Code reads the folder's .mcp.json and
         # .claude/settings.json as when the analyst starts it there, so the server is
         # the one that .mcp.json starts and the runner's config is not given. Without it,
@@ -1264,7 +1287,9 @@ def _model_run(
             "--tools",
             tools,
             "--allowedTools",
-            f"mcp__{server},{tools}",
+            # with model.read_saved_output, Read is allowed only by its path rule
+            ",".join([f"mcp__{server}", _RESOURCE_TOOLS, *builtin, *saved_allow]),
+            *(["--disallowedTools", ",".join(saved_deny)] if saved_deny else []),
             "--no-session-persistence",
             "--output-format",
             "stream-json",
