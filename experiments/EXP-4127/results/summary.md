@@ -16,6 +16,7 @@ Model runs. Means are per run.
 |---|---|---|---|---|---|---|---|---|---|
 | before | claude-haiku-4-5 | trudi-88fbca7 | 8 | 3/8 | 4.0 | 3.0 | 0.0 | 26.3 | success 8 |
 | after-first | claude-haiku-4-5 | trudi-88fbca7-strings-cut-field | 8 | 5/8 | 5.4 | 4.4 | 0.2 | 25.2 | success 8 |
+| after | claude-haiku-4-5 | trudi-88fbca7-cut-note | 10 | 3/10 | 4.9 | 3.9 | 0.0 | 27.5 | success 10 |
 
 Human review, on the scale mulder uses for its own runs: full match = found, detection = found or partial, false positives = contradicted claims stated as fact (inside or outside the questions), each over the number of questions. Mean of the reviewed runs, range in parentheses.
 
@@ -23,6 +24,7 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 3 | 33% (0 to 100) | 33% (0 to 100) | 67% (0 to 100) |
 | after-first | claude-haiku-4-5 | 5 | 60% (0 to 100) | 60% (0 to 100) | 40% (0 to 100) |
+| after | claude-haiku-4-5 | 3 | 100% | 100% | 0% |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
 
@@ -30,3 +32,4 @@ Verdicts per question (F found, P partial, M missed, X false positive; count of 
 |---|---|---|
 | before | claude-haiku-4-5 | F1 X2 |
 | after-first | claude-haiku-4-5 | F3 X2 |
+| after | claude-haiku-4-5 | F3 |
