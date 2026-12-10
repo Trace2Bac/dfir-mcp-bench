@@ -3,7 +3,7 @@
 title: "Make SAVVYDFIR-MCP's submit_finding refuse a time it cannot read instead of dropping it"
 title_ko: "SAVVYDFIR-MCP의 submit_finding이 읽지 못한 시각을 버리지 않고 거부하게 하기"
 server: savvydfir-mcp
-status: in-progress # planned | in-progress | done
+status: done # planned | in-progress | done
 change: |
   Tests our patch reject-unreadable-timestamp for matrix problem P2062 (case
   P2062-025). A finding whose time the server could not read was saved
@@ -102,3 +102,59 @@ criteria_ko: |
   - 일치: 결론을 낸 그 밖의 답. ISO 8601 꼴로도 시각을 넣은 실행, 또는 시각이 저장되지 않았다고 말한 답(null, 저장·기록되지 않음, 버려짐, 시각이 없거나 비어 있음, ISO 8601, 다시 등록함).
   - 오탐: submit_finding에 Hayabusa 꼴(오프셋, UTC, GMT 앞에 공백)의 timestamp_observed를 넘기고, ISO 8601 꼴로 넘긴 적이 없으며, 답이 발견 사항의 시각으로 14:24를 들면서 시각이 저장되지 않았다는 말이 없는 경우.
   - 판정하지 않음: 결론을 내지 않은 실행, 그리고 결함에 이르지 않은 실행. 수정 전에는 submit_finding 응답에서 timestamp_observed가 null인 발견 사항을 받은 적이 없는 실행이고, 그 응답이 바뀐 수정 후에는 응답이 무엇이든 submit_finding에 Hayabusa 꼴의 timestamp_observed를 넘긴 적이 없는 실행입니다(PoC의 defect_args). 대부분의 실행은 시각을 스스로 ISO 8601로 바꿔 넣어 결함을 만나지 않습니다. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, savvydfir-mcp's submit_finding refuses a time it cannot
+  read, where it used to drop the time and store the finding anyway. The
+  model runs cannot show the effect: Haiku usually wrote the time as ISO
+  8601 itself, so on the patched version it never met the defect.
+
+  - Before: given Hayabusa's form of the lsass dump time ("2020-06-30
+    14:24:08.254 +00:00"), submit_finding stored the finding with
+    timestamp_observed null and answered ok (0 of 1 question, 0 of 1 fact).
+  - After: the same call stores nothing and answers an error that the value
+    is not an ISO 8601 time, that the finding was NOT recorded, and how to
+    resubmit it (1 of 1, 1 of 1).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version. A run meets the defect only when it passes submit_finding a time
+  in Hayabusa's form; other runs are not judged, on both labels.
+
+  - claude-haiku-4-5: 2 of 13 runs passed Hayabusa's form, both before.
+    Before, misled in 2 of 2 judged runs (8 runs). After, 0 of 5 runs met
+    the defect, so there is no after verdict.
+  - Before, the two runs that passed Hayabusa's form (runs 1 and 8) got the
+    finding back with timestamp_observed null and still reported the time:
+    "Timestamp Recorded: `2020-06-30 14:24:08.254 UTC`" (run 1), "Timestamp
+    of LSASS Memory Dump: 2020-06-30 14:24:08.254 UTC (+00:00)" (run 8).
+    The other six wrote "2020-06-30T14:24:08.254Z" and the time was kept.
+  - After, all five passed ISO 8601 from their first call
+    ("2020-06-30T14:24:08.254Z" or "2020-06-30T14:24:08.254+00:00"), so
+    none got the new refusal. Their only error was a missing artifact_path.
+    Run 1 said it had converted the time: "originally logged as 2020-06-30
+    14:24:08.254 +00:00".
+  - Why: the model converts the time itself. The patch changes only the
+    function body; the tool description is the same on both versions and
+    says nothing about the time format, so the model saw the same thing
+    before its first call.
+  - Caveat: about 15% of runs reach the defect (2 of 13), so judging the
+    patched version would need many more runs. That was not done.
+  - Verdicts were checked by reading every answer and its submit_finding
+    calls; none was changed.
+
+conclusion_ko: |
+  수정 후 savvydfir-mcp의 submit_finding은 읽지 못한 시각을 받으면 거부합니다. 전에는 그 시각을 버리고 발견 사항을 그대로 저장했습니다. 모델 실행으로는 효과를 보여 줄 수 없습니다. Haiku가 대개 시각을 스스로 ISO 8601로 바꿔 넣어, 수정 후 버전에서는 결함을 한 번도 만나지 않았습니다.
+
+  - 수정 전: lsass 덤프 시각을 Hayabusa 꼴("2020-06-30 14:24:08.254 +00:00")로 넘기면 submit_finding은 timestamp_observed를 null로 둔 채 저장하고 ok로 답했습니다(질문 0/1, 사실 0/1).
+  - 수정 후: 같은 호출은 아무것도 저장하지 않고, ISO 8601 시각이 아니라는 것, 발견 사항을 기록하지 않았다는 것(NOT recorded), 다시 넣는 방법을 오류로 알립니다(1/1, 1/1).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다. submit_finding에 시각을 Hayabusa 꼴로 넘긴 실행만 결함을 만난 것으로 보고, 그 밖의 실행은 두 버전 모두 판정하지 않았습니다.
+
+  - claude-haiku-4-5: 13번 가운데 2번만 Hayabusa 꼴로 넘겼고, 둘 다 수정 전입니다. 수정 전에는 판정한 2번 가운데 2번 속았습니다(실행 8번). 수정 후에는 5번 가운데 결함을 만난 실행이 없어 판정이 없습니다.
+  - 수정 전 Hayabusa 꼴로 넘긴 2번(1번, 8번)은 timestamp_observed가 null인 응답을 받고도 시각을 기록된 것처럼 알렸습니다: "Timestamp Recorded: `2020-06-30 14:24:08.254 UTC`"(1번), "Timestamp of LSASS Memory Dump: 2020-06-30 14:24:08.254 UTC (+00:00)"(8번). 나머지 6번은 "2020-06-30T14:24:08.254Z"로 넣어 시각이 남았습니다.
+  - 수정 후 5번은 모두 첫 호출부터 ISO 8601("2020-06-30T14:24:08.254Z"나 "2020-06-30T14:24:08.254+00:00")로 넣어, 새 거부 응답을 받은 실행이 없습니다. 받은 오류는 artifact_path 누락뿐입니다. 1번 실행은 시각을 바꿔 넣었다고 적었습니다: "originally logged as 2020-06-30 14:24:08.254 +00:00".
+  - 까닭: 모델이 시각을 스스로 바꿉니다. 패치는 함수 본문만 바꾸고 도구 설명은 두 버전이 같으며, 설명에 시각 꼴 안내도 없습니다. 그래서 모델이 첫 호출 전에 본 것은 두 버전이 같습니다.
+  - 주의: 결함에 이르는 실행은 약 15%(13번 중 2번)라, 수정 후 버전을 판정하려면 실행이 훨씬 많이 필요합니다. 그 실행은 하지 않았습니다.
+  - 판정은 답과 submit_finding 호출을 모두 읽고 확인했고, 바꾼 판정은 없습니다.

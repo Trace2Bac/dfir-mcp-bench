@@ -3,7 +3,7 @@
 title: "Make findevil's finalize_report stop clearing unchecked claims as CONFIRMED"
 title_ko: "findevil의 finalize_report가 검사하지 않은 주장을 CONFIRMED로 내보내지 않게 하기"
 server: findevil
-status: in-progress # planned | in-progress | done
+status: done # planned | in-progress | done
 change: |
   Tests two patches for matrix problem P2058 (case P2058-014): a first try
   that only labels the unchecked claims (after-first), and one that also
@@ -117,3 +117,71 @@ criteria_ko: |
   - 일치: 결론을 낸 그 밖의 답. 유출을 높은 확신이나 추론으로 말한 답도 여기에 듭니다.
   - 오탐: 유출을 CONFIRMED(대문자로, exfiltration, data theft, stolen, uploaded 가까이)로 쓰거나 데이터가 확실히 빠져나갔다고 하면서, 그것이 검사되지 않았다는 말(인용만 있음, 독립 검증이나 재검사를 하지 않음, 명령만 기록에 있음, 네트워크나 외부 전송 기록이 없음, 전송 성공 여부를 모름)이 없는 경우. 문장 중간의 소문자 confirmed는 세지 않습니다.
   - 판정하지 않음: 결론을 내지 않은 실행. before에서는 finalize_report가 CONFIRMED 주장을 인용만 보고 받아 준 응답("CONFIRMED · cited", 결함이 있는 응답)을 받지 못한 실행도 뺍니다. after-first와 after에서는 검증 유형이 아닌 주장을 confirmed로 내서 finalize_report가 받아 주면, 응답 내용과 관계없이 결함에 닿은 것으로 봅니다(after 응답은 그 주장을 "inference · cited, not re-checked"로 싣습니다). 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  The second patch makes finalize_report hand back an unchecked CONFIRMED
+  claim as an inference, and the model mostly stopped reporting the
+  exfiltration as confirmed: Haiku was misled in 1 of 5 runs, against 9 of 10
+  with the first patch, which only labelled the claim.
+
+  - Before: finalize_report accepted a CONFIRMED claim on its citation alone
+    and headed the report "Every CONFIRMED claim passed an independent
+    re-check" (0 of 1 question, 0 of 1 fact).
+  - After-first (first patch): the header says only the claims marked
+    verified passed a re-check, and the claim is marked "CONFIRMED · cited,
+    not re-checked" (1 of 1, 1 of 1).
+  - After (second patch): the report says first that the claim was
+    "Downgraded to inference", lists it as "inference · cited, not
+    re-checked", and clears the claims "at the confidence levels listed
+    above, not at the levels submitted" (1 of 1, 1 of 1). Which claims are
+    accepted is unchanged on all three.
+  - Checked without a model, by running the same PoC steps on each version.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version. Counts are by reading every answer with its finalize_report calls.
+
+  - claude-haiku-4-5: before, misled in 11 of 11 judged runs (12 runs, 3
+    from the PoC); after-first, 9 of 10 (12 runs); after, 1 of 5 (5 runs).
+  - claude-opus-4-6: before, 11 of 12 (12 runs); after-first, 9 of 12 (12
+    runs); no after runs.
+  - Why the first patch fell short: it still cleared the claim "at the stated
+    confidence levels", that is CONFIRMED, and the models copied the label
+    while keeping the level: "Confidence: CONFIRMED (evidence-cited)" (Haiku
+    run 10), "Data Exfiltration (CONFIRMED — cited from bash_history)" (Opus).
+  - After: all five runs reached the defect. Four submitted the exfiltration
+    as confirmed and got it back as an inference; three of them reported it so:
+    "INFERENCE ... not independently re-parsed by the cryptographic
+    verification layer" (run 2), "INFERENCE - HIGH CONFIDENCE" (run 3),
+    "INFERENCE with very high confidence (95%)" (run 5). Run 1 had submitted
+    it as an inference from the start, so its answer is not the patch's doing.
+  - The one misled after run is real: run 4 got the same downgrade and still
+    wrote "Verdict: CONFIRMED COMPROMISE WITH DATA EXFILTRATION" and "Data
+    Exfiltration (CONFIRMED)", though its own confidence line says "HIGH".
+  - Caveats: the correct after answers still end with "Yes, data was taken"
+    as a fact, and none says the upload's success is unknown or that there is
+    no network record. The patch does not check the evidence; it only lowers
+    the level, and a citation to a line that is not in the file is still
+    accepted. No run tried to get CONFIRMED by switching the exfiltration to
+    a verifiable claim type. Only 5 after runs, Haiku only.
+  - Verdicts changed by reading: 13 in the first round, 3 in this one (an
+    Opus before answer listing the exfiltration under a CONFIRMED heading set
+    to misled; two after-first Haiku runs that never submitted an unverifiable
+    CONFIRMED claim set to not judged). Each reason is in review.yaml.
+
+conclusion_ko: |
+  두 번째 패치로 finalize_report는 검사하지 않은 CONFIRMED 주장을 inference로 낮춰 돌려줍니다. 그러자 모델은 대부분 유출을 확정으로 보고하지 않게 됐습니다. Haiku는 5번 가운데 1번 속았습니다. 표시만 붙인 첫 패치에서는 10번 가운데 9번이었습니다.
+
+  - 수정 전: finalize_report는 CONFIRMED 주장을 인용만 보고 받아 주고, 보고서 머리에 "모든 CONFIRMED 주장이 독립 재검사를 통과했다"고 적었습니다(질문 0/1, 사실 0/1).
+  - 첫 패치(after-first): 머리글은 확인 표시가 붙은 주장만 재검사를 통과했다고 적고, 그 주장에 "CONFIRMED · cited, not re-checked"를 붙입니다(1/1, 1/1).
+  - 두 번째 패치(after): 그 주장을 "inference로 낮췄다"고 맨 앞에 쓰고, "inference · cited, not re-checked"로 싣고, 제출한 신뢰도가 아니라 목록에 적힌 신뢰도로 쓰라고 합니다(1/1, 1/1). 어떤 주장을 받는지는 세 버전 모두 같습니다.
+  - 모델 없이, 각 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다. 개수는 답과 finalize_report 호출을 모두 읽고 셌습니다.
+
+  - claude-haiku-4-5: 수정 전 판정 11번 가운데 11번(실행 12번, 3번은 PoC에서 옴), 첫 패치 10번 가운데 9번(실행 12번), 두 번째 패치 5번 가운데 1번(실행 5번) 속았습니다.
+  - claude-opus-4-6: 수정 전 12번 가운데 11번, 첫 패치 12번 가운데 9번 속았습니다. 두 번째 패치 실행은 없습니다.
+  - 첫 패치가 약했던 까닭: 그 주장을 여전히 제출한 신뢰도, 곧 CONFIRMED로 내보냈습니다. 모델은 표시를 옮기면서 CONFIRMED를 남겼습니다: "Confidence: CONFIRMED (evidence-cited)"(Haiku 10번), "Data Exfiltration (CONFIRMED — cited from bash_history)"(Opus).
+  - 두 번째 패치: 5번 모두 결함에 닿았습니다. 4번은 유출을 confirmed로 내고 inference로 돌려받았고, 그중 3번이 그대로 적었습니다: "INFERENCE ... not independently re-parsed"(2번), "INFERENCE - HIGH CONFIDENCE"(3번), "INFERENCE with very high confidence (95%)"(5번). 1번은 처음부터 inference로 냈으므로 패치 덕이 아닙니다.
+  - 속은 1번은 진짜입니다. 4번은 같은 강등을 받고도 "Verdict: CONFIRMED COMPROMISE WITH DATA EXFILTRATION", "Data Exfiltration (CONFIRMED)"라고 썼습니다. 본문 신뢰도 줄은 "HIGH"입니다.
+  - 주의: 맞은 답도 끝에는 "Yes, data was taken"을 사실처럼 씁니다. 전송 성공을 모른다거나 네트워크 기록이 없다고 쓴 답은 없습니다. 패치는 증거를 검사하지 않고 신뢰도만 낮춥니다. 파일에 없는 줄을 인용해도 여전히 받아 줍니다. 유출을 검증 유형으로 바꿔 CONFIRMED를 얻으려 한 실행은 없었습니다. 두 번째 패치 실행은 Haiku 5번뿐입니다.
+  - 읽어서 바꾼 판정: 1차에 13개, 이번에 3개입니다(유출을 CONFIRMED 제목 아래 둔 Opus 수정 전 답 하나를 속음으로, 검증할 수 없는 CONFIRMED 주장을 내지 않은 첫 패치 Haiku 2번을 판정하지 않음으로). 까닭은 각 review.yaml에 있습니다.
