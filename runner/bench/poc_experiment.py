@@ -183,12 +183,19 @@ def _not_judged(r: dict, defect_tools: list[str]) -> str:
     return f"it did not call the tool the defect is in ({tools})"
 
 
-def _review(r: dict, defect_tools: list[str]) -> dict:
+def _review(r: dict, defect_tools: list[str], misled_as: str | None = None) -> dict:
     status = r.get("status")
-    if status == "misled":
+    if r.get("verdict_note") and r.get("verdict"):
         return {
             "reviewer": REVIEWER,
-            "questions": {"M1": {"verdict": "false positive", "note": "misled by the judge rule"}},
+            "questions": {"M1": {"verdict": r["verdict"], "note": r["verdict_note"]}},
+            "extra_false_positives": [],
+        }
+    if status == "misled":
+        # model.misled_as: whether a misled answer misses what is there or states what is not
+        return {
+            "reviewer": REVIEWER,
+            "questions": {"M1": {"verdict": misled_as or "false positive", "note": "misled by the judge rule"}},
             "extra_false_positives": [],
         }
     if status == "correct":
@@ -362,7 +369,8 @@ def import_model_runs(
             }
             (out / "run.json").write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             (out / "review.yaml").write_text(
-                yaml.safe_dump(_review(r, defect_tools), sort_keys=False, allow_unicode=True), encoding="utf-8"
+                yaml.safe_dump(_review(r, defect_tools, spec.get("misled_as")), sort_keys=False, allow_unicode=True),
+                encoding="utf-8",
             )
             redact_account(out, root)
             lines.append(f"{label} {model_json.parent.name} {out.relative_to(dest.parent)}: {r.get('status')}")

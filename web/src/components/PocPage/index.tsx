@@ -15,6 +15,7 @@ import type {
   PocPiece,
   PocRun,
   PocStep,
+  PocVerdict,
 } from '../../../plugins/poc-data';
 import styles from '../ExperimentPage/styles.module.css';
 import poc from './styles.module.css';
@@ -561,7 +562,23 @@ function modelRuleText(r: PocModelRule): string {
   }
 }
 
+const POC_VERDICTS: PocVerdict[] = ['found', 'partial', 'missed', 'false positive'];
+
+function verdictName(v: PocVerdict): string {
+  switch (v) {
+    case 'found':
+      return translate({id: 'poc.model.verdict.found', message: 'found'});
+    case 'partial':
+      return translate({id: 'poc.model.verdict.partial', message: 'partial'});
+    case 'missed':
+      return translate({id: 'poc.model.verdict.missed', message: 'missed'});
+    default:
+      return translate({id: 'poc.model.verdict.falsePositive', message: 'false positive'});
+  }
+}
+
 function runVerdict(r: PocModelRun): string {
+  if (r.verdict) return verdictName(r.verdict);
   switch (r.status) {
     case 'misled':
       return translate({id: 'poc.model.run.misled', message: 'misled'});
@@ -687,7 +704,21 @@ function ModelRuns({entry, defectTools}: {entry: PocModelEntry; defectTools: str
         <li key={r.run} className={poc.step}>
           <div className={poc.stepHead}>
             <span className={poc.stepNo}>{r.run}</span>
-            <span className={r.status === 'misled' ? styles.fail : r.status === 'correct' ? styles.pass : styles.small}>
+            <span
+              className={
+                r.verdict
+                  ? r.verdict === 'found'
+                    ? styles.pass
+                    : r.verdict === 'partial'
+                      ? undefined
+                      : styles.fail
+                  : r.status === 'misled'
+                    ? styles.fail
+                    : r.status === 'correct'
+                      ? styles.pass
+                      : styles.small
+              }
+              title={r.verdictNote || undefined}>
               {runVerdict(r)}
             </span>
             <span className={styles.small}>
@@ -725,6 +756,8 @@ function ModelRuns({entry, defectTools}: {entry: PocModelEntry; defectTools: str
 
 function ModelImpact({model}: {model: PocModel}) {
   const leftOut = modelLeftOut(model);
+  // Found / partial / missed / false positive when the runs carry verdicts.
+  const fourLevels = model.models.some(m => m.verdicts);
   return (
     <Section title={translate({id: 'poc.model.title', message: 'Model impact'})}>
       <p className={poc.modelLead}>{modelLead(model)}</p>
@@ -755,8 +788,14 @@ function ModelImpact({model}: {model: PocModel}) {
           <thead>
             <tr>
               <th>{translate({id: 'poc.model.col.model', message: 'Model'})}</th>
-              <th>{translate({id: 'poc.model.col.misled', message: 'Misled'})}</th>
-              <th>{translate({id: 'poc.model.col.correct', message: 'Correct'})}</th>
+              {fourLevels ? (
+                POC_VERDICTS.map(v => <th key={v}>{verdictName(v)}</th>)
+              ) : (
+                <>
+                  <th>{translate({id: 'poc.model.col.misled', message: 'Misled'})}</th>
+                  <th>{translate({id: 'poc.model.col.correct', message: 'Correct'})}</th>
+                </>
+              )}
               <th>{translate({id: 'poc.model.col.other', message: 'No answer / tool failure'})}</th>
               <th>{translate({id: 'poc.model.col.harness', message: 'Harness'})}</th>
             </tr>
@@ -773,10 +812,24 @@ function ModelImpact({model}: {model: PocModel}) {
                     </div>
                   )}
                 </td>
-                <td className={m.misled ? styles.fail : undefined}>
-                  <strong>{m.misled}</strong>
-                </td>
-                <td>{m.correct}</td>
+                {fourLevels ? (
+                  POC_VERDICTS.map(v => {
+                    const n = m.verdicts?.[v] ?? 0;
+                    const bad = v === 'missed' || v === 'false positive';
+                    return (
+                      <td key={v} className={bad && n ? styles.fail : undefined}>
+                        {bad ? <strong>{n}</strong> : n}
+                      </td>
+                    );
+                  })
+                ) : (
+                  <>
+                    <td className={m.misled ? styles.fail : undefined}>
+                      <strong>{m.misled}</strong>
+                    </td>
+                    <td>{m.correct}</td>
+                  </>
+                )}
                 <td>{m.noAnswer + m.toolFailed}</td>
                 <td>{m.harness === 'ollama-chat' ? 'Ollama' : 'Claude Code'}</td>
               </tr>

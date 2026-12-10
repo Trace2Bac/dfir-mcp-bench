@@ -93,9 +93,16 @@ export type PocRun = {
 // failed: the run never started.
 export type PocModelRule = {n: number; rule: PocRule; value: string; note: string};
 export type PocModelStatus = 'misled' | 'correct' | 'tool_failed' | 'no_answer' | 'not_reached' | 'failed';
+// The four verdicts the experiments use, on a judged run: found, partial, missed (it
+// missed what is there) or false positive (it stated what is not). Only PoCs whose model
+// block sets misled_as, or runs judged by reading, carry them.
+export type PocVerdict = 'found' | 'partial' | 'missed' | 'false positive';
+export const POC_VERDICTS: PocVerdict[] = ['found', 'partial', 'missed', 'false positive'];
 export type PocModelRun = {
   run: number;
   status: PocModelStatus;
+  verdict: PocVerdict | null;
+  verdictNote: string; // why, when the verdict was set by reading
   reached: boolean | null; // a defect_tools tool was called successfully; null without defect_tools
   reason: string; // why tool_failed or failed: no_tool_call, tool_calls_rejected, no_final_answer, ...
   endReason: string;
@@ -113,6 +120,7 @@ export type PocModelEntry = {
   local: boolean;
   harness: 'claude-code' | 'ollama-chat'; // what ran the model
   runs: number; // judged runs (misled + correct)
+  verdicts: Record<PocVerdict, number> | null; // judged runs per verdict, when the runs carry one
   misled: number;
   correct: number;
   toolFailed: number;
@@ -389,6 +397,8 @@ function readModelRun(r: any, asChecks: PocCheck[]): PocModelRun {
   return {
     run: Number(r.run ?? 0),
     status,
+    verdict: POC_VERDICTS.includes(r.verdict) ? r.verdict : null,
+    verdictNote: String(r.verdict_note ?? ''),
     reached: typeof r.reached_defect === 'boolean' ? r.reached_defect : null,
     reason: String(r.reason ?? (r.misled == null && !r.status ? 'no_final_answer' : '')),
     endReason: String(r.end_reason ?? ''),
@@ -424,6 +434,9 @@ function readModel(spec: any, result: any, runDir: string, locale: string): PocM
     const full = readJson(m.legacy ? path.join(runDir, 'model.json') : path.join(runDir, 'model', key, 'model.json'));
     const items = ((full?.runs ?? m.per_run ?? []) as any[]).map(r => readModelRun(r, asChecks));
     const count = (s: PocModelStatus) => items.filter(i => i.status === s).length;
+    const verdicts = items.some(i => i.verdict)
+      ? (Object.fromEntries(POC_VERDICTS.map(v => [v, items.filter(i => i.verdict === v).length])) as Record<PocVerdict, number>)
+      : null;
     return {
       key,
       modelId: String(m.model_id ?? full?.model ?? key),
@@ -431,8 +444,10 @@ function readModel(spec: any, result: any, runDir: string, locale: string): PocM
       // Results from before the local loop ran every model, local ones too, in Claude Code.
       harness: (m.harness ?? full?.harness) === 'ollama-chat' ? 'ollama-chat' : 'claude-code',
       runs: Number(m.runs ?? count('misled') + count('correct')),
-      misled: Number(m.misled ?? count('misled')),
-      correct: Number(m.correct ?? count('correct')),
+      verdicts,
+      // with verdicts, misled = missed + false positive and correct = found + partial
+      misled: verdicts ? verdicts.missed + verdicts['false positive'] : Number(m.misled ?? count('misled')),
+      correct: verdicts ? verdicts.found + verdicts.partial : Number(m.correct ?? count('correct')),
       toolFailed: Number(m.tool_failed ?? count('tool_failed')),
       noAnswer: Number(m.no_answer ?? count('no_answer')),
       notReached: Number(m.not_reached ?? count('not_reached')),

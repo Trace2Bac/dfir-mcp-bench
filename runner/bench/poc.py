@@ -1593,6 +1593,30 @@ def _count(runs: list[dict[str, Any]], status: str) -> int:
     return sum(r["status"] == status for r in runs)
 
 
+# The four verdicts of a judged run, as the experiments' reviews use them.
+VERDICTS = ("found", "partial", "missed", "false positive")
+
+
+def _verdict(spec: dict[str, Any], r: dict[str, Any]) -> str | None:
+    """A judged run's verdict: found for correct, model.misled_as (missed or false positive)
+    for misled. A verdict set by reading (verdict_note) is kept; without misled_as a misled
+    run has none."""
+    if r.get("verdict_note") and r.get("verdict") in VERDICTS:
+        return str(r["verdict"])
+    if r["status"] == "correct":
+        return "found"
+    if r["status"] == "misled" and spec.get("misled_as") in ("missed", "false positive"):
+        return str(spec["misled_as"])
+    return None
+
+
+def _verdict_counts(runs: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Runs per verdict, or None when no run has one."""
+    if not any(r.get("verdict") for r in runs):
+        return None
+    return {v: sum(r.get("verdict") == v for r in runs) for v in VERDICTS}
+
+
 def _run_one_model(poc: dict[str, Any], server_cmd: str, out: Path, name: str) -> dict[str, Any]:
     """One model's runs, written to model/<key>/; returns its by_model entry."""
     spec = poc["model"]
@@ -1634,6 +1658,12 @@ def _write_model(
     runs: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Writes model/<key>/model.json; returns the model's by_model entry."""
+    for r in runs:
+        verdict = _verdict(spec, r)
+        if verdict:
+            r["verdict"] = verdict
+        else:
+            r.pop("verdict", None)
     record = {
         "question": spec["question"],
         "model": key,
@@ -1660,6 +1690,7 @@ def _write_model(
         "no_answer": _count(runs, "no_answer"),
         "not_reached": _count(runs, "not_reached"),
         "reached": sum(r["reached_defect"] is True for r in runs) if spec.get("defect_tools") else None,
+        **({"verdicts": _verdict_counts(runs)} if _verdict_counts(runs) else {}),
         "total": len(runs),
         "failed": _count(runs, "failed") + (repeat if error else 0),
         "error": error,
@@ -1669,6 +1700,8 @@ def _write_model(
                 "status": r["status"],
                 "reason": r["reason"],
                 "misled": r["misled"],
+                **({"verdict": r["verdict"]} if r.get("verdict") else {}),
+                **({"verdict_note": r["verdict_note"]} if r.get("verdict_note") else {}),
                 "reached_defect": r["reached_defect"],
                 "end_reason": r["end_reason"],
                 "answer": r["answer"],
@@ -1716,10 +1749,12 @@ def _run_model(
 def _model_result(spec: dict[str, Any], by_model: dict[str, dict[str, Any]]) -> dict[str, Any]:
     classes = ("runs", "misled", "correct", "tool_failed", "no_answer", "not_reached", "failed")
     total = {s: sum(m.get(s, 0) for m in by_model.values()) for s in classes}
+    verdicts = [m["verdicts"] for m in by_model.values() if m.get("verdicts")]
     return {
         "question": spec["question"],
         "models": list(by_model),
         **total,
+        **({"verdicts": {v: sum(c.get(v, 0) for c in verdicts) for v in VERDICTS}} if verdicts else {}),
         "worst": _worst(by_model),
         "by_model": by_model,
     }
@@ -1755,6 +1790,19 @@ def _calls_from_stream(stream: str) -> tuple[list[dict[str, Any]], str]:
                 }
             )
     return calls, str(result.get("result") or "")
+
+
+def _read_verdict(run_dir: Path) -> dict[str, str]:
+    """The verdict an experiment's review set by reading, as verdict and verdict_note."""
+    review = run_dir / "review.yaml"
+    if not review.is_file():
+        return {}
+    data = yaml.safe_load(review.read_text()) or {}
+    q = (data.get("questions") or {}).get("M1") or {}
+    note = str(q.get("note") or "")
+    if note.startswith("set by reading") and q.get("verdict") in VERDICTS:
+        return {"verdict": str(q["verdict"]), "verdict_note": note}
+    return {}
 
 
 def adopt_model_runs(poc_file: str, out_dir: str, runs_by_model: dict[str, list[Path]]) -> dict[str, Any]:
@@ -1821,6 +1869,7 @@ def adopt_model_runs(poc_file: str, out_dir: str, runs_by_model: dict[str, list[
                     "api_cost_usd": info.get("api_cost_usd"),
                     "stderr": "",
                     "adopted_from": str(run_dir),
+                    **_read_verdict(run_dir),
                 }
             )
         by_model[key] = _write_model(spec, folder, key, key, False, HARNESS_CLAUDE, len(runs), None, runs)
@@ -1850,6 +1899,9 @@ def rejudge_poc(poc_file: str, out_dir: str) -> dict[str, Any]:
             continue
         rec = json.loads(path.read_text())
         for r in rec["runs"]:
+            # A run whose verdict was set by reading keeps it.
+            if r.get("verdict_note") or str(r.get("reason", "")).startswith("set by reading"):
+                continue
             # An empty answer that an earlier version recorded as no_conclusion is a run that
             # ended without an answer too.
             gave_up = r.get("reason") in ("no_final_answer", "gave_up") or (
