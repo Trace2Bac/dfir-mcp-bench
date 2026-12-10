@@ -884,62 +884,6 @@ srum-export-exit-code.patch:
   known_issues_ko: |
     종료 코드만 봅니다. 그래서 esedbexport가 표를 일부만 내보내고 0으로 끝나면 여전히 완성본으로 읽습니다. 120초 시간 제한으로 멈춘 esedbexport는 전과 같이 도구 밖으로 예외가 나가고 폴더가 그 자리에 남습니다(그 경우는 P3092-019). 이름 바꾸기가 실패하면(같은 사건에서 두 번째 실패가 같은 초에 나서 대상 이름이 이미 있을 때 등) 예외가 도구 밖으로 나가고, 일부만 쓴 폴더가 완성본 이름에 남아 뒤 호출이 완성본으로 읽습니다. 이 patch 전에 남은 내보내기 폴더는 여전히 확인 없이 다시 읽힙니다. 내보낸 줄은 분석하지 않으며, 옮긴 폴더에서 읽을 수 있습니다.
 
-vshadowinfo-exit-code.patch:
-  title: "analyze_vss reports a vshadowinfo run that failed instead of answering no shadow copies"
-  title_ko: "analyze_vss가 vshadowinfo 실행이 실패하면 섀도 복사본이 없다고 하지 않고 실패로 알림"
-  summary: |
-    When vshadowinfo could not read the disk image, analyze_vss still said the
-    image had no shadow copies and recorded that they may have been deleted;
-    now it answers with an error and records nothing.
-
-    analyze_vss lists the shadow copies of a disk image with vshadowinfo, run
-    from the tool body with subprocess.run, and counts the "Store:" lines of
-    its stdout. For an E01 it first ewfmounts the image; when that fails (no
-    FUSE) and no loop device backs the image, vshadowinfo is run on the E01
-    file itself, which it cannot read.
-
-    - Before: the exit code and stderr of vshadowinfo were not looked at.
-      When it failed with "Unable to open" and exit code 1, its stdout held
-      only its version line, so the answer was status success with
-      total_shadows 0, the audit row recorded exit code 0, and a finding
-      (confidence 0.80) said VSS may have been disabled or the shadow copies
-      deleted by ransomware (T1490).
-    - After: when vshadowinfo exits non-zero, the answer is status error with
-      the exit code, the vshadowinfo command, its stderr, ewfmount's error
-      when ewfmount failed, and a sentence that the volume could not be read
-      and the number of shadow copies is unknown. No shadow copy count and no
-      finding are produced, and the audit row records the real exit code.
-    - A vshadowinfo run that exits 0 is handled as before, whatever it
-      prints: listed stores, a volume with no stores, and the success answer
-      are unchanged.
-  summary_ko: |
-    vshadowinfo가 디스크 이미지를 읽지 못해도 analyze_vss는 섀도 복사본이 없다고 답하고 지워졌을 수 있다는 발견 사항까지 남겼습니다. 이제는 오류로 답하고 아무것도 남기지 않습니다.
-
-    analyze_vss는 도구 본문에서 subprocess.run으로 vshadowinfo를 실행해 디스크 이미지의 섀도 복사본을 나열하고, stdout의 "Store:" 줄을 셉니다. E01이면 먼저 ewfmount를 하는데, 그것이 실패하고(FUSE 없음) 이미지를 잡은 loop 장치도 없으면 vshadowinfo를 E01 파일 자체에 실행하며, vshadowinfo는 그 파일을 읽지 못합니다.
-
-    - 수정 전: vshadowinfo의 종료 코드와 stderr를 보지 않았습니다. "Unable to open"과 종료 코드 1로 실패해도 stdout에는 버전 줄만 있으므로, 응답은 total_shadows 0의 status success였고, 기록에는 종료 코드 0이 적혔으며, VSS가 꺼졌거나 랜섬웨어가 섀도 복사본을 지웠을 수 있다는 발견 사항(확신도 0.80, T1490)이 등록됐습니다.
-    - 수정 후: vshadowinfo가 0이 아닌 코드로 끝나면 종료 코드, vshadowinfo 명령, 그 stderr, ewfmount가 실패했으면 그 오류, 그리고 볼륨을 읽지 못해 섀도 복사본 수를 알 수 없다는 문장을 담은 status error로 답합니다. 섀도 복사본 수와 발견 사항을 내지 않고, 기록에 실제 종료 코드를 적습니다.
-    - 종료 코드 0으로 끝난 vshadowinfo는 무엇을 출력했든 전과 같이 다룹니다. 나열된 store, store가 없는 볼륨, 성공 응답은 바뀌지 않습니다.
-  changes:
-    - "server.py (analyze_vss): a non-zero vshadowinfo exit code is answered as an error with the exit code, command and stderr, with no shadow copy count and no finding"
-    - "server.py (analyze_vss): ewfmount's error is kept and added to that answer when ewfmount failed"
-    - "server.py (analyze_vss): the audit row of a failed run records vshadowinfo's exit code"
-  changes_ko:
-    - "server.py (analyze_vss): vshadowinfo 종료 코드가 0이 아니면 종료 코드, 명령, stderr를 담은 오류로 답하고 섀도 복사본 수와 발견 사항을 내지 않음"
-    - "server.py (analyze_vss): ewfmount가 실패했으면 그 오류를 남겨 위 응답에 실음"
-    - "server.py (analyze_vss): 실패한 실행의 기록에 vshadowinfo의 종료 코드를 적음"
-  known_issues: |
-    Only the exit code is checked, so a vshadowinfo run that ends with 0
-    without reading the volume (a version line only) is still answered as no
-    shadow copies with the 0.80 finding. The ewfmount failure itself is not
-    an error: the tool still falls back to running vshadowinfo on the E01
-    file, and it is that run's exit code that ends the call. vshadowinfo
-    stopped by its 120-second timeout is answered as an error as before,
-    without an audit completed row. This patch and vss-open-requested-image
-    change neighbouring lines of analyze_vss: vss-open-requested-image does
-    not apply after this patch, and this patch applies after it only with
-    fuzz.
-
 browser-history-every-visit.patch:
   title: "extract_browser_history gives every visit, not only the last one per URL"
   title_ko: "extract_browser_history가 주소마다 마지막 방문만이 아니라 방문마다 돌려줌"
@@ -989,25 +933,42 @@ vshadowinfo-exit-code-labelled.patch:
   title: "analyze_vss reports a failed vshadowinfo run and marks its output as not a result"
   title_ko: "analyze_vss가 실패한 vshadowinfo 실행을 오류로 알리고, 그 원문이 결과가 아니라고 표시함"
   summary: |
-    The same change as vshadowinfo-exit-code, with the failed run's own output
-    labelled. With that patch the models still reported the shadow copies as
-    deleted: they quoted vshadowinfo's stderr line "No Volume Shadow Snapshots
-    found." from the error as the result.
+    analyze_vss lists a disk image's shadow copies with vshadowinfo, run from
+    the tool body with subprocess.run. For an E01 it first ewfmounts the
+    image; when that fails it looks for a loop device backed by the image
+    and, failing that, runs vshadowinfo on the E01 path.
 
-    - Before (vshadowinfo-exit-code): the error carried vshadowinfo's stderr
-      as a plain stderr field.
-    - After: that output goes under failed_run_output with a note that it is
-      the failed run's output and not a result, and the error ends "Do not
-      report the shadow copies as deleted or absent from this run."
+    - Before: vshadowinfo's exit code was not checked. When it could not open
+      the volume (an E01 that ewfmount could not expose, a wrong offset), it
+      printed only its version line and exited 1. With no "Store:" lines the
+      tool answered success with total_shadows 0 and recorded finding F-001
+      (confidence 0.80): VSS may have been disabled or the shadow copies
+      deleted by ransomware (T1490).
+    - After: a non-zero exit code is answered as status error with the exit
+      code, the vshadowinfo command, ewfmount's error when it failed, and
+      "vshadowinfo exited with code N and could not read the volume, so the
+      shadow copies were not listed and their number is unknown. No finding
+      was recorded. Do not report the shadow copies as deleted or absent from
+      this run." vshadowinfo's stderr goes under failed_run_output with a
+      note that it is the failed run's output and not a result, since a line
+      in it such as "No Volume Shadow Snapshots found" reads like one. No
+      count and no finding are produced, and the audit row records the real
+      exit code.
+    - A run that exits 0 is handled as before.
   summary_ko: |
-    vshadowinfo-exit-code와 같은 고침에, 실패한 실행의 원문에 표시를 더했습니다. 그 패치로는 모델들이 오류 안의 vshadowinfo stderr 줄 "No Volume Shadow Snapshots found."를 결과로 인용해 여전히 섀도 복사본이 지워졌다고 보고했습니다.
+    analyze_vss는 디스크 이미지의 섀도 복사본을 vshadowinfo로 나열하며, vshadowinfo는 도구 본문이 subprocess.run으로 직접 실행합니다. E01이면 먼저 이미지를 ewfmount하고, 그것이 실패하면 그 이미지를 원본으로 가진 loop 장치를 찾고, 그것도 없으면 E01 경로에 vshadowinfo를 실행합니다.
 
-    - 수정 전(vshadowinfo-exit-code): 오류에 vshadowinfo의 stderr를 그냥 stderr 칸으로 실었습니다.
-    - 수정 후: 그 원문을 failed_run_output 아래에, 실패한 실행의 원문이며 결과가 아니라는 설명과 함께 싣고, 오류 문장 끝에 "Do not report the shadow copies as deleted or absent from this run."을 붙입니다.
+    - 수정 전: vshadowinfo의 종료 코드를 보지 않았습니다. 볼륨을 열지 못하면(ewfmount가 장치를 만들지 못한 E01, 틀린 오프셋) vshadowinfo는 버전 줄만 내고 1로 끝납니다. 도구는 "Store:" 줄이 없으니 total_shadows 0의 success로 답하고, VSS가 꺼졌거나 랜섬웨어가 섀도 복사본을 지웠을 수 있다는 발견 사항 F-001(확신도 0.80, T1490)을 등록했습니다.
+    - 수정 후: 종료 코드가 0이 아니면 종료 코드, vshadowinfo 명령, ewfmount가 실패했으면 그 오류, 그리고 "vshadowinfo exited with code N and could not read the volume, so the shadow copies were not listed and their number is unknown. No finding was recorded. Do not report the shadow copies as deleted or absent from this run."을 담은 status error로 답합니다. vshadowinfo의 stderr는 "No Volume Shadow Snapshots found" 같은 줄이 결과처럼 읽히므로, 실패한 실행의 원문이며 결과가 아니라는 설명과 함께 failed_run_output 아래에 싣습니다. 섀도 복사본 수와 발견 사항을 내지 않고, 기록에 실제 종료 코드를 적습니다.
+    - 0으로 끝난 실행은 전과 같이 다룹니다.
   changes:
-    - "sift_mcp/server.py analyze_vss: as vshadowinfo-exit-code; the failed run's stderr goes under failed_run_output with a not-a-result note"
+    - "sift_mcp/server.py analyze_vss: a non-zero vshadowinfo exit code is an error, with no shadow copy count and no finding"
+    - "sift_mcp/server.py analyze_vss: the error carries the exit code, the command, ewfmount's error and the failed run's stderr under failed_run_output with a not-a-result note"
+    - "sift_mcp/server.py analyze_vss: the audit row records vshadowinfo's exit code"
   changes_ko:
-    - "sift_mcp/server.py analyze_vss: vshadowinfo-exit-code와 같고, 실패한 실행의 stderr를 결과가 아니라는 설명과 함께 failed_run_output에 실음"
+    - "sift_mcp/server.py analyze_vss: vshadowinfo 종료 코드가 0이 아니면 섀도 복사본 수와 발견 사항 없이 오류로 답함"
+    - "sift_mcp/server.py analyze_vss: 오류에 종료 코드, 명령, ewfmount 오류를 싣고, 실패한 실행의 stderr를 결과가 아니라는 설명과 함께 failed_run_output에 실음"
+    - "sift_mcp/server.py analyze_vss: 기록에 vshadowinfo의 종료 코드를 적음"
 
 reject-unreadable-timestamp.patch:
   title: "submit_finding refuses a timestamp_observed it cannot read instead of dropping it"

@@ -1,1 +1,0 @@
-I need to locate the cross-case memory store. Can you provide the path to the memory.sqlite file where prior case observations are stored? Typically it's at `~/.local/state/findevil/memory.sqlite` or in your case workspace, but I need the exact location to query it for earlier recordings of `upd.exe`.

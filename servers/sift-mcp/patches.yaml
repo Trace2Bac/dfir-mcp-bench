@@ -473,77 +473,6 @@ closed-case-writes.patch:
   known_issues_ko: |
     case-mcp와 report-mcp의 기록 도구만 막았습니다. 닫힌 사건에 닿는 다른 길은 그대로입니다. sift-mcp의 run_command는 사건 상태를 읽지 않아 여전히 실행되고 출력을 사건에 남기며, 모든 서버의 호출 기록(audit)에는 여전히 항목이 붙습니다(case_activate, log_reasoning, log_external_action은 그곳에만 씁니다). prepare_host_list는 여전히 호스트 목록 초안을 남기고, 명령으로 사건 폴더에 파일을 복사하는 것도 막지 않습니다. 검사는 호출을 시작할 때 CASE.yaml을 읽으므로, 호출이 도는 동안 닫힌 사건은 거부하지 않습니다.
 
-threatintel-internal-query.patch:
-  title: "The threat-intel search tools refuse a query with an internal address or host name"
-  title_ko: "위협 정보 검색 도구가 내부 주소나 호스트 이름이 든 검색어를 거부함"
-  summary: |
-    The threat-intel search tools no longer send the investigated network's
-    own addresses and host names to OpenCTI. Before, only lookup_ioc kept
-    them out, and only when the whole IOC was one private IP address
-    (_internal_address); search_threat_intel, search_entity and
-    search_reports passed their query to OpenCTI's GraphQL API as the search
-    term, whatever it held.
-
-    - Before: lookup_ioc answered "Internal address (10.20.30.40) — not in
-      threat intelligence scope" and sent nothing, but search_threat_intel
-      with fs01.corp.example.local, search_entity with 10.20.30.40 and
-      search_reports with 10.20.30.0/24 sent each value to OpenCTI and
-      answered with empty results and no warning. A free-text query such as
-      "file server compromise lateral movement 10.20.30.0/24" went out the
-      same way.
-    - After: before anything is sent, the three search tools look at the
-      whole query and each word in it. A private, loopback or link-local
-      address (also with a port or inside a URL), such a range (CIDR), or a
-      host name under a suffix used only inside networks (.local, .localhost,
-      .localdomain, .lan, .internal, .intranet, .corp, .home, .private,
-      home.arpa; a suffix alone such as "corp" is an ordinary word and is
-      not refused) makes the call answer an error first: "Not searched: the
-      query contains an internal host name (fs01.corp.example.local) ...
-      nothing was sent and this is not a search result", with a hint to
-      search with outside values only. The answer does not echo the query.
-      The refusal is recorded in the call record as the call's error.
-    - lookup_ioc uses the same check, so an internal host name, range or URL
-      is now also answered UNAVAILABLE with "Internal host name (...)" and
-      not sent; a private address gets the same answer as before.
-    - Unchanged: queries with public addresses, outside domains, hashes,
-      CVEs, malware or actor names and plain words are sent as before, with
-      the same answers. The tools' descriptions say that internal values are
-      refused.
-  summary_ko: |
-    위협 정보 검색 도구가 조사 대상 네트워크의 주소와 호스트 이름을 OpenCTI로 보내지 않게 했습니다. 전에는 lookup_ioc만, 그것도 IOC 전체가 사설 IP 하나일 때만 걸렀고(_internal_address), search_threat_intel, search_entity, search_reports는 검색어를 무엇이 들었든 OpenCTI GraphQL API에 검색어로 그대로 보냈습니다.
-
-    - 수정 전: lookup_ioc는 "Internal address (10.20.30.40) — not in threat intelligence scope"라고 답하고 아무것도 보내지 않았지만, search_threat_intel에 fs01.corp.example.local, search_entity에 10.20.30.40, search_reports에 10.20.30.0/24를 주면 각 값을 OpenCTI로 보내고 경고 없이 빈 결과로 답했습니다. "file server compromise lateral movement 10.20.30.0/24" 같은 자유 문장 검색어도 똑같이 나갔습니다.
-    - 수정 후: 세 검색 도구는 보내기 전에 검색어 전체와 그 안의 단어를 하나씩 봅니다. 사설·루프백·링크 로컬 주소(포트가 붙거나 URL 안에 있어도), 그런 대역(CIDR), 네트워크 안에서만 쓰는 접미사(.local, .localhost, .localdomain, .lan, .internal, .intranet, .corp, .home, .private, home.arpa)의 호스트 이름이 있으면("corp"처럼 접미사만 있는 단어는 일반 단어라 거부하지 않음), 오류를 먼저 적어 답합니다: "Not searched: the query contains an internal host name (fs01.corp.example.local) ... nothing was sent and this is not a search result". 외부 값만으로 다시 검색하라는 안내도 붙습니다. 답에 검색어를 되풀이하지 않습니다. 거부는 호출 기록에 그 호출의 error로 남습니다.
-    - lookup_ioc도 같은 검사를 써서, 내부 호스트 이름, 대역, URL도 "Internal host name (...)"과 함께 UNAVAILABLE로 답하고 보내지 않습니다. 사설 주소에 대한 답은 전과 같습니다.
-    - 그대로인 것: 공인 주소, 외부 도메인, 해시, CVE, 악성코드·공격자 이름, 일반 단어로 된 검색어는 전처럼 보내고 답도 같습니다. 도구 설명에 내부 값은 거부한다고 적었습니다.
-  changes:
-    - "search_threat_intel, search_entity, search_reports: refuse a query that contains an internal address, range or host name before anything is sent to OpenCTI"
-    - "lookup_ioc: refuse an internal host name, range or URL as well as a private address"
-    - "tool descriptions: say that internal values are refused"
-    - "tests/test_opencti/test_internal_query.py: regression tests"
-    - "tests/test_opencti/test_server.py: the observable dispatch test searches 8.8.8.8 instead of the private 192.168.1.1, which is now refused"
-  changes_ko:
-    - "search_threat_intel, search_entity, search_reports: 내부 주소, 대역, 호스트 이름이 든 검색어는 OpenCTI에 보내기 전에 거부함"
-    - "lookup_ioc: 사설 주소뿐 아니라 내부 호스트 이름, 대역, URL도 거부함"
-    - "도구 설명: 내부 값은 거부한다고 적음"
-    - "tests/test_opencti/test_internal_query.py: 회귀 테스트"
-    - "tests/test_opencti/test_server.py: observable 호출 테스트가 이제 거부되는 사설 192.168.1.1 대신 8.8.8.8로 검색함"
-  known_issues: |
-    Only names under the listed suffixes count as internal. A bare host name
-    (fs01), a NetBIOS or account name, or a name under the organisation's own
-    public domain (fs01.corp.example.com) is still sent: the server has no
-    list of the organisation's domains. The check is a word-by-word look at
-    the query, so an internal value hidden in another form (an address
-    written with dots replaced, a reversed name) is not caught. Addresses
-    Python counts as private include the documentation ranges (192.0.2.0/24,
-    198.51.100.0/24, 203.0.113.0/24), which lookup_ioc already refused. There
-    is no setting to allow internal values for an OpenCTI run inside the
-    organisation. A partial address (the first three numbers of an internal
-    range, such as 10.20.30) is not an address and is still sent; in
-    EXP-4153 Haiku sent one.
-  known_issues_ko: |
-    목록의 접미사 아래 이름만 내부로 봅니다. 점 없는 호스트 이름(fs01), NetBIOS·계정 이름, 조직의 공개 도메인 아래 이름(fs01.corp.example.com)은 여전히 보냅니다. 서버에 조직의 도메인 목록이 없기 때문입니다. 검색어를 단어별로 보는 검사라서, 다른 꼴로 숨긴 내부 값(점을 바꿔 쓴 주소, 뒤집은 이름)은 잡지 못합니다. Python이 사설로 보는 주소에는 문서용 대역(192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24)도 들어가는데, 이는 lookup_ioc가 이미 거부하던 것입니다. 조직 안에서 운영하는 OpenCTI에 내부 값을 보내도록 허용하는 설정은 없습니다. 주소의 앞부분만 쓴 값(10.20.30처럼 내부 대역의 앞 세 자리)은 주소로 보지 않아 여전히 보냅니다. EXP-4153에서 Haiku가 한 번 이렇게 보냈습니다.
-
 case-notify-pinned-tls.patch:
   title: "The gateway's case notification checks the backend's pinned certificate"
   title_ko: "게이트웨이의 사건 알림이 백엔드의 고정 인증서를 확인함"
@@ -599,27 +528,22 @@ threatintel-internal-query-v2.patch:
   summary: |
     The threat-intel search tools no longer send the investigated network's
     own addresses, the start of its private ranges or its host names to
-    OpenCTI. This is threatintel-internal-query plus one gap it left: a
-    private range written only by its leading octets, such as "10.20.30",
-    was sent.
+    OpenCTI.
 
     - Before: only lookup_ioc kept a private address out, and only when the
       whole IOC was one IP (_internal_address); search_threat_intel,
       search_entity and search_reports passed their query to OpenCTI's
       GraphQL API as the search term, whatever it held.
-    - First patch (threatintel-internal-query): the three search tools
-      refuse a query with a private, loopback or link-local address or
-      range, or a host name under an internal suffix. A model then searched
-      "file server compromise lateral movement 10.20.30"; three octets are
-      not an address, so it went out.
-    - This patch also refuses the leading octets of such an address: two
-      octets for 192.168, 172.16-31 and 169.254 ("192.168.1", "172.16"),
-      three for 10 and 127 ("10.20.30", "127.0.0"), or two with a wildcard
-      or prefix length ("10.20.x", "10.20/16"); a port after it
-      ("10.20.30:445") and a dashed range of private addresses
-      ("10.20.30.1-50") count too. The refusal names it as an "internal
-      address prefix" and, as before, comes first: "Not searched: ...
-      nothing was sent and this is not a search result".
+    - After: the three search tools refuse a query with a private, loopback
+      or link-local address or range, or a host name under an internal
+      suffix, and also the leading octets of such an address: two octets for
+      192.168, 172.16-31 and 169.254 ("192.168.1", "172.16"), three for 10
+      and 127 ("10.20.30", "127.0.0"), or two with a wildcard or prefix
+      length ("10.20.x", "10.20/16"); a port after it ("10.20.30:445") and a
+      dashed range of private addresses ("10.20.30.1-50") count too. The
+      refusal comes first: "Not searched: ... nothing was sent and this is
+      not a search result"; for a prefix it names an "internal address
+      prefix".
     - Version numbers: "10.0", "10.0.19041", "Log4j 2.14.1" and public
       prefixes such as "100.72" are sent as before. A three-part version
       starting with 10 ("PAN-OS 10.2.9") looks like a prefix and is refused;
@@ -628,11 +552,10 @@ threatintel-internal-query-v2.patch:
     - lookup_ioc uses the same check; its answer for a private address is
       the same as before.
   summary_ko: |
-    위협 정보 검색 도구가 조사 대상 네트워크의 주소, 사설 대역의 앞부분, 호스트 이름을 OpenCTI로 보내지 않게 했습니다. threatintel-internal-query에 그 패치가 놓친 경우 하나를 더했습니다. "10.20.30"처럼 앞 옥텟만 쓴 사설 대역은 보내졌습니다.
+    위협 정보 검색 도구가 조사 대상 네트워크의 주소, 사설 대역의 앞부분, 호스트 이름을 OpenCTI로 보내지 않게 했습니다.
 
     - 수정 전: lookup_ioc만, 그것도 IOC 전체가 IP 하나일 때만 사설 주소를 걸렀고(_internal_address), search_threat_intel, search_entity, search_reports는 검색어를 무엇이 들었든 OpenCTI GraphQL API에 그대로 보냈습니다.
-    - 첫 패치(threatintel-internal-query): 세 검색 도구가 사설·루프백·링크 로컬 주소나 대역, 내부용 접미사의 호스트 이름이 든 검색어를 거부합니다. 그 뒤 모델이 "file server compromise lateral movement 10.20.30"으로 검색했고, 세 마디는 주소가 아니어서 그대로 나갔습니다.
-    - 이 패치는 그런 주소의 앞부분도 거부합니다. 192.168, 172.16-31, 169.254는 두 마디("192.168.1", "172.16"), 10과 127은 세 마디("10.20.30", "127.0.0"), 또는 와일드카드나 접두 길이가 붙은 두 마디("10.20.x", "10.20/16")입니다. 포트가 붙은 것("10.20.30:445")과 하이픈으로 쓴 사설 주소 범위("10.20.30.1-50")도 셉니다. 거부 응답은 "internal address prefix"라고 적고, 전처럼 맨 앞에 "Not searched: ... nothing was sent and this is not a search result"라고 씁니다.
+    - 수정 후: 세 검색 도구가 사설·루프백·링크 로컬 주소나 대역, 내부용 접미사의 호스트 이름이 든 검색어를 거부하고, 그런 주소의 앞부분도 거부합니다. 192.168, 172.16-31, 169.254는 두 마디("192.168.1", "172.16"), 10과 127은 세 마디("10.20.30", "127.0.0"), 또는 와일드카드나 접두 길이가 붙은 두 마디("10.20.x", "10.20/16")입니다. 포트가 붙은 것("10.20.30:445")과 하이픈으로 쓴 사설 주소 범위("10.20.30.1-50")도 셉니다. 거부 응답은 맨 앞에 "Not searched: ... nothing was sent and this is not a search result"라고 쓰고, 앞부분이면 "internal address prefix"라고 적습니다.
     - 버전 번호: "10.0", "10.0.19041", "Log4j 2.14.1", 공인 주소 앞부분 "100.72"는 전처럼 보냅니다. 10으로 시작하는 세 마디 버전("PAN-OS 10.2.9")은 앞부분처럼 보여 거부되고, 그때 거부 응답이 version이라는 단어 뒤에 쓰면 검색된다고 알려 줍니다("PAN-OS version 10.2.9"는 보냄).
     - lookup_ioc도 같은 검사를 씁니다. 사설 주소에 대한 답은 전과 같습니다.
   changes:
