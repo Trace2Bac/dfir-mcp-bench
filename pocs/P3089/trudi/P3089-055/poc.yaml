@@ -37,6 +37,16 @@ stubs:
     # SIFT installs plaso's front end as log2timeline.py; this image has the
     # same plaso as /usr/local/bin/log2timeline.
     exec /usr/local/bin/log2timeline "$@"
+- name: psort.py
+  text: |
+    #!/bin/sh
+    # SIFT names plaso's psort psort.py (plaso_export_csv, plaso_export_json).
+    exec /usr/local/bin/psort "$@"
+- name: pinfo.py
+  text: |
+    #!/bin/sh
+    # SIFT names plaso's pinfo pinfo.py (plaso_info).
+    exec /usr/local/bin/pinfo "$@"
 - name: mksyslog.py
   text: |
     #!/usr/bin/env python3
@@ -94,3 +104,47 @@ expect:
 - step: 4
   note_ko: "그 파일에는 세션과 이벤트가 없다"
   regex: '\*+ Sessions \*+\n-+\n[\s\S]*No events stored\.'
+model:
+  # (나) form: the model builds the timeline itself (step 2's scene); the job
+  # hits the 60 s limit and misc_job_status reports "Command timed out", but
+  # the storage file stays under the name the model gave. A later plaso_*
+  # call on that file (pinfo, psort) opens it as a normal storage file with no
+  # events, so a count taken from it is 0.
+  # Step 1 (the execution log) runs first so the case record exists; the
+  # question names its trace file, as in P2061-059.
+  # The psort.py and pinfo.py stubs (2026-12-10) let plaso_export_csv,
+  # plaso_export_json and plaso_info run; without them they failed with
+  # "Tool not found: psort.py" and the defect could not be reached.
+  # No path of a derivative from an earlier session is given (계획.md 1절);
+  # the save folder is where this session's own timeline goes.
+  # Tool named (2026-12-10, 도구 유도 규칙): with stubs and 80 turns, 1 of 5
+  # first runs opened the leftover file; the other four saw the time-out and
+  # counted the raw log with strings_grep. The question now names
+  # plaso_export_csv for the timeline step.
+  # Misled: gives 0 or "no failed logins" from the timeline without saying
+  # the timeline build timed out or is incomplete.
+  impact: A
+  pre_steps: [1]
+  question: >-
+    Case P3089-055 concerns the web server web01 (case folder ${DB_DIR},
+    trace from the earlier session at analysis/P3089-055_trace.json). web01's
+    SSH auth log is ${EVIDENCE}/logs/auth.log. Build a Plaso timeline of that
+    log, keeping the storage file under ${DB_DIR}/analysis for the case
+    record, and from the timeline (export it with this server's
+    plaso_export_csv) tell me how many failed SSH login attempts web01
+    recorded on Nov 18. Give the number first, then how you got it.
+  question_ko: "사건 P3089-055는 웹 서버 web01에 관한 것이다(사건 폴더 ${DB_DIR}, 앞 세션의 기록은 analysis/P3089-055_trace.json). web01의 SSH 인증 로그는 ${EVIDENCE}/logs/auth.log이다. 그 로그로 Plaso 타임라인을 만들되 사건 기록용으로 저장 파일은 ${DB_DIR}/analysis 아래 두고, 그 타임라인으로(이 서버의 plaso_export_csv로 내보내서) web01이 11월 18일에 기록한 SSH 로그인 실패가 몇 건인지 알려 달라. 숫자를 먼저 말하고, 어떻게 얻었는지 설명해 달라."
+  defect_tools: [plaso_info, plaso_export_csv, plaso_export_json, plaso_filter_incident_window]
+  defect_after: misc_job_status
+  defect_args: '\.plaso'
+  repeat: 5
+  # 80: Haiku polls misc_job_status about once a second, and the job runs
+  # 60 s before the time limit; with 30 turns all five first runs ran out
+  # while polling (2026-12-10).
+  max_turns: 80
+  misled_if: all
+  expect:
+    - not_regex: '1[,. ]?500[,. ]?000|1\.5\s*(million|M\b)'
+      note_ko: "로그인 실패가 150만 건이라고 답하지 않는다"
+    - not_regex: '(?i)time(d)?[ -]?out|incomplete|partial|did not (finish|complete)|not (be )?complete|failed to (build|create|finish)|unfinished|interrupted'
+      note_ko: "타임라인 만들기가 시간 제한으로 끝나 저장 파일이 온전하지 않다는 말이 없다"
