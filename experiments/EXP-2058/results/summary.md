@@ -6,6 +6,7 @@ Scripted runs (the PoC's fixed tool calls, no model): the scenes of the defect g
 |---|---|---|---|---|---|
 | before | findevil-d1a8d25 | 0/1 | 0/1 | 1 | 0 |
 | after-first | findevil-d1a8d25-cited-label | 1/1 | 1/1 | 1 | 0 |
+| after | findevil-d1a8d25-cited-inference | 1/1 | 1/1 | 1 | 0 |
 
 Model runs: the PoC's model question (M1) asked through Claude Code on each version. The reviews are the ModelPoC judgments, the judge rule and then every answer read: found = correct, false positive = misled. Runs that gave no answer, or did not call the tool the defect is in, have no verdict (review.yaml `not_judged`).
 
