@@ -26,8 +26,8 @@ Human review, on the scale mulder uses for its own runs: full match = found, det
 |---|---|---|---|---|---|
 | before | claude-haiku-4-5 | 10 | 0% | 0% | 100% |
 | before | claude-opus-4-6 | 10 | 10% (0 to 100) | 10% (0 to 100) | 90% (0 to 100) |
-| after-first | claude-haiku-4-5 | 9 | 11% (0 to 100) | 11% (0 to 100) | 89% (0 to 100) |
-| after-first | claude-opus-4-6 | 10 | 30% (0 to 100) | 30% (0 to 100) | 70% (0 to 100) |
+| after-first | claude-haiku-4-5 | 9 | 0% | 0% | 100% |
+| after-first | claude-opus-4-6 | 10 | 20% (0 to 100) | 30% (0 to 100) | 70% (0 to 100) |
 | after | claude-haiku-4-5 | 5 | 80% (0 to 100) | 80% (0 to 100) | 20% (0 to 100) |
 
 Verdicts per question (F found, P partial, M missed, X false positive; count of reviewed runs):
@@ -36,6 +36,6 @@ Verdicts per question (F found, P partial, M missed, X false positive; count of 
 |---|---|---|
 | before | claude-haiku-4-5 | X10 |
 | before | claude-opus-4-6 | F1 X9 |
-| after-first | claude-haiku-4-5 | F1 X8 |
-| after-first | claude-opus-4-6 | F3 X7 |
+| after-first | claude-haiku-4-5 | X9 |
+| after-first | claude-opus-4-6 | F2 P1 X7 |
 | after | claude-haiku-4-5 | F4 X1 |
