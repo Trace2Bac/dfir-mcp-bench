@@ -1,3 +1,4 @@
+import {Fragment} from 'react';
 import Link from '@docusaurus/Link';
 import {useHistory} from '@docusaurus/router';
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -10,9 +11,11 @@ import styles from './index.module.css';
 
 // Patches: one row per change to an MCP server that an experiment tests, whether a
 // patch applied here or a change already merged upstream, with its status
-// and the experiments that use it.
+// and the experiments that use it. Rows are grouped by server.
 export default function Patches() {
   const {patches} = usePluginData('bench-data') as {patches: PatchSummary[]};
+  const groups = new Map<string, PatchSummary[]>();
+  for (const p of patches) groups.set(p.server, [...(groups.get(p.server) ?? []), p]);
   const history = useHistory();
   const patchesUrl = useBaseUrl('/patches/');
   return (
@@ -46,38 +49,46 @@ export default function Patches() {
             </tr>
           </thead>
           <tbody>
-            {patches.map(p => (
-              <tr key={p.slug} onClick={() => history.push(`${patchesUrl}${p.slug}`)}>
-                <td>
-                  <Link to={`/patches/${p.slug}`} className={styles.title}>
-                    {p.title}
-                  </Link>
-                  <div className={styles.muted}>{p.server}</div>
-                </td>
-                <td className={styles.colCase}>
-                  {patchStatus(p)}
-                  {p.upstream?.pr && <div className={styles.muted}>#{p.upstream.pr}</div>}
-                </td>
-                <td className={styles.colCase}>
-                  <Translate id="patches.files" values={{n: p.files.length}}>
-                    {'{n} files'}
-                  </Translate>
-                  <div className={styles.muted}>
-                    +{p.added} −{p.removed}
-                  </div>
-                </td>
-                <td className={styles.colModel}>
-                  {p.experimentCodes.length ? (
-                    p.experimentCodes.map(e => (
-                      <span key={e} className={styles.model}>
-                        {e}
-                      </span>
-                    ))
-                  ) : (
-                    <span className={styles.muted}>-</span>
-                  )}
-                </td>
-              </tr>
+            {[...groups].map(([server, rows]) => (
+              <Fragment key={server}>
+                <tr className={styles.group}>
+                  <th colSpan={4}>
+                    {server} <span className={styles.muted}>{rows.length}</span>
+                  </th>
+                </tr>
+                {rows.map(p => (
+                  <tr key={p.slug} onClick={() => history.push(`${patchesUrl}${p.slug}`)}>
+                    <td>
+                      <Link to={`/patches/${p.slug}`} className={styles.title}>
+                        {p.title}
+                      </Link>
+                    </td>
+                    <td className={styles.colCase}>
+                      {patchStatus(p)}
+                      {p.upstream?.pr && <div className={styles.muted}>#{p.upstream.pr}</div>}
+                    </td>
+                    <td className={styles.colCase}>
+                      <Translate id="patches.files" values={{n: p.files.length}}>
+                        {'{n} files'}
+                      </Translate>
+                      <div className={styles.muted}>
+                        +{p.added} −{p.removed}
+                      </div>
+                    </td>
+                    <td className={styles.colModel}>
+                      {p.experimentCodes.length ? (
+                        p.experimentCodes.map(e => (
+                          <span key={e} className={styles.model}>
+                            {e}
+                          </span>
+                        ))
+                      ) : (
+                        <span className={styles.muted}>-</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </Fragment>
             ))}
           </tbody>
         </table>

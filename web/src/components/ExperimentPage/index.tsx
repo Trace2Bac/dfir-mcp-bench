@@ -1287,31 +1287,42 @@ function Overview({data}: {data: ExperimentData}) {
   );
 }
 
-export default function ExperimentPage({data}: {data: ExperimentData}) {
+// `as` is the title's heading; the list page has its own h1.
+export function ExperimentDetail({data, as: Title = 'h1'}: {data: ExperimentData; as?: 'h1' | 'h2'}) {
   const [pick, setPickState] = useState<Pick | null>(null);
   const setPick = (p: Omit<Pick, 'n'>) => setPickState(prev => ({...p, n: (prev?.n ?? 0) + 1}));
   return (
     <PickContext.Provider value={{pick, setPick}}>
-      <Layout title={data.id} description={data.title}>
-        <main className={styles.main}>
-          <div className={styles.crumb}>
-            <Link to="/">
-              <Translate id="home.title">Results</Translate>
-            </Link>{' '}
-            / <code>{data.code}</code>
-          </div>
-          <h1>
-            <span className={styles.code}>{data.code}</span> {data.title}
-          </h1>
-          <Overview data={data} />
-          <Conditions data={data} />
-          <Comparison data={data} />
-          <Questions data={data} />
-          <FilesSideBySide data={data} />
-          <ScriptedSideBySide data={data} />
-          <RunExplorer data={data} />
-        </main>
-      </Layout>
+      <Title>
+        <span className={styles.code}>{data.code}</span> {data.title}
+      </Title>
+      <Overview data={data} />
+      <Conditions data={data} />
+      <Comparison data={data} />
+      <Questions data={data} />
+      <FilesSideBySide data={data} />
+      <ScriptedSideBySide data={data} />
+      <RunExplorer data={data} />
     </PickContext.Provider>
+  );
+}
+
+// /experiments/<id>: other pages link here.
+export default function ExperimentPage({data}: {data: ExperimentData}) {
+  return (
+    <Layout title={data.id} description={data.title}>
+      <main className={styles.main}>
+        <div className={styles.crumb}>
+          <Link to="/">
+            <Translate id="home.title">Verification</Translate>
+          </Link>{' '}
+          / <code>{data.code}</code> ·{' '}
+          <Link to={`/?exp=${data.id}`}>
+            <Translate id="poc.inList">Show in the list</Translate>
+          </Link>
+        </div>
+        <ExperimentDetail data={data} />
+      </main>
+    </Layout>
   );
 }

@@ -96,6 +96,8 @@ export type ExperimentSummary = {
   status: string;
   caseId: string;
   caseName: string;
+  server: string;
+  problem: string; // the matrix problem of a PoC case (P4117), empty for the other cases
   models: string[]; // empty: scripted runs only
   labels: string[];
   groups: {label: string; model: string; runs: number; turns: number | null}[];
@@ -717,6 +719,8 @@ function summarize(c: ExperimentData): ExperimentSummary {
     status: c.status,
     caseId: c.case.id,
     caseName: c.case.name,
+    server: c.server ?? '',
+    problem: /^poc-(P\d{4})-\d+$/.exec(c.case.id)?.[1] ?? '',
     models: c.models,
     labels: c.variants.map(v => v.label),
     groups: c.groups.map(g => ({

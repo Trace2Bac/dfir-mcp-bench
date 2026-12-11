@@ -118,15 +118,16 @@ export default function Pocs() {
   const realisms = [...new Set(all.map(p => p.realism).filter(Boolean))];
 
   const q = f.q.trim().toLowerCase();
-  const shown = all.filter(
+  // Every filter but the server: the server chips count these.
+  const unserved = all.filter(
     p =>
-      (!f.server || p.server === f.server) &&
       (!f.chapter || chapterOf(p.problem) === f.chapter) &&
       (!f.problem || p.problem === f.problem) &&
       (!f.realism || p.realism === f.realism) &&
       (!f.model || (f.model === 'yes') === Boolean(p.model)) &&
       (!q || p.caseId.toLowerCase().includes(q) || p.summary.toLowerCase().includes(q)),
   );
+  const shown = f.server ? unserved.filter(p => p.server === f.server) : unserved;
   const filtered = shown.length !== all.length;
 
   // The case in the URL; on a wide screen with none, the first one shown.
@@ -182,12 +183,10 @@ export default function Pocs() {
     }
   };
 
-  const counts = [
-    ...servers.map(s => [s, shown.filter(p => p.server === s).length] as const).filter(([, n]) => n > 0),
-    [translate({id: 'pocs.count.model', message: 'model check'}), shown.filter(p => p.model).length] as const,
-  ]
-    .map(([k, n]) => `${k} ${n}`)
-    .join(' · ');
+  // One chip per server with cases under the other filters; a click filters by it.
+  const serverCounts = servers
+    .map(s => [s, unserved.filter(p => p.server === s).length] as const)
+    .filter(([s, n]) => n > 0 || s === f.server);
 
   const modelText = (m: NonNullable<PocSummary['model']>) =>
     translate({id: 'pocs.model', message: '{k}/{n} models'}, {k: m.misled, n: m.judged});
@@ -210,12 +209,6 @@ export default function Pocs() {
           </Translate>
         </p>
         <div className={poc.filters}>
-          <Select
-            label={translate({id: 'pocs.col.server', message: 'Server'})}
-            value={f.server}
-            onChange={set('server')}
-            options={servers.map(s => [s, s])}
-          />
           <Select
             label={translate({id: 'pocs.filter.chapter', message: 'Chapter'})}
             value={f.chapter}
@@ -255,10 +248,31 @@ export default function Pocs() {
             />
           </label>
         </div>
+        <div className={poc.serverChips} role="group" aria-label={translate({id: 'pocs.col.server', message: 'Server'})}>
+          <button
+            type="button"
+            className={clsx(poc.serverChip, !f.server && poc.serverChipOn)}
+            aria-pressed={!f.server}
+            onClick={() => set('server')('')}>
+            <Translate id="pocs.filter.allServers">All servers</Translate> <span>{unserved.length}</span>
+          </button>
+          {serverCounts.map(([s, n]) => (
+            <button
+              key={s}
+              type="button"
+              className={clsx(poc.serverChip, f.server === s && poc.serverChipOn)}
+              aria-pressed={f.server === s}
+              onClick={() => set('server')(f.server === s ? '' : s)}>
+              {s} <span>{n}</span>
+            </button>
+          ))}
+        </div>
         <p className={poc.counts}>
-          {filtered &&
-            translate({id: 'pocs.count.shown', message: '{n} of {total} shown · '}, {n: shown.length, total: all.length})}
-          {counts}
+          {filtered
+            ? translate({id: 'pocs.count.shown', message: '{n} of {total} shown'}, {n: shown.length, total: all.length})
+            : translate({id: 'pocs.count.all', message: '{n} cases'}, {n: all.length})}
+          {' · '}
+          {translate({id: 'pocs.count.model', message: 'model check'})} {shown.filter(p => p.model).length}
           {filtered && (
             <button type="button" className={poc.reset} onClick={() => setF(NO_FILTERS)}>
               <Translate id="pocs.filter.reset">Clear filters</Translate>
@@ -317,7 +331,7 @@ export default function Pocs() {
                     <td className={poc.colProblem}>
                       <span className={poc.problemId}>{p.problem}</span>
                       {problemName(p.problem) && (
-                        <span className={poc.sub} title={problemName(p.problem)}>
+                        <span className={poc.problemName} title={problemName(p.problem)}>
                           {problemName(p.problem)}
                         </span>
                       )}
