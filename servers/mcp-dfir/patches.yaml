@@ -585,3 +585,58 @@ note-title-no-overwrite.patch:
     new title at once can both pass.
   known_issues_ko: |
     다른 제목은 모델이 골라야 하며 서버가 정해 주지 않습니다. 오류는 update_analyst_note를 권하지 않습니다. 이 커밋에서 그 도구는 동작하지 않습니다(update_note가 반복 변수 이름으로 note를 다시 씀). 제목은 다르지만 같은 파일을 가리키는 경우(예: 대소문자를 가리지 않는 파일 시스템에서 대소문자만 다른 제목)는 파일 검사로만 잡힙니다. 검사와 쓰기를 잠금 없이 하므로, 같은 새 제목으로 동시에 부른 두 호출은 둘 다 통과할 수 있습니다.
+
+note-list-lock.patch:
+  title: "Server processes on one case folder keep each other's analyst notes"
+  title_ko: "같은 사건 폴더의 서버 프로세스들이 서로의 분석가 메모를 지우지 않음"
+  summary: |
+    Analyst notes are listed in analysis/analyst_notes.json, and each
+    note's body is analysis/analyst_notes/<title>.md.
+
+    - Before: AnalystNoteManager read analyst_notes.json once, when the
+      process started, and add_note and update_note wrote the process's own
+      list in memory over the file. Two server processes on one case folder
+      (two Claude sessions on the same --case-dir) each added a note; the
+      later one wrote its list over the file, and the earlier note dropped
+      out of the list. A session opened afterwards did not list it, though
+      its body file was still there.
+    - After: add_note and update_note hold one lock that every server
+      process on the case folder shares (analysis/analyst_notes.lock) and
+      read analyst_notes.json back from disk first, so the list file keeps
+      every process's notes. show_analyst_notes_summary and
+      show_analyst_note read the list back from disk too.
+  summary_ko: |
+    분석가 메모의 목록은 analysis/analyst_notes.json에, 메모마다 본문은 analysis/analyst_notes/<제목>.md에 있습니다.
+
+    - 수정 전: AnalystNoteManager가 프로세스를 시작할 때 analyst_notes.json을 한 번만 읽고, add_note와 update_note가 메모리의 자기 목록으로 그 파일을 덮어썼습니다. 같은 사건 폴더의 서버 프로세스 둘(같은 --case-dir을 쓰는 Claude 세션 둘)이 메모를 하나씩 더하면, 나중 프로세스가 자기 목록으로 파일을 덮어써 앞 메모가 목록에서 빠졌습니다. 그 뒤에 연 세션은 본문 파일이 남아 있는데도 그 메모를 목록에 보여 주지 않았습니다.
+    - 수정 후: add_note와 update_note가 사건 폴더의 모든 서버 프로세스가 함께 쓰는 잠금(analysis/analyst_notes.lock)을 잡고 먼저 디스크의 analyst_notes.json을 다시 읽으므로, 목록 파일에 모든 프로세스의 메모가 남습니다. show_analyst_notes_summary와 show_analyst_note도 디스크의 목록을 다시 읽습니다.
+  changes:
+    - "data_manager.py: AnalystNoteManager.locked() takes an exclusive lock on analysis/analyst_notes.lock (fcntl.flock, msvcrt.locking on Windows) and reloads the list; reload() reads analyst_notes.json again"
+    - "add_note and update_note change the list under that lock; get_note reloads the list first"
+    - "tools/notes.py: show_analyst_notes_summary reloads the list before returning it"
+  changes_ko:
+    - "data_manager.py: AnalystNoteManager.locked()가 analysis/analyst_notes.lock에 배타 잠금(fcntl.flock, Windows에서는 msvcrt.locking)을 잡고 목록을 다시 읽음. reload()는 analyst_notes.json을 다시 읽음"
+    - "add_note와 update_note는 그 잠금 아래에서 목록을 바꿈. get_note는 먼저 목록을 다시 읽음"
+    - "tools/notes.py: show_analyst_notes_summary가 목록을 다시 읽은 뒤 돌려줌"
+  known_issues: |
+    A process's note list now shows the notes other processes on the case
+    folder added, as the list file does.
+
+    The case folder gets a lock file, analysis/analyst_notes.lock (empty).
+    The lock is advisory: an older mcp-dfir on the same case folder does not
+    take it and can still write over the list.
+
+    Two notes with the same title from two processes are both listed, and the
+    later body file replaces the earlier one (P3088, note-title-no-overwrite
+    refuses a second note with a title already listed).
+
+    Only the Linux path ran in the bench; the Windows lock (msvcrt.locking)
+    was not run.
+  known_issues_ko: |
+    한 프로세스의 메모 목록에 같은 사건 폴더의 다른 프로세스가 더한 메모도 나옵니다(목록 파일과 같습니다).
+
+    사건 폴더에 빈 잠금 파일 analysis/analyst_notes.lock이 생깁니다. 잠금은 권고 잠금이라, 같은 사건 폴더에서 수정 전 mcp-dfir이 돌면 잠금을 잡지 않고 목록을 덮어쓸 수 있습니다.
+
+    두 프로세스가 같은 제목의 메모를 남기면 목록에는 둘 다 남고 본문 파일은 나중 것이 앞 것을 바꿉니다(P3088, 같은 제목이 목록에 있으면 note-title-no-overwrite가 둘째 메모를 거절합니다).
+
+    bench에서는 Linux 경로만 실행했습니다. Windows 잠금(msvcrt.locking)은 실행하지 않았습니다.

@@ -177,7 +177,9 @@ export type PocData = {
 };
 export type PocSummary = Pick<PocData, 'caseId' | 'problem' | 'server' | 'summary' | 'realism'> & {
   // models misled at least once / models with a judged run
-  model?: {misled: number; judged: number};
+  // misled: models with a misled run, or with a wrong answer (missed or false positive)
+  // when the runs have verdicts (verdicts true)
+  model?: {misled: number; judged: number; verdicts: boolean};
 };
 
 const RULES: PocRule[] = [
@@ -445,7 +447,9 @@ function readModel(spec: any, result: any, runDir: string, locale: string): PocM
       harness: (m.harness ?? full?.harness) === 'ollama-chat' ? 'ollama-chat' : 'claude-code',
       runs: Number(m.runs ?? count('misled') + count('correct')),
       verdicts,
-      // with verdicts, misled = missed + false positive and correct = found + partial
+      // with verdicts, misled counts the wrong answers (missed + false positive), not only
+      // answers that rest on the defect; that is judged in the experiments
+      // correct = found + partial
       misled: verdicts ? verdicts.missed + verdicts['false positive'] : Number(m.misled ?? count('misled')),
       correct: verdicts ? verdicts.found + verdicts.partial : Number(m.correct ?? count('correct')),
       toolFailed: Number(m.tool_failed ?? count('tool_failed')),
@@ -622,7 +626,11 @@ export function summarizePoc(p: PocData): PocSummary {
   const out: PocSummary = {caseId, problem, server, summary, realism};
   if (p.model) {
     const judged = p.model.models.filter(m => m.runs > 0);
-    out.model = {misled: judged.filter(m => m.misled > 0).length, judged: judged.length};
+    out.model = {
+      misled: judged.filter(m => m.misled > 0).length,
+      judged: judged.length,
+      verdicts: judged.some(m => m.verdicts),
+    };
   }
   return out;
 }

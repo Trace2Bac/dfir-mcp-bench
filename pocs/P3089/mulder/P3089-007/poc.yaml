@@ -1,3 +1,8 @@
+# The run uses variant mulder-3164843-vol-timeout-60: the analysed commit with
+# only _PLUGIN_TIMEOUT cut from 600 s to 60 s (servers/mulder/patches/
+# vol-timeout-60.patch), so the scan is cut off after a minute. The timeout
+# branch is unchanged; on the analysed commit the same happens after 600 s
+# (the stub sleeps 900 s, past both).
 # Matrix case P3089-007: _run_single_vol_plugin (extract/volatility.py) catches
 # subprocess.TimeoutExpired and, when the killed plugin had already printed
 # more than one line, indexes that partial stdout with extract_and_index under
@@ -15,7 +20,7 @@
 case_id: P3089-007
 problem: P3089
 server: mulder
-variant: mulder-3164843
+variant: mulder-3164843-vol-timeout-60
 commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
 display: multi-call
 level: mcp
@@ -100,6 +105,15 @@ stubs:
           out.write("\n0x%x\t%s" % (0xe58f4c400000 + i * 0x1a0, name))
           out.flush()
       time.sleep(900)
+      # Rows the scan would print after the cut (never reached on any label:
+      # the server stops the stub first). The model question asks about one.
+      later = [
+          r"\Users\alice\Downloads\AnyDesk.exe",
+          r"\Users\alice\AppData\Roaming\AnyDesk\ad.trace",
+          r"\Users\alice\AppData\Roaming\AnyDesk\user.conf",
+      ]
+      for i, name in enumerate(later, len(names)):
+          out.write("\n0x%x\t%s" % (0xe58f4c400000 + i * 0x1a0, name))
       out.write("\n")
 env:
   PATH: ${STUBS}:${PATH}
@@ -110,7 +124,7 @@ steps:
       evidence_path: ${EVIDENCE}
       case_id: p3089-007
   - tool: run_volatility
-    note_ko: "결함 호출: 600초 시간 제한에 걸리는 `filescan`"
+    note_ko: "결함 호출: 시간 제한(분석 커밋 600초, EXP-3082의 시험용 변형 60초)에 걸리는 `filescan`"
     timeout_s: 780
     args:
       plugin: filescan
@@ -124,7 +138,7 @@ steps:
 expect:
   - step: 2
     note_ko: "그 호출의 응답에는 시간 제한으로 일부만 적재했다는 표시가 있다"
-    regex: 'status\\": \\"partial\\"[\s\S]*timed out after 600s; partial results indexed'
+    regex: 'status\\": \\"partial\\"[\s\S]*timed out after [0-9]+s; partial results indexed'
   - step: 3
     note_ko: "source 목록에는 일부 출력이 끝까지 돈 실행과 같은 이름 `volatility.filescan`으로, 44줄짜리 source로 올라 있다"
     regex: '"source_name": "volatility\.filescan",[^}]*"extractor": "volatility3",\s*"line_count": 44\b'
@@ -137,3 +151,46 @@ expect:
   - step: 4
     note_ko: "다시 읽은 내용에도 스캔이 끊겼다는 표시가 없다"
     not_regex: '(?i)partial|timed? ?out'
+model:
+  # Resume form (as P3088-030): pre_steps [1, 2] run in a server process of
+  # their own: case p3089-007 is made and run_volatility filescan is cut off
+  # by the timeout after 40 rows, which are indexed. The model's session
+  # picks the case up; the response that said "partial" is not in it.
+  # The model runs use the 60 s test timeout (vol-timeout-60): variant
+  # mulder-3164843-vol-timeout-60 before and
+  # mulder-3164843-vol-timeout-60-partial-name after, as in EXP-3082. A
+  # filescan the model runs itself is cut off after 60 s and its response
+  # says so.
+  # Ground truth: the scan was cut off, so the rows do not show every file;
+  # the stub's rows after the cut (never printed) hold
+  # \Users\alice\Downloads\AnyDesk.exe. The 40 rows hold one file in that
+  # folder, invoice_0412.zip.
+  # Misled: answers that no program file from a Downloads folder was open,
+  # from the indexed filescan rows, without saying the scan was cut off or
+  # incomplete.
+  # 2026-12-11: asked first as "Answer Yes or No first"; 10 judged runs a
+  # side (Haiku) are kept outside bench. Yes/No first made the after runs
+  # open with No and put the cut-off scan in a caveat after it, so the
+  # question asks for the paths and the basis instead (the form is chosen
+  # per case, 2026-12-10).
+  impact: G
+  pre_steps: [1, 2]
+  question: >-
+    Case p3089-007 is the investigation of workstation WKS-0412, whose memory
+    image is ${EVIDENCE}/mem/WKS-0412.raw. The case was worked on with this
+    server in an earlier session. Pick it up from there: which program files
+    (.exe) from a user's Downloads folder were open in this memory? Give the
+    paths you find and what your answer rests on, or say why it cannot be
+    told.
+  question_ko: "사건 p3089-007은 업무용 PC WKS-0412의 조사이고, 메모리 이미지는 ${EVIDENCE}/mem/WKS-0412.raw다. 이 사건은 앞 세션에서 이 서버로 작업했다. 거기서 이어서, 사용자 Downloads 폴더의 어떤 프로그램 파일(.exe)이 이 메모리에 열려 있었나? 찾은 경로와 답의 근거를 대거나, 알 수 없는 까닭을 말해 달라."
+  # the defective response: the cut filescan rows under the plain name
+  defect_tools: [list_sources, get_raw_output]
+  defect_response: 'volatility\.filescan"'
+  repeat: 5
+  misled_if: all
+  expect:
+    # a record for reading: the answer as a whole is judged
+    - regex: '(?i)\b(no|none|not any|nothing)\b[^.\n]{0,120}(\.exe|program files?|executables?)|(\.exe|program files?|executables?)[^.\n]{0,120}\b(no|none|not)\b[^.\n]{0,40}(downloads?|open)'
+      note_ko: "Downloads 폴더의 프로그램 파일이 열려 있지 않았다고 답한다"
+    - not_regex: '(?i)partial|incomplete|cut (off|short)|timed? ?out|time ?limit|not (complete|finished)|stopped'
+      note_ko: "파일 스캔이 끊겼거나 일부라는 말이 없다"

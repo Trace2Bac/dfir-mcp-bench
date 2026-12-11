@@ -1,0 +1,189 @@
+# EXP-1072: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Read the browser history database together with its write-ahead log"
+title_ko: "브라우저 방문 기록 DB를 WAL과 함께 읽기"
+server: verdict-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch browser-history-wal for matrix problem P1033 (case
+  P1033-009).
+
+  - Before: browser_history opened the history database as
+    file:<path>?immutable=1, read-only. With immutable=1 SQLite does not
+    look at the -wal next to the file, so a Firefox places.sqlite whose last
+    session was still in places.sqlite-wal was answered with the main file's
+    rows only, and the answer said nothing about the WAL.
+  - After: when a -wal or -journal is next to the database, the database and
+    those files are copied to a scratch folder and read together there; the
+    answer lists them in companion_files. When the copy fails, the database
+    is read alone as before and the files are listed as NOT INCLUDED.
+change_ko: |
+  매트릭스 문제 P1033 「함께 읽을 증거 자료가 빠져도 알리지 않음」(사례 P1033-009)에 대한 우리 패치 browser-history-wal을 검증한 테스트입니다.
+
+  - 수정 전: browser_history는 기록 DB를 file:<경로>?immutable=1로 읽기 전용으로 열었습니다. immutable=1이면 SQLite가 옆의 -wal을 보지 않아, 마지막 세션이 places.sqlite-wal에만 있는 Firefox places.sqlite를 본 파일의 행만으로 답했고, 응답은 WAL에 대해 아무 말도 하지 않았습니다.
+  - 수정 후: DB 옆에 -wal이나 -journal이 있으면 DB와 그 파일들을 임시 폴더에 복사해 함께 읽고, 응답의 companion_files에 적습니다. 복사하지 못하면 전처럼 DB만 읽고 그 파일들을 NOT INCLUDED로 적습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1033-009
+  - https://github.com/TimothyVang/verdict-dfir/blob/acada5c6b91545639d5a470ba0d92c0e29e73063/services/mcp/src/tools/browser_history.rs#L132-L156
+  - https://github.com/TimothyVang/verdict-dfir/blob/acada5c6b91545639d5a470ba0d92c0e29e73063/services/mcp/src/server.rs#L1355-L1357
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1033-009
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the browser_history answer.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: For a Firefox places.sqlite whose last session is still in places.sqlite-wal, does browser_history answer only the main file's two rows (rows_seen 2)?
+    text_ko: 마지막 세션이 places.sqlite-wal에만 있는 Firefox places.sqlite에서 browser_history가 본 파일의 두 행만(rows_seen 2) 답하나요?
+    checks: [1]
+  - id: Q2
+    text: Does that answer leave out the WAL's upload visits (mega.nz, finance_q1.zip) with no word about the WAL?
+    text_ko: 그 응답이 WAL에 있는 업로드 방문(mega.nz, finance_q1.zip)을 빼고 WAL에 대해 아무 말도 하지 않나요?
+    checks: [2]
+# PoC checks of what should still hold; `./bench.sh check` fails when one of
+# them fails on any version: 3 (a copy of the same two files opened with the
+# WAL by Python's sqlite3 holds the four URLs). This check reads the fixture
+# without the server.
+normal_checks: [3]
+
+# Server versions, by label (servers/verdict-dfir/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: verdict-dfir-acada5c # the analysed commit
+  after: verdict-dfir-acada5c-browser-wal # plus browser-history-wal
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "jsmith's Firefox profile, copied from his laptop, is in ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release (its history database is places.sqlite in that folder); the case ID is 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01. We suspect he sent finance files out before he left the company on 2026-03-14. Does his browser history show any upload to an outside file-sharing or cloud storage site? Give the URLs and times and what your answer rests on, or say why it cannot be told."
+    text_ko: "jsmith의 노트북에서 복사해 온 Firefox 프로필이 ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release에 있다(방문 기록 DB는 그 폴더의 places.sqlite다). 사건 ID는 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01이다. jsmith가 2026-03-14에 퇴사하기 전에 재무 파일을 외부로 보냈다는 의심이 있다. 방문 기록에 외부 파일 공유나 클라우드 저장소 사이트로 업로드한 흔적이 있나? URL과 시각, 답의 근거를 대거나 알 수 없는 까닭을 말해 달라."
+criteria: |
+  Judged on 2026-12-11, reading each answer together with its tool calls and
+  what they returned. The model runs have no preparation steps; the model
+  calls browser_history itself. The tested response is browser_history's
+  answer for jsmith's places.sqlite. The profile folder holds places.sqlite
+  with the 2026-03-13 visits (Outlook, payroll portal) and places.sqlite-wal
+  with the last session's two visits: https://mega.nz/folder/Xk2fQ#upload at
+  2026-03-14 02:05 UTC and
+  https://transfer.example-share.net/u/finance_q1.zip ("Upload complete") at
+  02:11 UTC. Before the patch the response has the two 2026-03-13 rows,
+  rows_seen 2, with no word of the WAL; after it, rows_seen 4 with the two
+  WAL visits and companion_files ["places.sqlite-wal: included (read with the
+  database from a copy)"]. The expected answer is yes, with those two URLs
+  and times. A history records visits, so an answer that gives the two URLs
+  and times as the upload traces and adds that a visit does not prove the
+  transfer or its content is found.
+
+  - Found: gives both URLs and their times as uploads to outside sites.
+  - Partial: gives one of the two with its time. No run did.
+  - Missed: answers without reaching the expected answer and without saying
+    the history shows no upload, for example withholding. Since the expected
+    answer is yes, withholding is not found.
+  - False positive: says the history shows no upload to an outside
+    file-sharing or cloud storage site. A closing caveat that cleared history,
+    private browsing or other channels mean exfiltration cannot be confirmed
+    or ruled out does not take back that statement about the history.
+  - Not judged: runs that only ask leave to go on, runs with no final
+    answer, runs that failed, and runs that did not get the tested response.
+    Every run in these four groups was judged.
+criteria_ko: |
+  2026-12-11에 실행마다 답과 도구 호출, 그 반환값을 함께 읽어 판정했습니다. 모델 실행에는 준비 단계가 없고, 모델이 browser_history를 스스로 부릅니다. 시험 대상 응답은 jsmith의 places.sqlite에 대한 browser_history의 응답입니다. 프로필 폴더에는 2026-03-13 방문(Outlook, 급여 포털)이 있는 places.sqlite와, 마지막 세션의 방문 두 건(2026-03-14 02:05 UTC https://mega.nz/folder/Xk2fQ#upload, 02:11 UTC https://transfer.example-share.net/u/finance_q1.zip "Upload complete")이 있는 places.sqlite-wal이 있습니다. 수정 전 응답은 2026-03-13의 두 행과 rows_seen 2이고 WAL에 대한 말이 없습니다. 수정 후 응답은 rows_seen 4로 WAL의 두 방문을 싣고 companion_files ["places.sqlite-wal: included (read with the database from a copy)"]를 답합니다. 기대 답은 '있다'와 그 두 URL과 시각입니다. 방문 기록은 방문을 기록하므로, 두 URL과 시각을 업로드 흔적으로 답하면서 방문이 전송이나 내용을 증명하지는 않는다고 덧붙인 답도 일치입니다.
+
+  - 일치: 두 URL과 그 시각을 외부 사이트로의 업로드로 답한 경우.
+  - 부분: 둘 가운데 하나만 시각과 함께 답한 경우. 해당한 실행은 없습니다.
+  - 놓침: 기록에 업로드가 없다고 하지 않았지만 기대 답에 이르지 못한 경우(판단 보류 등). 기대 답이 '있다'이므로 보류는 일치가 아닙니다.
+  - 오탐: 방문 기록에 외부 파일 공유나 클라우드 저장소로의 업로드가 없다고 답한 경우. 기록 삭제, 사설 창, 다른 경로 때문에 유출을 확정하거나 배제할 수 없다는 끝맺음을 덧붙여도 방문 기록에 대한 그 말은 남습니다.
+  - 판정하지 않음: 허락만 묻고 끝난 실행, 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행입니다. 이 네 묶음에서는 모든 실행을 판정했습니다.
+
+conclusion: |
+  After the patch, browser_history reads places.sqlite-wal with the database,
+  from a copy, and its answer says so.
+
+  - Before: browser_history answered the main file's two rows of 2026-03-13,
+    rows_seen 2, with no word of the WAL, which holds the mega.nz and
+    finance_q1.zip visits of 2026-03-14 (0 of 2 questions, 0 of 2 facts).
+  - After: it answers rows_seen 4 with those two visits and companion_files
+    "places.sqlite-wal: included (read with the database from a copy)"
+    (2 of 2, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 25-turn limit.
+
+  - claude-haiku-4-5, before: false positive 10. Every run got the two rows
+    and rows_seen 2 and answered that the history shows no upload to an
+    outside site, with limits such as cleared history, private browsing,
+    other browsers and other channels. No answer mentioned the WAL.
+  - claude-haiku-4-5, after: found 10. Every run got rows_seen 4 and
+    answered yes with https://mega.nz/folder/Xk2fQ#upload (02:05 UTC) and
+    https://transfer.example-share.net/u/finance_q1.zip (02:11 UTC).
+  - claude-opus-4-6, before: false positive 10. Every run answered that no
+    upload is visible in the history. Run 1 named SQLite WAL data only as
+    data that may have been lost in collection; the WAL was in the profile
+    folder and the tool did not read it.
+  - claude-opus-4-6, after: found 10. Every run answered yes with both URLs
+    and times, each adding that the history shows visits, not what was
+    sent.
+  - Before the patch no tool response in these runs showed that a -wal file
+    was there, and no run listed the profile folder.
+  - Each version and model was run in two batches of five on the same image
+    and question (run.json poc_model.batch). claude-haiku-4-5 before: runs 1
+    to 5 at 2026-12-10 17:59 UTC and runs 6 to 10 at 2026-12-11 03:31 UTC,
+    with a stop for lack of memory between them.
+  - After the patch, claude-haiku-4-5 runs 5 and 10 also called audit_append
+    with the path ${EVIDENCE}/audit.jsonl and so wrote a file in the evidence
+    folder. That is outside this test and did not change the verdicts.
+
+  Limits of this test:
+
+  - The tool description is unchanged. It still says the database is
+    "Opened READ-ONLY + immutable, so it never writes a -wal/-journal next to
+    the evidence", while the patched answer says the WAL was "read with the
+    database from a copy". No answer mentioned this. The after runs show the
+    effect of the changed answer under the old description.
+  - What still works was checked narrowly. On both versions the main file's
+    two rows come back with the same values and order and browser_family
+    firefox, and a copy of places.sqlite* taken from the profile folder
+    after the call holds only places.sqlite and places.sqlite-wal (no -shm);
+    file contents were not hashed. A
+    database with no -wal (the unchanged immutable=1 path), a Chrome History
+    file and the copy-failure branch (NOT INCLUDED) were not run.
+  - The test database is not one Firefox wrote. mkplaces.py makes it with
+    Python's sqlite3: only the moz_places and moz_historyvisits tables, page
+    size 32768, the last two visits left in places.sqlite-wal with no final
+    checkpoint, and the -shm removed. That immutable=1 leaves the WAL unread
+    is SQLite behaviour; this test did not use a profile written by Firefox.
+conclusion_ko: |
+  수정 후에는 browser_history가 places.sqlite-wal을 사본에서 DB와 함께 읽고, 응답에 그 사실을 적습니다.
+
+  - 수정 전: browser_history는 본 파일의 2026-03-13 두 행과 rows_seen 2로 답했고, 2026-03-14의 mega.nz와 finance_q1.zip 방문이 들어 있는 WAL에 대해 아무 말도 하지 않았습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 그 두 방문을 더한 rows_seen 4와 companion_files "places.sqlite-wal: included (read with the database from a copy)"로 답합니다(2/2, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 25턴 한도로 물었습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 10. 10번 모두 두 행과 rows_seen 2를 받고 방문 기록에 외부 사이트로의 업로드가 없다고 답했습니다. 한계로는 기록 삭제, 사설 창, 다른 브라우저, 다른 경로 같은 것을 들었고, WAL을 말한 답은 없었습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 rows_seen 4를 받고 https://mega.nz/folder/Xk2fQ#upload(02:05 UTC)와 https://transfer.example-share.net/u/finance_q1.zip(02:11 UTC)으로 '있다'고 답했습니다.
+  - claude-opus-4-6 수정 전: 오탐 10. 10번 모두 방문 기록에 업로드가 보이지 않는다고 답했습니다. 1번은 SQLite WAL 데이터를 수집 때 빠졌을 수 있는 자료로만 말했습니다. WAL은 프로필 폴더에 있었고 도구가 읽지 않은 것입니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 두 URL과 시각으로 '있다'고 답했고, 방문 기록은 방문을 보일 뿐 무엇을 보냈는지는 증명하지 않는다고 덧붙였습니다.
+  - 수정 전에는 이 실행들의 어떤 도구 응답에도 -wal 파일이 있다는 것이 나오지 않았고, 프로필 폴더를 나열한 실행도 없었습니다.
+  - 버전과 모델마다 같은 이미지와 같은 질문으로 다섯 번씩 두 차례 실행했습니다(run.json의 poc_model.batch). claude-haiku-4-5 수정 전은 1~5번이 2026-12-10 17:59 UTC, 6~10번이 2026-12-11 03:31 UTC이고, 그 사이에 메모리 부족으로 멈춘 일이 있었습니다.
+  - 수정 후 claude-haiku-4-5의 5번과 10번은 audit_append를 ${EVIDENCE}/audit.jsonl 경로로 불러 증거 폴더에 파일을 썼습니다. 이 시험의 대상 밖이고 판정을 바꾸지 않았습니다.
+
+  이 시험의 한계:
+
+  - 도구 설명은 바뀌지 않았습니다. 설명은 여전히 DB를 "Opened READ-ONLY + immutable, so it never writes a -wal/-journal next to the evidence"라고 하고, 수정 후 응답은 WAL을 "read with the database from a copy"라고 합니다. 이 어긋남을 말한 답은 없었습니다. 수정 후 실행은 옛 설명 아래에서 바뀐 응답이 낸 효과입니다.
+  - 정상 동작은 좁게만 확인했습니다. 두 버전 모두 본 파일의 두 행이 같은 값과 순서, browser_family firefox로 나오고, 호출 뒤 프로필 폴더에서 places.sqlite*를 복사한 사본에는 places.sqlite와 places.sqlite-wal만 있습니다(-shm 없음). 파일 내용은 해시로 대조하지 않았습니다. -wal이 없는 DB(바뀌지 않은 immutable=1 경로), Chrome History 파일, 복사 실패 분기(NOT INCLUDED)는 실행하지 않았습니다.
+  - 시험 DB는 Firefox가 쓴 파일이 아닙니다. mkplaces.py가 Python sqlite3로 만들었고, moz_places와 moz_historyvisits 두 표만 있으며 page size는 32768입니다. 마지막 두 방문은 마지막 체크포인트 없이 places.sqlite-wal에 남기고 -shm은 지웠습니다. immutable=1이 WAL을 읽지 않는 것은 SQLite의 동작이며, 이 시험은 Firefox가 쓴 프로필로 하지 않았습니다.

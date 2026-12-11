@@ -1,0 +1,121 @@
+diff --git a/services/mcp/src/tools/browser_history.rs b/services/mcp/src/tools/browser_history.rs
+index 83f08c7..48d16e2 100644
+--- a/services/mcp/src/tools/browser_history.rs
++++ b/services/mcp/src/tools/browser_history.rs
+@@ -70,6 +70,10 @@ pub struct BrowserHistoryOutput {
+     pub browser_family: String,
+     pub rows: Vec<BrowserHistoryRow>,
+     pub rows_seen: usize,
++    /// `-wal`/`-journal` files found next to the database and whether the
++    /// rows include them.
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub companion_files: Vec<String>,
+ }
+ 
+ #[derive(Debug, Error)]
+@@ -136,31 +140,93 @@ pub fn browser_history(
+     if !path.is_file() {
+         return Err(BrowserHistoryError::NotFound(path.clone()));
+     }
+-    // Read-only + immutable so we never write a -wal/-journal next to the
+-    // evidence file, and a stale WAL header can't block the open.
+-    let uri = format!("file:{}?immutable=1", path.to_string_lossy());
+-    let conn = Connection::open_with_flags(
+-        &uri,
+-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+-    )
++    // A -wal/-journal next to the database is read with it from a copy,
++    // so the evidence folder is never written.
++    let mut companion_files = Vec::new();
++    let copy_dir = copy_with_companions(path, &mut companion_files);
++    let open_path = copy_dir
++        .as_ref()
++        .and_then(|d| path.file_name().map(|n| d.join(n)))
++        .unwrap_or_else(|| path.clone());
++    let conn = if copy_dir.is_some() {
++        Connection::open_with_flags(&open_path, OpenFlags::SQLITE_OPEN_READ_WRITE)
++    } else {
++        // Read-only + immutable so we never write a -wal/-journal next to the
++        // evidence file, and a stale WAL header can't block the open.
++        let uri = format!("file:{}?immutable=1", path.to_string_lossy());
++        Connection::open_with_flags(
++            &uri,
++            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
++        )
++    }
+     .map_err(|source| BrowserHistoryError::Unreadable {
+         path: path.clone(),
+         source,
+     })?;
+ 
+     let limit = input.limit.unwrap_or(DEFAULT_LIMIT);
+-    let family = detect_family(&conn, path)?;
+-    let rows = match family {
+-        Family::Chrome => read_chrome(&conn, path, limit)?,
+-        Family::Firefox => read_firefox(&conn, path, limit)?,
+-    };
++    let result = detect_family(&conn, path).and_then(|family| {
++        let rows = match family {
++            Family::Chrome => read_chrome(&conn, path, limit)?,
++            Family::Firefox => read_firefox(&conn, path, limit)?,
++        };
++        Ok((family, rows))
++    });
++    drop(conn);
++    if let Some(d) = copy_dir {
++        let _ = std::fs::remove_dir_all(d);
++    }
++    let (family, rows) = result?;
+     Ok(BrowserHistoryOutput {
+         browser_family: family.as_str().to_string(),
+         rows_seen: rows.len(),
+         rows,
++        companion_files,
+     })
+ }
+ 
++/// Copy the database and its `-wal`/`-journal` to a scratch folder when
++/// either is present. Returns the folder, or None when there is nothing to
++/// read with it or the copy failed (then the note says it is not included).
++fn copy_with_companions(path: &Path, notes: &mut Vec<String>) -> Option<PathBuf> {
++    let name = path.file_name()?.to_string_lossy().into_owned();
++    let found: Vec<(String, PathBuf)> = ["-wal", "-journal"]
++        .iter()
++        .map(|s| (format!("{name}{s}"), path.with_file_name(format!("{name}{s}"))))
++        .filter(|(_, p)| p.is_file())
++        .collect();
++    if found.is_empty() {
++        return None;
++    }
++    let stamp = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |d| d.as_nanos());
++    let dir = std::env::temp_dir().join(format!("browser-history-{}-{stamp}", std::process::id()));
++    let copied = std::fs::create_dir_all(&dir)
++        .and_then(|()| std::fs::copy(path, dir.join(&name)))
++        .and_then(|_| {
++            for (n, p) in &found {
++                std::fs::copy(p, dir.join(n))?;
++            }
++            Ok(())
++        });
++    match copied {
++        Ok(()) => {
++            for (n, _) in &found {
++                notes.push(format!("{n}: included (read with the database from a copy)"));
++            }
++            Some(dir)
++        }
++        Err(e) => {
++            let _ = std::fs::remove_dir_all(&dir);
++            for (n, _) in &found {
++                notes.push(format!("NOT INCLUDED: {n} (copy failed: {e})"));
++            }
++            None
++        }
++    }
++}
++
+ enum Family {
+     Chrome,
+     Firefox,

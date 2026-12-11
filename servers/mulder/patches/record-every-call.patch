@@ -1,0 +1,177 @@
+diff --git a/src/mulder/audit.py b/src/mulder/audit.py
+index 51a2416..b0d490b 100644
+--- a/src/mulder/audit.py
++++ b/src/mulder/audit.py
+@@ -147,6 +147,36 @@ class AuditLog:
+             entry["batch_id"] = batch_id
+         self._append(entry)
+ 
++    def log_received_call(
++        self,
++        tool_call_id: str | None,
++        tool_name: str,
++        arguments: Mapping[str, object],
++        status: str,
++        is_error: bool,
++        error_message: str | None,
++        duration_ms: float,
++    ) -> None:
++        """Record a tool call as the server received it and how it ended.
++
++        Written for every tools/call request, whether or not the tool also
++        wrote a ``tool_call`` entry. It is not counted as a ``tool_call``, so
++        tool counts and ``has_tool_call`` stay as they were.
++        """
++        entry: dict[str, object] = {
++            "type": "received_call",
++            "tool_call_id": tool_call_id,
++            "tool_name": tool_name,
++            "arguments": dict(arguments),
++            "status": status,
++            "is_error": is_error,
++            "duration_ms": duration_ms,
++            "timestamp": datetime.now(timezone.utc).isoformat(),
++        }
++        if error_message is not None:
++            entry["error_message"] = error_message
++        self._append(entry)
++
+     def has_tool_call(self, tool_call_id: str) -> bool:
+         """Return True if ``tool_call_id`` appears in this audit log."""
+         return tool_call_id in self._tool_call_ids
+diff --git a/src/mulder/server/app.py b/src/mulder/server/app.py
+index 93f89ca..343bd27 100644
+--- a/src/mulder/server/app.py
++++ b/src/mulder/server/app.py
+@@ -2,8 +2,10 @@
+ 
+ from __future__ import annotations
+ 
++import copy
+ import functools
+ import inspect
++import json
+ import logging
+ import os
+ import re
+@@ -25,7 +27,31 @@ from mulder.server.tool_access import EXECUTORS, UNTHROTTLED, tool_access
+ 
+ logger = logging.getLogger(__name__)
+ 
+-mcp = MCPServer("Mulder")
++
++class _RecordedMCPServer(MCPServer):
++    """MCPServer that records every tool call it receives.
++
++    ``call_tool`` is where unknown tool names, argument validation errors,
++    tool results and tool exceptions all end, so each call is recorded
++    there, after it ends.
++    """
++
++    async def call_tool(
++        self, name: str, arguments: dict[str, Any], context: Any = None
++    ) -> Any:
++        """Run the tool, then record the call as received and how it ended."""
++        received = copy.deepcopy(arguments)
++        t0 = time.monotonic()
++        try:
++            result = await super().call_tool(name, arguments, context)
++        except BaseException as exc:
++            _record_received_call(name, received, t0, None, exc)
++            raise
++        _record_received_call(name, received, t0, result, None)
++        return result
++
++
++mcp = _RecordedMCPServer("Mulder")
+ 
+ # ---------------------------------------------------------------------------
+ # Concurrent tool execution: wrap every sync @mcp.tool() to run in a thread
+@@ -239,6 +265,68 @@ _cfg: ServerConfig | None = None
+ _ctx: ServerContext | None = None
+ _ctx_lock = threading.Lock()
+ _job_store: JobStore | None = None
++_server_audit: AuditLog | None = None
++"""Call record for tool calls received while no case is loaded."""
++
++
++def _first_text(result: object) -> str | None:
++    """Return the text of a tool result's first text block."""
++    for block in getattr(result, "content", None) or []:
++        text = getattr(block, "text", None)
++        if isinstance(text, str):
++            return text
++    return None
++
++
++def _record_received_call(
++    name: str,
++    arguments: dict[str, Any],
++    t0: float,
++    result: object,
++    exc: BaseException | None,
++) -> None:
++    """Record a received tool call in the loaded case's call record.
++
++    With no case loaded, the call goes to the server's call record.
++    """
++    ctx = _ctx
++    audit = ctx.audit if ctx is not None else _server_audit
++    if audit is None:
++        return
++    body: dict[str, Any] = {}
++    if exc is not None:
++        is_error = True
++        reason: str | None = str(exc) or type(exc).__name__
++        cause = exc.__cause__
++        if cause is not None and str(cause) not in reason:
++            reason = f"{reason}: {type(cause).__name__}: {cause}"
++    else:
++        is_error = bool(getattr(result, "is_error", False))
++        text = _first_text(result)
++        if is_error:
++            reason = text
++        else:
++            try:
++                parsed = json.loads(text) if text is not None else None
++            except ValueError:
++                parsed = None
++            if isinstance(parsed, dict):
++                body = parsed
++            message = body.get("error_message", body.get("error"))
++            reason = message if isinstance(message, str) else None
++    status = body.get("status")
++    if not isinstance(status, str):
++        status = "error" if is_error else "success"
++    tool_call_id = body.get("tool_call_id")
++    audit.log_received_call(
++        tool_call_id=tool_call_id if isinstance(tool_call_id, str) else None,
++        tool_name=name,
++        arguments=arguments,
++        status=status,
++        is_error=is_error,
++        error_message=reason,
++        duration_ms=(time.monotonic() - t0) * 1000,
++    )
+ 
+ 
+ def get_cfg() -> ServerConfig:
+@@ -346,7 +434,7 @@ def init_server(
+ 
+     Called by ``cli.py`` before ``mcp.run()``.
+     """
+-    global _cfg, _job_store, _tool_limiter  # noqa: PLW0603
++    global _cfg, _job_store, _tool_limiter, _server_audit  # noqa: PLW0603
+ 
+     _cfg = ServerConfig(
+         db_dir=db_dir,
+@@ -355,6 +443,9 @@ def init_server(
+         cpu_percent_limit=cpu_percent_limit,
+     )
+ 
++    # No case file is named "<case_id>.jsonl", so no case can take this name.
++    _server_audit = AuditLog(db_dir / "server-calls.jsonl")
++
+     _tool_limiter = anyio.CapacityLimiter(max_workers)
+ 
+     _job_store = JobStore(

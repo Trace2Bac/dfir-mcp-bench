@@ -1,0 +1,90 @@
+diff --git a/mcp_dfir/data_manager.py b/mcp_dfir/data_manager.py
+--- a/mcp_dfir/data_manager.py
++++ b/mcp_dfir/data_manager.py
+@@ -2,6 +2,14 @@
+ 
+ # Standard libraries
+ import json
++import os
++from collections.abc import Iterator
++from contextlib import contextmanager
++
++if os.name == "nt":
++    import msvcrt
++else:
++    import fcntl
+ 
+ # Third-party libraries
+ from pydantic import BaseModel, Field
+@@ -69,6 +77,30 @@
+             self.load()
+         config.analyst_notes_directory.mkdir(mode=500, exist_ok=True)
+ 
++    @contextmanager
++    def locked(self) -> Iterator[None]:
++        """Holds the case's note list lock, shared by every server process on the case folder,
++        and reloads the note list from disk"""
++        with open(file=config.analysis_directory / "analyst_notes.lock", mode="a+b") as lock_file:
++            lock_file.seek(0)
++            if os.name == "nt":
++                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
++            else:
++                fcntl.flock(lock_file, fcntl.LOCK_EX)
++            try:
++                self.reload()
++                yield
++            finally:
++                if os.name == "nt":
++                    lock_file.seek(0)
++                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
++
++    def reload(self):
++        """Reads the note list again from disk, with the notes other server processes saved"""
++        self.note_list.clear()
++        if config.analyst_notes_list_json.exists():
++            self.load()
++
+     def dump(self, note: AnalystNote | None):
+         # Update note summary
+         with open(file=config.analyst_notes_list_json, mode="w", encoding="utf-8") as note_summary_file:
+@@ -91,19 +123,22 @@
+                 self.note_list.append(AnalystNoteSummary.model_validate(note_dict))
+ 
+     def add_note(self, note: AnalystNote) -> AnalystNote:
+-        self.note_list.append(note.summary())
+-        self.dump(note)
++        with self.locked():
++            self.note_list.append(note.summary())
++            self.dump(note)
+         return note
+ 
+     def update_note(self, title: str, note: AnalystNote) -> AnalystNote:
+-        for index, note in enumerate(self.note_list):
+-            if note.title == title:
+-                self.note_list[index] = note.summary()
+-                self.dump(note)
+-                return note
++        with self.locked():
++            for index, note in enumerate(self.note_list):
++                if note.title == title:
++                    self.note_list[index] = note.summary()
++                    self.dump(note)
++                    return note
+         raise KeyError(f"No note with title '{title}'")
+ 
+     def get_note(self, title: str) -> AnalystNote:
++        self.reload()
+         for note in self.note_list:
+             if note.title == title:
+                 with open(file=config.analyst_notes_directory / f"{title}.md", encoding="utf-8") as note_file:
+diff --git a/mcp_dfir/tools/notes.py b/mcp_dfir/tools/notes.py
+--- a/mcp_dfir/tools/notes.py
++++ b/mcp_dfir/tools/notes.py
+@@ -6,6 +6,7 @@
+ 
+ 
+ def show_analyst_notes_summary() -> list[AnalystNoteSummary]:
++    analyst_note_manager.reload()
+     return analyst_note_manager.note_list
+ 
+ 

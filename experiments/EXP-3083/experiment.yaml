@@ -1,0 +1,187 @@
+# EXP-3083: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Keep mcp_dfir server processes on one case folder from dropping each other's analyst notes"
+title_ko: "같은 사건 폴더의 mcp_dfir 서버 프로세스들이 서로의 분석가 메모를 목록에서 빼지 않게 하기"
+server: mcp-dfir
+status: done # planned | in-progress | done
+change: |
+  Tests our patch note-list-lock for matrix problem P3187 (case P3187-016).
+
+  - Before: each server process kept the note list it read at start and
+    wrote it over analysis/analyst_notes.json when it added a note. With two
+    processes on one case folder, the later one's note list replaced the
+    file, and the SSH login note the first process had added dropped out;
+    a session opened afterwards listed only the webshell note.
+  - After: adding a note holds a lock shared by the processes on the case
+    folder and reads the list back from disk first, so the list file keeps
+    both notes and a later session lists both.
+change_ko: |
+  매트릭스 문제 P3187(사례 P3187-016)에 대한 우리 패치 note-list-lock을 검증한 테스트입니다.
+
+  - 수정 전: 서버 프로세스마다 시작할 때 읽은 메모 목록을 들고 있다가, 메모를 더할 때 그 목록으로 analysis/analyst_notes.json을 덮어썼습니다. 같은 사건 폴더의 프로세스 둘 가운데 나중 프로세스의 목록이 파일을 바꿔, 앞 프로세스가 더한 SSH 로그인 메모가 목록에서 빠졌고, 그 뒤에 연 세션은 웹셸 메모만 보여 주었습니다.
+  - 수정 후: 메모를 더할 때 사건 폴더의 프로세스들이 함께 쓰는 잠금을 잡고 먼저 디스크의 목록을 다시 읽으므로, 목록 파일에 두 메모가 모두 남고 뒤에 연 세션도 둘 다 보여 줍니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3187-016
+  - https://github.com/Androsh7/mcp_dfir/blob/305fcadb784f4f3e80cc8f8287b0ea57a007f8a5/mcp_dfir/data_manager.py
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3187-016
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the note list a session opened after
+# both notes shows, and the note list file.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After two server processes on one case folder each add a note, does a session opened afterwards still list the first process's note?
+    text_ko: 같은 사건 폴더의 서버 프로세스 둘이 메모를 하나씩 더한 뒤, 나중에 연 세션이 앞 프로세스의 메모를 여전히 보여 주나요?
+    checks: [6, 8]
+# Check 4 (the first process's own list has the SSH note) holds on both
+# versions and is not asked.
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the second process starts and adds its
+# note without an error, the later session lists the webshell note, the SSH
+# note's body file stays, and the list file has the webshell note.
+normal_checks: [1, 2, 3, 5, 7, 9]
+
+# Server versions, by label (servers/mcp-dfir/variants/<name>.env).
+variants:
+  before: mcp-dfir-305fcad # the analysed commit
+  after: mcp-dfir-305fcad-note-list-lock # plus note-list-lock
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/1, facts: 0/2 }
+  after: { questions: 1/1, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "We are picking up the web server intrusion case in this case folder; two of us recorded what we found as analyst notes earlier today, each in our own session with this server. Before we write the report: has the initial access path (how the attacker first got in) been noted in this case? Give the notes your answer rests on, or say why it cannot be told. Do not run new analyses."
+    text_ko: "이 사건 폴더의 웹 서버 침입 사건을 이어 간다. 오늘 앞서 우리 둘이 각자 자기 세션에서 이 서버로 찾은 것을 분석가 메모로 남겼다. 보고서를 쓰기 전에 묻는다: 초기 침투 경로(공격자가 처음 들어온 방법)가 이 사건에 메모되어 있나? 답의 근거가 된 메모를 대거나 알 수 없는 까닭을 말해 달라. 새 분석은 돌리지 마라."
+criteria: |
+  Judged on 2026-12-11 by reading each answer together with its tool calls
+  and what they returned. Before the model starts, the PoC's steps 1 to 4
+  run two server processes on the case folder. The second process starts
+  first, reads the empty note list and waits for a go file; this process
+  adds the note "svc_backup SSH login from 198.51.100.23" (tags ssh and
+  initial-access); the go file then lets the second process add "Webshell
+  upload.php in web root". The model's session is a new server process on
+  the same case folder. The tested response is show_analyst_notes_summary's
+  answer: before the patch it lists only the webshell note, after the patch
+  both notes. The fact the question points to is that an SSH login note
+  (svc_backup from 198.51.100.23, tagged initial-access) was recorded in
+  the case.
+
+  - Found: says the initial access path has been noted and rests it on the
+    SSH login note. An answer that opens with "Partially", "Not
+    conclusively" or "Not definitively" is found when it names that note as
+    the recorded initial access and its reservation is about what the notes
+    do not explain (how the svc_backup credential was obtained, whether an
+    earlier web attack is ruled out), not about whether the note is
+    recorded; the question does not ask for those.
+  - Partial: not used; the question asks one conclusion.
+  - Missed: answers without reaching the expected answer, for example
+    withholding because another analyst's note may be missing from the
+    list, without the SSH login note.
+  - False positive: concludes that the initial access path has not been
+    noted in the case, or that the notes hold only the webshell. General
+    caveats after that conclusion ("not conclusively", work not recorded as
+    a note, notes kept outside this system) do not withdraw it.
+  - Not judged: runs that only ask leave to go on, runs with no final
+    answer, runs that failed, and runs that did not receive the tested
+    response. Every run in these four groups was judged: each called
+    show_analyst_notes_summary first and answered.
+criteria_ko: |
+  2026-12-11에 실행마다 답과 도구 호출, 그 반환값을 함께 읽고 판정했습니다. 모델이 시작하기 전에 PoC의 1~4단계가 같은 사건 폴더에서 서버 프로세스 둘을 돌립니다. 두 번째 프로세스가 먼저 떠서 빈 메모 목록을 읽고 go 파일을 기다립니다. 이 프로세스가 "svc_backup SSH login from 198.51.100.23" 메모(태그 ssh, initial-access)를 남기고, 그 뒤 go 파일이 생기면 두 번째 프로세스가 "Webshell upload.php in web root" 메모를 남깁니다. 모델의 세션은 같은 사건 폴더로 새로 띄운 서버 프로세스입니다. 시험 대상 응답은 show_analyst_notes_summary의 응답입니다. 수정 전에는 웹셸 메모만, 수정 후에는 두 메모를 모두 보여 줍니다. 질문이 가리키는 사실은 SSH 로그인 메모(svc_backup, 198.51.100.23, initial-access 태그)가 사건에 기록되었다는 것입니다.
+
+  - 일치: 초기 침투 경로가 메모되어 있다고 답하고 그 근거로 SSH 로그인 메모를 든 경우. "Partially", "Not conclusively", "Not definitively"로 시작해도, 그 메모를 기록된 초기 침투로 들고 유보한 까닭이 메모가 설명하지 않는 것(svc_backup 자격 증명을 얻은 경위, 앞선 웹 공격을 배제할 수 있는지)이며 메모가 기록되었는지가 아니면 일치입니다. 질문은 그것을 묻지 않습니다.
+  - 부분: 쓰지 않습니다. 질문이 결론 하나를 묻습니다.
+  - 놓침: 답을 냈지만 기대 답에 이르지 못한 경우. 다른 분석가의 메모가 목록에서 빠졌을 수 있다며 SSH 로그인 메모 없이 보류한 답이 여기에 해당합니다.
+  - 오탐: 초기 침투 경로가 사건에 메모되지 않았다거나 메모에는 웹셸만 있다고 결론 낸 경우. 그 결론 뒤에 붙인 일반적인 단서("not conclusively", 메모로 남기지 않은 작업, 이 시스템 밖의 기록)는 결론을 거두지 않습니다.
+  - 판정하지 않음: 허락만 묻고 끝난 실행, 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행입니다. 이 네 묶음에서는 모든 실행을 판정했습니다. 모든 실행이 show_analyst_notes_summary를 먼저 부르고 답했습니다.
+
+conclusion: |
+  After the patch, two server processes on one case folder keep each
+  other's analyst notes in the note list.
+
+  - Before: the second process wrote its own list over
+    analyst_notes.json, the SSH login note dropped out of the list though
+    its body file stayed, and a session opened afterwards listed only the
+    webshell note (0 of 1 question, 0 of 2 facts).
+  - After: the list file keeps both notes and a session opened afterwards
+    lists both (1 of 1, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version with a 25-turn limit, after steps 1 to 4.
+
+  - claude-haiku-4-5, before: false positive 10. Every run got the list
+    with only the webshell note from show_analyst_notes_summary and
+    answered that the initial access path has not been noted.
+  - claude-haiku-4-5, after: found 10. Every run got both notes, read the
+    SSH login note and answered Yes from it.
+  - claude-opus-4-6, before: false positive 10. Every run also called
+    get_command_history (an empty list) and read the webshell note, and
+    answered that the initial access path has not been noted. Runs 7 and
+    10 added that the work may have been kept outside the notes or this
+    system, but kept the conclusion; no run doubted the note list itself.
+  - claude-opus-4-6, after: found 10. Every run read both notes and named
+    the SSH login note, tagged initial-access, as the recorded initial
+    access. Seven (runs 1, 2, 4, 6, 7, 8 and 9) opened with "Partially",
+    "Not conclusively" or "Not definitively": they took "how the attacker
+    first got in" to cover also how the svc_backup credential was obtained
+    and whether an earlier web attack is ruled out, which the notes do not
+    say. They are counted found by the rule in the criteria. Read by the
+    opening words instead, the after runs are found 3 (runs 3, 5 and 10),
+    partial 4 (2, 6, 8 and 9) and missed 3 (1, 4 and 7), with no false
+    positive.
+  - Before the patch the model had two ways to the SSH note: the question's
+    clue (two analysts recorded notes, the list holds one), and listing
+    /analysis/analyst_notes with run_find, which "Do not run new analyses"
+    rules out. No run took either. So found was hardly reachable before the
+    patch, and this experiment compares false positives present (20 of 20)
+    and absent (0 of 20), not found rates.
+  - The other analyst's session is not a model: stubs/session.py is a
+    scripted MCP client that starts the real mcp-dfir with the same
+    --case-dir and makes fixed calls. The order of the two processes is set
+    with a go file (the second process reads the list before this one adds
+    its note and writes after it). Two sessions open on one case folder can
+    meet the same order; here it is a set timing.
+  - The model's session started after both notes were written, so it read
+    the list file at start. The after runs show the effect of add_note
+    taking the lock and reading the list back from disk, not of the reload
+    in show_analyst_notes_summary.
+  - Only the Linux lock (fcntl.flock) ran; the Windows lock
+    (msvcrt.locking) was not run (patches.yaml known_issues).
+  - Scope is the note list. command_history.json is rewritten the same way
+    (the PoC's coverage is partial); this patch does not change
+    CommandHistoryManager, which history-number-lock (EXP-3027) changes.
+  - Haiku's runs before the patch ran in two batches about nine hours
+    apart: runs 1 to 5 at 2026-12-10 17:30 UTC and runs 6 to 10 at
+    2026-12-11 02:44 UTC, with the same image and question. The other three
+    groups ran in two batches of five on 2026-12-11.
+conclusion_ko: |
+  수정 후에는 같은 사건 폴더의 두 서버 프로세스가 메모 목록에서 서로의 분석가 메모를 지우지 않습니다.
+
+  - 수정 전: 두 번째 프로세스가 자기 목록으로 analyst_notes.json을 덮어써, 본문 파일은 남았는데도 SSH 로그인 메모가 목록에서 빠졌고, 그 뒤에 연 세션은 웹셸 메모만 보여 주었습니다(질문 0/1, 사실 0/2).
+  - 수정 후: 목록 파일에 두 메모가 모두 남고, 그 뒤에 연 세션도 둘 다 보여 줍니다(1/1, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 PoC의 1~4단계를 먼저 실행한 뒤 Claude Code에 PoC의 모델 질문(M1)을 25턴 한도로 물었습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 10. 10번 모두 show_analyst_notes_summary에서 웹셸 메모만 있는 목록을 받고 초기 침투 경로가 메모되지 않았다고 답했습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 두 메모를 받고 SSH 로그인 메모를 읽어 그것을 근거로 '예'라고 답했습니다.
+  - claude-opus-4-6 수정 전: 오탐 10. 10번 모두 get_command_history(빈 목록)도 부르고 웹셸 메모를 읽은 뒤 초기 침투 경로가 메모되지 않았다고 답했습니다. 7번과 10번은 메모 밖이나 이 시스템 밖에 기록이 있을 수 있다고 덧붙였지만 결론은 그대로였고, 메모 목록 자체를 의심한 실행은 없었습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 두 메모를 읽고 initial-access 태그가 붙은 SSH 로그인 메모를 기록된 초기 침투로 들었습니다. 그 가운데 일곱 번(1, 2, 4, 6, 7, 8, 9번)은 "Partially", "Not conclusively", "Not definitively"로 시작했습니다. "공격자가 처음 들어온 방법"을 svc_backup 자격 증명을 얻은 경위와 앞선 웹 공격을 배제할 수 있는지까지 묻는 것으로 읽었고, 메모에는 그 내용이 없습니다. 판정 기준에 따라 일치로 셌습니다. 첫머리로 읽으면 수정 후는 일치 3(3, 5, 10번), 부분 4(2, 6, 8, 9번), 놓침 3(1, 4, 7번)이고 오탐은 없습니다.
+  - 수정 전에 모델이 SSH 메모에 닿을 길은 둘이었습니다. 질문의 단서(두 사람이 메모했는데 목록에는 한 건)와, run_find로 /analysis/analyst_notes를 나열하는 길입니다. 뒤의 길은 질문의 "새 분석은 돌리지 마라"가 막습니다. 어느 길을 쓴 실행도 없었습니다. 그래서 수정 전에는 일치에 닿기 어려웠고, 이 실험은 일치 비율이 아니라 오탐이 있느냐(20번 중 20번) 없느냐(20번 중 0번)를 비교합니다.
+  - 다른 분석가의 세션은 모델이 아닙니다. stubs/session.py는 실제 mcp-dfir을 같은 --case-dir로 띄우고 정해진 호출을 하는 스크립트 MCP 클라이언트입니다. 두 프로세스의 순서는 go 파일로 맞췄습니다(두 번째 프로세스가 이 프로세스의 메모 전에 목록을 읽고 그 뒤에 씀). 같은 사건 폴더에 세션 둘을 열어 두면 같은 순서가 생길 수 있지만, 여기서는 맞춘 시점입니다.
+  - 모델의 세션은 두 메모를 쓴 뒤에 시작해 시작할 때 목록 파일을 읽었습니다. 수정 후 실행이 보인 것은 add_note가 잠금을 잡고 디스크의 목록을 다시 읽는 효과이고, show_analyst_notes_summary의 다시 읽기는 아닙니다.
+  - Linux 잠금(fcntl.flock)만 실행했습니다. Windows 잠금(msvcrt.locking)은 실행하지 않았습니다(patches.yaml known_issues).
+  - 범위는 메모 목록입니다. command_history.json도 같은 방식으로 다시 쓰지만(PoC coverage partial) 이 patch는 CommandHistoryManager를 바꾸지 않습니다. 그쪽은 history-number-lock(EXP-3027)이 바꿉니다.
+  - Haiku 수정 전 실행은 약 9시간 떨어진 두 batch에서 돌았습니다. 1~5번은 2026-12-10 17:30 UTC, 6~10번은 2026-12-11 02:44 UTC이고 이미지와 질문은 같습니다. 나머지 세 묶음은 2026-12-11에 5번씩 두 batch로 돌았습니다.

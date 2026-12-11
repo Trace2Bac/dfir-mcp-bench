@@ -1,0 +1,87 @@
+# EXP-3076: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Record every call Camel receives in the case audit file"
+title_ko: "Camel이 받은 모든 호출을 사건 호출 기록에 남기기"
+server: camel
+status: done # planned | in-progress | done
+change: |
+  Tests our patch audit-every-call for matrix problem P3075 (case P3075-002).
+
+  - Before: Camel wrote its case audit events (audit-<caseId>.clef) from
+    inside each tool's body. VerifyEvidence returned "No evidence has been
+    registered" before any of them, and an Execute call the SDK's argument
+    binding rejected or a call to a tool that does not exist never reached a
+    tool body.
+  - So these calls were answered with an error but left nothing in the case
+    audit file, and the file could not say they were made.
+  - After: a tools/call filter on the server writes a "call" event with the
+    tool name, the arguments as received and how the call ended, for each call
+    that wrote no audit event of its own or ended in an exception.
+change_ko: |
+  매트릭스 문제 P3075(사례 P3075-002)에 대한 우리 패치 audit-every-call을 검증한 테스트입니다.
+
+  - 수정 전: Camel은 사건 호출 기록(audit-<caseId>.clef)의 항목을 각 도구 본문 안에서 썼습니다. VerifyEvidence는 그 항목을 쓰기 전에 "No evidence has been registered"로 돌아갔고, SDK의 인자 바인딩이 거부한 Execute 호출과 없는 도구 호출은 도구 본문에 이르지 않았습니다.
+  - 그래서 이 호출들은 오류 응답을 받았지만 사건 호출 기록에 아무것도 남기지 않아, 기록으로는 그런 호출이 있었는지 알 수 없었습니다.
+  - 수정 후: 서버의 tools/call 필터가, 스스로 항목을 쓰지 않았거나 예외로 끝난 호출마다 도구 이름, 받은 그대로의 인자, 끝난 결과를 적은 "call" 항목을 씁니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3075-002
+  - https://github.com/allisterb/Camel/blob/63f4cb2e26a2469a35f847bee607516cf6184e91/src/Camel.Server/MCPServer.cs#L148
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3075-002
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the server's call record,
+# one audit file per case id (the PoC sets c1, then c2).
+keep_files: ${DB_DIR}/logs/audit-c1.clef ${DB_DIR}/logs/audit-c2.clef
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the PoC's checks read the case audit
+# files, so the scores name the call record, not the tool output.
+answered_from: call record
+questions:
+  - id: Q1
+    text: Can the case audit file tell that VerifyEvidence was called before any evidence was registered, and why it was refused?
+    text_ko: 사건 호출 기록으로 증거를 등록하기 전에 VerifyEvidence를 불렀고 왜 거부되었는지 알 수 있나요?
+    checks: [4, 5]
+  - id: Q2
+    text: Can the case audit file tell the two Execute calls with wrong arguments and the call to ExecuteShell, a tool that does not exist?
+    text_ko: 사건 호출 기록으로 인자가 틀린 Execute 두 호출과 없는 도구 ExecuteShell 호출을 알 수 있나요?
+    checks: [10, 11]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 3, 6, 7, 8, 9]
+
+# Server versions, by label (servers/camel/variants/<name>.env). before is
+# the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: camel-63f4cb2 # the analysed commit
+  after: camel-63f4cb2-audit-every-call # plus audit-every-call
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/4 }
+  after: { questions: 2/2, facts: 4/4 }
+
+conclusion: |
+  After the patch, the case audit file keeps the calls that were refused
+  before a tool's own audit code.
+
+  - Before: audit-c1.clef has only the case setting and the refused
+    SetEvidence, and audit-c2.clef only the case setting and the Execute that
+    ran; the refused VerifyEvidence, the two Execute calls with wrong
+    arguments and the ExecuteShell call are not there (0 of 2 questions, 0 of
+    4 facts).
+  - After: each of those four calls has a "call" event in its case file, with
+    the tool name, the arguments it was sent and the answer or the exception
+    (2 of 2, 4 of 4). The answers to the calls are unchanged, and the calls
+    that wrote their own events get no second one.
+  - Checked without a model, by running the same PoC steps on both versions.
+conclusion_ko: |
+  수정 후에는 도구의 기록 코드 전에 거부된 호출도 사건 호출 기록에 남습니다.
+
+  - 수정 전: audit-c1.clef에는 사건 설정과 거부된 SetEvidence만, audit-c2.clef에는 사건 설정과 실행된 Execute만 있고, 거부된 VerifyEvidence, 인자가 틀린 Execute 두 호출, ExecuteShell 호출은 없습니다(질문 0/2, 사실 0/4).
+  - 수정 후: 이 네 호출마다 그 사건 파일에 도구 이름, 보낸 인자, 응답이나 예외를 적은 "call" 항목이 있습니다(2/2, 4/4). 호출에 대한 응답은 그대로이고, 스스로 항목을 쓴 호출에는 둘째 항목이 생기지 않습니다.
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.

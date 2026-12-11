@@ -1,2 +1,65 @@
 # Patches for wireshark-mcp variants, one entry each. None yet. Same format as servers/findevil/patches.yaml.
-{}
+record-every-call.patch:
+  title: "Every tool call the server receives is written to a call record"
+  title_ko: "서버가 받은 모든 도구 호출을 호출 기록에 남김"
+  summary: |
+    Wireshark-MCP subclasses the MCP SDK's MCPServer and overrides call_tool
+    to cap each result and to mark a {"success": false} envelope as an error.
+    Every tools/call request reaches that method: the SDK raises the unknown
+    tool name, the failed argument validation and the tool's own error there,
+    and turns them into an error result only after it returns.
+
+    - Before: the server wrote no record of its calls. The only trace was
+      its stderr log at the default WARNING level, where a call refused for
+      a path outside the allowed folders left one "Path sandbox violation"
+      line with the path and no tool or arguments, and a successful call
+      left nothing. The skill shipped with the server asks the model to keep
+      the calls in its own notes.
+    - After: call_tool appends one JSON line per call to the call record,
+      ~/.wireshark-mcp/calls.jsonl (the folder the server already reads its
+      fingerprints, GeoIP and YARA files from), or the file named by
+      WIRESHARK_MCP_CALL_LOG. Each line has the tool name, the arguments as
+      received, is_error, the reason for an error (the envelope's error type
+      and message, the SDK's error text, or the exception), the start and end
+      time in UTC, and for a raised call the exception's type.
+    - The responses and the stderr log do not change.
+  summary_ko: |
+    Wireshark-MCP는 MCP SDK의 MCPServer를 상속하고 call_tool을 덮어써, 결과마다 크기 상한을 걸고 {"success": false} 응답을 오류로 표시합니다. 모든 tools/call 요청이 이 메서드를 지납니다. SDK는 없는 도구 이름, 인자 검증 실패, 도구의 오류를 이 메서드 안에서 예외로 던지고, 메서드가 끝난 뒤에야 오류 결과로 바꿉니다.
+
+    - 수정 전: 서버는 호출 기록을 남기지 않았습니다. 흔적은 기본 수준 WARNING의 표준 오류 로그뿐이어서, 허용 폴더 밖 경로로 거부된 호출은 도구 이름과 인자 없이 경로가 적힌 "Path sandbox violation" 줄 하나만 남기고, 성공한 호출은 아무것도 남기지 않았습니다. 서버와 함께 주는 skill은 모델에게 호출을 스스로 적으라고 합니다.
+    - 수정 후: call_tool이 호출마다 호출 기록에 JSON 한 줄을 더합니다. 기록 파일은 ~/.wireshark-mcp/calls.jsonl(서버가 이미 fingerprints, GeoIP, YARA 파일을 읽는 폴더)이고, WIRESHARK_MCP_CALL_LOG로 바꿀 수 있습니다. 줄마다 도구 이름, 받은 그대로의 인자, is_error, 오류의 사유(응답의 오류 종류와 문구, SDK의 오류 글, 또는 예외), UTC 시작과 끝 시각, 예외로 끝난 호출이면 예외 종류를 적습니다.
+    - 응답과 표준 오류 로그는 바뀌지 않습니다.
+  changes:
+    - "call_tool: append one JSON line per received call (tool, arguments as received, is_error, reason, started, ended, raised) to the call record, including unknown tool names, argument-validation refusals, error envelopes and exceptions"
+    - "call record path: ~/.wireshark-mcp/calls.jsonl, or WIRESHARK_MCP_CALL_LOG"
+  changes_ko:
+    - "call_tool: 받은 호출마다(없는 도구 이름, 인자 검증 거부, 오류 응답, 예외 포함) 도구 이름, 받은 그대로의 인자, is_error, 사유, 시작과 끝 시각, 예외 종류를 적은 JSON 한 줄을 호출 기록에 더함"
+    - "호출 기록 위치: ~/.wireshark-mcp/calls.jsonl, 또는 WIRESHARK_MCP_CALL_LOG"
+  known_issues: |
+    is_error is the flag the client gets, after this method's own check of the
+    {"success": false} envelope; a tool that reports a failure as ordinary
+    data (an empty "[]" for a frame that does not exist) is recorded with
+    is_error false and no reason. Whether the result is right is matrix
+    problem P3081.
+
+    The SDK hands call_tool {} for a request sent without an arguments
+    member, so such a call is recorded with {} as well. A tools/call request
+    the SDK cannot parse (no name) is answered "Invalid request parameters"
+    before call_tool runs and is not recorded.
+
+    If the record cannot be written, the call ends in an error response with
+    the operating system's message, after the tool has already run; the SDK
+    writes the traceback to stderr.
+
+    Lines carry no call ID (P3080), and the file is a plain JSON Lines file
+    with no hash chain or rotation. The upstream tests call
+    WiresharkMCP.call_tool directly, so they now write to the test runner's
+    ~/.wireshark-mcp/calls.jsonl unless WIRESHARK_MCP_CALL_LOG is set.
+  known_issues_ko: |
+    is_error는 이 메서드가 {"success": false} 응답까지 본 뒤 클라이언트에 주는 표시입니다. 실패를 보통 자료로 돌려주는 도구(없는 프레임 번호에 빈 "[]")의 호출은 is_error false, 사유 없음으로 적힙니다. 결과가 맞는지는 매트릭스 문제 P3081 범위입니다.
+
+    SDK는 arguments 없이 보낸 요청도 call_tool에 {}로 넘기므로, 그 호출은 {}로 적힙니다. SDK가 해석하지 못한 tools/call 요청(name 없음)은 call_tool 전에 "Invalid request parameters"로 거부되어 기록에 남지 않습니다.
+
+    기록을 쓰지 못하면 그 호출은 운영체제의 오류 문구를 담은 오류 응답으로 끝납니다. 이때 도구는 이미 실행된 뒤이고, SDK가 표준 오류에 traceback을 씁니다.
+
+    줄에 호출 ID가 없고(P3080), 기록 파일은 해시 사슬이나 순환 없는 JSON Lines 파일입니다. upstream 테스트는 WiresharkMCP.call_tool을 직접 부르므로, WIRESHARK_MCP_CALL_LOG를 주지 않으면 테스트를 돌린 사용자의 ~/.wireshark-mcp/calls.jsonl에 씁니다.

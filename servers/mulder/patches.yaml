@@ -492,3 +492,281 @@ chainsaw-term-literal.patch:
     another defect and is unchanged.
   known_issues_ko: |
     검색어는 도구 설명대로 여전히 정규식입니다. 검색어 속 "."이나 "("는 정규식 뜻을 그대로 가집니다. search 모드에서 time_range_start와 time_range_end는 여전히 실패합니다. Chainsaw는 --from과 --to에 --timestamp를 요구하는데 mulder가 넘기지 않기 때문이고, 다른 결함이라 그대로 두었습니다.
+
+record-every-call.patch:
+  title: "Every tool call mulder receives leaves an entry in the call record"
+  title_ko: "mulder가 받은 도구 호출마다 호출 기록에 항목이 남음"
+  summary: |
+    mulder records a tool call in the loaded case's call record
+    (<case>.audit.jsonl) from inside the tool body, through log_tool_call or
+    the shared helpers, and only while a case is loaded.
+
+    - Before: a call that ended before its body wrote that entry left
+      nothing: list_directory's path-policy refusal and finalize_report's
+      gate refusals (both with a tool_call_id in the response), tools with
+      no record code, unknown tool names and argument validation errors that
+      MCPServer raises before the body, exceptions raised before the body's
+      log call, and every call made while no case was loaded.
+    - After: app.py makes mcp a subclass of MCPServer whose call_tool, where
+      every tools/call ends (unknown name, validation error, result or
+      exception), writes one received_call entry per call once it has ended:
+      the response's tool_call_id if it has one, the tool name, the
+      arguments as received, status (the response's status, else error or
+      success), is_error, the reason (the response's error_message or error,
+      the error result's text, or the exception and its cause), duration and
+      timestamp. The entry goes to the loaded case's call record, or, with no
+      case loaded, to server-calls.jsonl in the database folder, which
+      init_server opens. audit.py gets AuditLog.log_received_call.
+    - Nothing else changes: the responses and tools/list stay the same, and a
+      received_call entry is not counted as a tool_call entry, so
+      audit_tool_coverage, the finalize gates, the audit summary's tool
+      counts and submit_finding's evidence_refs check read the same entries
+      as before.
+  summary_ko: |
+    mulder는 도구 본문 안에서 log_tool_call이나 공용 도우미로 열린 사건의 호출 기록(<사건>.audit.jsonl)에 호출을 적고, 사건이 열려 있을 때만 적습니다.
+
+    - 수정 전: 본문이 항목을 쓰기 전에 끝난 호출은 아무것도 남기지 않았습니다. list_directory의 경로 정책 거부와 finalize_report의 관문 거부(두 응답 모두 tool_call_id가 있음), 기록 코드가 없는 도구, MCPServer가 본문 전에 낸 없는 도구 이름과 인자 검사 오류, 본문의 기록 함수 전에 난 예외, 사건이 열리지 않았을 때의 모든 호출이 그렇습니다.
+    - 수정 후: app.py가 mcp를 MCPServer의 하위 클래스로 만들고, 모든 tools/call이 끝나는 call_tool(없는 이름, 인자 검사 오류, 결과, 예외)이 호출이 끝난 뒤 호출마다 received_call 항목 하나를 씁니다. 항목에는 응답에 있으면 그 tool_call_id, 도구 이름, 받은 그대로의 인자, status(응답의 status, 없으면 error나 success), is_error, 사유(응답의 error_message나 error, 오류 결과의 글, 예외와 그 원인), 걸린 시간, 시각이 들어갑니다. 항목은 열린 사건의 호출 기록에, 열린 사건이 없으면 init_server가 여는 DB 폴더의 server-calls.jsonl에 씁니다. audit.py에 AuditLog.log_received_call을 더했습니다.
+    - 그대로인 것: 응답과 tools/list는 바뀌지 않습니다. received_call 항목은 tool_call 항목으로 세지 않으므로, audit_tool_coverage, finalize 관문, 호출 기록 요약의 도구별 수, submit_finding의 evidence_refs 확인은 수정 전과 같은 항목을 읽습니다.
+  changes:
+    - "app.py: mcp is a _RecordedMCPServer, whose call_tool records each call it receives once it has ended (_record_received_call)"
+    - "app.py: init_server opens the server's call record, server-calls.jsonl, for calls received while no case is loaded"
+    - "audit.py: new AuditLog.log_received_call, which writes a received_call entry"
+  changes_ko:
+    - "app.py: mcp를 _RecordedMCPServer로 만듦. 이 클래스의 call_tool이 받은 호출을 끝난 뒤 기록함(_record_received_call)"
+    - "app.py: init_server가 사건이 열리지 않았을 때 받은 호출을 적을 서버 호출 기록 server-calls.jsonl을 엶"
+    - "audit.py: received_call 항목을 쓰는 AuditLog.log_received_call을 더함"
+  known_issues: |
+    A call whose body also records keeps its tool_call entry, so it has two
+    lines in the record; count calls by the received_call entries. A call
+    goes to the case loaded when it ends, so scan_evidence and open_case go
+    to the case they open, and a call that ends with no case loaded goes to
+    server-calls.jsonl, not to any case's record. status error with is_error
+    false means the tool answered with an error status in its response
+    (status error, blocked); whether a result is right is not checked
+    (P3081). The SDK turns arguments that were not sent into {}, so the
+    entry cannot tell them from an empty object. A tools/call the SDK cannot
+    parse (no name, arguments not an object) is rejected before call_tool
+    and is not recorded. Tasks the JobStore runs in the background and the
+    orchestrator's in-process calls (ServerBridge) do not pass through
+    call_tool; the received start_extraction_batch call is recorded with its
+    arguments, not each task. submit_finding still rejects a tool_call_id
+    that has only a received_call entry, with "not found in the audit log".
+    The reason for an unexpected exception holds its cause's text, which
+    MCPServer keeps from the client and writes to the server log. A write
+    error is not caught: MCPServer returns it as an error result after the
+    tool has run. The audit summary's first and last timestamps include
+    received_call entries. On top of record-call-outcome, which changes
+    log_tool_call just above, the audit.py hunk does not apply as is (it
+    applies with git apply -C1); search-unknown-args and this patch apply
+    together.
+  known_issues_ko: |
+    본문도 기록하는 호출은 tool_call 항목이 그대로 남아 기록에 두 줄이 됩니다. 호출 수는 received_call 항목으로 셉니다. 호출은 끝날 때 열려 있는 사건의 기록으로 가므로, scan_evidence와 open_case는 자기가 연 사건에 남고, 사건이 열리지 않은 채 끝난 호출은 어느 사건의 기록도 아닌 server-calls.jsonl에 남습니다. is_error가 false인 status error는 도구가 응답에 오류 status(error, blocked)를 적어 답했다는 뜻이고, 결과가 맞는지는 보지 않습니다(P3081). SDK가 보내지 않은 인자를 {}로 바꾸므로 항목으로는 빈 객체와 구분하지 못합니다. SDK가 해석하지 못하는 tools/call(이름 없음, 인자가 객체가 아님)은 call_tool 전에 거부되어 기록되지 않습니다. JobStore가 배경에서 돌리는 작업과 orchestrator의 프로세스 안 호출(ServerBridge)은 call_tool을 지나지 않습니다. 받은 start_extraction_batch 호출은 그 인자와 함께 기록되지만 작업마다 기록되지는 않습니다. submit_finding은 received_call 항목만 있는 tool_call_id를 여전히 "not found in the audit log"로 거부합니다. 예상하지 못한 예외의 사유에는 원인의 글이 들어갑니다. MCPServer는 이 글을 클라이언트에 보내지 않고 서버 로그에 적습니다. 쓰기 오류는 잡지 않으므로, 도구가 실행된 뒤 MCPServer가 오류 결과로 돌려줍니다. 호출 기록 요약의 처음과 마지막 시각에 received_call 항목이 들어갑니다. 바로 위의 log_tool_call을 고치는 record-call-outcome 위에서는 audit.py 부분이 그대로는 적용되지 않습니다(git apply -C1로는 적용됨). search-unknown-args와는 함께 적용됩니다.
+
+plaso-query-output-file.patch:
+  title: "filter_timeline and export_timeline_slice run psort as run_plaso does"
+  title_ko: "filter_timeline과 export_timeline_slice가 run_plaso처럼 psort를 실행함"
+  summary: |
+    The two Plaso query tools failed on every call with the plaso in the
+    image; they now find psort and take its output as run_plaso does. This is
+    another defect than P3088. It was fixed first, on both labels of
+    EXP-3081, so that the run_plaso scene of P3088-030 (a storage file
+    replaced by another input's) can be shown through the tools that read
+    that file.
+
+    - Before: filter_timeline and export_timeline_slice looked for psort.py
+      with shutil.which. The image (plaso 20260720) has psort only, so both
+      answered "psort.py not found on PATH". With psort.py on PATH they ran
+      `psort.py -o l2tcsv ...` and read its stdout, which this psort refuses
+      ("ERROR: Output format: l2tcsv requires an output file", exit 1).
+    - After: both find psort with run_plaso's _find_plaso_cmd (psort.py,
+      then psort, then -m plaso.cli.psort), pass -w with a file in a new
+      temporary folder, and read that file in place of stdout. When psort is
+      not found, the error names what was tried.
+    - Nothing else changes: the filter expression, the keyword filter, which
+      storage file is read, what is indexed (plaso.filtered, plaso.slice)
+      and the response fields are as before.
+  summary_ko: |
+    두 Plaso 조회 도구는 이미지의 plaso에서 모든 호출이 실패했습니다. 이제 run_plaso와 같은 방식으로 psort를 찾고 출력을 받습니다. P3088과 다른 결함입니다. P3088-030의 run_plaso 장면(다른 입력의 저장 파일로 덮어쓰임)을 그 파일을 읽는 도구로 보이려고, EXP-3081의 두 라벨 모두에서 먼저 고쳤습니다.
+
+    - 수정 전: filter_timeline과 export_timeline_slice는 shutil.which로 psort.py를 찾았습니다. 이미지(plaso 20260720)에는 psort만 있어서 두 도구 모두 "psort.py not found on PATH"로 답했습니다. PATH에 psort.py가 있어도 `psort.py -o l2tcsv ...`로 부르고 표준 출력을 읽었는데, 이 psort는 그 호출을 거부합니다("ERROR: Output format: l2tcsv requires an output file", 종료 코드 1).
+    - 수정 후: 두 도구가 run_plaso의 _find_plaso_cmd(psort.py, 다음 psort, 다음 -m plaso.cli.psort)로 psort를 찾고, 새 임시 폴더의 파일을 -w로 주고, 표준 출력 대신 그 파일을 읽습니다. psort를 찾지 못하면 오류 문구가 무엇을 찾아봤는지 적습니다.
+    - 필터 식, keyword 필터, 읽는 저장 파일, 적재하는 source(plaso.filtered, plaso.slice), 응답 필드는 그대로입니다.
+  changes:
+    - "_resolve_psort_prerequisites: finds psort with _find_plaso_cmd (imported from tools/extract/plaso.py) and returns its command prefix with the storage file path"
+    - "_run_psort: runs psort with -w <file in a new temporary folder> and returns that file's text with the process"
+    - "filter_timeline, export_timeline_slice: use the psort found and the file's text in place of psort.py and stdout"
+  changes_ko:
+    - "_resolve_psort_prerequisites: _find_plaso_cmd(tools/extract/plaso.py에서 가져옴)로 psort를 찾고, 그 명령 앞부분과 저장 파일 경로를 함께 돌려줌"
+    - "_run_psort: psort에 -w <새 임시 폴더의 파일>을 주고, 프로세스와 함께 그 파일의 내용을 돌려줌"
+    - "filter_timeline, export_timeline_slice: psort.py와 표준 출력 대신 찾은 psort와 파일 내용을 씀"
+  known_issues: |
+    The query tools still read the storage file of the case's first
+    plaso.stats source (_find_plaso_file); that is the reading side of the
+    defect P3088-030's run_plaso scene shows. filter_timeline with parser
+    adds `parser is '<name>'` to the filter, which this plaso does not
+    match: with parser winevtx a storage file of winevtx events returns no
+    events (checked by running psort with that expression on the PoC's
+    storage file: 0 of 70 events kept, while the date part alone keeps the
+    35 of March 2015). psort is still run without -u, so a call with a
+    filter or a slice prints "Waiting for 15 second to give you time to
+    cancel." and waits before it reads. On an error the message still shows
+    psort's stderr only, while psort writes errors such as the one above to
+    stdout. The tool descriptions still name psort.py.
+  known_issues_ko: |
+    조회 도구는 여전히 사건의 첫 plaso.stats source가 가리키는 저장 파일을 읽습니다(_find_plaso_file). P3088-030의 run_plaso 장면이 보이는 결함의 읽는 쪽입니다. filter_timeline에 parser를 주면 필터에 `parser is '<이름>'`을 더하는데, 이 plaso에서는 맞는 이벤트가 없습니다. parser winevtx로 winevtx 이벤트만 있는 저장 파일을 조회하면 이벤트가 하나도 나오지 않습니다(PoC 저장 파일에 그 식으로 psort를 돌려 확인: 70건 중 0건, 날짜 부분만 주면 2015년 3월의 35건). psort는 여전히 -u 없이 돌므로, 필터나 slice를 준 호출은 "Waiting for 15 second to give you time to cancel."을 찍고 기다린 뒤에 읽습니다. 오류 문구는 여전히 psort의 표준 오류만 보여 주는데, psort는 위와 같은 오류를 표준 출력에 씁니다. 도구 설명에는 여전히 psort.py라고 적혀 있습니다.
+
+keep-existing-plaso.patch:
+  title: "run_plaso keeps another input's storage file and says where it wrote its own"
+  title_ko: "run_plaso가 다른 입력의 저장 파일을 그대로 두고 자기 저장 파일을 쓴 곳을 알림"
+  summary: |
+    run_plaso copied every storage file to <db_dir>/<case_id>.plaso, so a
+    run on another input in the same case replaced the earlier storage file
+    without a word. Now a storage file of another input is left unchanged and
+    the new one goes to the next free name. This is the run_plaso scene of
+    P3088-030 (problem P3088), tested in EXP-3081 on top of
+    plaso-query-output-file, the fix of another defect made first so that
+    the scene shows through filter_timeline; this patch also applies without
+    it.
+
+    - Before: after run_plaso on host A's logs and then on host B's in the
+      case plaso-hosts, plaso-hosts.plaso held host B's storage file, both
+      plaso.stats sources pointed to it, and filter_timeline over host A's
+      period (March 2015) found no events. Neither response said that a file
+      had been replaced.
+    - After: before it writes, run_plaso reads which source and parser
+      filter the storage file already at the name was made from (plaso
+      records them in the file's source_configuration and session tables)
+      and compares them with this run's storage file. A file of another
+      input, or one it cannot read that way, is left unchanged and the next
+      name is tried (<case_id>-2.plaso, <case_id>-3.plaso, ...); a new name
+      is created only if no file has it (exclusive create). A file of the
+      same input is replaced. The response gives storage_file, the path
+      written, and, when a file was already at a name it tried,
+      storage_note: which files were left unchanged and what they were made
+      from, or that a file of the same input was replaced. The plaso.stats
+      source points to the path written.
+    - Same input means the same source path and parser filter, as plaso
+      records them. time_range is not part of it: it only filters psort's
+      CSV and is not in the storage file. The source's content is not
+      compared, so a source changed since the last run counts as the same
+      input and its storage file is replaced, with the response saying so.
+    - Nothing else changes: a first run writes <case_id>.plaso as before, and
+      the timeline, the stats and the other response fields are as before.
+      When the copy fails, the plaso.stats source points to the evidence
+      path, as it did when no storage file was written, and no longer to a
+      file of another input left at <case_id>.plaso.
+  summary_ko: |
+    run_plaso는 모든 저장 파일을 <db_dir>/<case_id>.plaso에 복사해서, 같은 사건에서 다른 입력으로 다시 실행하면 앞 저장 파일을 알리지 않고 덮어썼습니다. 이제 다른 입력의 저장 파일은 그대로 두고 새 저장 파일은 다음 빈 이름에 씁니다. P3088-030(문제 P3088)의 run_plaso 장면이고, EXP-3081에서 plaso-query-output-file 위에서 시험했습니다. plaso-query-output-file은 이 장면을 filter_timeline으로 보이려고 먼저 고친 다른 결함이고, 이 패치는 그것 없이도 적용됩니다.
+
+    - 수정 전: 사건 plaso-hosts에서 A 호스트 로그, B 호스트 로그 순으로 run_plaso를 부르면 plaso-hosts.plaso에는 B 호스트의 저장 파일이 남았고, 두 plaso.stats source가 그 파일을 가리켰으며, A 호스트 기간(2015년 3월)을 filter_timeline으로 조회하면 이벤트가 나오지 않았습니다. 어느 응답에도 파일을 덮어썼다는 말이 없었습니다.
+    - 수정 후: run_plaso는 쓰기 전에 그 이름에 이미 있는 저장 파일이 어떤 source와 parser 필터로 만들어졌는지 읽고(plaso가 파일의 source_configuration, session 표에 적음) 이번 실행의 저장 파일과 비교합니다. 다른 입력의 파일, 또는 그렇게 읽을 수 없는 파일은 그대로 두고 다음 이름(<case_id>-2.plaso, <case_id>-3.plaso, ...)을 봅니다. 새 이름은 그 이름의 파일이 없을 때만 만듭니다(배타적 생성). 같은 입력의 파일은 덮어씁니다. 응답에는 쓴 경로 storage_file을 넣고, 본 이름에 파일이 이미 있었으면 storage_note에 그대로 둔 파일과 그 파일을 만든 입력, 또는 같은 입력의 파일을 덮어썼다는 것을 적습니다. plaso.stats source는 쓴 경로를 가리킵니다.
+    - 같은 입력은 plaso가 적은 source 경로와 parser 필터가 같은 것입니다. time_range는 psort의 CSV만 거르고 저장 파일에 들어가지 않으므로 넣지 않았습니다. source의 내용은 비교하지 않으므로, 앞 실행 뒤 내용이 바뀐 source도 같은 입력으로 보고 저장 파일을 덮어쓰며 응답에 그렇게 알립니다.
+    - 첫 실행은 전처럼 <case_id>.plaso에 쓰고, 타임라인, 통계, 다른 응답 필드는 그대로입니다. 복사가 실패하면 plaso.stats source는 저장 파일을 쓰지 못했을 때처럼 증거 경로를 가리키고, <case_id>.plaso에 남은 다른 입력의 파일을 더는 가리키지 않습니다.
+  changes:
+    - "_storage_input: reads the source path and parser filter a storage file was made from (SQLite, read-only), or None"
+    - "_keep_storage_file: copies this run's storage file to <case_id>.plaso or the next free <case_id>-<n>.plaso, replacing only a file of the same input, and returns the path written and a note"
+    - "run_plaso: uses it in place of shutil.copy2 to <case_id>.plaso, and adds storage_file and storage_note to the response"
+  changes_ko:
+    - "_storage_input: 저장 파일을 만든 source 경로와 parser 필터를 읽음(SQLite, 읽기 전용), 못 읽으면 None"
+    - "_keep_storage_file: 이번 저장 파일을 <case_id>.plaso나 다음 빈 <case_id>-<n>.plaso에 복사하고, 같은 입력의 파일만 덮어쓰며, 쓴 경로와 알림 문장을 돌려줌"
+    - "run_plaso: <case_id>.plaso로의 shutil.copy2 대신 이것을 쓰고, 응답에 storage_file과 storage_note를 더함"
+  known_issues: |
+    filter_timeline and export_timeline_slice still read the storage file of
+    the case's first plaso.stats source (_find_plaso_file). After host B's
+    run they read host A's file, also when host B is the one asked about;
+    which file a query reads is decided on the reading side and is not
+    changed here. Storage files under numbered names are found only through
+    the run_plaso response and list_sources. A copy that fails partway
+    leaves a part file under the new name, as it did under the old one.
+    Replacing a file of the same input reads before it writes, so two calls
+    on the same input at once are not kept apart. The earlier storage file
+    of the same input is not kept, only reported. Reading the storage file's
+    own tables ties the check to plaso's SQLite storage format (format
+    version 20260516 in the image); a storage file that cannot be read that
+    way is never replaced, so a format change makes run_plaso keep files,
+    not replace them.
+  known_issues_ko: |
+    filter_timeline과 export_timeline_slice는 여전히 사건의 첫 plaso.stats source가 가리키는 저장 파일을 읽습니다(_find_plaso_file). 그래서 B 호스트 실행 뒤에는 B 호스트 것을 물어도 A 호스트 파일을 읽습니다. 조회가 어느 파일을 읽을지는 읽는 쪽에서 정하는 것이고 이 패치는 바꾸지 않았습니다. 번호 붙은 이름의 저장 파일은 run_plaso 응답과 list_sources로만 찾을 수 있습니다. 복사가 중간에 실패하면 새 이름에 일부만 쓴 파일이 남습니다(전에는 옛 이름에 남았습니다). 같은 입력의 파일을 덮어쓸 때는 읽은 뒤 쓰므로, 같은 입력으로 동시에 부른 두 호출은 갈라 주지 못합니다. 같은 입력의 앞 저장 파일은 남기지 않고 알리기만 합니다. 저장 파일의 표를 직접 읽으므로 이 비교는 plaso의 SQLite 저장 형식(이미지에서는 format version 20260516)에 묶입니다. 그렇게 읽을 수 없는 저장 파일은 덮어쓰지 않으므로, 형식이 바뀌면 run_plaso는 파일을 덮어쓰지 않고 남기는 쪽으로 동작합니다.
+vol-timeout-60.patch:
+  title: "Test setting: Volatility plugin timeout 60 s instead of 600 s"
+  title_ko: "시험용 설정: Volatility 플러그인 시간 제한을 600초 대신 60초로"
+  summary: |
+    Not a fix. The Volatility plugin timeout (_PLUGIN_TIMEOUT, used by
+    adaptive_timeout for dumps under 4 GiB) has no setting, and at 600 s a
+    model run of P3089-007 waited ten minutes for each filescan. This patch
+    sets it to 60 s on both labels of EXP-3082 so the scene of P3089-007 can
+    be run with a model; the code that handles a timeout is unchanged.
+
+    - Before: a plugin was stopped after 600 s.
+    - After: a plugin is stopped after 60 s; the response and the indexed
+      source are made the same way as before.
+  summary_ko: |
+    고침이 아닙니다. Volatility 플러그인 시간 제한(_PLUGIN_TIMEOUT, 4 GiB 미만 덤프에 adaptive_timeout이 그대로 씀)에는 설정이 없고, 600초에서는 P3089-007 모델 실행이 filescan마다 10분을 기다렸습니다. 이 패치는 EXP-3082의 수정 전과 수정 후 모두에서 이 값을 60초로 두어 P3089-007 장면을 모델로 돌릴 수 있게 합니다. 시간 제한을 처리하는 코드는 그대로입니다.
+
+    - 수정 전: 플러그인은 600초 뒤에 멈췄습니다.
+    - 수정 후: 플러그인은 60초 뒤에 멈춥니다. 응답과 적재되는 source는 전과 같은 방식으로 만들어집니다.
+  changes:
+    - "_PLUGIN_TIMEOUT: 600 -> 60"
+  changes_ko:
+    - "_PLUGIN_TIMEOUT: 600 -> 60"
+vol-partial-source-name.patch:
+  title: "A Volatility plugin cut off by the timeout leaves its partial output under a volatility.partial. name"
+  title_ko: "시간 제한으로 끊긴 Volatility 플러그인의 일부 출력을 volatility.partial. 이름으로 남김"
+  summary: |
+    When a Volatility plugin run out of time had already printed rows,
+    mulder indexed them as volatility.<plugin>, the name a finished run
+    uses. Only that call's response said the run was cut off, so
+    list_sources and get_raw_output later showed the cut output as a
+    complete one. This is P3089-007 (problem P3089), tested in EXP-3082 on
+    top of vol-timeout-60, a test setting.
+
+    - Before: after filescan was cut off, list_sources listed
+      volatility.filescan with its 44 lines and get_raw_output returned the
+      40 file rows with has_more false; neither showed that the scan had
+      stopped.
+    - After: the partial output is indexed as volatility.partial.<plugin>
+      with a first line saying the plugin timed out and later rows are
+      missing, and the response's error_message gives that name. A finished run of
+      the same plugin still uses volatility.<plugin>, and a partial run no
+      longer replaces it.
+    - After, reads: a tool that reads volatility.<plugin> (by name or
+      prefix: scan_files_in_memory, list_processes_from_memory,
+      scan_hidden_processes, get_raw_output, search, the composite tools)
+      reads volatility.partial.<plugin> when only that is indexed, and its
+      response gets status partial, partial_sources and a partial_notice.
+      With the name change alone these tools found nothing: on a case with
+      a cut-off filescan and pslist and a finished psscan,
+      scan_files_in_memory said "0 file objects found in memory" and
+      scan_hidden_processes reported every psscan PID as hidden (2026-12-11,
+      a script run in the image).
+  summary_ko: |
+    시간 제한에 걸린 Volatility 플러그인이 이미 줄을 냈으면, mulder는 그 줄을 끝까지 돈 실행과 같은 이름 volatility.<plugin>으로 적재했습니다. 실행이 끊겼다는 말은 그 호출의 응답에만 있어서, 나중에 list_sources와 get_raw_output은 끊긴 출력을 완성본처럼 보여 주었습니다. P3089-007(문제 P3089)이고, 시험용 설정 vol-timeout-60 위에서 EXP-3082로 시험했습니다.
+
+    - 수정 전: filescan이 끊긴 뒤 list_sources는 volatility.filescan을 44줄로 보여 주었고, get_raw_output은 파일 40줄을 has_more false로 돌려주었습니다. 어느 쪽에도 스캔이 멈췄다는 표시가 없었습니다.
+    - 수정 후: 일부 출력은 플러그인이 시간 제한에 걸려 뒤 줄이 빠졌다는 첫 줄과 함께 volatility.partial.<plugin>로 적재되고, 응답의 error_message가 그 이름을 알립니다. 같은 플러그인을 끝까지 돈 실행은 여전히 volatility.<plugin>을 쓰고, 끊긴 실행이 그것을 덮어쓰지 않습니다.
+    - 수정 후, 읽는 쪽: volatility.<plugin>을 이름이나 앞부분으로 읽는 도구(scan_files_in_memory, list_processes_from_memory, scan_hidden_processes, get_raw_output, search, 복합 도구)는 volatility.partial.<plugin>만 적재되어 있으면 그것을 읽고, 응답에 status partial, partial_sources, partial_notice가 붙습니다. 이름만 바꿨을 때 이 도구들은 아무것도 찾지 못했습니다. filescan과 pslist가 끊기고 psscan은 끝난 사건에서 scan_files_in_memory는 "0 file objects found in memory"라고 답했고, scan_hidden_processes는 psscan의 PID를 모두 숨은 프로세스로 보고했습니다(2026-12-11, 이미지 안 스크립트 실행).
+  changes:
+    - "_run_single_vol_plugin, timeout branch: indexes the partial output under volatility.partial.<plugin> behind a PARTIAL OUTPUT line and names it in error_message"
+    - "CaseDB._volatility_partial_for (new), used by get_windows_by_source, get_windows_by_source_prefix, get_windows_page and search_windows: a read of volatility.<plugin> with nothing indexed under it reads volatility.partial.<plugin> and records the name in the partial_reads context variable"
+    - "server.app._call_marking_partial_reads (new), called for every synchronous tool: a dict response of a call that read a cut-off run gets status partial (if it was success), partial_sources and partial_notice"
+    - "tools.composite.core._source_exists: volatility.partial.<plugin> counts for volatility.<plugin>"
+  changes_ko:
+    - "_run_single_vol_plugin 시간 제한 갈래: 일부 출력을 PARTIAL OUTPUT 줄을 앞에 붙여 volatility.partial.<plugin>로 적재하고 error_message에 그 이름을 적음"
+    - "CaseDB._volatility_partial_for(새로 만듦)를 get_windows_by_source, get_windows_by_source_prefix, get_windows_page, search_windows가 씀: volatility.<plugin> 아래 적재된 것이 없으면 volatility.partial.<plugin>을 읽고 그 이름을 partial_reads 문맥 변수에 적음"
+    - "server.app._call_marking_partial_reads(새로 만듦)가 모든 동기 도구 호출을 감쌈: 끊긴 실행을 읽은 호출의 dict 응답에 status partial(success였으면), partial_sources, partial_notice를 붙임"
+    - "tools.composite.core._source_exists: volatility.partial.<plugin>도 volatility.<plugin>으로 셈"
+  known_issues: |
+    The source row still has no field for completeness; the marks are the
+    name and the first line of the output. run_volatility_batch's Python API path (future.result with the same
+    timeout) is not changed. The name starts with volatility.partial. so
+    that a prefix lookup of volatility.<plugin> does not return it unmarked
+    (a name ending in .partial was returned that way); reads of
+    volatility.<plugin> reach it only through _volatility_partial_for, which
+    marks the response. Async tools are not wrapped by
+    _call_marking_partial_reads; none of the read tools above is async.
+    scan_files_in_memory's approx_file_count still counts the PARTIAL OUTPUT
+    and header lines. When a finished and a cut-off run of the same plugin
+    are both indexed, the finished one is read and nothing is marked.
+  known_issues_ko: |
+    source 행에는 여전히 완성 여부 칸이 없고, 표시는 이름과 출력 첫 줄입니다. run_volatility_batch의 Python API 경로(같은 시간 제한의 future.result)는 고치지 않았습니다. 끊긴 source 이름을 volatility.partial.로 시작하게 해 volatility.<plugin>을 앞부분으로 찾을 때 표시 없이 걸리지 않게 했습니다(이름 끝에 .partial을 붙였을 때는 그렇게 찾혀 표시 없는 줄이 돌아왔습니다). volatility.<plugin>을 읽는 호출은 _volatility_partial_for를 거쳐서만 끊긴 source에 닿고, 그때 응답에 표시가 붙습니다. 비동기 도구는 _call_marking_partial_reads가 감싸지 않지만 위의 읽는 도구는 모두 동기입니다. scan_files_in_memory의 approx_file_count는 PARTIAL OUTPUT 줄과 머리 줄까지 셉니다. 같은 플러그인을 끝까지 돈 실행과 끊긴 실행이 함께 적재되어 있으면 끝까지 돈 것을 읽고 표시하지 않습니다.

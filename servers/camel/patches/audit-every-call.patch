@@ -1,0 +1,157 @@
+diff --git a/src/Camel.Runtime/Runtime.cs b/src/Camel.Runtime/Runtime.cs
+index 9c06237..ae5e07f 100644
+--- a/src/Camel.Runtime/Runtime.cs
++++ b/src/Camel.Runtime/Runtime.cs
+@@ -189,10 +189,13 @@ public abstract class Runtime
+     /// row a judge lands on when tracing a finding back to "the specific tool execution that produced it".
+     /// </summary>
+     [DebuggerStepThrough]
+-    public static void AuditCommand(string host, string command, string arguments, bool sudo, int? exitCode, long durationMs, bool completed) =>
++    public static void AuditCommand(string host, string command, string arguments, bool sudo, int? exitCode, long durationMs, bool completed)
++    {
+         _auditLogger?.ForContext("EventType", "command")
+             .Information("CMD {Host} {Command} {Arguments} (sudo={Sudo} exit={ExitCode} completed={Completed} {DurationMs}ms)",
+                 host, command, arguments, sudo, exitCode, completed, durationMs);
++        NoteAuditWrite();
++    }
+ 
+     /// <summary>
+     /// Records an execution boundary (the <c>Execute</c> code-mode call that frames a set of tool
+@@ -201,14 +204,33 @@ public abstract class Runtime
+     /// executions under the agent step that drove them.
+     /// </summary>
+     [DebuggerStepThrough]
+-    public static void AuditExecution(string phase, string? script = null, bool? success = null, long? durationMs = null) =>
++    public static void AuditExecution(string phase, string? script = null, bool? success = null, long? durationMs = null)
++    {
+         _auditLogger?.ForContext("EventType", "execution")
+             .Information("EXECUTION {Phase} (success={Success} {DurationMs}ms)\n{Script}", phase, success, durationMs, script);
++        NoteAuditWrite();
++    }
+ 
+     /// <summary>Records an arbitrary audit event (e.g. a case-id change) with a free-form message.</summary>
+     [DebuggerStepThrough]
+-    public static void AuditEvent(string eventType, string messageTemplate, params object[] args) =>
++    public static void AuditEvent(string eventType, string messageTemplate, params object[] args)
++    {
+         _auditLogger?.ForContext("EventType", eventType).Information(messageTemplate, args);
++        NoteAuditWrite();
++    }
++
++    /// <summary>
++    /// Starts counting the audit events written in the current async flow (and the work it awaits). Read the
++    /// returned box when that work ends to see whether it wrote any audit event.
++    /// </summary>
++    public static System.Runtime.CompilerServices.StrongBox<int> CountAuditWrites() =>
++        _auditWriteCount.Value = new System.Runtime.CompilerServices.StrongBox<int>();
++
++    static void NoteAuditWrite()
++    {
++        if (_auditLogger is not null && _auditWriteCount.Value is { } count)
++            Interlocked.Increment(ref count.Value);
++    }
+ 
+     /// <summary>
+     /// Pushes a property onto the Serilog <see cref="Serilog.Context.LogContext"/> for the lifetime of the
+@@ -409,6 +431,8 @@ public abstract class Runtime
+     public static Serilog.ILogger _logger = Log.Logger;
+     // Dedicated structured (CLEF/JSON) audit logger, routed per CaseId; null until WithAuditLog is called.
+     private static Serilog.ILogger? _auditLogger;
++    // Audit events written in the current async flow, set by CountAuditWrites.
++    private static readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<int>?> _auditWriteCount = new();
+     public static ILoggerFactory loggerFactory = NullLoggerFactory.Instance;
+     public static ILoggerProvider loggerProvider = NullLoggerProvider.Instance;
+     static protected IConfigurationRoot? config;
+diff --git a/src/Camel.Server/MCPServer.cs b/src/Camel.Server/MCPServer.cs
+index 30086f8..3d10c25 100644
+--- a/src/Camel.Server/MCPServer.cs
++++ b/src/Camel.Server/MCPServer.cs
+@@ -5,6 +5,8 @@ using System.Collections.Generic;
+ using System.ComponentModel;
+ using System.Diagnostics;
+ using System.Text;
++using System.Text.Encodings.Web;
++using System.Text.Json;
+ using System.Threading;
+ using System.Threading.Tasks;
+ 
+@@ -531,6 +533,48 @@ public class CamelMCPTools : Runtime
+     // Stdio (and any transport that doesn't assign one) yields a null/empty session id; bucket those under "default".
+     static string SessionId(McpServer server) => string.IsNullOrEmpty(server.SessionId) ? "default" : server.SessionId;
+ 
++    /// <summary>
++    /// tools/call filter that keeps every received call in the case audit file. A call that wrote no audit event
++    /// (refused before its tool's audit code, rejected by the SDK's argument binding, an unknown tool) or that ended
++    /// in an exception gets a <c>call</c> event with the tool name, the arguments as received, and how it ended.
++    /// </summary>
++    internal static McpRequestFilter<CallToolRequestParams, CallToolResult> RecordCalls(SessionRegistry registry) =>
++        next => async (context, cancellationToken) =>
++        {
++            var tool = context.Params?.Name ?? "";
++            var arguments = JsonSerializer.Serialize(context.Params?.Arguments, CallJsonOptions);
++            var writes = CountAuditWrites();
++            CallToolResult result;
++            try
++            {
++                result = await next(context, cancellationToken);
++            }
++            catch (Exception ex)
++            {
++                AuditCall(registry, context.Server, tool, arguments, true, $"{ex.GetType().Name}: {ex.Message}");
++                throw;
++            }
++            if (writes.Value == 0)
++            {
++                var text = result.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text ?? "";
++                var firstLine = text.Split('\n', 2)[0].TrimEnd('\r');
++                AuditCall(registry, context.Server, tool, arguments, result.IsError is true,
++                    firstLine.Length > 500 ? firstLine[..500] : firstLine);
++            }
++            return result;
++        };
++
++    static void AuditCall(SessionRegistry registry, McpServer server, string tool, string arguments, bool isError, string reason)
++    {
++        var sessionId = SessionId(server);
++        // A session's case id is its session id until SetCaseId changes it (SessionRegistry.GetOrCreate).
++        var caseId = registry.TryGet(sessionId)?.CaseId ?? sessionId;
++        using (PushAuditProperty("CaseId", caseId))
++            AuditEvent("call", "CALL {Tool} {Arguments} (isError={IsError}) {Reason}", tool, arguments, isError, reason);
++    }
++
++    static readonly JsonSerializerOptions CallJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
++
+     /// <summary>
+     /// Renders the JS <c>table(headers, rows)</c> call as a fixed-width ASCII grid (psql/GitHub style) for the
+     /// script's text output. <paramref name="headers"/> are the column titles; <paramref name="rows"/> is a jagged
+@@ -662,6 +706,7 @@ public class CamelMCPServer : Runtime
+             .Services
+             .AddMcpServer()
+             .WithTools(new CamelMCPTools(registry))
++            .WithRequestFilters(filters => filters.AddCallToolFilter(CamelMCPTools.RecordCalls(registry)))
+             .WithResources<CamelResources>()
+             .WithStdioServerTransport();
+ 
+@@ -715,6 +760,7 @@ public class CamelMCPServer : Runtime
+             .Services
+             .AddMcpServer()
+             .WithTools(new CamelMCPTools(registry))
++            .WithRequestFilters(filters => filters.AddCallToolFilter(CamelMCPTools.RecordCalls(registry)))
+             .WithResources<CamelResources>()
+             .WithHttpTransport(options =>
+             {
+diff --git a/src/Camel.Server/Sessions.cs b/src/Camel.Server/Sessions.cs
+index 7fd88ad..707721c 100644
+--- a/src/Camel.Server/Sessions.cs
++++ b/src/Camel.Server/Sessions.cs
+@@ -126,6 +126,10 @@ public sealed class SessionRegistry : IDisposable
+         return ctx;
+     }
+ 
++    /// <summary>Returns the session's context if its environment has been created, without creating it.</summary>
++    public SessionContext? TryGet(string sessionId) =>
++        sessions.TryGetValue(sessionId, out var lazy) && lazy.IsValueCreated ? lazy.Value : null;
++
+     /// <summary>Ends a session: removes it and disposes its environment (cancels in-flight commands, disconnects).</summary>
+     public void End(string sessionId)
+     {

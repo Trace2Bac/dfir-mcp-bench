@@ -1,0 +1,380 @@
+diff --git a/packages/case-mcp/src/case_mcp/server.py b/packages/case-mcp/src/case_mcp/server.py
+index bf8f840..a3098b2 100644
+--- a/packages/case-mcp/src/case_mcp/server.py
++++ b/packages/case-mcp/src/case_mcp/server.py
+@@ -16,7 +16,7 @@ from mcp.server.fastmcp import FastMCP
+ from sift_common import file_identity as fi
+ from sift_common import host_proposal as hp
+ from sift_common.approvals import mark_approvals
+-from sift_common.audit import AuditWriter, resolve_examiner
++from sift_common.audit import AuditWriter, RecordedToolCalls, resolve_examiner
+ from sift_common.host_identity import HostLogError, ensure_case_uuid
+ from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
+ from sift_common.oplog import setup_logging
+@@ -261,9 +261,13 @@ def _audit_case_dir() -> Path | None:
+         return None
+ 
+ 
++class _AuditedFastMCP(RecordedToolCalls, FastMCP):
++    """FastMCP that leaves an audit entry for every tool call."""
++
++
+ def create_server() -> FastMCP:
+     """Create and configure the case management MCP server."""
+-    server = FastMCP("case-mcp", instructions=_INSTRUCTIONS)
++    server = _AuditedFastMCP("case-mcp", instructions=_INSTRUCTIONS)
+     audit = AuditWriter(mcp_name="case-mcp", case_dir_resolver=_audit_case_dir)
+ 
+     server._audit = audit
+diff --git a/packages/forensic-mcp/src/forensic_mcp/server.py b/packages/forensic-mcp/src/forensic_mcp/server.py
+index b691cdf..838dd74 100644
+--- a/packages/forensic-mcp/src/forensic_mcp/server.py
++++ b/packages/forensic-mcp/src/forensic_mcp/server.py
+@@ -10,6 +10,7 @@ from typing import Annotated
+ from mcp.server.fastmcp import FastMCP
+ from pydantic import BeforeValidator, Field
+ from sift_common.approvals import mark_approvals
++from sift_common.audit import RecordedToolCalls
+ from sift_common.instructions import FORENSIC_MCP as _INSTRUCTIONS
+ from sift_common.oplog import log_lookup
+ 
+@@ -135,6 +136,10 @@ def _procedure_description(root=None) -> str:
+ PROCEDURE_DESCRIPTION = _procedure_description()  # at load
+ 
+ 
++class _AuditedFastMCP(RecordedToolCalls, FastMCP):
++    """FastMCP that leaves an audit entry for every tool call."""
++
++
+ def create_server(reference_mode: str = "resources") -> FastMCP:
+     """Create and configure the forensic MCP server.
+ 
+@@ -143,7 +148,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
+             "resources" (default) — MCP resources, not counted as tools.
+             "tools" — MCP tools, for clients without resource support.
+     """
+-    server = FastMCP("forensic-mcp", instructions=_INSTRUCTIONS)
++    server = _AuditedFastMCP("forensic-mcp", instructions=_INSTRUCTIONS)
+     manager = CaseManager()
+     audit = AuditWriter(
+         mcp_name="forensic-mcp", case_dir_resolver=manager.audit_case_dir
+diff --git a/packages/report-mcp/src/report_mcp/server.py b/packages/report-mcp/src/report_mcp/server.py
+index cac1888..14136fe 100644
+--- a/packages/report-mcp/src/report_mcp/server.py
++++ b/packages/report-mcp/src/report_mcp/server.py
+@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
+ from pathlib import Path
+ 
+ from mcp.server.fastmcp import FastMCP
+-from sift_common.audit import AuditWriter
++from sift_common.audit import AuditWriter, RecordedToolCalls
+ from sift_common.defang import refang
+ from sift_common.host_identity import HostLogError, update_case_meta
+ from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
+@@ -900,9 +900,13 @@ def _validate_iso8601(value: str) -> bool:
+     )
+ 
+ 
++class _AuditedFastMCP(RecordedToolCalls, FastMCP):
++    """FastMCP that leaves an audit entry for every tool call."""
++
++
+ def create_server() -> FastMCP:
+     """Create and configure the report generation MCP server."""
+-    server = FastMCP("report-mcp", instructions=_INSTRUCTIONS)
++    server = _AuditedFastMCP("report-mcp", instructions=_INSTRUCTIONS)
+     audit = AuditWriter(mcp_name="report-mcp")
+ 
+     server._audit = audit
+diff --git a/packages/sift-common/src/sift_common/audit.py b/packages/sift-common/src/sift_common/audit.py
+index 7639b0e..dbd74ae 100644
+--- a/packages/sift-common/src/sift_common/audit.py
++++ b/packages/sift-common/src/sift_common/audit.py
+@@ -6,6 +6,8 @@ Canonical implementation shared by all SIFT-platform MCPs via sift-common.
+ 
+ from __future__ import annotations
+ 
++import contextlib
++import copy
+ import getpass
+ import json
+ import logging
+@@ -13,7 +15,8 @@ import os
+ import re
+ import stat
+ import time
+-from collections.abc import Callable
++from collections.abc import Callable, Iterator
++from contextvars import ContextVar
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any
+@@ -22,6 +25,27 @@ logger = logging.getLogger(__name__)
+ 
+ _EXAMINER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
+ 
++# The tools of the entries logged while a call is collecting them
++_written: ContextVar[list[str] | None] = ContextVar("sift_audit_written", default=None)
++
++
++@contextlib.contextmanager
++def entries_written() -> Iterator[list[str]]:
++    """Collect the tool of each entry logged in this context until exit."""
++    seen: list[str] = []
++    token = _written.set(seen)
++    try:
++        yield seen
++    finally:
++        _written.reset(token)
++
++
++def mark_written(tool: Any) -> None:
++    """Note an entry logged for the call collecting them, if any."""
++    seen = _written.get()
++    if seen is not None:
++        seen.append(str(tool))
++
+ 
+ def _sanitize_slug(raw: str) -> str:
+     """Sanitize a raw string into a valid examiner slug.
+@@ -180,6 +204,7 @@ class AuditWriter:
+         when its operation started ("" for none): the entry goes there, with
+         that case's id.
+         """
++        mark_written(tool)  # this call has its entry, written or not
+         audit_dir = self._get_audit_dir(case_dir)
+         if not audit_dir:
+             return None
+@@ -300,6 +325,56 @@ class AuditWriter:
+         """Kept for callers' tests: ids no longer use a counter."""
+ 
+ 
++class RecordedToolCalls:
++    """Mixin for a FastMCP server whose AuditWriter is ``_audit``: a tool call
++    that ends without an entry of its own tool (refused before or by the tool,
++    or a tool that writes none) gets one, with the arguments it received. A
++    call that raises always gets one."""
++
++    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
++        received = copy.deepcopy(arguments)
++        start = time.monotonic()
++        with entries_written() as seen:
++            try:
++                result = await super().call_tool(name, arguments)
++            except BaseException as e:
++                failed = {"is_error": True, "error": (str(e) or type(e).__name__)[:500]}
++                self._record_call(name, received, start, failed)
++                raise
++        if name not in seen:
++            self._record_call(name, received, start, _call_outcome(result))
++        return result
++
++    def _record_call(self, name: str, received: Any, start: float, outcome: dict):
++        audit: AuditWriter | None = getattr(self, "_audit", None)
++        if audit is None:
++            return
++        elapsed_ms = (time.monotonic() - start) * 1000
++        try:
++            audit.log(
++                tool=name,
++                params=received,
++                result_summary=outcome,
++                elapsed_ms=elapsed_ms,
++            )
++        except Exception as e:
++            logger.warning("Audit entry for call %s not written: %s", name, e)
++
++
++def _call_outcome(result: Any) -> dict:
++    """A call that returned: no error flag, and the tool's {"error": ...}."""
++    content, structured = result if isinstance(result, tuple) else (result, result)
++    data = structured if isinstance(structured, dict) else None
++    if not isinstance(content, dict):
++        texts = (getattr(c, "text", None) for c in content or [])
++        with contextlib.suppress(ValueError):
++            data = json.loads(next((t for t in texts if t), ""))
++    outcome: dict[str, Any] = {"is_error": False}
++    if isinstance(data, dict) and data.get("error"):
++        outcome["error"] = str(data["error"])[:500]
++    return outcome
++
++
+ _ULID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford base32, lowercase
+ 
+ 
+diff --git a/packages/sift-common/src/sift_common/oplog.py b/packages/sift-common/src/sift_common/oplog.py
+index 05861c5..4c2370a 100644
+--- a/packages/sift-common/src/sift_common/oplog.py
++++ b/packages/sift-common/src/sift_common/oplog.py
+@@ -15,6 +15,8 @@ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any
+ 
++from sift_common.audit import mark_written
++
+ _ARG_CHARS = 120  # each string argument in lookups.jsonl
+ 
+ 
+@@ -157,6 +159,7 @@ def log_lookup(
+             os.write(fd, (json.dumps(line) + "\n").encode("utf-8"))
+         finally:
+             os.close(fd)
++        mark_written(lookup)  # this call's entry: no case entry is added
+     except Exception as e:
+         # the writer's own oplog (setup_logging's logger for the service)
+         logging.getLogger(source.replace("-", "_")).warning(
+diff --git a/packages/sift-gateway/src/sift_gateway/mcp_endpoint.py b/packages/sift-gateway/src/sift_gateway/mcp_endpoint.py
+index 75c5db4..05f4048 100644
+--- a/packages/sift-gateway/src/sift_gateway/mcp_endpoint.py
++++ b/packages/sift-gateway/src/sift_gateway/mcp_endpoint.py
+@@ -10,17 +10,20 @@ in the Starlette app.
+ from __future__ import annotations
+ 
+ import asyncio
++import copy
+ import hmac
+ import json
+ import logging
+ import sys
+ import time
+ from collections.abc import Sequence
++from contextvars import ContextVar
+ from typing import Any
+ 
+ from mcp.server.lowlevel.server import Server
+ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+-from mcp.types import CallToolResult, TextContent, Tool
++from mcp.types import CallToolRequest, CallToolResult, TextContent, Tool
++from sift_common.audit import entries_written
+ from sift_common.instructions import (
+     CASE_MCP,
+     FORENSIC_MCP,
+@@ -234,6 +237,30 @@ def _extract_bearer_token(scope: dict) -> str | None:
+ # ---------------------------------------------------------------------------
+ 
+ 
++# Set while the aggregate endpoint handles a call: marked once a backend
++# answered it (Gateway.call_tool), so the call has that backend's entry
++_answered: ContextVar[list | None] = ContextVar("sift_gateway_answered", default=None)
++
++
++def mark_answered() -> None:
++    """Note that a backend answered the call being handled, if any."""
++    answered = _answered.get()
++    if answered is not None:
++        answered.append(True)
++
++
++def _request_examiner(server: Server) -> str | None:
++    """The examiner the transport stashed for this request, if any."""
++    try:
++        request: Request | None = server.request_context.request
++    except LookupError:
++        return None
++    if request is None:
++        return None
++    examiner = getattr(request.state, "examiner", None)
++    return examiner if examiner is not None else getattr(request.state, "analyst", None)
++
++
+ def _error(text: str) -> CallToolResult:
+     """A failure on the gateway's side, flagged as an error to the client."""
+     return CallToolResult(content=[TextContent(type="text", text=text)], isError=True)
+@@ -317,6 +344,43 @@ def create_mcp_server(gateway: Any) -> Server:
+             return CallToolResult(content=contents, isError=True)
+         return contents
+ 
++    # Around the SDK's handler, so its input validation is inside: a call no
++    # backend answered gets the gateway's entry, unless the gateway wrote one
++    handle = server.request_handlers[CallToolRequest]
++
++    async def _audited(req: CallToolRequest):
++        name = req.params.name
++        received = copy.deepcopy(req.params.arguments)
++        examiner = _request_examiner(server)
++        answered: list = []
++        token = _answered.set(answered)
++        start = time.monotonic()
++
++        def unanswered(is_error: bool, reason: str) -> None:
++            elapsed_ms = (time.monotonic() - start) * 1000
++            gateway.audit_unanswered(
++                name, received, is_error, reason, elapsed_ms, examiner
++            )
++
++        try:
++            with entries_written() as seen:
++                try:
++                    result = await handle(req)
++                except BaseException as e:
++                    if not answered and name not in seen:
++                        unanswered(True, f"raised {type(e).__name__}: {e}")
++                    raise
++        finally:
++            _answered.reset(token)
++        if not answered and name not in seen:
++            root = getattr(result, "root", result)
++            content = getattr(root, "content", None) or []
++            reason = next((c.text for c in content if getattr(c, "text", None)), "")
++            is_error = bool(getattr(root, "isError", False))
++            await asyncio.to_thread(unanswered, is_error, reason[:500])
++        return result
++
++    server.request_handlers[CallToolRequest] = _audited
+     return server
+ 
+ 
+diff --git a/packages/sift-gateway/src/sift_gateway/server.py b/packages/sift-gateway/src/sift_gateway/server.py
+index 9317242..5a6e881 100644
+--- a/packages/sift-gateway/src/sift_gateway/server.py
++++ b/packages/sift-gateway/src/sift_gateway/server.py
+@@ -57,6 +57,7 @@ from sift_gateway.mcp_endpoint import (
+     create_backend_mcp_server,
+     create_mcp_server,
+     create_session_manager,
++    mark_answered,
+ )
+ from sift_gateway.rest import rest_routes, save_joined_backend
+ from sift_gateway.unsendable import UnsendableArguments, check_sendable
+@@ -368,6 +369,33 @@ class Gateway:
+         except Exception as audit_exc:
+             logger.warning("Gateway audit failed for %s: %s", tool, audit_exc)
+ 
++    def audit_unanswered(
++        self,
++        tool: str,
++        arguments,
++        is_error: bool,
++        reason: str,
++        elapsed_ms: float,
++        examiner=None,
++    ) -> None:
++        """An audit entry for a call no backend answered: refused by the
++        SDK's input validation, an unknown tool, or a backend that failed."""
++        try:
++            self._audit.log(
++                tool=tool,
++                params=arguments,
++                result_summary=f"not answered: {reason}",
++                source="gateway_proxy",
++                elapsed_ms=round(elapsed_ms, 1),
++                extra={
++                    "backend": self._tool_map.get(tool),
++                    "examiner": examiner,
++                    "is_error": is_error,
++                },
++            )
++        except Exception as audit_exc:
++            logger.warning("Gateway audit failed for %s: %s", tool, audit_exc)
++
+     async def _late_start_checker(self) -> None:
+         """Periodically retry failed backends and re-sync case on started ones."""
+         while True:
+@@ -814,6 +842,7 @@ class Gateway:
+                 except Exception:
+                     pass
+             raise RuntimeError(f"Tool call {actual_name} timed out after 300s") from exc
++        mark_answered()  # the backend's entry, or the gateway's below, has it
+ 
+         # Centralized audit for HTTP backends (stdio backends audit themselves)
+         if isinstance(backend, HttpMCPBackend) and actual_name not in POLL_TOOLS:

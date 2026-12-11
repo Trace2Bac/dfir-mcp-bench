@@ -1,0 +1,122 @@
+diff --git a/src/mulder/server/tools/extract/plaso.py b/src/mulder/server/tools/extract/plaso.py
+index b182301..92a8dc1 100644
+--- a/src/mulder/server/tools/extract/plaso.py
++++ b/src/mulder/server/tools/extract/plaso.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import contextlib
+ import logging
+ import shutil
++import sqlite3
+ import subprocess
+ import tempfile
+ import time
+@@ -95,6 +96,74 @@ def _find_plaso_cmd(tool: str) -> list[str] | None:
+     return None
+ 
+ 
++def _storage_input(path: Path) -> tuple[str, str] | None:
++    """The source and parser filter a Plaso storage file was made from.
++
++    Read from the storage file's own records (its source configuration and
++    session).  None when the file cannot be read that way or holds more than
++    one source or session.
++    """
++    try:
++        with contextlib.closing(
++            sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
++        ) as db:
++            sources = [row[0] for row in db.execute("SELECT path FROM source_configuration")]
++            parsers = [
++                row[0] for row in db.execute("SELECT parser_filter_expression FROM session")
++            ]
++    except sqlite3.Error:
++        return None
++    if len(sources) != 1 or len(parsers) != 1:
++        return None
++    return str(sources[0] or ""), str(parsers[0] or "")
++
++
++def _describe_input(storage_input: tuple[str, str] | None) -> str:
++    if storage_input is None:
++        return "an input that could not be read from it"
++    source, parsers = storage_input
++    return f"{source} (parsers: {parsers or 'default'})"
++
++
++def _keep_storage_file(plaso_file: Path, db_dir: Path, case_id: str) -> tuple[Path, str]:
++    """Copy this run's storage file to the case folder, keeping other inputs' files.
++
++    The file goes to ``<case_id>.plaso``.  When that name already holds the
++    storage file of another input (another source or parser filter, or one
++    that cannot be read), that file is left unchanged and this one goes to
++    the next free ``<case_id>-<n>.plaso``.  A storage file of the same input
++    is replaced.  Returns the path written and, when a file was already
++    there, a sentence that says which case it was.
++    """
++    this_input = _storage_input(plaso_file)
++    kept: list[str] = []
++    n = 1
++    while True:
++        target = db_dir / (f"{case_id}.plaso" if n == 1 else f"{case_id}-{n}.plaso")
++        try:
++            with plaso_file.open("rb") as src, target.open("xb") as dst:
++                shutil.copyfileobj(src, dst)
++        except FileExistsError:
++            existing = _storage_input(target)
++            if this_input is None or existing != this_input:
++                kept.append(
++                    f"{target} already exists and holds the storage file of "
++                    f"{_describe_input(existing)}; it was left unchanged"
++                )
++                n += 1
++                continue
++            shutil.copy2(str(plaso_file), str(target))
++            return target, (
++                f"{target} already held the storage file of this same input "
++                f"({_describe_input(this_input)}); it was replaced with this run's "
++                "storage file."
++            )
++        shutil.copystat(str(plaso_file), str(target))
++        if not kept:
++            return target, ""
++        return target, ". ".join(kept) + f". This run's storage file was written to {target}."
++
++
+ @mcp.tool()
+ @tool_access(Role.EXTRACT_EXECUTOR)
+ def run_plaso(
+@@ -165,9 +234,12 @@ def run_plaso(
+                 error_type="tool_failed",
+             )
+ 
+-        persistent_plaso = cfg.db_dir / f"{ctx.case_id}.plaso"
++        persistent_plaso: Path | None = None
++        storage_note = ""
+         with contextlib.suppress(OSError):
+-            shutil.copy2(str(plaso_file), str(persistent_plaso))
++            persistent_plaso, storage_note = _keep_storage_file(
++                plaso_file, cfg.db_dir, ctx.case_id
++            )
+ 
+         # l2tcsv refuses to write to stdout ("requires an output file"), and
+         # stdout would carry psort's own diagnostics anyway.
+@@ -233,10 +305,17 @@ def run_plaso(
+             extract_and_index(
+                 stats_text,
+                 "plaso.stats",
+-                str(persistent_plaso) if persistent_plaso.exists() else evidence_path,
++                str(persistent_plaso)
++                if persistent_plaso is not None and persistent_plaso.exists()
++                else evidence_path,
+                 "plaso",
+             )
+         )
+ 
+     elapsed = (time.monotonic() - t0) * 1000
+-    return tool_response(tc_id, "run_plaso", params, results, "plaso.timeline", elapsed)
++    resp = tool_response(tc_id, "run_plaso", params, results, "plaso.timeline", elapsed)
++    if persistent_plaso is not None and persistent_plaso.exists():
++        resp["storage_file"] = str(persistent_plaso)
++    if storage_note:
++        resp["storage_note"] = storage_note
++    return resp

@@ -746,7 +746,16 @@ _FILE_TEXT_RULES = ("file_contains", "file_not_contains", "file_regex")
 
 
 def _read_after(path: Path) -> str | None:
-    """A file the server wrote, as text; None when there is no such file."""
+    """A file the server wrote, as text; None when there is no such file. A last part
+    with a wildcard (audit/*.jsonl) reads every file it matches, in name order, joined
+    with a header line naming each; None when none matches."""
+    if any(c in path.name for c in "*?["):
+        parts = []
+        for match in sorted(path.parent.glob(path.name)):
+            text = _read_after(match) if match.is_file() else None
+            if text is not None:
+                parts.append(f"==> {match.name} <==\n{text}")
+        return "\n".join(parts) if parts else None
     try:
         return path.read_bytes().decode("utf-8", "backslashreplace")
     except OSError:

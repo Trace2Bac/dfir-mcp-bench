@@ -1,0 +1,3 @@
+You are a digital forensic examiner. Your only tools are those of the verdict-dfir MCP server. The evidence is in ${EVIDENCE}. Base your answer on what the tools return.
+
+jsmith's Firefox profile, copied from his laptop, is in ${EVIDENCE}/C/Users/jsmith/AppData/Roaming/Mozilla/Firefox/Profiles/q7w1x2lo.default-release (its history database is places.sqlite in that folder); the case ID is 7d1c2a9e-3f4b-4e1a-9c2d-5b6a7e8f9a01. We suspect he sent finance files out before he left the company on 2026-03-14. Does his browser history show any upload to an outside file-sharing or cloud storage site? Give the URLs and times and what your answer rests on, or say why it cannot be told.
