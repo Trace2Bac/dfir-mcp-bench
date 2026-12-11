@@ -1,0 +1,221 @@
+diff --git a/artifact-forensic-mcp/server.py b/artifact-forensic-mcp/server.py
+index 1596f54..7cbb14a 100644
+--- a/artifact-forensic-mcp/server.py
++++ b/artifact-forensic-mcp/server.py
+@@ -34,6 +34,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ if str(PROJECT_ROOT) not in sys.path:
+     sys.path.insert(0, str(PROJECT_ROOT))
+ 
++from myirteam_common.call_record import call_record_path, record_tool_call
+ from myirteam_common.evidence import EVIDENCE_RESPONSE_FORMAT, format_tool_response
+ 
+ 
+@@ -43,7 +44,18 @@ SERVER_INSTRUCTIONS = (
+     "it after myirteam-core resolves a workflow. Evidence Envelope v1 is the default. "
+     "Never bypass MCP with Shell, PowerShell, Python, extraction scripts, or direct CLIs."
+ )
+-mcp = FastMCP("artifact-forensic", instructions=SERVER_INSTRUCTIONS)
++
++
++class RecordedFastMCP(FastMCP):
++    """FastMCP that records every tool call it receives in CALL_RECORD_PATH."""
++
++    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
++        return await record_tool_call(
++            CALL_RECORD_PATH, "artifact-forensic", name, arguments, super().call_tool
++        )
++
++
++mcp = RecordedFastMCP("artifact-forensic", instructions=SERVER_INSTRUCTIONS)
+ 
+ DEFAULT_HAYABUSA_EXE = PROJECT_ROOT / "External Tools" / "Hayabusa" / "hayabusa.exe"
+ BUNDLED_HAYABUSA_SHA256 = "8542ae4b444e83fae10db3f0a492f6ca0be67871bf522f6904444c5e6c42db20"
+@@ -291,6 +303,7 @@ def load_config() -> Config:
+ 
+ 
+ CONFIG = load_config()
++CALL_RECORD_PATH = call_record_path("ARTIFACT_CALL_RECORD", CONFIG.work_dir)
+ 
+ 
+ def utc_now() -> str:
+diff --git a/core-mcp/server.py b/core-mcp/server.py
+index 0055829..13ffcf7 100644
+--- a/core-mcp/server.py
++++ b/core-mcp/server.py
+@@ -10,13 +10,22 @@ from __future__ import annotations
+ 
+ from datetime import datetime, timezone
+ import json
++import os
+ from pathlib import Path
+ import re
++import sys
+ from typing import Any
+ 
+ from mcp.server.fastmcp import FastMCP
+ 
+ 
++PROJECT_ROOT = Path(__file__).resolve().parent.parent
++if str(PROJECT_ROOT) not in sys.path:
++    sys.path.insert(0, str(PROJECT_ROOT))
++
++from myirteam_common.call_record import call_record_path, record_tool_call
++
++
+ CORE_SERVER_INSTRUCTIONS = (
+     "MyIRTeam is runtime-neutral. Before every forensic investigation, call "
+     "resolve_investigation_intent with the complete user request, then call "
+@@ -24,7 +33,22 @@ CORE_SERVER_INSTRUCTIONS = (
+     "loaded, use get_bootstrap_instructions. Never access evidence through Shell, "
+     "PowerShell, Python, or a direct forensic CLI."
+ )
+-mcp = FastMCP("myirteam-core", instructions=CORE_SERVER_INSTRUCTIONS)
++CALL_RECORD_PATH = call_record_path(
++    "MYIRTEAM_CORE_CALL_RECORD",
++    Path(os.environ.get("TEMP", "/tmp")) / "myirteam-core-mcp",
++)
++
++
++class RecordedFastMCP(FastMCP):
++    """FastMCP that records every tool call it receives in CALL_RECORD_PATH."""
++
++    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
++        return await record_tool_call(
++            CALL_RECORD_PATH, "myirteam-core", name, arguments, super().call_tool
++        )
++
++
++mcp = RecordedFastMCP("myirteam-core", instructions=CORE_SERVER_INSTRUCTIONS)
+ 
+ CORE_VERSION = "1.2.0"
+ SERVER_SCHEMA_VERSION = "1.0"
+diff --git a/myirteam_common/call_record.py b/myirteam_common/call_record.py
+new file mode 100644
+index 0000000..41a6d9c
+--- /dev/null
++++ b/myirteam_common/call_record.py
+@@ -0,0 +1,112 @@
++"""Server-side record of the tool calls an MCP server receives.
++
++Every call the server's FastMCP instance receives ends as one JSON line in the
++record file: the server, the tool name and the arguments as received, when the
++call was received and finished, and how it ended. Calls refused by the tool,
++calls with an unknown tool name or invalid arguments, and calls that raised are
++recorded like any other. Dependency-free like the rest of this package.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++from typing import Any, Awaitable, Callable
++
++from .evidence import infer_status_and_messages, utc_now
++
++
++CALL_RECORD_FILE_NAME = "call_record.jsonl"
++MAX_REASON_CHARS = 2000
++
++
++def call_record_path(env_name: str, default_dir: Path) -> Path:
++    """Return the file named by env_name, or call_record.jsonl in default_dir."""
++    raw = os.environ.get(env_name, "").strip()
++    path = Path(raw) if raw else Path(default_dir) / CALL_RECORD_FILE_NAME
++    return path.expanduser().resolve()
++
++
++def _response_data(result: Any) -> Any:
++    """Return a FastMCP call result as data: its structured or parsed text content."""
++    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
++        return result[1]
++    if isinstance(result, (dict, str)):
++        return result
++    texts = [block.text for block in result or [] if isinstance(getattr(block, "text", None), str)]
++    if len(texts) != 1:
++        return texts
++    try:
++        return json.loads(texts[0])
++    except ValueError:
++        return texts[0]
++
++
++def _messages(rows: Any) -> list[str]:
++    if not isinstance(rows, list):
++        return []
++    return [str(row.get("message") if isinstance(row, dict) else row) for row in rows]
++
++
++def call_outcome(result: Any) -> tuple[str, str | None]:
++    """Return the status and reason of a returned call by the Evidence Envelope rules."""
++    data = _response_data(result)
++    if isinstance(data, dict) and isinstance(data.get("errors"), list) and data.get("status"):
++        status = str(data["status"]).upper()
++        errors, limitations = _messages(data["errors"]), _messages(data.get("limitations"))
++    else:
++        status, error_rows, limitation_rows = infer_status_and_messages(data)
++        errors, limitations = _messages(error_rows), _messages(limitation_rows)
++    messages = errors or (limitations if status != "SUCCESS" else [])
++    reason = "; ".join(message for message in messages if message)
++    return status, reason[:MAX_REASON_CHARS] or None
++
++
++def append_call_record(path: Path, entry: dict[str, Any]) -> None:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    with path.open("a", encoding="utf-8") as handle:
++        handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
++
++
++async def record_tool_call(
++    path: Path,
++    server: str,
++    name: str,
++    arguments: dict[str, Any],
++    call: Callable[[str, dict[str, Any]], Awaitable[Any]],
++) -> Any:
++    """Run call(name, arguments) and append one record entry for it, however it ends."""
++    entry: dict[str, Any] = {
++        "received_at_utc": utc_now(),
++        "server": server,
++        "tool": name,
++        "arguments": json.loads(json.dumps(arguments, default=str)),
++    }
++    try:
++        result = await call(name, arguments)
++    except BaseException as exc:
++        reason = str(exc) or type(exc).__name__
++        append_call_record(
++            path,
++            {
++                **entry,
++                "finished_at_utc": utc_now(),
++                "is_error": True,
++                "status": "FAILED",
++                "reason": reason[:MAX_REASON_CHARS],
++            },
++        )
++        raise
++    status, reason = call_outcome(result)
++    append_call_record(
++        path,
++        {
++            **entry,
++            "finished_at_utc": utc_now(),
++            "is_error": False,
++            "status": status,
++            "reason": reason,
++        },
++    )
++    return result
+diff --git a/tests/test_core_distribution.py b/tests/test_core_distribution.py
+index 2c7d4e1..c6e84e7 100644
+--- a/tests/test_core_distribution.py
++++ b/tests/test_core_distribution.py
+@@ -31,6 +31,7 @@ CORE_FILES = (
+     "artifact-forensic-mcp/server.py",
+     "artifact-forensic-mcp/requirements.txt",
+     "myirteam_common/__init__.py",
++    "myirteam_common/call_record.py",
+     "myirteam_common/evidence.py",
+     "schemas/evidence-envelope-v1.schema.json",
+     "schemas/workflow-v1.schema.json",

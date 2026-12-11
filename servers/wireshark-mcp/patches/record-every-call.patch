@@ -1,0 +1,135 @@
+diff --git a/src/wireshark_mcp/mcp_app.py b/src/wireshark_mcp/mcp_app.py
+index b6531d9..c68dc44 100644
+--- a/src/wireshark_mcp/mcp_app.py
++++ b/src/wireshark_mcp/mcp_app.py
+@@ -25,6 +25,9 @@ from __future__ import annotations
+ import json
+ import logging
+ import os
++import threading
++from datetime import datetime, timezone
++from pathlib import Path
+ from typing import TYPE_CHECKING, Any
+ 
+ from mcp.server import MCPServer
+@@ -46,6 +49,47 @@ MAX_RESULT_CHARS_ENV = "WIRESHARK_MCP_MAX_RESULT_CHARS"
+ DEFAULT_MAX_RESULT_CHARS = 8000
+ MIN_MAX_RESULT_CHARS = 512
+ 
++CALL_LOG_ENV = "WIRESHARK_MCP_CALL_LOG"
++MAX_REASON_CHARS = 1000
++
++
++def _resolve_call_log() -> Path:
++    """Path of the call record: WIRESHARK_MCP_CALL_LOG, else ~/.wireshark-mcp/calls.jsonl."""
++    raw = os.environ.get(CALL_LOG_ENV, "").strip()
++    if raw:
++        return Path(raw).expanduser()
++    return Path.home() / ".wireshark-mcp" / "calls.jsonl"
++
++
++def _error_reason(content: Any) -> str | None:
++    """The error message of a failed result: the envelope's error, else the first text block."""
++    for block in content or ():
++        if not isinstance(block, TextContent):
++            continue
++        reason = block.text
++        try:
++            parsed = json.loads(block.text)
++        except (json.JSONDecodeError, ValueError):
++            parsed = None
++        if isinstance(parsed, dict):
++            error = parsed.get("error")
++            if isinstance(error, dict):
++                message = str(error.get("message") or "")
++                reason = f"{error['type']}: {message}" if error.get("type") else message
++            elif isinstance(error, str):
++                reason = error
++        return reason[:MAX_REASON_CHARS]
++    return None
++
++
++def _exception_reason(exc: BaseException) -> str:
++    """What the client is told for a raised call, plus the hidden cause of a crash."""
++    reason = str(exc) or type(exc).__name__
++    cause = exc.__cause__
++    if cause is not None and str(cause) not in reason:
++        reason = f"{reason} ({type(cause).__name__}: {cause})"
++    return reason[:MAX_REASON_CHARS]
++
+ 
+ def _resolve_max_result_chars() -> int:
+     """Read the result ceiling from the environment, falling back to the default."""
+@@ -334,6 +378,13 @@ class WiresharkMCP(MCPServer):
+         # Filtering here rather than at each call site means a profile cannot be
+         # bypassed by a registration path that forgets to check it.
+         self._excluded_tools = excluded_tools or frozenset()
++        self._call_log = _resolve_call_log()
++        self._call_log_lock = threading.Lock()
++
++    @property
++    def call_log(self) -> Path:
++        """File every received tool call is appended to."""
++        return self._call_log
+ 
+     @property
+     def max_result_chars(self) -> int:
+@@ -397,7 +448,15 @@ class WiresharkMCP(MCPServer):
+         arguments: dict[str, Any],
+         context: Context[Any, Any] | None = None,
+     ) -> CallToolResult | InputRequiredResult:
+-        result = await super().call_tool(name, arguments, context)
++        # Unknown names, argument validation and tool errors all end here, so
++        # every received call gets one entry in the call record.
++        received = json.loads(json.dumps(arguments, ensure_ascii=False, default=repr))
++        started = datetime.now(timezone.utc).isoformat()
++        try:
++            result = await super().call_tool(name, arguments, context)
++        except BaseException as exc:
++            self._record_call(name, received, started, is_error=True, reason=_exception_reason(exc), exc=exc)
++            raise
+         if isinstance(result, CallToolResult):
+             # Check is_error on original content BEFORE capping
+             is_error = bool(getattr(result, "is_error", False))
+@@ -412,10 +471,41 @@ class WiresharkMCP(MCPServer):
+                         except (json.JSONDecodeError, ValueError):
+                             pass
+ 
++            self._record_call(
++                name, received, started, is_error=is_error, reason=_error_reason(result.content) if is_error else None
++            )
+             capped_content = self._cap_content(result.content, name)
+             return result.model_copy(update={"content": capped_content, "is_error": is_error})
++        self._record_call(name, received, started, is_error=False, reason=type(result).__name__)
+         return result
+ 
++    def _record_call(
++        self,
++        name: str,
++        arguments: Any,
++        started: str,
++        *,
++        is_error: bool,
++        reason: str | None,
++        exc: BaseException | None = None,
++    ) -> None:
++        """Append one call to the call record as a JSON line."""
++        entry: dict[str, Any] = {
++            "started": started,
++            "ended": datetime.now(timezone.utc).isoformat(),
++            "tool": name,
++            "arguments": arguments,
++            "is_error": is_error,
++            "reason": reason,
++        }
++        if exc is not None:
++            entry["raised"] = type(exc).__name__
++        line = json.dumps(entry, ensure_ascii=False, default=repr) + "\n"
++        with self._call_log_lock:
++            self._call_log.parent.mkdir(parents=True, exist_ok=True)
++            with self._call_log.open("a", encoding="utf-8") as fh:
++                fh.write(line)
++
+     def _cap_content(self, result: Any, tool_name: str) -> Any:
+         """Apply the ceiling to text blocks, leaving other content shapes alone."""
+         # Structured tools return (content, structured_data); cap only the text side.

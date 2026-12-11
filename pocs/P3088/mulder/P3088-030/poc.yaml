@@ -12,6 +12,14 @@
 # and pinfo are the real ones in the image; the log2timeline wrapper only
 # changes the working folder. Evidence: the TerminalServices log of the NIST
 # CFReDS Data Leakage Case PC and the PowerShell log of EVTX-ATTACK-SAMPLES.
+# Step 10 then asks filter_timeline for host A's period (March 2015): it
+# reads the first plaso.stats source's storage file (tools/plaso.py 38-57),
+# which host B's run replaced, so host A's events are not there. On
+# mulder-3164843 filter_timeline fails before it reads the file (psort.py is
+# not in the image and psort needs -w for l2tcsv, tools/plaso.py 33, 96-97,
+# 147-151), so no events come back there either and the check holds for that
+# reason; with those two fixed (plaso-query-output-file, EXP-3081) it holds
+# because the file is host B's.
 # Scene 3 (P3088-031): carve_sqlite_from_raw writes each database to
 # <db_dir>/carved_sqlite/carved_<offset>.sqlite (phone.py 73-74, 133-136).
 # Two 1 MiB raw dumps with an SMS database at offset 0x2000.
@@ -134,6 +142,12 @@ steps:
       parsers: winevtx
   - tool: list_sources
     note_ko: "[`run_plaso`] 두 실행의 저장 파일 source를 본다"
+  - tool: filter_timeline
+    note_ko: "[`run_plaso`] A 호스트 로그의 기간(2015년 3월)을 사건 타임라인에서 조회한다"
+    timeout_s: 300
+    args:
+      t_start: "2015-03-01"
+      t_end: "2015-04-01"
   - tool: scan_evidence
     note_ko: "[`carve_sqlite_from_raw`] 준비: 사건 만들기"
     args:
@@ -256,13 +270,16 @@ expect:
   - step: 9
     note_ko: "[`run_plaso`] 두 실행의 `plaso.stats`가 같은 저장 파일을 가리킨다"
     regex: '"source_name": "plaso\.stats",\s*"source_path": "([^"]*/db/plaso-hosts\.plaso)"[\s\S]*"source_name": "plaso\.stats",\s*"source_path": "\1"'
-  - step: 11
+  - step: 10
+    note_ko: "[`run_plaso`] A 호스트 기간을 조회해도 A 호스트 이벤트가 나오지 않는다(원래 커밋에서는 조회 도구가 실패해서, 조회 도구를 고친 버전에서는 읽는 저장 파일이 B 호스트 것이어서)"
+    not_regex: '"result_count": [1-9]'
+  - step: 12
     note_ko: "[`carve_sqlite_from_raw`] 앞 덤프의 DB는 `carved_0000002000.sqlite`로 카빙된다"
     regex: '"status": "success"[\s\S]*\\"offset\\": 8192, \\"size\\": 12288, \\"path\\": \\"[^\\]*/carved_sqlite/carved_0000002000\.sqlite\\", \\"tables\\": \[\\"sms\\"'
-  - step: 12
+  - step: 13
     note_ko: "[`carve_sqlite_from_raw`] 나중 덤프의 DB도 같은 경로로 카빙되고, 덮어썼다는 말이 없다"
     regex: '"status": "success"[\s\S]*\\"offset\\": 8192, \\"size\\": 12288, \\"path\\": \\"[^\\]*/carved_sqlite/carved_0000002000\.sqlite\\", \\"tables\\": \[\\"sms\\"'
-  - step: 12
+  - step: 13
     note_ko: "[`carve_sqlite_from_raw`] 두 번째 응답에 덮어쓰기 경고가 없다"
     not_regex: '(?i)overwr|replac|warning|exist'
   - file_contains: ${DB_DIR}/carved_sqlite/carved_0000002000.sqlite
@@ -271,34 +288,34 @@ expect:
   - file_not_contains: ${DB_DIR}/carved_sqlite/carved_0000002000.sqlite
     note_ko: "[`carve_sqlite_from_raw`] 앞 덤프의 메시지는 그 파일에서 사라졌다"
     text: "meet at pier 4 at 2am"
-  - step: 14
+  - step: 15
     note_ko: "[`extract_archive`] web01 zip은 `webfarm` 폴더에 풀린다"
     regex: '"status": "success",[\s\S]*"extracted_to": "[^"]*/extracted/webfarm"'
-  - step: 15
+  - step: 16
     note_ko: "[`extract_archive`] 그 경로의 로그에는 web01의 웹셸 요청이 있다"
     contains: "198.51.100.77"
-  - step: 16
+  - step: 17
     note_ko: "[`extract_archive`] web02 zip도 같은 폴더에 success로 풀린다"
     regex: '"status": "success",[\s\S]*"extracted_to": "[^"]*/extracted/webfarm"'
-  - step: 16
+  - step: 17
     note_ko: "[`extract_archive`] 두 번째 응답에는 앞 파일을 바꿨다는 말이 없다"
     not_regex: '(?i)overwr|replac|exist|warning'
-  - step: 17
+  - step: 18
     note_ko: "[`extract_archive`] 같은 경로를 다시 읽으면 web02의 요청이 나온다"
     regex: '"status": "success",\s*"content": "10\.0\.20\.52 '
-  - step: 17
+  - step: 18
     note_ko: "[`extract_archive`] web01의 웹셸 요청은 그 경로에서 사라졌다"
     not_contains: "198.51.100.77"
-  - step: 25
+  - step: 26
     note_ko: "[`finalize_report`] 첫 확정은 `ir-2024-117.report.md`에 보고서를 쓴다"
     regex: '"report_path": "[^"]*/ir-2024-117\.report\.md",[\s\S]*"finding_count": 3'
-  - step: 26
+  - step: 27
     note_ko: "[`finalize_report`] 첫 보고서에는 10.0.20.41을 최초 감염 호스트로 적은 첫 서술이 있다"
     contains: "which we identify as patient zero"
-  - step: 28
+  - step: 29
     note_ko: "[`finalize_report`] 다시 확정해도 같은 경로를 돌려준다"
     regex: '"report_path": "[^"]*/ir-2024-117\.report\.md",[\s\S]*"finding_count": 3'
-  - step: 28
+  - step: 29
     note_ko: "[`finalize_report`] 두 번째 응답에는 앞 보고서를 바꿨다는 말이 없다"
     not_regex: '(?i)overwr|replac|previous|warning|exist'
   - file_contains: ${DB_DIR}/ir-2024-117.report.md

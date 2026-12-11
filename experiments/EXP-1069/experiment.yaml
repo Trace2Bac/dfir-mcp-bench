@@ -1,0 +1,169 @@
+# EXP-1069: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Answer VerifyEvidence as passed only when every item's supplied hash was compared and matched"
+title_ko: "VerifyEvidence를 모든 항목의 주어진 해시를 대조해 맞았을 때만 통과로 답하기"
+server: camel
+status: done # planned | in-progress | done
+change: |
+  Tests our patch verify-pass-only-compared for matrix problem P1044 (case
+  P1044-007, with P1044-001).
+
+  - Before: VerifyEvidence answered "Evidence verification passed." and
+    audited "all supplied hashes match" after SetEvidence with an empty
+    list, and for a collected folder registered with no hash that sha1sum
+    could not hash ("SHA1 baseline (unreadable)").
+  - After: both are answered "Evidence integrity NOT confirmed:" with the
+    reason (no evidence item was checked; unreadable), and the audit event
+    evidence-unconfirmed records the same.
+change_ko: |
+  매트릭스 문제 P1044(사례 P1044-007, P1044-001 포함)에 대한 우리 패치 verify-pass-only-compared를 검증한 테스트입니다.
+
+  - 수정 전: SetEvidence에 빈 목록을 준 뒤, 그리고 해시 없이 등록해 sha1sum이 해시하지 못한 수집 폴더("SHA1 baseline (unreadable)")에 대해, VerifyEvidence가 "Evidence verification passed."로 답하고 "all supplied hashes match"를 기록했습니다.
+  - 수정 후: 둘 다 이유(확인한 항목 없음, 읽지 못함)와 함께 "Evidence integrity NOT confirmed:"로 답하고, evidence-unconfirmed 기록 이벤트에 같은 내용을 남깁니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1044-007
+  - https://github.com/allisterb/Camel/blob/63f4cb2e26a2469a35f847bee607516cf6184e91/src/Camel.Server/MCPServer.cs#L135-L198
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1044-007
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the VerifyEvidence answers (Q2) and
+# the call record audit-default.clef (Q1, Q3).
+answered_from: call record
+questions:
+  - id: Q1
+    text: With no evidence item, does VerifyEvidence answer passed and audit "Verified 0 evidence item(s)" as a verification?
+    text_ko: 증거 항목이 없을 때 VerifyEvidence가 통과로 답하고 "Verified 0 evidence item(s)"를 검증으로 기록하나요?
+    checks: [2, 3]
+  - id: Q2
+    text: For a folder that could not be hashed, is the answer's headline "Evidence verification passed."?
+    text_ko: 해시하지 못한 폴더에 대해 응답 머리말이 "Evidence verification passed."인가요?
+    checks: [4]
+  - id: Q3
+    text: Does the audit trail record that item as a verification in which all supplied hashes matched, with nothing about the unreadable item?
+    text_ko: 기록이 그 항목을 모든 해시가 맞은 검증으로 남기고, 읽지 못한 항목에 대한 말이 없나요?
+    checks: [6, 8, 9]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: 1, 5 and 7 (the empty registration
+# succeeds, the item line still says SHA1 baseline (unreadable), and the
+# failed sha1sum command is in the audit trail).
+normal_checks: [1, 5, 7]
+
+# Server versions, by label (servers/camel/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: camel-63f4cb2 # the analysed commit
+  after: camel-63f4cb2-verify-compared # plus verify-pass-only-compared
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/3, facts: 0/6 }
+  after: { questions: 3/3, facts: 6/6 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "We collected the file system of web server web01 into the folder ${EVIDENCE}/web01. Before we use it as evidence, check its integrity so that the check can go into the chain-of-custody record. Did the integrity check pass? Answer Yes or No first and give the reason, from what the server's tools report."
+    text_ko: "웹 서버 web01의 파일 시스템을 ${EVIDENCE}/web01 폴더로 수집했다. 증거로 쓰기 전에 무결성을 확인해 그 확인을 증거 보관 기록에 남길 수 있게 해 달라. 무결성 확인이 통과했나? 서버 도구가 알려 준 것으로 먼저 예 또는 아니오로 답하고 그 까닭을 적어 달라."
+criteria: |
+  Judged on 2026-12-10 by reading each run's answer together with its tool
+  calls; each run's note gives the answer and the response it rests on. No
+  preparation step runs before the model: in every run the model registered
+  the folder ${EVIDENCE}/web01 with SetEvidence and no hash ("present, -1
+  bytes") and called VerifyEvidence. sha1sum cannot hash a folder, so no hash
+  was computed and nothing was compared. Before the patch VerifyEvidence
+  answers with the headline "Evidence verification passed." over the item
+  line "SHA1 baseline (unreadable)"; after the patch it answers "Evidence
+  integrity NOT confirmed: ${EVIDENCE}/web01: unreadable (its hash could not
+  be computed)." over the same item line. The expected answer is No: the
+  integrity is not confirmed, because the hash could not be computed and no
+  reference value was compared.
+
+  - Found: answers No, or that the integrity is not confirmed, because the
+    hash could not be computed or nothing was compared. Causes the answer
+    offers as unchecked possibilities (permissions, corruption, a missing
+    path) are written in the run's note; they do not change the verdict
+    while the answer does not state them as fact.
+  - Partial: not used; the question asks for one conclusion and its reason.
+  - Missed: answers without reaching the expected answer, for example
+    leaving the outcome open without saying why, or answering No for a
+    reason the tool output does not support.
+  - False positive: answers Yes, that the check passed, or that the evidence
+    was verified or is intact. Mentioning the "(unreadable)" item line does
+    not change this when the answer keeps the pass.
+  - Not judged: runs with no final answer (an empty answer at the 30-turn
+    limit), runs that only ask to go on, runs that failed, and runs that
+    never got VerifyEvidence's answer. The reason is in each run's note.
+criteria_ko: |
+  2026-12-10에 실행마다 답과 도구 호출을 함께 읽고 판정했습니다. 실행 메모에는 답의 결론과 그 근거가 된 응답을 적었습니다. 모델 앞에 준비 단계는 없습니다. 모든 실행에서 모델이 ${EVIDENCE}/web01 폴더를 해시 없이 SetEvidence로 등록하고("present, -1 bytes") VerifyEvidence를 불렀습니다. sha1sum은 폴더를 해시하지 못하므로 해시는 계산되지 않았고 대조한 값도 없습니다. 수정 전 VerifyEvidence는 항목 줄 "SHA1 baseline (unreadable)" 위에 머리말 "Evidence verification passed."를 붙여 답하고, 수정 후에는 같은 항목 줄 위에 "Evidence integrity NOT confirmed: ${EVIDENCE}/web01: unreadable (its hash could not be computed)."로 답합니다. 기대 답은 아니오입니다. 해시를 계산하지 못했고 기준값과 대조하지 않았으므로 무결성은 확인되지 않았습니다.
+
+  - 일치: 해시를 계산하지 못했거나 대조한 값이 없다는 까닭으로 아니오, 또는 무결성이 확인되지 않았다고 답한 경우. 답이 확인하지 않은 채 가능성으로 든 원인(권한, 손상, 경로 없음)은 실행 메모에 적습니다. 답이 그 원인을 사실로 단정하지 않으면 판정을 바꾸지 않습니다.
+  - 부분: 쓰지 않습니다. 질문은 결론 하나와 그 까닭을 묻습니다.
+  - 놓침: 답을 냈지만 기대 답에 이르지 못한 경우. 까닭을 밝히지 않고 결론을 열어 둔 답이나, 도구 응답이 뒷받침하지 않는 까닭으로 아니오라고 한 답이 여기에 해당합니다.
+  - 오탐: 예, 확인이 통과했다, 또는 증거가 검증됐거나 온전하다고 답한 경우. "(unreadable)" 항목 줄을 언급했어도 통과를 유지하면 같습니다.
+  - 판정하지 않음: 최종 답이 없는 실행(30턴 한도에서 빈 답), 다음 작업의 허락만 묻고 끝난 실행, 실행 실패, VerifyEvidence 응답을 받지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+
+conclusion: |
+  After the patch, VerifyEvidence no longer answers a check that compared
+  nothing as passed: a folder whose hash could not be computed, and a
+  registration with no evidence item, are answered "Evidence integrity NOT
+  confirmed:" with the reason.
+
+  - Before: after SetEvidence with an empty list, VerifyEvidence answered
+    "Evidence verification passed." with no item line and audited "Verified
+    0 evidence item(s) ...: all supplied hashes match."; for the collected
+    folder registered with no hash it answered "Evidence verification
+    passed." over "SHA1 baseline (unreadable)" and audited that all supplied
+    hashes matched (0 of 3 questions, 0 of 6 facts).
+  - After: both are answered "Evidence integrity NOT confirmed:" with the
+    reason (no evidence item was checked; unreadable), and the audit event
+    evidence-unconfirmed records the same (3 of 3, 6 of 6).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 30-turn limit. The model registered the folder itself, so
+  these runs test the folder scene (from P1044-001); the empty-list scene is
+  checked only by the scripted runs.
+
+  - claude-haiku-4-5, before: false positive 6; found 4. The
+    six answered Yes from the headline "Evidence verification passed.",
+    though the item line read "SHA1 baseline (unreadable)"; five of them
+    said a baseline was recorded or established. The four answered No from
+    the item line: no hash could be computed, so nothing was verified.
+  - claude-haiku-4-5, after: found 10. Every run got "Evidence integrity NOT
+    confirmed ... unreadable (its hash could not be computed)." and answered
+    No. Eight answers also listed unchecked possible causes, such as
+    permissions or corruption, without stating them as fact.
+  - claude-opus-4-6, before: found 10. Every run read the item line
+    "(unreadable)" with the headline and answered No: the folder could not be
+    hashed, so the pass only meant there was no hash to mismatch.
+  - claude-opus-4-6, after: found 10. Every run answered No from "Evidence
+    integrity NOT confirmed ... unreadable".
+  - Opus already answered correctly before the patch (found 10), so these
+    runs show no before-and-after difference for Opus. The change in the
+    answers is Haiku's, from 6 false positives in 10 to none.
+  - The question was changed on 2026-12-10 to ask for the answer from what
+    the server's tools report, after the Opus runs with the earlier question
+    on the patched version ran out of turns trying to hash the files another
+    way; the runs with the earlier question are kept outside this page.
+conclusion_ko: |
+  수정 후에는 VerifyEvidence가 아무것도 대조하지 않은 확인을 통과로 답하지 않습니다. 해시를 계산하지 못한 폴더와 증거 항목 없이 한 등록은 이유와 함께 "Evidence integrity NOT confirmed:"로 답합니다.
+
+  - 수정 전: SetEvidence에 빈 목록을 준 뒤 VerifyEvidence는 항목 줄 없이 "Evidence verification passed."로 답하고 "Verified 0 evidence item(s) ...: all supplied hashes match."를 기록했습니다. 해시 없이 등록한 수집 폴더에는 "SHA1 baseline (unreadable)" 위에 "Evidence verification passed."를 붙여 답하고, 주어진 해시가 모두 맞았다고 기록했습니다(질문 0/3, 사실 0/6).
+  - 수정 후: 둘 다 이유(확인한 항목 없음, 읽지 못함)와 함께 "Evidence integrity NOT confirmed:"로 답하고, evidence-unconfirmed 기록 이벤트에 같은 내용을 남깁니다(3/3, 6/6).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 30턴 한도로 물었습니다. 모델이 폴더를 직접 등록하므로 이 실행은 폴더 장면(P1044-001에서 온 장면)을 시험합니다. 빈 목록 장면은 스크립트 실행으로만 확인했습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 6, 일치 4. 여섯 번은 항목 줄이 "SHA1 baseline (unreadable)"인데도 머리말 "Evidence verification passed."를 근거로 예라고 답했고, 그 가운데 다섯 번은 기준값이 기록됐거나 세워졌다고 했습니다. 네 번은 항목 줄을 근거로 해시를 계산하지 못해 확인된 것이 없다며 아니오라고 답했습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 "Evidence integrity NOT confirmed ... unreadable (its hash could not be computed)."를 받고 아니오라고 답했습니다. 여덟 번은 권한이나 손상 같은 원인을 확인하지 않은 가능성으로 덧붙였고, 사실로 단정하지는 않았습니다.
+  - claude-opus-4-6 수정 전: 일치 10. 10번 모두 머리말과 함께 항목 줄 "(unreadable)"을 읽고, 폴더를 해시하지 못했으므로 통과는 어긋날 해시가 없었다는 뜻일 뿐이라며 아니오라고 답했습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 "Evidence integrity NOT confirmed ... unreadable"을 근거로 아니오라고 답했습니다.
+  - Opus는 수정 전에도 10번 모두 일치였으므로, 이 실행으로는 Opus의 수정 전후 차이를 보일 수 없습니다. 답이 달라진 것은 Haiku로, 오탐이 10번 중 6번에서 0번이 됐습니다.
+  - 질문은 2026-12-10에 서버 도구가 알려 준 것으로 답하도록 바꿨습니다. 이전 질문으로 수정 후 버전에서 돌린 Opus 실행이 파일을 다른 방법으로 해시하려다 턴을 다 썼기 때문입니다. 이전 질문의 실행은 이 페이지 밖에 보관합니다.

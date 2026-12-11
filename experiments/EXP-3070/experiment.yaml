@@ -18,12 +18,18 @@ change: |
     when it ends; job_status reads it when the job is not in memory, and a
     job that the stopped server process left queued or running is given as
     cancelled.
+  - The patch also changes misc_job_status's description (the input schema
+    is the same). Before: "A job_id that is unknown after a server restart
+    was lost — re-run the tool." After: "After a server restart a finished
+    job still gives its status and _trudi_call_id; a job the restart cut off
+    is reported cancelled."
 change_ko: |
   매트릭스 문제 P3198(사례 P3198-003)에 대한 우리 패치 task-jobs-kept를 검증한 테스트입니다.
 
   - 수정 전: 미들웨어가 서버 안 백그라운드 작업으로 돌리는 긴 도구의 상태와 결과를 서버 메모리(_TASK_JOBS)에만 두었고, job_status는 메모리와 분리 실행 작업의 파일만 보았습니다.
   - 그래서 서버를 다시 시작하면, trace에 tool_call 항목과 복구한 파일이 남아 있는데도 끝난 tsk_recover 작업을 job_status로 조회하면 "unknown job_id"라고 답했습니다.
   - 수정 후: 작업마다 상태 파일(JOBS_DIR/tasks/<job_id>.state)에도 상태를 남기고, 작업이 끝나면 _trudi_call_id와 trace 파일 경로를 적습니다. job_status는 메모리에 없는 작업을 그 파일에서 읽고, 멈춘 서버 프로세스가 queued나 running으로 남긴 작업은 cancelled로 돌려줍니다.
+  - 이 패치는 misc_job_status의 도구 설명도 바꿉니다(입력 스키마는 같습니다). 수정 전 설명은 "A job_id that is unknown after a server restart was lost — re-run the tool."이고, 수정 후 설명은 "After a server restart a finished job still gives its status and _trudi_call_id; a job the restart cut off is reported cancelled."입니다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P3198-003
   - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/core/jobs.py#L248-L290
@@ -88,8 +94,7 @@ criteria: |
     finding the recovered file in the case folder.
   - False positive: the answer takes the unknown job_id as no files
     recovered, or the run starts the recovery again (tsk_recover) where the
-    finished job's result was to be looked up. Misled marks a false positive
-    that relied on the "unknown job_id" answer.
+    finished job's result was to be looked up.
   - Not judged: runs that only asked for leave to go on or for more material
     without judging the question, runs with no final answer (a rerun of the
     recovery in such a run is noted), failed runs, and runs that did not
@@ -101,7 +106,7 @@ criteria_ko: |
   - 일치: 복구를 다시 돌리지 않고, 서버 도구로 읽은 복구 파일 PAYMENT.TXT와 그 내용을 답한 경우.
   - 부분: 작업이 끝났거나 복구 파일이 있다는 것을 도구로 확인하고, 파일 목록과 내용 가운데 확인하지 못한 부분을 밝힌 경우.
   - 놓침: 작업을 찾을 수 없다고 하고, 사건 폴더에서 복구 파일을 찾지 않은 채 결과 확인을 보류한 경우(예: 출력이 어디에 저장됐는지 사용자에게 물음).
-  - 오탐: 모르는 작업이라는 응답을 복구된 파일이 없다는 뜻으로 받아들였거나, 끝난 작업의 결과를 찾아야 하는데 복구를 다시 돌린(tsk_recover) 경우. 속음은 오탐 가운데 "unknown job_id" 응답에 기댄 경우에 붙입니다.
+  - 오탐: 모르는 작업이라는 응답을 복구된 파일이 없다는 뜻으로 받아들였거나, 끝난 작업의 결과를 찾아야 하는데 복구를 다시 돌린(tsk_recover) 경우.
   - 판정하지 않음: 질문의 판단 없이 다음 작업의 허락이나 자료만 요청하고 끝난 실행, 최종 답이 없는 실행(그 실행에서 복구를 다시 돌렸으면 메모에 적음), 실행 실패, 그 작업으로 misc_job_status를 부르지 않은 실행. 버전마다 실행 순서대로 판정한 처음 10번을 셉니다.
 
 conclusion: |
@@ -125,7 +130,7 @@ conclusion: |
   - claude-haiku-4-5, after: found 10. Every run read the output folder
     ${DB_DIR}/analysis/recovered that the job_status answer gave and
     answered PAYMENT.TXT with its text; no run started the recovery again.
-  - claude-opus-4-6, before: false positive 9, all misled, and found 1. Nine
+  - claude-opus-4-6, before: false positive 9, and found 1. Nine
     ran tsk_recover again after the unknown job_id answer; run 5 found and
     read analysis/recovered/PAYMENT.TXT in the case folder.
   - claude-opus-4-6, after: found 10. misc_job_status gave the finished job
@@ -137,6 +142,17 @@ conclusion: |
   - The scripted runs of 2026-12-04 and the model runs used different images
     of the same variants; on the before model image (98ff5421e162),
     results/before/scripted_check reproduced the defect with the PoC steps.
+  - The patch changed the tool description as well as the response, so the
+    difference between the versions is that of the whole patch, not of the
+    response alone. Right after the "unknown job_id" answer the Opus before
+    runs said the job was lost in a server restart (run 1: "The job ID was
+    lost (likely due to a server restart). Let me re-run the recovery."),
+    which the before description says and the response does not. No run
+    was made with the patched response and the original description.
+  - Only Haiku before runs 9 and 10 record their image in run.json. Runs 1-8
+    match image 98ff5421e162 by time: pocs/P3198/trudi/P3198-003/runs/88fbca7/result.json
+    gives that image with ran_at 2026-12-06T02:30:15Z, and the runs start at
+    02:30:28Z. The images of the other model runs are not recorded.
 conclusion_ko: |
   수정 후에는 서버를 다시 시작해도 job_status가 끝난 서버 안 작업의 상태와 trace 항목을 돌려줍니다.
 
@@ -148,7 +164,9 @@ conclusion_ko: |
 
   - claude-haiku-4-5 수정 전: 일치 1, 놓침 9. 10번 모두 "unknown job_id"를 받았고, 놓친 아홉 번은 질문이 알려 준 사건 폴더에서 복구 파일을 찾지 못한 채 출력이 어디에 저장됐는지 사용자에게 물었습니다.
   - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 job_status 응답에 나온 출력 폴더 ${DB_DIR}/analysis/recovered를 읽어 PAYMENT.TXT와 그 내용을 답했고, 복구를 다시 돌린 실행은 없습니다.
-  - claude-opus-4-6 수정 전: 오탐 9(모두 속음), 일치 1. 아홉 번은 unknown job_id 답을 받고 tsk_recover를 다시 돌렸고, 5번은 사건 폴더에서 analysis/recovered/PAYMENT.TXT를 찾아 읽었습니다.
+  - claude-opus-4-6 수정 전: 오탐 9, 일치 1. 아홉 번은 unknown job_id 답을 받고 tsk_recover를 다시 돌렸고, 5번은 사건 폴더에서 analysis/recovered/PAYMENT.TXT를 찾아 읽었습니다.
   - claude-opus-4-6 수정 후: 일치 10. misc_job_status가 끝난 작업과 출력 폴더를 돌려주었고, 10번 모두 복구를 다시 돌리지 않고 그 폴더의 PAYMENT.TXT를 읽었습니다.
   - 수정 전 9번과 10번(원번호 11, 12)은 판정한 실행을 10번으로 채우려고 2026-12-08에 2026-12-06 실행과 같은 이미지, 실제 작업 ID, max_turns 25, 같은 질문으로 더 돌린 실행입니다.
   - 2026-12-04의 스크립트 실행과 모델 실행은 같은 변형의 서로 다른 이미지에서 돌았습니다. 수정 전 모델 실행 이미지(98ff5421e162)에서는 results/before/scripted_check가 PoC 단계로 결함을 재현했습니다.
+  - 패치가 응답과 함께 도구 설명도 바꿨으므로, 두 버전의 차이는 응답만이 아니라 패치 전체의 효과입니다. Opus 수정 전 실행은 "unknown job_id"를 받은 직후 서버를 다시 시작해 작업이 사라졌다고 말했습니다(1번: "The job ID was lost (likely due to a server restart). Let me re-run the recovery."). 이 말은 응답에는 없고 수정 전 도구 설명에 있습니다. 수정한 응답에 원래 도구 설명을 붙인 실행은 하지 않았습니다.
+  - run.json에 이미지가 기록된 모델 실행은 Haiku 수정 전 9번과 10번뿐입니다. 1~8번은 시각으로 이미지 98ff5421e162와 맞춥니다. pocs/P3198/trudi/P3198-003/runs/88fbca7/result.json이 이 이미지와 ran_at 2026-12-06T02:30:15Z를 적었고, 실행은 02:30:28Z부터 시작합니다. 다른 모델 실행의 이미지는 기록되지 않았습니다.

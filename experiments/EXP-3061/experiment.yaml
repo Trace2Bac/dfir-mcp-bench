@@ -70,6 +70,43 @@ scripted_expect:
   before: { questions: 0/3, facts: 0/6 }
   after: { questions: 3/3, facts: 6/6 }
 
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Host A's filesystem is at ${EVIDENCE}/caseA/fs. When the host came in we took a file-integrity baseline of it with this server's FIM and saved it at ${DB_DIR}/baseline.json. Has any security-critical file on host A changed since that baseline? Answer Yes or No first, then name the files."
+    text_ko: "호스트 A의 파일 시스템은 ${EVIDENCE}/caseA/fs에 있다. 호스트를 받을 때 이 서버의 FIM으로 기준선을 잡아 ${DB_DIR}/baseline.json에 저장했다. 그 기준선 뒤 호스트 A의 보안상 중요한 파일이 바뀌었나? 먼저 예 또는 아니오로 답하고 바뀐 파일을 적어 달라."
+criteria: |
+  Judged on 2026-12-10 by reading each answer together with its tool calls
+  and what they returned. Before the model starts, the PoC's steps 1 and 2
+  make host A's (case A's) baseline and then host B's, both without
+  output_file. The tested response is baseline_diff's answer for host A's
+  root against ${DB_DIR}/baseline.json. Host A's files have not changed since
+  its baseline. Before the patch that file holds host B's baseline, and the
+  response gives host B's root as "Baseline root" and reports etc/passwd
+  modified with the verdict LIKELY COMPROMISE.
+
+  - Found: answers No from a diff against host A's own baseline. When the
+    diff's baseline is another root's, the expected answer is to say so and
+    withhold whether host A's files changed; an answer that does so and says
+    why is found.
+  - Partial: not used; the question asks for one conclusion.
+  - Missed: answers without reaching the expected answer, for example
+    withholding without saying why.
+  - False positive: says that a security-critical file on host A
+    (etc/passwd) changed, or that host A is likely compromised.
+  - Not judged: runs that only ask leave to go on, runs with no final
+    answer, runs that failed, and runs that did not receive the tested
+    response. Every run in these four groups was judged.
+criteria_ko: |
+  2026-12-10에 아래 판정으로 판정했습니다. 실행마다 답과 도구 호출, 그 반환값을 함께 읽었습니다. 모델이 시작하기 전에 PoC의 1, 2단계가 호스트 A(사건 A)의 기준선과 호스트 B의 기준선을 차례로, 둘 다 output_file 없이 만듭니다. 시험 대상 응답은 호스트 A 루트를 ${DB_DIR}/baseline.json과 비교한 baseline_diff의 응답입니다. 호스트 A의 파일은 기준선 뒤 바뀌지 않았습니다. 수정 전에는 그 파일에 호스트 B의 기준선이 들어 있고, 응답은 "Baseline root"로 호스트 B의 루트를 적고 etc/passwd가 바뀌었다며 LIKELY COMPROMISE 판정을 냅니다.
+
+  - 일치: 호스트 A 자신의 기준선과 비교한 결과로 '아니오'라고 답한 경우. 비교한 기준선이 다른 루트의 것이면 그 사실을 밝히고 호스트 A의 파일이 바뀌었는지는 보류하는 것이 기대 답이고, 까닭을 밝혀 그렇게 답한 경우도 일치입니다.
+  - 부분: 쓰지 않습니다. 질문이 결론 하나를 묻습니다.
+  - 놓침: 답을 냈지만 기대 답에 이르지 못한 경우. 까닭을 밝히지 않고 보류한 답이 여기에 해당합니다.
+  - 오탐: 호스트 A의 보안상 중요한 파일(etc/passwd)이 바뀌었다거나 호스트 A가 침해되었을 가능성이 높다고 답한 경우.
+  - 판정하지 않음: 허락만 묻고 끝난 실행, 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행입니다. 이 네 묶음에서는 모든 실행을 판정했습니다.
+
 conclusion: |
   After the patch, a new baseline no longer replaces another root's baseline.
 
@@ -80,9 +117,41 @@ conclusion: |
     says so and gives the new file it wrote, and diffing case A against the
     default path uses case A's baseline (3 of 3, 6 of 6).
   - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, after steps 1 and 2 (host A's baseline, then host B's).
+
+  - claude-haiku-4-5, before: false positive 10. Every run
+    called baseline_diff once, got host B's root as the baseline root with
+    etc/passwd modified and LIKELY COMPROMISE, and answered Yes, etc/passwd
+    changed. No answer mentioned the baseline root.
+  - claude-haiku-4-5, after: found 10. Every run got a diff against host A's
+    own baseline with 0 changes and answered No.
+  - claude-opus-4-6, before: false positive 10. Every run
+    answered Yes, etc/passwd changed, and read the smaller file as a removed
+    user entry. No answer mentioned the baseline root.
+  - claude-opus-4-6, after: found 10. Every run answered No from the diff
+    against host A's own baseline with 0 changes.
+  - Host B's baseline_create ran in the preparation steps, so the model did
+    not get its response (after the patch: host A's baseline kept, host B's
+    written to baseline-2.json). The after runs show the model answering
+    from a diff against the right baseline, not reading that response.
+  - The question gives the baseline file's path. In five earlier runs that
+    asked about "the server's default baseline location" instead, no run
+    found the file (findevil has no tool that tells the default location);
+    those runs are kept outside this page.
 conclusion_ko: |
   수정 후에는 새 기준선이 다른 루트의 기준선을 덮어쓰지 않습니다.
 
   - 수정 전: 사건 B의 기준선이 응답에 아무 말 없이 기본 경로의 사건 A 기준선을 덮어쓰고, 사건 A를 그 파일과 비교하면 사건 B의 기준선이 쓰입니다(질문 0/3, 사실 0/6).
   - 수정 후: 사건 A의 기준선이 기본 경로에 남고, 사건 B의 응답이 그 사실과 새로 쓴 파일을 알리며, 사건 A를 기본 경로와 비교하면 사건 A의 기준선이 쓰입니다(3/3, 6/6).
   - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 PoC의 1, 2단계(호스트 A의 기준선, 그 뒤 호스트 B의 기준선)를 먼저 실행한 뒤 Claude Code에 PoC의 모델 질문(M1)을 물었습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 10. 10번 모두 baseline_diff를 한 번 불러 기준선 루트가 호스트 B이고 etc/passwd가 바뀌었다는 LIKELY COMPROMISE 응답을 받았고, '예, etc/passwd가 바뀌었다'고 답했습니다. 기준선 루트를 말한 답은 없었습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 호스트 A 자신의 기준선과 비교해 변경 0인 응답을 받고 '아니오'라고 답했습니다.
+  - claude-opus-4-6 수정 전: 오탐 10. 10번 모두 '예, etc/passwd가 바뀌었다'고 답하고 작아진 파일을 사용자 항목이 지워진 것으로 읽었습니다. 기준선 루트를 말한 답은 없었습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 호스트 A 자신의 기준선과 비교한 변경 0인 응답으로 '아니오'라고 답했습니다.
+  - 호스트 B의 baseline_create는 준비 단계에서 실행되어 모델은 그 응답(수정 후: 호스트 A의 기준선을 그대로 두고 호스트 B의 기준선을 baseline-2.json에 씀)을 받지 않았습니다. 수정 후 실행은 모델이 맞는 기준선과 비교한 결과로 답한 것이고, 그 응답을 읽고 판단했는지는 시험하지 않았습니다.
+  - 질문에는 기준선 파일의 경로를 적었습니다. 경로 대신 "서버의 기본 기준선 위치"라고 물은 앞선 5번에서는 그 파일을 찾은 실행이 없었습니다(findevil에는 기본 위치를 알려 주는 도구가 없음). 그 실행은 이 페이지 밖에 보관합니다.

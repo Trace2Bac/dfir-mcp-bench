@@ -57,3 +57,81 @@ eztool-probed-version.patch:
     the version is the one the script's program reports.
   known_issues_ko: |
     파싱할 때마다 프로세스를 하나 더 실행합니다(probe_version, 시간 제한 30초). probe_version은 종료 코드를 보지 않고 표준 출력과 표준 오류를 합친 글에서 처음 나오는 점이 들어간 숫자를 잡으므로, --version이 실패하며 다른 숫자(런타임 버전 등)를 찍으면 그 숫자가 남습니다. 그래서 종료 코드를 함께 남깁니다. capa, YARA, YARA-X는 실행한 파일의 해시가 고정 해시와 같을 때 버전 상수를 쓰는 그대로입니다. bench 이미지처럼 설정한 파일이 다른 프로그램을 실행하는 스크립트이면, analyzer_sha256은 스크립트를 식별하고 버전은 그 스크립트가 실행하는 프로그램이 알려 준 값입니다.
+
+record-every-call.patch:
+  title: "myirteam-core and artifact-forensic record every tool call they receive"
+  title_ko: "myirteam-core와 artifact-forensic이 받은 도구 호출을 모두 호출 기록에 남김"
+  summary: |
+    MyIRTeam is four FastMCP servers (MCP SDK 1.30.0). None of them kept a
+    record of the calls it received: the repository's procedure files
+    (.agents/agents.md, .agents/skills/forensic-report.md) ask the model to
+    note each tool call in its chat report, and the servers wrote only the
+    SDK's "Processing request of type CallToolRequest" line on standard
+    error.
+
+    - Before: a call left nothing on the server's side, whether the tool
+      answered, refused it (a path outside the evidence roots), or FastMCP
+      rejected it (an unknown tool name, a missing or mistyped argument).
+    - After: myirteam-core and artifact-forensic, the two servers the PoC
+      calls, build their FastMCP instance from a subclass whose call_tool
+      runs the call and then appends one JSON line to the server's call
+      record: received_at_utc, finished_at_utc, server, tool, the arguments
+      as received, is_error (the call raised, so the client got an error
+      result), status and reason.
+    - status and reason follow the servers' own response contract
+      (myirteam_common): the Evidence Envelope's status and its errors (or
+      its limitations when it is not SUCCESS), and for any other response
+      infer_status_and_messages, the function that builds the envelope. A
+      refused inventory is FAILED with the refusal, a truncated one
+      DEGRADED with its note; a call that raised is FAILED with the
+      exception's text.
+    - Where the record is: artifact-forensic writes call_record.jsonl in its
+      work folder (ARTIFACT_WORK_DIR; only the per-call subfolders in it are
+      deleted). myirteam-core keeps no state, so it writes
+      call_record.jsonl in myirteam-core-mcp under the temporary folder,
+      the default the other servers use for their work folders.
+      ARTIFACT_CALL_RECORD and MYIRTEAM_CORE_CALL_RECORD name another file.
+    - The recording code is in myirteam_common/call_record.py, the package
+      the servers share; myirteam-core now puts the repository root on
+      sys.path to import it, as the other three servers do, and the
+      core-only distribution test lists the new file.
+    - Responses and standard error do not change.
+  summary_ko: |
+    MyIRTeam은 FastMCP 서버 네 개(MCP SDK 1.30.0)입니다. 어느 서버도 받은 호출을 기록하지 않았습니다. 저장소의 절차 파일(.agents/agents.md, .agents/skills/forensic-report.md)이 모델에게 도구 호출을 대화 보고에 적게 하고, 서버는 표준 오류에 SDK의 "Processing request of type CallToolRequest" 줄만 썼습니다.
+
+    - 수정 전: 도구가 답한 호출, 도구가 거부한 호출(증거 위치 밖 경로), FastMCP가 거부한 호출(없는 도구 이름, 빠졌거나 자료형이 다른 인자) 모두 서버 쪽에 아무것도 남기지 않았습니다.
+    - 수정 후: PoC가 부르는 두 서버 myirteam-core와 artifact-forensic이 FastMCP 인스턴스를 하위 클래스로 만듭니다. 이 하위 클래스의 call_tool은 호출을 실행한 뒤 서버의 호출 기록에 JSON 한 줄(received_at_utc, finished_at_utc, server, tool, 받은 그대로의 arguments, is_error, status, reason)을 더합니다. is_error는 호출이 예외로 끝나 클라이언트가 오류 결과를 받았는지입니다.
+    - status와 reason은 서버들의 응답 규칙(myirteam_common)을 따릅니다. Evidence Envelope이면 그 status와 errors(SUCCESS가 아니면서 errors가 없으면 limitations)를, 다른 응답이면 봉투를 만들 때 쓰는 infer_status_and_messages의 결과를 씁니다. 거부된 목록 조회는 FAILED와 거부 사유로, 잘린 목록 조회는 DEGRADED와 그 안내로 남습니다. 예외로 끝난 호출은 FAILED와 예외 문구로 남습니다.
+    - 기록 위치: artifact-forensic은 작업 폴더(ARTIFACT_WORK_DIR, 그 안에서 지우는 것은 호출마다 만든 하위 폴더뿐)에 call_record.jsonl을 씁니다. myirteam-core는 상태를 두는 곳이 없어, 다른 서버들이 작업 폴더의 기본값으로 쓰는 임시 폴더 아래 myirteam-core-mcp에 call_record.jsonl을 씁니다. ARTIFACT_CALL_RECORD와 MYIRTEAM_CORE_CALL_RECORD로 다른 파일을 지정할 수 있습니다.
+    - 기록 코드는 서버들이 함께 쓰는 패키지 myirteam_common의 call_record.py에 두었습니다. myirteam-core는 이것을 불러오려고 다른 세 서버처럼 저장소 루트를 sys.path에 넣고, core만 배포하는 경우의 테스트 목록에 새 파일을 더했습니다.
+    - 응답과 표준 오류는 바뀌지 않습니다.
+  changes:
+    - "myirteam_common/call_record.py: new; record_tool_call runs a call and appends one JSON line for it however it ends, call_outcome gives its status and reason by the Evidence Envelope rules"
+    - "core-mcp/server.py, artifact-forensic-mcp/server.py: the FastMCP instance is a subclass whose call_tool goes through record_tool_call"
+    - "core-mcp/server.py: put the repository root on sys.path to import myirteam_common; the record file is MYIRTEAM_CORE_CALL_RECORD or <temporary folder>/myirteam-core-mcp/call_record.jsonl"
+    - "artifact-forensic-mcp/server.py: the record file is ARTIFACT_CALL_RECORD or call_record.jsonl in the work folder"
+    - "tests/test_core_distribution.py: the core-only distribution includes myirteam_common/call_record.py"
+  changes_ko:
+    - "myirteam_common/call_record.py: 새 파일. record_tool_call은 호출을 실행하고 어떻게 끝나든 JSON 한 줄을 더하고, call_outcome은 Evidence Envelope 규칙으로 결과 상태와 사유를 정함"
+    - "core-mcp/server.py, artifact-forensic-mcp/server.py: FastMCP 인스턴스를 call_tool이 record_tool_call을 거치는 하위 클래스로 만듦"
+    - "core-mcp/server.py: myirteam_common을 불러오려고 저장소 루트를 sys.path에 넣음. 기록 파일은 MYIRTEAM_CORE_CALL_RECORD, 없으면 <임시 폴더>/myirteam-core-mcp/call_record.jsonl"
+    - "artifact-forensic-mcp/server.py: 기록 파일은 ARTIFACT_CALL_RECORD, 없으면 작업 폴더의 call_record.jsonl"
+    - "tests/test_core_distribution.py: core만 배포하는 경우에 myirteam_common/call_record.py를 넣음"
+  known_issues: |
+    Only the two servers the PoC calls are changed: ir-collect and
+    local-forensic (autoruns_mcp.py) still record nothing, though each can
+    take the same subclass in a few lines. is_error says only whether the
+    call raised; a refusal the tool answers as an ordinary response is
+    is_error false with status FAILED, and whether status is right is the
+    tool's own contract (matrix problem P3081). The arguments are the ones
+    FastMCP received: the SDK turns a call sent without arguments into {}, so
+    the two are not told apart. A tools/call request the SDK cannot parse
+    (no name, arguments that are not an object) is answered before call_tool
+    and is not recorded; neither is an answer the SDK rejects after
+    call_tool returns (output validation). If the record cannot be written
+    the call ends in an error result, after the tool has run. Entries carry
+    no call ID or requester (problems P3080 and P3201), and the file has no
+    size limit or rotation. myirteam-core's docstring still calls it
+    read-only; it now writes its record file.
+  known_issues_ko: |
+    PoC가 부르는 두 서버만 고쳤습니다. ir-collect와 local-forensic(autoruns_mcp.py)은 여전히 아무것도 기록하지 않습니다. 두 서버도 몇 줄로 같은 하위 클래스를 쓸 수 있습니다. is_error는 호출이 예외로 끝났는지만 뜻합니다. 도구가 보통 응답으로 답한 거부는 is_error false, status FAILED로 남고, status가 맞는지는 도구 자신의 규칙에 달렸습니다(매트릭스 문제 P3081). 인자는 FastMCP가 받은 값입니다. SDK가 arguments 없이 보낸 호출을 {}로 바꾸므로 둘은 구분되지 않습니다. SDK가 해석하지 못하는 tools/call 요청(name이 없거나 arguments가 객체가 아닌 요청)은 call_tool 전에 답해져 기록되지 않고, call_tool이 돌려준 뒤 SDK가 거부하는 응답(출력 검사)도 기록되지 않습니다. 기록을 쓰지 못하면 도구가 실행된 뒤 호출이 오류 결과로 끝납니다. 항목에는 호출 ID와 요청자가 없고(문제 P3080, P3201), 파일 크기 제한이나 교체가 없습니다. myirteam-core의 docstring은 여전히 읽기 전용이라고 적지만, 이제 호출 기록 파일을 씁니다.

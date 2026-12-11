@@ -1,0 +1,55 @@
+--- a/sift_mcp/tools/evidence.py
++++ b/sift_mcp/tools/evidence.py
+@@ -107,6 +107,13 @@
+     re.IGNORECASE,
+ )
+ 
++# ewfverify's own lines, e.g. "MD5 hash stored in file:  <hex or N/A>" and
++# "MD5 hash calculated over data:  <hex>".
++_EWF_LINE_RE = re.compile(
++    r"^(MD5|SHA1|SHA256) hash (stored in file|calculated over data):\s*(\S+)\s*$",
++    re.IGNORECASE | re.MULTILINE,
++)
++
+ _VERIFIED_RE = re.compile(
+     r"ewfverify:\s*(verification|integrity)\s*passed",
+     re.IGNORECASE,
+@@ -187,17 +194,27 @@
+             if stored_hash is None and len(hashes) >= 2:
+                 stored_hash = hashes[0].lower()
+ 
+-    # Determine verified status
+-    if exit_code == 0:
+-        verified = True
+-    elif _VERIFIED_RE.search(stdout):
+-        verified = True
+-    else:
+-        verified = not bool(_FAILED_RE.search(stdout)) and exit_code == 0
+-
+-    # If stored matches computed we know it's verified regardless of exit code
+-    if stored_hash and computed_hash != "<unparseable>":
+-        verified = stored_hash == computed_hash
++    # Read ewfverify's own hash lines; the first algorithm with a calculated
++    # hash is the one compared.
++    ewf: dict[str, dict[str, str]] = {}
++    for alg, kind, value in _EWF_LINE_RE.findall(stdout):
++        ewf.setdefault(alg.lower(), {})["stored" if kind.lower().startswith("stored") else "computed"] = value.lower()
++    for alg, pair in ewf.items():
++        if re.fullmatch(r"[0-9a-f]{32,64}", pair.get("computed", "")):
++            algorithm = alg
++            computed_hash = pair["computed"]
++            stored = pair.get("stored", "")
++            stored_hash = stored if re.fullmatch(r"[0-9a-f]{32,64}", stored) else None
++            break
++
++    # Verified only when a stored hash and a computed hash were both read and
++    # are equal; a success exit code alone compares nothing.
++    verified = (
++        exit_code == 0
++        and stored_hash is not None
++        and computed_hash != "<unparseable>"
++        and stored_hash == computed_hash
++    )
+ 
+     return IntegrityResult(
+         image_path=image_path,

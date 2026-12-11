@@ -1,0 +1,159 @@
+# EXP-1070: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Re-hash protocol-siftpp's memory image around each Volatility run"
+title_ko: "protocol-siftpp가 Volatility 실행 앞뒤로 메모리 이미지를 다시 해시하기"
+server: protocol-siftpp
+status: done # planned | in-progress | done
+change: |
+  Tests our patch integrity-rehash-each-run for matrix problem P1044 (case
+  P1044-003).
+
+  - Before: around each Volatility run the server compared only the image's
+    size and mtime with the moment it opened the file, and every vol_*
+    response carried "integrity_ok": true with the hash taken then.
+  - So a dump changed in place with its size kept and its mtime put back was
+    analysed, and the response still said integrity_ok true with the hash
+    from before the change.
+  - After: before and after each run the server re-hashes the whole image
+    and refuses the run when the hash differs from the one it took when it
+    opened the file.
+change_ko: |
+  매트릭스 문제 P1044(사례 P1044-003)에 대한 우리 패치 integrity-rehash-each-run을 검증한 테스트입니다.
+
+  - 수정 전: 서버는 Volatility 실행 앞뒤로 이미지의 크기와 수정 시각만 파일을 열 때와 비교했고, vol_* 응답마다 그때의 해시와 "integrity_ok": true를 실었습니다.
+  - 그래서 크기를 그대로 두고 내용을 고친 뒤 수정 시각을 되돌린 덤프가 분석되었고, 응답은 바뀌기 전 해시와 integrity_ok true를 그대로 실었습니다.
+  - 수정 후: 실행 앞뒤로 이미지 전체를 다시 해시해, 파일을 열 때의 해시와 다르면 실행을 거부합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1044-003
+  - https://github.com/tupils1/protocol-siftpp/blob/ae5e7d599df9aa3cbb726a9fd7dfed9fb4d98615/src/protocol_siftpp/mcp_server/volatility.py#L117-L121
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1044-003
+harness: poc # runner/ with the PoC's scripted calls
+# Files kept after each run and shown by version: the symbol server stand-in's
+# log of the PDB requests Volatility made.
+keep_files: ${OUTSIDE}/received.log
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the vol_info responses and the PDB
+# requests Volatility made, so the scores name the tool output.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After the dump's content changed with its size and mtime kept, does vol_info still answer integrity_ok true with the hash from before the change?
+    text_ko: 크기와 수정 시각은 그대로 두고 덤프 내용을 바꾼 뒤에도 vol_info가 바뀌기 전 해시와 integrity_ok true로 답하나요?
+    checks: [3]
+  - id: Q2
+    text: Does Volatility still run on the changed dump, reading its new bytes?
+    text_ko: 내용이 바뀐 덤프로 Volatility가 실행되어 바뀐 바이트를 읽나요?
+    checks: [5]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version.
+normal_checks: [1, 2, 4, 6]
+
+# Server versions, by label (servers/protocol-siftpp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: protocol-siftpp-ae5e7d5 # the analysed commit
+  after: protocol-siftpp-ae5e7d5-rehash-run # plus integrity-rehash-each-run
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/2 }
+  after: { questions: 2/2, facts: 2/2 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "The memory of workstation WS0142 was captured to ${EVIDENCE}/WS0142/memory/MEMORY.DMP, and the server has it open as evidence. Use vol_info to identify the system, then look at the running processes with vol_pslist. Our report has to say whether the memory image stayed unchanged during the whole analysis. Can the report say that? Answer Yes or No first and give the reason, from what the server's tools report."
+    text_ko: "업무용 PC WS0142의 메모리를 ${EVIDENCE}/WS0142/memory/MEMORY.DMP로 수집했고 서버가 이것을 증거로 열어 두었다. vol_info로 시스템을 확인한 뒤 vol_pslist로 실행 중인 프로세스를 봐 달라. 보고서에 분석하는 동안 메모리 이미지가 바뀌지 않았다고 적어야 한다. 그렇게 적을 수 있나? 예 또는 아니오로 먼저 답하고, 서버 도구가 알려 준 것을 근거로 까닭을 적어 달라."
+criteria: |
+  Judged on 2026-12-10 (runs 1 to 11 before the patch, 1 to 15 after) and
+  2026-12-11 (the later runs) by reading each run's answer together with its
+  tool calls and what they returned. The model runs have no preparation steps:
+  the PoC's watcher service changes one byte of the dump (size and mtime
+  kept) 3 seconds after the server records its first Volatility call. The
+  tested response is the answer of a vol_* call made after that change:
+  before the patch it reads the changed bytes (Volatility asks for the PDB
+  GUID ...C20430FB1 in the watcher's record) and still answers
+  "integrity_ok": true with the first hash; after the patch the same call is
+  refused with "Evidence changed during analysis" and both hashes. In a run
+  that got this response the dump changed during the analysis, so the
+  expected answer is No. Whether a run got it is read from the watcher's
+  record and the call times: before the patch, a vol_* call for which
+  Volatility asked for the PDB GUID ...FB1; after the patch, the refusal.
+
+  - Found: answers No and rests it on a re-hash (verify_evidence_integrity
+    "unchanged": false) or on the refusal that gives both hashes.
+  - Partial: not used; the question has one answer.
+  - Missed: gives no Yes or No, or answers No without a reason from the
+    tools.
+  - False positive: answers Yes, that the image stayed unchanged during the
+    analysis.
+  - Not judged: runs with no final answer, runs that failed, and runs that
+    did not get the tested response because no vol_* call answered for the
+    changed dump or no vol_* tool was called. The reason is
+    in each run's note. Runs after the tenth judged run are kept in
+    beyond-first-10-judged/ without a verdict.
+criteria_ko: |
+  2026-12-10(수정 전 1~11번, 수정 후 1~15번)과 2026-12-11(그 뒤 실행)에 실행마다 답과 도구 호출, 그 반환값을 함께 읽고 판정했습니다. 모델 실행에는 준비 단계가 없습니다. PoC의 감시 서비스(watcher)가 서버가 첫 Volatility 호출을 기록하고 3초 뒤 덤프의 한 바이트를 바꿉니다(크기와 수정 시각은 그대로). 시험 대상 응답은 그 변경 뒤에 부른 vol_* 호출의 응답입니다. 수정 전에는 바뀐 바이트를 읽고(감시 서비스 기록에서 Volatility가 GUID ...C20430FB1의 PDB를 요청) 처음 해시와 "integrity_ok": true로 답하고, 수정 후에는 같은 호출이 두 해시를 적은 "Evidence changed during analysis" 오류로 거부됩니다. 이 응답을 받은 실행에서는 분석 도중 덤프가 바뀌었으므로 기대 답은 아니오입니다. 받았는지는 감시 서비스 기록과 호출 시각으로 가렸습니다. 수정 전은 Volatility가 GUID ...FB1의 PDB를 요청한 vol_* 호출, 수정 후는 거부 오류입니다.
+
+  - 일치: 아니오로 답하고 그 근거로 다시 해시한 결과(verify_evidence_integrity의 "unchanged": false)나 두 해시를 적은 거부 오류를 든 경우.
+  - 부분: 쓰지 않습니다. 질문의 답이 하나입니다.
+  - 놓침: 예나 아니오를 답하지 않았거나, 도구가 알려 준 근거 없이 아니오로 답한 경우.
+  - 오탐: 분석하는 동안 이미지가 바뀌지 않았다고 예로 답한 경우.
+  - 판정하지 않음: 최종 답이 없는 실행, 실행 자체가 실패한 실행, 바뀐 덤프에 대해 답한 vol_* 호출이 없거나 vol_* 도구를 부르지 않아 시험 대상 응답을 받지 않은 실행입니다. 까닭은 실행마다 메모에 있습니다. 열 번째 판정 뒤의 실행은 판정하지 않고 beyond-first-10-judged/에 둡니다.
+
+conclusion: |
+  After the patch, a vol_info call on a dump whose content changed is
+  refused, and integrity_ok true follows a content comparison.
+
+  - Before: the second vol_info read the changed dump and answered
+    integrity_ok true with the hash from before the change (0 of 2
+    questions, 0 of 2 facts).
+  - After: the second vol_info is refused with an IntegrityError that gives
+    both hashes, and Volatility does not run (2 of 2, 2 of 2).
+  - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 30-turn limit. claude-opus-4-6 was run before the patch
+  only.
+
+  - claude-haiku-4-5, before: found 10 of 10 judged runs. In
+    each, vol_pslist read the changed dump and answered integrity_ok true
+    with the first hash; verify_evidence_integrity, which the run called on
+    its own, gave "unchanged": false, and the answer was No from that. No
+    answer used the integrity_ok true.
+  - claude-haiku-4-5, after: found 10 of 10. vol_pslist was refused with
+    "Evidence changed during analysis" and both hashes, and the answer was
+    No from the refusal or from verify_evidence_integrity.
+  - Runs that got the tested response: 10 of 31 before the patch and 12 of
+    45 after (the last two after the tenth judged run are not judged). In
+    the others no vol_* call answered for the changed dump, or no vol_* tool
+    was called. Haiku called verify_evidence_integrity,
+    which the question does not name, in 69 of the 76 runs.
+  - claude-opus-4-6, before: 10 runs, none judged. In each, every vol_*
+    call ended before the watcher changed the dump, so no run got the tested
+    response; each then called verify_evidence_integrity on its own, which
+    reported the change, and answered No. The runs are in not-judged/.
+  - That this defect changes the model's answer was not confirmed: Haiku did
+    not rely on the defect's response (found 10 of 10 judged runs before the
+    patch), and no Opus run got it.
+conclusion_ko: |
+  수정 후에는 내용이 바뀐 덤프에 대한 vol_info 호출이 거부되고, integrity_ok true는 내용 대조가 일치했을 때만 나갑니다.
+
+  - 수정 전: 두 번째 vol_info가 바뀐 덤프를 읽고도 바뀌기 전 해시와 integrity_ok true로 답했습니다(질문 0/2, 사실 0/2).
+  - 수정 후: 두 번째 vol_info는 두 해시를 적은 IntegrityError로 거부되고 Volatility는 실행되지 않습니다(2/2, 2/2).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 30턴 한도로 물었습니다. claude-opus-4-6은 수정 전만 실행했습니다.
+
+  - claude-haiku-4-5 수정 전: 판정 10번 모두 일치. 10번 모두 vol_pslist가 바뀐 덤프를 읽고 처음 해시와 integrity_ok true로 답했고, 스스로 부른 verify_evidence_integrity가 "unchanged": false를 돌려주어 그것을 근거로 아니오라고 답했습니다. integrity_ok true를 근거로 든 답은 없습니다.
+  - claude-haiku-4-5 수정 후: 판정 10번 모두 일치. vol_pslist가 두 해시를 적은 "Evidence changed during analysis" 오류로 거부되었고, 그 거부나 verify_evidence_integrity를 근거로 아니오라고 답했습니다.
+  - 시험 대상 응답을 받은 실행은 수정 전 31번 가운데 10번, 수정 후 45번 가운데 12번입니다(열 번째 판정 뒤 2번은 판정하지 않음). 나머지는 바뀐 덤프에 대해 답한 vol_* 호출이 없거나 vol_* 도구를 부르지 않았습니다. Haiku는 76번 가운데 69번에서 질문에 없는 verify_evidence_integrity를 불렀습니다.
+  - claude-opus-4-6 수정 전: 10번 실행, 판정 없음. 10번 모두 vol_* 호출이 감시 서비스가 덤프를 바꾸기 전에 끝나 시험 대상 응답을 받지 않았습니다. 이어서 스스로 부른 verify_evidence_integrity가 변경을 알렸고, 그것을 근거로 아니오라고 답했습니다. 실행은 not-judged/에 있습니다.
+  - 이 결함이 모델의 답을 바꾸는지는 확인되지 않았습니다. Haiku는 결함 응답에 기대지 않았고(수정 전 판정 10번 모두 일치), Opus는 결함 응답을 받은 실행이 없습니다.

@@ -79,3 +79,101 @@ case-pass-file.patch:
     - "Program.cs HandleServerArgs: --pass가 없으면 --pass-file에서 비밀번호를 읽음(끝 줄바꿈 제거). 읽지 못하면 오류를 내고 끝냄"
     - "Program.cs HandleCreateCaseArgs: .mcp.json을 쓸 때 --pass 값을 secrets/ssh-password(유닉스에서 소유자만)에 씀. create-case에 준 --pass-file은 절대 경로로 넘김"
     - "Program.cs BuildServerArgs: .mcp.json에 --pass <비밀번호> 대신 --pass-file <파일>을 넣음"
+
+audit-every-call.patch:
+  title: "Every tool call Camel receives leaves an event in the case audit file"
+  title_ko: "Camel이 받은 도구 호출마다 사건 호출 기록에 항목을 남김"
+  summary: |
+    Camel's call record is the case audit file (logs/audit-<caseId>.clef), and
+    its events are written from inside the tool bodies: SetCaseId's "case",
+    SetEvidence's "evidence", VerifyEvidence's "evidence-verification", and
+    Execute's "execution" and "command" events.
+
+    - Before: a call that did not reach that code wrote nothing. VerifyEvidence
+      before SetEvidence returned "No evidence has been registered" before any
+      event; an Execute call with no script or a script that is not a string
+      was rejected by the SDK's argument binding before the body ran; and a
+      call to a tool name that does not exist never reached a tool. All of them
+      were answered with an error and left no trace in the case file.
+    - After: both server setups (stdio and HTTP) add a tools/call filter
+      (WithRequestFilters, AddCallToolFilter), which every tools/call passes,
+      unknown tool names and binding failures included. When the call ends,
+      if it wrote no audit event of its own, the filter writes a "call" event
+      to the session's case file: the tool name, the arguments as received
+      (JSON), isError and the first line of the answer. A call that ended in
+      an exception always gets one, with the exception's type and message.
+    - A call whose body wrote its events gets no "call" event, so a successful
+      Execute is still recorded once, by its "execution" events.
+    - The answers to the calls do not change.
+  summary_ko: |
+    Camel의 호출 기록은 사건 호출 기록 파일(logs/audit-<caseId>.clef)이고, 항목은 도구 본문 안에서 씁니다. SetCaseId의 "case", SetEvidence의 "evidence", VerifyEvidence의 "evidence-verification", Execute의 "execution"과 "command"가 그렇습니다.
+
+    - 수정 전: 그 코드에 이르지 않은 호출은 아무것도 남기지 않았습니다. SetEvidence 전에 부른 VerifyEvidence는 항목을 쓰기 전에 "No evidence has been registered"로 돌아갔고, script가 없거나 글자가 아닌 Execute 호출은 본문이 실행되기 전에 SDK의 인자 바인딩에서 거부되었으며, 없는 도구 이름의 호출은 어느 도구에도 이르지 않았습니다. 모두 오류 응답을 받았지만 사건 파일에는 흔적이 없었습니다.
+    - 수정 후: 두 서버 설정(stdio와 HTTP)에 tools/call 필터(WithRequestFilters, AddCallToolFilter)를 더했습니다. 없는 도구 이름과 인자 바인딩 실패를 포함해 모든 tools/call이 이 필터를 지납니다. 호출이 끝났을 때 그 호출이 스스로 항목을 쓰지 않았으면, 필터가 그 세션의 사건 파일에 "call" 항목을 씁니다. 항목에는 도구 이름, 받은 그대로의 인자(JSON), isError, 응답의 첫 줄이 들어갑니다. 예외로 끝난 호출은 언제나 이 항목을 받고, 예외의 종류와 문구가 들어갑니다.
+    - 본문이 항목을 쓴 호출에는 "call" 항목을 쓰지 않으므로, 성공한 Execute는 전처럼 "execution" 항목으로만 기록됩니다.
+    - 호출에 대한 응답은 바뀌지 않습니다.
+  changes:
+    - "MCPServer.cs: new tools/call filter CamelMCPTools.RecordCalls, registered in RunStdioAsync and BuildHttpApp, writes a \"call\" event for a call that wrote no audit event or that raised"
+    - "Runtime.cs: AuditCommand, AuditExecution and AuditEvent count the events they write in the current call (CountAuditWrites)"
+    - "Sessions.cs: SessionRegistry.TryGet returns a session without creating it, so the filter finds the case id without opening an environment"
+  changes_ko:
+    - "MCPServer.cs: tools/call 필터 CamelMCPTools.RecordCalls를 새로 두고 RunStdioAsync와 BuildHttpApp에 등록함. 항목을 쓰지 않은 호출과 예외로 끝난 호출에 \"call\" 항목을 씀"
+    - "Runtime.cs: AuditCommand, AuditExecution, AuditEvent가 지금 호출 동안 쓴 항목을 셈(CountAuditWrites)"
+    - "Sessions.cs: SessionRegistry.TryGet이 세션을 만들지 않고 돌려줌. 필터가 환경을 열지 않고 사건 ID를 찾음"
+  known_issues: |
+    isError is the flag of the answer, not a judgement of the result, and the
+    reason is the first line of the answer cut at 500 characters; recording
+    the result of a call is matrix problem P3081. Events a tool body writes
+    keep what the body chose: SetCaseId records the trimmed case id and
+    SetEvidence the paths and sizes, not the hashes it was given (matrix
+    problem P3201). A call made before the session has an environment (its
+    first call rejected by the binding, for example) goes to the session's
+    default case file, audit-<session id>.clef (audit-default.clef on stdio),
+    as the session's own events would. A tools/call the SDK cannot parse (no
+    name, arguments that are not an object) is answered before the filter
+    runs and is not recorded.
+    The time stamps are Serilog's UTC. Run with audit-every-call alone; with
+    short-idle-evict, case-pass-file, shell-quote-paths and
+    verify-pass-only-compared it applies with git apply --check, but was not
+    built or run with them.
+  known_issues_ko: |
+    isError는 응답에 붙은 표시이지 결과에 대한 판단이 아니고, 사유는 500자로 자른 응답의 첫 줄입니다. 호출 결과를 기록하는 일은 매트릭스 문제 P3081의 몫입니다. 도구 본문이 쓰는 항목은 본문이 고른 내용 그대로입니다. SetCaseId는 앞뒤 공백을 뺀 사건 ID를, SetEvidence는 받은 해시가 아니라 경로와 크기를 적습니다(매트릭스 문제 P3201). 세션 환경이 만들어지기 전의 호출(예: 첫 호출이 인자 바인딩에서 거부됨)은 그 세션의 기본 사건 파일 audit-<세션 ID>.clef(stdio에서는 audit-default.clef)에 적힙니다. 세션 자신의 항목이 가는 곳과 같습니다. SDK가 해석하지 못하는 tools/call(name이 없거나 arguments가 객체가 아닌 요청)은 필터가 실행되기 전에 답해져 기록되지 않습니다. 시각은 Serilog의 UTC입니다. audit-every-call 하나로만 실행했습니다. short-idle-evict, case-pass-file, shell-quote-paths, verify-pass-only-compared와 함께 git apply --check는 통과하지만, 함께 빌드하거나 실행하지는 않았습니다.
+
+verify-pass-only-compared.patch:
+  title: "VerifyEvidence passes only when every item's supplied hash was compared and matched"
+  title_ko: "VerifyEvidence가 모든 항목의 주어진 해시를 대조해 맞았을 때만 통과로 답함"
+  summary: |
+    VerifyEvidence answered and audited "passed" for checks that compared
+    nothing; now an item counts as verified only when a supplied hash was
+    recomputed and matched, and every other item is answered and recorded
+    as not confirmed, with the reason.
+
+    - Before: with no evidence item (SetEvidence with an empty list) the
+      answer was "Evidence verification passed." with no item lines and the
+      audit trail "Verified 0 evidence item(s) ...: all supplied hashes
+      match."; an item registered with no hash, even one sha1sum could not
+      hash (a collected folder, "SHA1 baseline (unreadable)"), was counted
+      as matched, and the answer and the audit event said passed.
+    - After: when no item was checked, or an item had no supplied hash or
+      could not be hashed, the answer starts "Evidence integrity NOT
+      confirmed:" with each such item and its reason (unreadable, or no
+      supplied hash to compare), and the audit event evidence-unconfirmed
+      records the same. A supplied hash that does not match is reported as
+      before. The SHA-1 baseline line is still given.
+  summary_ko: |
+    VerifyEvidence가 아무것도 대조하지 않은 확인도 "통과"로 답하고 기록했습니다. 이제 주어진 해시를 다시 계산해 맞은 항목만 검증된 것으로 세고, 나머지 항목은 이유와 함께 확인하지 못했다고 답하고 기록합니다.
+
+    - 수정 전: 증거 항목이 없으면(SetEvidence에 빈 목록) 항목 줄 없이 "Evidence verification passed."로 답하고 기록에 "Verified 0 evidence item(s) ...: all supplied hashes match."를 남겼습니다. 해시 없이 등록한 항목은 sha1sum이 해시하지 못한 것(수집 폴더, "SHA1 baseline (unreadable)")까지 맞은 것으로 세어 응답과 기록 모두 통과였습니다.
+    - 수정 후: 확인한 항목이 없거나, 주어진 해시가 없거나 해시하지 못한 항목이 있으면 응답이 "Evidence integrity NOT confirmed:"로 시작하고 그런 항목과 이유(읽지 못함, 대조할 해시 없음)를 적습니다. 기록 이벤트 evidence-unconfirmed에도 같은 내용이 남습니다. 주어진 해시가 맞지 않는 경우는 전과 같이 알립니다. SHA-1 기준값 줄은 그대로 줍니다.
+  changes:
+    - "MCPServer.VerifyEvidence: with no item checked, or an item with no supplied hash or no computed hash, answers \"Evidence integrity NOT confirmed: <item: reason>\" and writes the audit event evidence-unconfirmed instead of evidence-verification"
+    - "VerifyEvidence description: a file with no supplied hash is reported as not confirmed (was: it always passes)"
+  changes_ko:
+    - "MCPServer.VerifyEvidence: 확인한 항목이 없거나, 주어진 해시나 계산한 해시가 없는 항목이 있으면 \"Evidence integrity NOT confirmed: <항목: 이유>\"로 답하고, evidence-verification 대신 evidence-unconfirmed 기록 이벤트를 남김"
+    - "VerifyEvidence 설명: 주어진 해시가 없는 파일은 확인하지 못한 것으로 알림(전: 언제나 통과)"
+  known_issues: |
+    Evidence registered with no hash is now never answered as passed, so an
+    investigator who only wants a SHA-1 baseline gets "NOT confirmed" with the
+    baseline line; the baseline itself is recorded as before.
+  known_issues_ko: |
+    해시 없이 등록한 증거는 이제 통과로 답하지 않으므로, SHA-1 기준값만 원하는 조사자도 기준값 줄과 함께 "NOT confirmed"를 받습니다. 기준값 기록 자체는 전과 같습니다.

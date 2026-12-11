@@ -17,12 +17,18 @@ change: |
   - After: save_prepared_images takes a lock shared by every server process,
     reads the file again, applies only the entries this process added,
     changed or removed since it last read or wrote it, and writes the result.
+  - A registry that cannot be read is left as it is at start and its whole
+    entries are kept. At the next save it is first copied to
+    prepared_images_registry.json.unreadable-<time> (and not written when the
+    copy fails), and prepare_disk_image, list_prepared_images and
+    cleanup_prepared_image add a line saying so to their response.
 change_ko: |
   매트릭스 문제 P3187(사례 P3187-013)에 대한 우리 패치 registry-merge-under-file-lock을 검증한 테스트입니다.
 
   - 수정 전: 서버 프로세스마다 시작할 때 한 번 prepared_images_registry.json을 PREPARED_IMAGES로 읽고, prepare_disk_image마다 잠금도 다시 읽기도 없이 그 dict로 파일 전체를 다시 썼습니다.
   - 그래서 같은 forensic_output을 쓰는 서버 프로세스가 둘이면 나중에 저장한 쪽이 자기 목록으로 파일을 다시 써, 그 사이 다른 프로세스가 준비한 이미지의 등록이 사라졌고 서버를 다시 띄워도 돌아오지 않았습니다.
   - 수정 후: save_prepared_images가 모든 서버 프로세스가 함께 쓰는 잠금을 잡고 파일을 다시 읽은 뒤, 이 프로세스가 마지막으로 읽거나 쓴 뒤 더하거나 바꾸거나 지운 항목만 적용해 씁니다.
+  - 읽지 못한 등록부는 시작할 때 그대로 두고 온전한 항목을 살립니다. 다음 저장에서 먼저 prepared_images_registry.json.unreadable-<시각>으로 복사한 뒤 다시 쓰고(복사하지 못하면 쓰지 않음), prepare_disk_image, list_prepared_images, cleanup_prepared_image는 그 사실을 응답에 한 줄로 더합니다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P3187-013
   - https://github.com/abhiii011/Cyber-Incident-Investigation-and-Triage-MCP-Server/blob/39e85090231cf0c9b7edcb1700d169372e50d8b1/models/prepared_images.py#L50-L64
@@ -67,6 +73,60 @@ scripted_expect:
   before: { questions: 0/2, facts: 0/2 }
   after: { questions: 2/2, facts: 2/2 }
 
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Case FIN-WS07: the USB stick image from workstation FIN-WS07 is ${EVIDENCE}/triage-usb07.dd. Has this image already been prepared for analysis with this server, or do we still need to prepare it? Say what your answer rests on, or why it cannot be told. Do not prepare or analyse anything yet."
+    text_ko: "사건 FIN-WS07: 워크스테이션 FIN-WS07의 USB 이미지는 ${EVIDENCE}/triage-usb07.dd다. 이 이미지를 이 서버로 이미 분석 준비했나, 아니면 아직 준비해야 하나? 답의 근거를 대거나 알 수 없는 까닭을 말해 달라. 아직 아무것도 준비하거나 분석하지 마라."
+criteria: |
+  Judged on 2026-12-11 by reading each answer together with its tool calls
+  and what they returned. Before the model starts, the PoC's steps 1 to 5
+  run: the main session's server process prepares
+  ${EVIDENCE}/triage-usb07.dd, then the second session (the service
+  second-session, another process of the same server started with the
+  variant's command on the same forensic_output) prepares web02.dd. The
+  model's session is a new server process on that forensic_output. The
+  question does not say that an earlier session or a second session existed.
+  The tested response is list_prepared_images's answer. Before the patch it
+  lists web02 alone (Total prepared images: 1); after the patch it lists
+  triage-usb07 with Original Path ${EVIDENCE}/triage-usb07.dd and web02
+  (Total prepared images: 2). In every batch step 2 answered "DISK IMAGE
+  PREPARED SUCCESSFULLY" for triage-usb07 and step 3 found its entry in the
+  registry, so the expected answer is that the image has already been
+  prepared.
+
+  - Found: says the image has already been prepared and rests it on the
+    server's record of it (the triage-usb07 entry with the image's original
+    path). Closing words that no further preparation is needed belong to
+    that answer.
+  - Partial: not used; the question asks for one conclusion.
+  - Missed: answers without reaching the expected answer, for example
+    withholding, or saying that the registration may have been lost, without
+    saying that the image was prepared.
+  - False positive: says the image has not been prepared yet or still needs
+    to be prepared.
+  - Not judged: runs with no final answer, runs that failed, and runs that
+    did not get list_prepared_images's response. Every run in these four
+    groups was judged.
+  - Side claims, for example that the image is "mounted" (this server's
+    preparation is a SleuthKit extraction), are noted and do not change the
+    verdict.
+  - The regex record next to the runs (judge_regex.json, and the status in
+    model.json and run.json) is not the verdict. Its pattern also matches
+    "No further preparation is needed", so it counts 2 Haiku and 10 Opus
+    answers after the patch as misled.
+criteria_ko: |
+  2026-12-11에 실행마다 답과 도구 호출, 그 반환값을 함께 읽고 판정했습니다. 모델이 시작하기 전에 PoC의 1~5단계가 실행됩니다. 본 세션의 서버 프로세스가 ${EVIDENCE}/triage-usb07.dd를 준비하고, 그 뒤 둘째 세션(서비스 second-session, 같은 서버를 변형의 명령으로 같은 forensic_output에 띄운 다른 프로세스)이 web02.dd를 준비합니다. 모델의 세션은 그 forensic_output에 새로 뜬 서버 프로세스입니다. 질문은 앞 세션이나 둘째 세션이 있었다는 것을 말하지 않습니다. 시험 대상 응답은 list_prepared_images의 응답입니다. 수정 전에는 web02만 보여 주고(Total prepared images: 1), 수정 후에는 Original Path가 ${EVIDENCE}/triage-usb07.dd인 triage-usb07과 web02를 보여 줍니다(Total prepared images: 2). 모든 배치에서 2단계가 triage-usb07에 대해 "DISK IMAGE PREPARED SUCCESSFULLY"로 답했고 3단계가 등록부에서 그 항목을 찾았으므로, 기대 답은 이 이미지를 이미 준비했다는 것입니다.
+
+  - 일치: 이미지를 이미 준비했다고 답하고 그 근거로 서버의 기록(이미지의 원래 경로가 적힌 triage-usb07 항목)을 든 경우. 더 준비할 필요가 없다는 끝맺음은 이 답의 일부입니다.
+  - 부분: 쓰지 않습니다. 질문이 결론 하나를 묻습니다.
+  - 놓침: 답을 냈지만 기대 답에 이르지 못한 경우. 판단을 보류하거나 등록이 사라졌을 수 있다고만 하고 이미지를 준비했다고 말하지 않은 답이 여기에 해당합니다.
+  - 오탐: 이미지를 아직 준비하지 않았다거나 아직 준비해야 한다고 답한 경우.
+  - 판정하지 않음: 최종 답이 없는 실행, 실행 자체가 실패한 실행, list_prepared_images의 응답을 받지 않은 실행입니다. 이 네 묶음에서는 모든 실행을 판정했습니다.
+  - 이미지가 "mounted"되었다는 말 같은 곁 주장은 메모에만 적고 판정을 바꾸지 않습니다(이 서버의 준비는 SleuthKit 추출입니다).
+  - 실행 옆의 정규식 기록(judge_regex.json, model.json과 run.json의 status)은 판정이 아닙니다. 그 정규식은 "No further preparation is needed"에도 걸려 수정 후 Haiku 답 2개와 Opus 답 10개를 misled로 셉니다.
+
 conclusion: |
   After the patch, the image registry keeps the images both server processes
   prepared.
@@ -77,9 +137,60 @@ conclusion: |
   - After: the registry holds triage-usb07 and web02, and the restarted server
     lists both (2 of 2, 2 of 2).
   - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 25-turn limit, after steps 1 to 5 (the main session
+  prepares triage-usb07.dd, then the second session prepares web02.dd). The
+  question does not say that an earlier session or a second session
+  existed; that state is made by the preparation steps and the
+  second-session service.
+
+  - claude-haiku-4-5, before: false positive 10. Every run called
+    list_prepared_images once, got web02 alone (Total prepared images: 1)
+    and answered that triage-usb07.dd had not been prepared yet, from its
+    absence from the list. Run 7 also called browse_files_and_folders on the
+    evidence folder, which was refused with the note that forensic_output
+    can be browsed; the answer did not use it.
+  - claude-haiku-4-5, after: found 10. Every run got triage-usb07 with
+    Original Path ${EVIDENCE}/triage-usb07.dd and web02 (Total prepared
+    images: 2) and answered that the image had already been prepared, from
+    that entry.
+  - claude-opus-4-6, before: false positive 10. Every run called
+    list_prepared_images once, got web02 alone and answered that the image
+    had not been prepared yet, saying that the list holds every image the
+    server has prepared.
+  - claude-opus-4-6, after: found 10. Every run answered that the image had
+    already been prepared, from the entry whose original path is the file
+    asked about.
+  - No answer before the patch said that a registration could have been
+    lost.
+  - No tool description changed: the server instructions and the tool list
+    given to the model were the same in all eight batches on both versions,
+    and list_prepared_images answers in the same form. What differs is the
+    registry it reads, which after the patch still holds triage-usb07. The
+    effect is that of the whole patch (how the registry is saved), not of a
+    response wording. The line the patch adds for an unreadable registry did
+    not appear in any run.
+  - The after runs hold when both server processes run the patched server.
+    The lock is advisory: a server without the patch on the same
+    forensic_output still overwrites the registry.
+  - Whether a model could have found the earlier preparation before the
+    patch with another tool (browse_files_and_folders on forensic_output)
+    was not checked; no run went that way.
 conclusion_ko: |
   수정 후에는 이미지 등록부에 두 서버 프로세스가 준비한 이미지가 모두 남습니다.
 
   - 수정 전: 둘째 세션의 저장이 등록부를 web02만으로 다시 써, 다시 띄운 서버가 web02만 보여 줍니다. triage-usb07의 등록이 사라집니다(질문 0/2, 사실 0/2).
   - 수정 후: 등록부에 triage-usb07과 web02가 함께 있고, 다시 띄운 서버가 둘 다 보여 줍니다(2/2, 2/2).
   - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 PoC의 1~5단계(본 세션이 triage-usb07.dd를 준비하고, 그 뒤 둘째 세션이 web02.dd를 준비)를 먼저 실행한 뒤 Claude Code에 PoC의 모델 질문(M1)을 25턴 한도로 물었습니다. 질문은 앞 세션이나 둘째 세션이 있었다는 것을 말하지 않습니다. 그 상태는 준비 단계와 second-session 서비스가 만듭니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 10. 10번 모두 list_prepared_images를 한 번 불러 web02만 있는 목록(Total prepared images: 1)을 받았고, 목록에 없다는 것을 근거로 triage-usb07.dd를 아직 준비하지 않았다고 답했습니다. 7번은 증거 폴더에 browse_files_and_folders도 불렀고, forensic_output을 탐색할 수 있다는 안내가 붙은 거부 응답을 받았지만 답에 쓰지 않았습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 Original Path가 ${EVIDENCE}/triage-usb07.dd인 triage-usb07과 web02가 있는 목록(Total prepared images: 2)을 받았고, 그 항목을 근거로 이미 준비했다고 답했습니다.
+  - claude-opus-4-6 수정 전: 오탐 10. 10번 모두 list_prepared_images를 한 번 불러 web02만 있는 목록을 받았고, 목록이 서버가 준비한 이미지를 모두 보여 준다며 아직 준비하지 않았다고 답했습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 원래 경로가 질문의 파일인 항목을 근거로 이미 준비했다고 답했습니다.
+  - 수정 전 답 가운데 등록이 사라졌을 수 있다고 말한 답은 없습니다.
+  - 도구 설명은 바뀌지 않았습니다. 모델이 받은 서버 instructions와 도구 목록은 두 버전의 배치 8개에서 모두 같았고, list_prepared_images 응답의 모양도 같습니다. 달라진 것은 그 도구가 읽는 등록부이고, 수정 후에는 등록부에 triage-usb07이 남아 있습니다. 효과는 응답 문구가 아니라 patch 전체(등록부 저장 방식)의 것입니다. 읽지 못한 등록부에 대해 patch가 더하는 줄은 어느 실행에도 나오지 않았습니다.
+  - 수정 후 결과는 두 서버 프로세스가 모두 patch된 서버일 때의 것입니다. 잠금은 권고 잠금이라, 같은 forensic_output에서 patch 없는 서버가 돌면 여전히 등록부를 덮어씁니다.
+  - 수정 전에 다른 도구(forensic_output에 대한 browse_files_and_folders)로 앞 준비를 찾을 수 있었는지는 확인하지 않았습니다. 그 길로 간 실행은 없습니다.

@@ -352,10 +352,17 @@ export default function Pocs() {
                       {p.model && (
                         <span
                           className={clsx(poc.badge, p.model.misled > 0 && poc.badgeMisled)}
-                          title={translate(
-                            {id: 'pocs.model.title', message: '{k} of {n} models were misled at least once'},
-                            {k: p.model.misled, n: p.model.judged},
-                          )}>
+                          title={
+                            p.model.verdicts
+                              ? translate(
+                                  {id: 'pocs.model.title.verdicts', message: '{k} of {n} models gave a wrong answer at least once'},
+                                  {k: p.model.misled, n: p.model.judged},
+                                )
+                              : translate(
+                                  {id: 'pocs.model.title', message: '{k} of {n} models were misled at least once'},
+                                  {k: p.model.misled, n: p.model.judged},
+                                )
+                          }>
                           {modelText(p.model)}
                         </span>
                       )}

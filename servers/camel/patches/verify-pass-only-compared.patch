@@ -1,0 +1,43 @@
+--- a/src/Camel.Server/MCPServer.cs
++++ b/src/Camel.Server/MCPServer.cs
+@@ -135,7 +135,8 @@
+     [McpServerTool(Name = "VerifyEvidence"), Description(
+         "Verify the integrity of the evidence registered with SetEvidence: each file is re-hashed on disk and, " +
+         "when a hash was supplied, compared against it (a mismatch is a chain-of-custody alarm and returns an " +
+-        "error); for a file with no supplied hash the current SHA-1 is recorded as a baseline (it always passes). " +
++        "error); for a file with no supplied hash the current SHA-1 is recorded as a baseline and the file is reported as " +
++        "not confirmed, since nothing was compared. " +
+         ".E01/EWF images with a supplied hash are content-verified with ewfverify (the supplied acquisition hash is " +
+         "the digest of the imaged media, not of the .E01 container), so you CAN supply an E01's acquisition MD5/SHA1. " +
+         "Returns one line per file with the computed hash and OK/MISMATCH/baseline status. This can take a while for " +
+@@ -189,6 +190,30 @@
+             };
+         }
+ 
++        // Passed only when every item had a supplied hash that was recomputed and matched. No item, an item with
++        // no supplied hash (baseline only) and an item that could not be hashed are not confirmed.
++        static string Unconfirmed(EvidenceHashCheck c) =>
++            c.CurrentHash.Length == 0 ? "unreadable (its hash could not be computed)"
++            : c.Evidence.HashType == HashType.None || string.IsNullOrEmpty(c.Evidence.HashValue)
++                ? "no supplied hash to compare (baseline recorded)"
++                : "";
++        var notConfirmed = verification.Results
++            .Where(r => Unconfirmed(r).Length > 0)
++            .Select(r => $"{r.Evidence.FilePath}: {Unconfirmed(r)}")
++            .ToArray();
++        if (verification.Results.Length == 0 || notConfirmed.Length > 0)
++        {
++            var reasons = verification.Results.Length == 0 ? "no evidence item was checked" : string.Join("; ", notConfirmed);
++            AuditEvent("evidence-unconfirmed",
++                "Could not confirm {Count} of {Total} evidence item(s) for session {SessionId}: {Reasons}",
++                notConfirmed.Length, verification.Results.Length, session.SessionId, reasons);
++            return new CallToolResult
++            {
++                Content = [new TextContentBlock { Text =
++                    $"Evidence integrity NOT confirmed: {reasons}.{Environment.NewLine}{lines}" }],
++            };
++        }
++
+         AuditEvent("evidence-verification",
+             "Verified {Count} evidence item(s) for session {SessionId}: all supplied hashes match.",
+             verification.Results.Length, session.SessionId);

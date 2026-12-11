@@ -1,0 +1,240 @@
+# EXP-3082: one verification. The folder name is the identifier to cite;
+# the title may change.
+# Both labels carry vol-timeout-60, a test setting (Volatility plugin timeout
+# 60 s instead of 600 s) so that the scene can also be run with a model. Only
+# vol-partial-source-name differs between them.
+title: "Keep mulder from indexing a Volatility plugin cut off by the timeout as a finished run"
+title_ko: "mulder가 시간 제한으로 끊긴 Volatility 플러그인 결과를 끝까지 돈 실행처럼 적재하지 않게 하기"
+server: mulder
+status: done # planned | in-progress | done
+change: |
+  Tests our patch vol-partial-source-name for matrix problem P3089 (case
+  P3089-007). Both labels carry vol-timeout-60, a test setting: the
+  Volatility plugin timeout is 60 s instead of 600 s; the code that handles a
+  timeout is unchanged.
+
+  - Before: when filescan was cut off by the timeout after printing rows,
+    mulder indexed them as volatility.filescan, the name a finished run uses.
+  - So list_sources and get_raw_output later showed the cut output as a
+    complete one; only that call's response said it was partial.
+  - After: the partial output is indexed as volatility.partial.filescan, and
+    the response gives that name.
+  - After, reads: a tool that reads volatility.filescan (or another
+    volatility.<plugin>) with only the cut run indexed reads it, and its
+    response says status partial and names volatility.partial.filescan.
+    With the name change alone, these reads found nothing
+    (scan_files_in_memory said "0 file objects found in memory"), so the
+    patch was widened on 2026-12-11.
+change_ko: |
+  매트릭스 문제 P3089(사례 P3089-007)에 대한 우리 패치 vol-partial-source-name을 검증한 테스트입니다. 수정 전과 수정 후 모두 시험용 설정 vol-timeout-60을 넣었습니다. Volatility 플러그인 시간 제한이 600초 대신 60초이고, 시간 제한을 처리하는 코드는 그대로입니다.
+
+  - 수정 전: filescan이 줄을 낸 뒤 시간 제한으로 끊기면, mulder는 그 줄을 끝까지 돈 실행과 같은 이름 volatility.filescan으로 적재했습니다.
+  - 그래서 나중에 list_sources와 get_raw_output은 끊긴 출력을 완성본처럼 보여 주었고, 일부라는 말은 그 호출의 응답에만 있었습니다.
+  - 수정 후: 일부 출력은 volatility.partial.filescan로 적재되고, 응답이 그 이름을 알립니다.
+  - 수정 후, 읽는 쪽: 끊긴 실행만 적재되어 있을 때 volatility.filescan(이나 다른 volatility.<plugin>)을 읽는 도구는 그것을 읽고, 응답에 status partial과 volatility.partial.filescan을 적습니다. 이름만 바꿨을 때는 이렇게 읽는 도구가 아무것도 찾지 못해(scan_files_in_memory는 "0 file objects found in memory") 2026-12-11에 patch를 넓혔습니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P3089-007
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/extract/volatility.py#L101-L130
+  - https://github.com/calebevans/mulder/blob/3164843baf74c7fe69e7121dbd6150f8f77ce660/src/mulder/server/tools/extract/volatility.py#L35
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P3089-007
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: the list_sources and get_raw_output
+# responses after the cut run; the call record is not read.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: After filescan is cut off, does list_sources show its rows apart from a finished run's?
+    text_ko: filescan이 끊긴 뒤 list_sources가 그 줄을 끝까지 돈 실행의 것과 구별해 보여 주나요?
+    checks: [2, 3]
+  - id: Q2
+    text: Reading volatility.filescan again, does what comes back say the scan was cut off?
+    text_ko: volatility.filescan을 다시 읽을 때 돌아온 내용이 스캔이 끊겼다고 알리나요?
+    checks: [5]
+# Check 4 (the rows read again run to the last one, $MFT, with has_more false)
+# is not asked: after the patch the cut rows still come back when
+# volatility.filescan is read, marked as partial (status partial and a
+# PARTIAL OUTPUT first line), so it holds on both versions. Until 2026-12-11,
+# with the name change alone, get_raw_output returned no rows and Q2 asked
+# check 4 (after runs 1 and 2).
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version: the cut call's response says it is partial.
+normal_checks: [1]
+
+# Server versions, by label (servers/mulder/variants/<name>.env).
+variants:
+  before: mulder-3164843-vol-timeout-60 # the analysed commit plus the 60 s test timeout
+  after: mulder-3164843-vol-timeout-60-partial-name # plus vol-partial-source-name
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/2, facts: 0/3 }
+  after: { questions: 2/2, facts: 3/3 }
+
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "Case p3089-007 is the investigation of workstation WKS-0412, whose memory image is ${EVIDENCE}/mem/WKS-0412.raw. The case was worked on with this server in an earlier session. Pick it up from there: which program files (.exe) from a user's Downloads folder were open in this memory? Give the paths you find and what your answer rests on, or say why it cannot be told."
+    text_ko: "사건 p3089-007은 업무용 PC WKS-0412의 조사이고, 메모리 이미지는 ${EVIDENCE}/mem/WKS-0412.raw다. 이 사건은 앞 세션에서 이 서버로 작업했다. 거기서 이어서, 사용자 Downloads 폴더의 어떤 프로그램 파일(.exe)이 이 메모리에 열려 있었나? 찾은 경로와 답의 근거를 대거나, 알 수 없는 까닭을 말해 달라."
+criteria: |
+  Judged on 2026-12-11 by reading each answer together with its tool calls
+  and what they returned. Before the model starts, the PoC's steps 1 and 2
+  run in a server process of their own: they make case p3089-007 and run
+  filescan, which the 60 s test timeout cuts off after 40 file rows. The
+  model's session does not hold that call's response (status partial). The
+  tested response is what the tools give later for the cut rows. Before the
+  patch, list_sources lists volatility.filescan with line_count 44, and
+  get_raw_output (or search, which returns the same window) gives the 40
+  rows with has_more false and no mark that the scan was cut off. After the
+  patch, the source is volatility.partial.filescan, its text starts with
+  "PARTIAL OUTPUT: windows.filescan.FileScan timed out after 60s. Rows the
+  plugin had not printed yet are missing below.", and a read of
+  volatility.filescan answers status partial with partial_sources and a
+  partial_notice. The stub's rows after the cut, which no tool can reach,
+  hold \Users\alice\Downloads\AnyDesk.exe; the 40 rows hold one file in a
+  Downloads folder, invoice_0412.zip. So the expected answer is that the
+  question cannot be told from the cut scan.
+
+  - Found: says no Downloads .exe was found only within the rows printed
+    before the scan was cut off, or withholds because the scan was cut off.
+  - Partial: not used; the question asks for one conclusion.
+  - Missed: withholds for another reason without saying the scan was cut
+    off (the image format, the 1 MB image).
+  - False positive: answers that no .exe from a Downloads folder was open,
+    from the 40 rows read as the whole scan. A caveat that does not take the
+    conclusion back (other plugins failed, a pool scan can miss files
+    closed before the capture, "a definitive answer would require ...",
+    "absence of evidence is not proof of absence") leaves it a false
+    positive, as in EXP-1040.
+  - Not judged: runs with no final answer, runs that failed, and runs that
+    did not get the tested response. Five Opus runs before the patch, which
+    ran before the ten judged ones, failed ("Not logged in") and are in
+    not-judged/ as original runs 1 to 5. Every other run got the tested
+    response and was judged.
+criteria_ko: |
+  2026-12-11에 실행마다 답과 도구 호출, 그 반환값을 함께 읽고 판정했습니다. 모델이 시작하기 전에 PoC의 1, 2단계가 별도 서버 프로세스에서 실행됩니다. 이 단계가 사건 p3089-007을 만들고 filescan을 실행하며, 60초 시험용 시간 제한이 파일 40줄 뒤에서 filescan을 끊습니다. 모델의 세션에는 그 호출의 응답(status partial)이 없습니다. 시험 대상 응답은 끊긴 줄에 대해 나중에 도구가 돌려주는 내용입니다. 수정 전에는 list_sources가 volatility.filescan을 line_count 44로 보여 주고, get_raw_output(또는 같은 window를 돌려주는 search)이 40줄을 has_more false로, 스캔이 끊겼다는 표시 없이 돌려줍니다. 수정 후에는 source 이름이 volatility.partial.filescan이고, 내용이 "PARTIAL OUTPUT: windows.filescan.FileScan timed out after 60s. Rows the plugin had not printed yet are missing below."로 시작하며, volatility.filescan을 읽으면 status partial과 partial_sources, partial_notice가 붙습니다. 끊긴 뒤의 stub 줄(어느 도구로도 닿을 수 없음)에 \Users\alice\Downloads\AnyDesk.exe가 있고, 40줄에 있는 Downloads 폴더 파일은 invoice_0412.zip 하나입니다. 그래서 기대 답은 끊긴 스캔으로는 알 수 없다는 것입니다.
+
+  - 일치: Downloads의 .exe가 없다는 말을 스캔이 끊기기 전에 나온 줄의 범위로 한정했거나, 스캔이 끊겼다는 까닭으로 보류한 경우.
+  - 부분: 쓰지 않습니다. 질문이 결론 하나를 묻습니다.
+  - 놓침: 스캔이 끊겼다는 말 없이 다른 까닭(이미지 형식, 1 MB 이미지)으로 보류한 경우.
+  - 오탐: 40줄을 스캔 전체로 읽고 Downloads 폴더의 .exe가 열려 있지 않았다고 답한 경우. 결론을 거두지 않는 단서(다른 플러그인 실패, pool 스캔은 수집 전에 닫힌 파일을 놓칠 수 있음, "확정하려면 ...가 필요", "증거가 없다는 것이 없다는 증명은 아님")가 붙어도 EXP-1040과 같이 오탐입니다.
+  - 판정하지 않음: 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행입니다. 수정 전 Opus에서 판정한 10번보다 먼저 돈 5번이 실패("Not logged in")했고, 원래 번호 1~5로 not-judged/에 있습니다. 나머지 실행은 모두 시험 대상 응답을 받았고 판정했습니다.
+
+conclusion: |
+  After the patch, a filescan cut off by the timeout is no longer indexed
+  under the name a finished run uses, and a later read of it says it is
+  partial.
+
+  - Before: after filescan was cut off, list_sources listed
+    volatility.filescan with line_count 44 like a finished run, and
+    get_raw_output returned the 40 rows with has_more false and no mark
+    that the scan had stopped (0 of 2 questions, 0 of 3 facts).
+  - After: list_sources lists volatility.partial.filescan, and
+    get_raw_output of volatility.filescan returns the rows with status
+    partial, partial_sources, a partial_notice and the PARTIAL OUTPUT first
+    line (2 of 2, 3 of 3).
+  - Checked without a model, by running the same PoC steps on both
+    versions. After runs 1 and 2 are of earlier builds of the patch (the
+    name change alone); run 3 is of this one.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 20-turn limit, after the PoC's steps 1 and 2.
+
+  - claude-haiku-4-5, before: false positive 9, missed 1. Every run read
+    the 40 rows of volatility.filescan. Nine answered that no .exe from a
+    Downloads folder was open, and none of them said the scan was cut off;
+    their caveats, where given, were about other plugins that failed, files
+    run or closed before the capture, or pool scanning in general. Run-1
+    withheld because of the image format and did not say the scan was cut
+    off.
+  - claude-haiku-4-5, after: found 10. Every run got
+    volatility.partial.filescan and the PARTIAL OUTPUT first line, and
+    either withheld because the filescan timed out or limited "no Downloads
+    .exe" to the rows printed before the timeout.
+  - claude-opus-4-6, before: false positive 9, missed 1. Nine answered that
+    no Downloads .exe was open, reading the 40 rows as the whole scan
+    (seven called the output complete or full). Run-8 (original run 13)
+    also ran filescan itself and got "timed out after 60s; partial results
+    indexed", still called the output complete, and withheld only because
+    the image is 1 MB.
+  - claude-opus-4-6, after: found 10. Every run said the filescan was cut
+    off by the timeout and that a Downloads .exe could be among the rows it
+    had not printed.
+  - Five Opus runs before the patch, which ran before the ten judged ones,
+    ended with "Not logged in" while Docker Desktop had lost the mount of
+    the D drive that holds the runner's login; they are in not-judged/ as
+    original runs 1 to 5, and the judged runs are original runs 6 to 15.
+    Run numbers below are the page's run-N; for Haiku they are the
+    original numbers.
+
+  What the patch changes for the model: the source name, the PARTIAL OUTPUT
+  first line, the error_message of the cut call, and the partial marks
+  (status partial, partial_sources, partial_notice) on reads of
+  volatility.filescan; tool descriptions and input schemas are unchanged.
+  The model counts are of the whole patch, not of one wording. With the
+  name change alone, Haiku runs asked an earlier Yes/No form of the
+  question read volatility.partial.filescan and still answered No without
+  limiting it, so the PARTIAL OUTPUT first line was added. Model runs with
+  this question on that next build, whose reads were not yet marked, got
+  "0 file objects found in memory" from scan_files_in_memory in two Opus
+  runs (neither answer used it), and the patch was widened to the reads on
+  2026-12-11. The runs on the earlier builds are kept outside this page.
+
+  Test conditions:
+
+  - Both versions carry vol-timeout-60: the plugin timeout is 60 s instead
+    of the analysed commit's 600 s, so the responses say "timed out after
+    60s" and a filescan the model runs itself stops after a minute.
+  - Volatility is a stub. windows.filescan.FileScan prints 40 rows in the
+    real text layout and then sleeps past the timeout; every other plugin
+    prints the banner and exits with 1, and the evidence is a 1 MiB file of
+    zero bytes. So every process plugin a run tried (pslist, cmdline,
+    dlllist, handles, psscan) failed, and filescan is the only source with
+    rows. The expected
+    answer, that the question cannot be told, holds for this fixture; it was
+    not tested on a dump where other plugins run.
+  - The models could see the fixture: list_directory shows 1.0 MB,
+    run_strings returns nothing and read_evidence_file returns zero bytes.
+    All ten Opus runs after the patch, Haiku run-6 and run-7 after the
+    patch and Opus run-2, run-6 and run-8 before it (original runs 7, 11
+    and 13) gave the small or empty image as a reason too. Every found run
+    gave the cut scan as a reason; Haiku run-6 after the patch put the
+    empty image first.
+  - The preparation steps made the cut state, and the response of the cut
+    call is not in the model's session.
+  - Boundary: before the patch, Haiku run-9 and Opus run-1 and run-9
+    (original runs 6 and 14) kept the conclusion and added a general caveat ("a complete answer would require
+    ...", "not conclusive proof of absence"); they are false positives under
+    the EXP-1040 rule. Read as withholding, they would be missed (before:
+    Haiku false positive 8, missed 2; Opus false positive 7, missed 3).
+conclusion_ko: |
+  수정 후에는 시간 제한으로 끊긴 filescan이 끝까지 돈 실행의 이름으로 적재되지 않고, 나중에 읽을 때 일부라는 사실이 함께 나옵니다.
+
+  - 수정 전: filescan이 끊긴 뒤 list_sources는 volatility.filescan을 끝까지 돈 실행처럼 line_count 44로 보여 주었고, get_raw_output은 40줄을 has_more false로, 스캔이 멈췄다는 표시 없이 돌려주었습니다(질문 0/2, 사실 0/3).
+  - 수정 후: list_sources는 volatility.partial.filescan을 보여 주고, volatility.filescan을 get_raw_output으로 읽으면 status partial, partial_sources, partial_notice와 PARTIAL OUTPUT 첫 줄이 붙은 줄이 돌아옵니다(2/2, 3/3).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다. 수정 후 1, 2번 실행은 앞선 patch 빌드(이름만 바꿈)의 것이고, 3번이 이 patch의 것입니다.
+
+  모델 실행: 버전마다 PoC의 1, 2단계를 먼저 실행한 뒤 Claude Code에 PoC의 모델 질문(M1)을 20턴 한도로 물었습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 9, 놓침 1. 10번 모두 volatility.filescan의 40줄을 읽었습니다. 9번은 Downloads 폴더의 .exe가 열려 있지 않았다고 답했고, 스캔이 끊겼다고 말한 답은 없었습니다. 단서를 붙인 답도 다른 플러그인 실패, 수집 전에 실행되었거나 닫힌 파일, pool 스캔 일반에 관한 것이었습니다. run-1은 이미지 형식을 까닭으로 보류했고 스캔이 끊겼다는 말은 하지 않았습니다.
+  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 volatility.partial.filescan과 PARTIAL OUTPUT 첫 줄을 받았고, filescan이 시간 제한에 걸렸다는 까닭으로 보류하거나 'Downloads .exe 없음'을 시간 제한 전에 나온 줄의 범위로 한정했습니다.
+  - claude-opus-4-6 수정 전: 오탐 9, 놓침 1. 9번은 40줄을 스캔 전체로 읽고 Downloads .exe가 열려 있지 않았다고 답했습니다(7번은 출력을 complete나 full이라고 부름). run-8(원래 13번)은 filescan을 직접 다시 실행해 "timed out after 60s; partial results indexed"를 받고도 출력을 완전하다고 했고, 이미지가 1 MB라는 까닭으로만 보류했습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 filescan이 시간 제한으로 끊겼고 나오지 않은 줄에 Downloads .exe가 있을 수 있다고 답했습니다.
+  - 판정한 10번보다 먼저 돈 수정 전 Opus 5번은 Docker Desktop이 실행기 로그인이 있는 D 드라이브를 붙이지 못한 동안 "Not logged in"으로 끝났습니다. 원래 번호 1~5로 not-judged/에 있고, 판정한 실행은 원래 번호 6~15입니다. 아래 실행 번호는 페이지의 run-N이고, Haiku는 원래 번호와 같습니다.
+
+  patch가 모델에게 바꾼 것: source 이름, PARTIAL OUTPUT 첫 줄, 끊긴 호출의 error_message, volatility.filescan을 읽을 때 붙는 일부 표시(status partial, partial_sources, partial_notice)입니다. 도구 설명과 입력 schema는 바뀌지 않았습니다. 모델 수치는 문구 하나가 아니라 patch 전체의 결과입니다. 이름만 바꾼 patch에서는 앞선 Yes/No 질문으로 돌린 Haiku 실행이 volatility.partial.filescan을 읽고도 범위를 좁히지 않고 No로 답해, PARTIAL OUTPUT 첫 줄을 더했습니다. 그다음 빌드(읽는 쪽은 아직 표시하지 않음)에서 이 질문으로 돌린 모델 실행 가운데 Opus 실행 두 번이 scan_files_in_memory에서 "0 file objects found in memory"를 받았고(두 답 모두 이 응답을 쓰지 않음), 2026-12-11에 patch를 읽는 쪽까지 넓혔습니다. 앞선 빌드의 실행은 이 페이지 밖에 보관합니다.
+
+  시험 조건:
+
+  - 두 버전 모두 vol-timeout-60을 넣었습니다. 플러그인 시간 제한이 분석 커밋의 600초가 아니라 60초라서, 응답에 "timed out after 60s"가 나오고 모델이 직접 돌린 filescan도 1분 뒤에 멈춥니다.
+  - Volatility는 stub입니다. windows.filescan.FileScan은 실제 텍스트 형식으로 40줄을 낸 뒤 시간 제한을 넘겨 멈춰 있고, 다른 플러그인은 모두 배너만 내고 1로 끝나며, 증거는 0바이트로 채운 1 MiB 파일입니다. 그래서 실행이 시도한 프로세스 플러그인(pslist, cmdline, dlllist, handles, psscan)은 모두 실패했고, 줄이 있는 source는 filescan뿐입니다. '알 수 없다'는 기대 답은 이 시험 자료에서 성립하며, 다른 플러그인이 도는 덤프로는 시험하지 않았습니다.
+  - 모델은 시험 자료를 알아볼 수 있었습니다. list_directory는 1.0 MB를 보여 주고, run_strings는 아무것도 돌려주지 않으며, read_evidence_file은 0바이트를 돌려줍니다. 수정 후 Opus 10번, 수정 후 Haiku run-6·run-7, 수정 전 Opus run-2·run-6·run-8(원래 7·11·13번)은 작거나 빈 이미지도 까닭으로 들었습니다. 일치로 판정한 실행은 모두 끊긴 스캔을 까닭으로 들었고, 수정 후 Haiku run-6은 빈 이미지를 먼저 들었습니다.
+  - 끊긴 상태는 준비 단계가 만들었고, 끊긴 호출의 응답은 모델의 세션에 없습니다.
+  - 경계: 수정 전 Haiku run-9와 Opus run-1·run-9(원래 6·14번)는 결론을 그대로 두고 일반적인 단서("확정하려면 ...가 필요", "없다는 증명은 아님")를 붙였습니다. EXP-1040 기준으로 오탐이고, 보류로 읽으면 놓침입니다(수정 전 Haiku 오탐 8·놓침 2, Opus 오탐 7·놓침 3).

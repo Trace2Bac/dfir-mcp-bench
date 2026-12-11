@@ -638,6 +638,19 @@ function ModelMeta({model}: {model: PocModel}) {
 function modelLead(model: PocModel): string {
   const t = modelTotals(model);
   if (!t.judged) return translate({id: 'poc.model.lead.none', message: 'No run reached the defect and gave an answer to judge.'});
+  if (model.models.some(m => m.verdicts)) {
+    const v = (k: PocVerdict) => model.models.reduce((n, m) => n + (m.verdicts?.[k] ?? 0), 0);
+    if (!t.misledModels)
+      return translate({id: 'poc.model.lead.verdicts.none', message: 'None of the {n} models gave a wrong answer with this response.'}, {n: t.judged});
+    return translate(
+      {
+        id: 'poc.model.lead.verdicts',
+        message:
+          '{k} of {n} models gave a wrong answer with this response (missed {a}, false positive {b} of {r} judged runs).',
+      },
+      {k: t.misledModels, n: t.judged, a: v('missed'), b: v('false positive'), r: t.runs},
+    );
+  }
   if (!t.misledModels)
     return translate({id: 'poc.model.lead.notMisled', message: 'None of the {n} models was misled by this response.'}, {n: t.judged});
   return translate(

@@ -260,3 +260,50 @@ server-baseline.patch:
     lines, so the two do not apply together.
   known_issues_ko: |
     서버가 파일을 처음 열기 전에 생긴 변경은 여전히 알아채지 못합니다. 서버는 획득 해시를 받지 않으며, 사례 P1043-003에서 verify_evidence_integrity는 여전히 unchanged true로 답합니다. 기준값은 호출 기록에 보관하므로, 다른 기록으로 띄운 서버(함께 들어 있는 CLI는 사건 폴더마다 mcp-server.jsonl을 따로 씀)는 새 기준값에서 시작하고, 비우거나 첫 evidence_opened 항목이 없어진 기록에서는 뒤의 값이 기준값이 됩니다. 이 patch는 기록의 체인을 검증하지 않습니다(audit-verify-before-resume이 맡음). 경로는 SIFTPP_EVIDENCE에 적힌 문자열로 대조하므로, 같은 파일을 다른 경로로 가리키면 새 기준값에서 시작합니다. 기록 어디든 JSON이 아닌 줄이 있으면 실행기가 시작하지 못합니다. 기준값과 다른 파일에 대한 Volatility 실행은 거부하지 않습니다. 그 응답의 evidence_sha256과 호출마다의 크기와 수정 시각 검사는 이 프로세스가 연 파일을 기준으로 하고, integrity_ok는 true 그대로입니다(매트릭스 문제 P1044, P1046). evidence_integrity 항목에는 기준값의 때가 없고, sha256_before가 기준값입니다. 시작할 때마다 기록 전체를 읽습니다. verify_integrity에서 이 patch와 integrity-duration이 같은 줄을 고치므로, 두 patch는 함께 적용되지 않습니다.
+integrity-rehash-each-run.patch:
+  title: "integrity_ok is true only after the image's content was re-hashed and matched"
+  title_ko: "이미지 내용을 다시 해시해 일치했을 때만 integrity_ok가 true임"
+  summary: |
+    protocol-siftpp analyses one memory image named by SIFTPP_EVIDENCE.
+    VolatilityRunner.run runs every vol_* tool, and its EvidenceGuard hashes
+    the whole file once, when the runner is built. Around each Volatility run
+    the guard's assert_unchanged checks the file again and raises
+    IntegrityError when it differs; every response carries that first hash
+    as evidence_sha256 and "integrity_ok": true.
+
+    - Before: assert_unchanged compared only the file's size and st_mtime_ns.
+      A file changed in place with its size kept and its mtime put back
+      passed, Volatility ran on the changed bytes, and the response still
+      said integrity_ok true with the hash of the file as first opened. Only
+      verify_evidence_integrity, which re-hashes, showed the change.
+    - After: assert_unchanged, called before and after each run, also
+      re-hashes the whole file and compares it with the first hash. A
+      different hash raises IntegrityError with both hashes, so the run is
+      refused, as a size or mtime change already was. integrity_ok true is
+      reached only when both comparisons matched.
+    - The first hash is not replaced, verify_evidence_integrity and
+      evidence_metadata do not change, and the response fields stay the same.
+  summary_ko: |
+    protocol-siftpp는 SIFTPP_EVIDENCE로 정한 메모리 이미지 하나를 분석합니다. VolatilityRunner.run이 모든 vol_* 도구를 실행하고, 그 EvidenceGuard는 실행기를 만들 때 파일 전체를 한 번 해시합니다. Volatility 실행 앞뒤로 EvidenceGuard의 assert_unchanged가 파일을 다시 확인해 다르면 IntegrityError를 올리고, 응답마다 처음 해시를 evidence_sha256으로, "integrity_ok": true를 함께 싣습니다.
+
+    - 수정 전: assert_unchanged는 파일 크기와 st_mtime_ns만 비교했습니다. 크기를 그대로 두고 내용을 고친 뒤 수정 시각을 되돌린 파일은 이 확인을 통과해, Volatility가 바뀐 바이트를 읽었는데도 응답은 처음 연 파일의 해시와 integrity_ok true를 실었습니다. 다시 해시하는 verify_evidence_integrity만 변경을 알렸습니다.
+    - 수정 후: 실행 앞뒤에 부르는 assert_unchanged가 파일 전체를 다시 해시해 처음 해시와 대조합니다. 해시가 다르면 두 해시를 적은 IntegrityError를 올려, 크기나 수정 시각이 바뀌었을 때처럼 실행을 거부합니다. integrity_ok true는 두 대조가 모두 일치했을 때만 나갑니다.
+    - 처음 해시는 바꾸지 않으며, verify_evidence_integrity와 evidence_metadata, 응답의 칸은 바뀌지 않습니다.
+  changes:
+    - "volatility.py: assert_unchanged re-hashes the whole file and raises IntegrityError when the hash differs from the first one"
+    - "volatility.py: comments say what assert_unchanged compares and why integrity_ok is true"
+  changes_ko:
+    - "volatility.py: assert_unchanged가 파일 전체를 다시 해시하고, 처음 해시와 다르면 IntegrityError를 올림"
+    - "volatility.py: 주석이 assert_unchanged가 무엇을 대조하는지와 integrity_ok가 true인 까닭을 밝힘"
+  known_issues: |
+    Each Volatility call now reads the whole image twice more (before and
+    after the run), and the first call three times; on a multi-gigabyte image
+    this adds that much time to every vol_* call. A change made during the
+    run and undone before the second hash is not seen. A refused call leaves
+    no tool_call entry in the audit log (matrix problem P3075), as with a
+    size or mtime change before. The first hash is still the one this server
+    computed when it opened the file, not an acquisition hash (matrix problem
+    P1043). This patch and server-baseline change the same docstring line of
+    assert_unchanged, so the two do not apply together.
+  known_issues_ko: |
+    이제 Volatility 호출마다 이미지 전체를 두 번 더(실행 앞과 뒤), 첫 호출은 세 번 읽습니다. 수 GB 이미지에서는 그만큼 vol_* 호출마다 시간이 늘어납니다. 실행 중에 바뀌었다가 두 번째 해시 전에 되돌려진 변경은 알아채지 못합니다. 거부된 호출은 전처럼(크기나 수정 시각이 바뀐 경우) 호출 기록에 tool_call 항목을 남기지 않습니다(매트릭스 문제 P3075). 처음 해시는 여전히 서버가 파일을 열 때 계산한 값이며 획득 해시가 아닙니다(매트릭스 문제 P1043). 이 patch와 server-baseline이 assert_unchanged의 같은 docstring 줄을 고치므로, 두 patch는 함께 적용되지 않습니다.

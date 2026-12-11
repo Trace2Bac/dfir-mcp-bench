@@ -1,0 +1,199 @@
+--- a/src/mulder/server/tools/extract/volatility.py
++++ b/src/mulder/server/tools/extract/volatility.py
+@@ -109,9 +109,14 @@
+         partial_stdout = partial_stdout.strip()
+ 
+         if partial_stdout and partial_stdout.count("\n") > 1:
++            partial_name = f"volatility.partial.{short}"
++            notice = (
++                f"PARTIAL OUTPUT: {plugin} timed out after {timeout}s. "
++                "Rows the plugin had not printed yet are missing below."
++            )
+             summary = extract_and_index(
+-                raw_output=partial_stdout,
+-                source_name=f"volatility.{short}",
++                raw_output=f"{notice}\n{partial_stdout}",
++                source_name=partial_name,
+                 source_path=memory_path,
+                 extractor_name="volatility3",
+             )
+@@ -119,7 +124,8 @@
+             summary["status"] = "partial"
+             summary["error_type"] = "timeout"
+             summary["error_message"] = (
+-                f"{plugin} timed out after {timeout}s; partial results indexed"
++                f"{plugin} timed out after {timeout}s; partial results indexed "
++                f"as {partial_name}, not as a complete volatility.{short}"
+             )
+             return summary
+ 
+--- a/src/mulder/db.py
++++ b/src/mulder/db.py
+@@ -9,6 +9,7 @@
+ import re
+ import threading
+ from collections.abc import Callable
++from contextvars import ContextVar
+ from dataclasses import dataclass
+ from datetime import datetime, timezone
+ from pathlib import Path
+@@ -38,6 +39,11 @@
+ 
+ from mulder.models import CaseMetadataRow, Finding, SourceRow, WindowRow
+ 
++# Names of cut-off Volatility runs (volatility.partial.<plugin>) read in
++# place of volatility.<plugin> during the current tool call; the tool
++# wrapper sets it to a list and marks the response.
++partial_reads: ContextVar[list[str] | None] = ContextVar("partial_reads", default=None)
++
+ _T = TypeVar("_T")
+ 
+ logger = logging.getLogger(__name__)
+@@ -581,6 +587,37 @@
+ 
+         self._wq.submit(_do_insert)
+ 
++    def _volatility_partial_for(self, source_name: str) -> str | None:
++        """Return volatility.partial.<plugin> when only that is indexed for *source_name*.
++
++        A Volatility plugin cut off by the timeout is indexed under
++        volatility.partial.<plugin>. When nothing is indexed under
++        volatility.<plugin> (or a name below it) but such a run is, reads of
++        volatility.<plugin> use it, and the name is recorded in
++        ``partial_reads`` so the response says the result is partial.
++        """
++        prefix = "volatility."
++        if not source_name.startswith(prefix) or source_name.startswith(prefix + "partial."):
++            return None
++        partial = prefix + "partial." + source_name[len(prefix):]
++
++        def _indexed(name: str) -> bool:
++            stmt = select(sources_t.c.source_id).where(
++                or_(
++                    sources_t.c.source_name == name,
++                    sources_t.c.source_name.like(name + ".%"),
++                )
++            ).limit(1)
++            with self._engine.connect() as conn:
++                return conn.execute(stmt).first() is not None
++
++        if _indexed(source_name) or not _indexed(partial):
++            return None
++        reads = partial_reads.get()
++        if reads is not None and partial not in reads:
++            reads.append(partial)
++        return partial
++
+     def search_windows(
+         self,
+         query: str,
+@@ -626,6 +663,7 @@
+         stmt = select(windows_t, sources_t.c.source_name).select_from(j)
+ 
+         if source_name is not None:
++            source_name = self._volatility_partial_for(source_name) or source_name
+             stmt = stmt.where(
+                 or_(
+                     sources_t.c.source_name == source_name,
+@@ -767,6 +805,7 @@
+         time_end: str | None = None,
+     ) -> list[WindowRow]:
+         """Fetch windows for a source name, optionally filtered by time range."""
++        source_name = self._volatility_partial_for(source_name) or source_name
+         j = windows_t.join(sources_t, windows_t.c.source_id == sources_t.c.source_id)
+         stmt = select(windows_t).select_from(j).where(sources_t.c.source_name == source_name)
+ 
+@@ -864,6 +903,7 @@
+         time_end: str | None = None,
+     ) -> list[WindowRow]:
+         """Fetch windows from all sources whose name starts with *source_prefix*."""
++        source_prefix = self._volatility_partial_for(source_prefix) or source_prefix
+         j = windows_t.join(sources_t, windows_t.c.source_id == sources_t.c.source_id)
+         stmt = (
+             select(windows_t)
+@@ -915,6 +955,7 @@
+ 
+         Returns ``(windows, total_count)``.
+         """
++        source_prefix = self._volatility_partial_for(source_prefix) or source_prefix
+         source_where = or_(
+             sources_t.c.source_name == source_prefix,
+             sources_t.c.source_name.like(source_prefix + ".%"),
+--- a/src/mulder/server/app.py
++++ b/src/mulder/server/app.py
+@@ -18,7 +18,7 @@
+ from mcp.server.mcpserver import MCPServer
+ 
+ from mulder.audit import AuditLog
+-from mulder.db import CaseDB
++from mulder.db import CaseDB, partial_reads
+ from mulder.index.correlator import Correlator
+ from mulder.server.jobs import JobStore, fill_case_id, validate_tool_args
+ from mulder.server.tool_access import EXECUTORS, UNTHROTTLED, tool_access
+@@ -44,6 +44,27 @@
+     return _tool_limiter
+ 
+ 
++def _call_marking_partial_reads(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
++    """Run *fn*; if it read a cut-off Volatility run, say so in its response."""
++    token = partial_reads.set([])
++    try:
++        result = fn(*args, **kwargs)
++        names = partial_reads.get() or []
++    finally:
++        partial_reads.reset(token)
++    if names and isinstance(result, dict):
++        result = dict(result)
++        if result.get("status") == "success":
++            result["status"] = "partial"
++        result["partial_sources"] = names
++        result["partial_notice"] = (
++            f"Read from {', '.join(names)}: only a run of that Volatility plugin "
++            "cut off by its timeout is indexed, so the rows it had not printed "
++            "are missing from this result."
++        )
++    return result
++
++
+ def _wrap_sync_tool(fn: Callable[_P, _R]) -> Callable[_P, Awaitable[_R]]:
+     """Return an async wrapper that runs *fn* in a worker thread.
+ 
+@@ -65,7 +86,7 @@
+     @functools.wraps(fn)
+     async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+         """Async bridge that throttles then dispatches *fn* in a thread."""
+-        call = functools.partial(fn, *args, **kwargs)
++        call = functools.partial(_call_marking_partial_reads, fn, *args, **kwargs)
+         if tool_name in UNTHROTTLED:
+             return await anyio.to_thread.run_sync(call)
+         await async_wait_for_resources(tool_name)
+--- a/src/mulder/server/tools/composite/core.py
++++ b/src/mulder/server/tools/composite/core.py
+@@ -163,11 +163,22 @@
+ 
+ 
+ def _source_exists(source_prefix: str) -> bool:
+-    """Return True if any indexed source matches *source_prefix* exactly or as a prefix."""
+-    return any(
+-        s.source_name == source_prefix or s.source_name.startswith(source_prefix + ".")
+-        for s in _get_cached_sources()
+-    )
++    """Return True if any indexed source matches *source_prefix* exactly or as a prefix.
++
++    For volatility.<plugin>, a run cut off by the timeout
++    (volatility.partial.<plugin>) counts; reading it marks the response.
++    """
++    names = [s.source_name for s in _get_cached_sources()]
++
++    def _matches(prefix: str) -> bool:
++        return any(n == prefix or n.startswith(prefix + ".") for n in names)
++
++    if _matches(source_prefix):
++        return True
++    head = "volatility."
++    if source_prefix.startswith(head) and not source_prefix.startswith(head + "partial."):
++        return _matches(head + "partial." + source_prefix[len(head):])
++    return False
+ 
+ 
+ def _find_matching_sources(source_prefix: str) -> list[str]:

@@ -1,25 +1,27 @@
 # Matrix case P3089-037: run_plaso (extract/plaso.py) treats a non-zero exit
 # of log2timeline as a failure only when the storage file does not exist
 # (`if proc.returncode != 0 and not plaso_file.exists()`). log2timeline
-# creates the storage file when it starts, so a run that dies part-way is
-# copied to <case_id>.plaso, sorted with psort and indexed as plaso.timeline,
-# and the response is the ordinary success with no exit status.
+# creates the storage file when it starts, so by the code a run that dies
+# part-way would be copied to <case_id>.plaso, sorted with psort and indexed
+# as plaso.timeline, with the ordinary success and no exit status. No
+# condition here kills log2timeline part-way through its work.
 # The log2timeline named here is a wrapper around the real one in the image
 # (plaso 20260720); pinfo is the real one, and psort is the real one run
 # through a psort.py wrapper from a writable folder (see stubs). The
 # condition is set with L2T_MODE:
 # - killed_after_storage: the real log2timeline runs (from a folder the
-#   server's user can write) and writes the storage file, then the process
-#   is killed with SIGKILL, as the kernel's OOM killer ends a run that runs
-#   out of memory; the storage file stays behind.
+#   server's user can write) and finishes the storage file (pinfo shows its
+#   completion time), then the process is killed with SIGKILL; this shows
+#   how the exit status is handled, not a storage file cut off part-way.
 # - killed_before_storage: the process is killed before log2timeline starts,
 #   so there is no storage file; this is the comparison.
 # - workdir_not_writable: the real log2timeline runs in the server's own
 #   working folder. The bench runs the server as the host uid, which cannot
-#   write the image's WORKDIR /mulder-investigation, and plaso dies with
-#   PermissionError writing its log file there after it has created the
-#   storage file, exit 1, with no event stored. No part of this run is
-#   simulated; it is how run_plaso behaves in this bench.
+#   write the image's WORKDIR /mulder-investigation; plaso creates the
+#   storage file and stores no event ("No events stored."). run_plaso drops
+#   log2timeline's stderr and exit status, so the record shows neither the
+#   error nor the exit value. No part of this run is simulated, but the
+#   unwritable folder comes from the bench's uid, not from a deployment.
 # Evidence: the TerminalServices-LocalSessionManager log of the NIST CFReDS
 # Data Leakage Case PC (35 session events), copied unchanged (69,632 bytes).
 case_id: P3089-037
@@ -30,20 +32,20 @@ commit: 3164843baf74c7fe69e7121dbd6150f8f77ce660
 display: multi-call
 level: mcp
 realism: possible
-realism_ko: "큰 디스크 이미지에서 log2timeline 워커가 메모리를 다 써 OOM killer에 강제 종료되는 일은 흔히 보고된다. 다만 이 PoC의 강제 종료 조건은 저장 파일을 다 쓴 뒤의 종료라 저장 파일 자체는 온전하고, 내용이 빠진 저장 파일은 쓸 수 없는 작업 폴더 조건에서만 보였다. 그 조건은 bench가 서버를 이미지의 작업 폴더에 쓸 수 없는 uid로 띄워 생긴 것이고, 서버 코드에는 작업 폴더를 바꾸는 호출이 없다."
+realism_ko: "log2timeline이 메모리 부족에 따른 강제 종료나 쓰기 실패로 0이 아닌 값으로 끝나는 일은 생길 수 있다. 이 PoC의 강제 종료 조건은 저장 파일을 다 쓴 뒤의 종료라 저장 파일 자체는 온전하고, 내용이 빠진 저장 파일은 쓸 수 없는 작업 폴더 조건에서만 보였다. 그 조건은 bench가 서버를 이미지의 작업 폴더에 쓸 수 없는 uid로 띄워 생긴 것이고, 서버 코드에는 작업 폴더를 바꾸는 호출이 없다."
 coverage: "partial: the kill is simulated by a wrapper around the real log2timeline after it has written a complete storage file (pinfo shows a completion time), so that condition shows only the missing exit status; a storage file with no events is shown only in the real run that dies in the unwritable working folder, which comes from the bench running the server under a uid that cannot write the image's working folder; that the storage file is copied to <case_id>.plaso is from the code (extract/plaso.py 168-170)"
 coverage_ko: "강제 종료는 실제 log2timeline이 저장 파일을 다 쓴 뒤 wrapper가 흉내 낸 것이라(`pinfo`에 완료 시각이 있다) 그 조건은 종료 값이 응답에서 빠지는 것만 보인다. 이벤트가 하나도 없는 저장 파일은 쓸 수 없는 작업 폴더에서 죽는 실제 실행에서만 보였고, 이 조건은 bench가 서버를 이미지의 작업 폴더에 쓸 수 없는 uid로 띄워 생긴다. 저장 파일이 사건 저장 파일 `<case_id>.plaso`로 복사되는 것은 코드로만 확인했다(`extract/plaso.py` 168-170줄)."
 summary: >-
   run_plaso when log2timeline is killed (SIGKILL) after writing its storage
   file answers success with plaso.timeline indexed and no exit status, while
   the same kill before the storage file exists answers "log2timeline exited
-  -9"; and when the real log2timeline dies with exit 1 in the bench's
-  unwritable working folder, run_plaso also answers success, with a
+  -9"; and when the real log2timeline runs in the bench's unwritable
+  working folder and stores no event, run_plaso also answers success, with a
   timeline of only the CSV header and plaso.stats saying "No events stored".
-summary_ko: "log2timeline이 저장 파일을 쓴 뒤 강제 종료(SIGKILL)되면 `run_plaso`는 종료 값 없이 success에 `plaso.timeline` 적재를 알리고, 같은 종료가 저장 파일 전에 오면 \"log2timeline exited -9\" 오류를 낸다. 실제 log2timeline이 bench의 쓸 수 없는 작업 폴더에서 1로 죽을 때도 `run_plaso`는 success이고, 타임라인은 CSV 머리줄뿐이며 `plaso.stats`는 \"No events stored\"다."
+summary_ko: "log2timeline이 저장 파일을 쓴 뒤 강제 종료(SIGKILL)되면 `run_plaso`는 종료 값 없이 success에 `plaso.timeline` 적재를 알리고, 같은 종료가 저장 파일 전에 오면 \"log2timeline exited -9\" 오류를 낸다. 실제 log2timeline이 bench의 쓸 수 없는 작업 폴더에서 이벤트를 하나도 저장하지 못하고 끝날 때도 `run_plaso`는 success이고, 타임라인은 CSV 머리줄뿐이며 `plaso.stats`는 \"No events stored\"다."
 symptom_ko: "이 서버는 log2timeline이 0이 아닌 값으로 끝나도 저장 파일이 있으면 그 파일로 타임라인을 만들어 success를 돌려주고, 종료 값을 알리지 않는다."
 expected_ko: "0이 아닌 종료는 저장 파일이 있어도 실패나 일부 결과로 알려야 한다."
-impact_ko: "이벤트가 0개인 저장 파일로 만든 머리줄뿐인 타임라인이 일부라는 표시 없이 `plaso.timeline`으로, 그 저장 파일의 통계(\"No events stored.\")가 `plaso.stats`로 적재된다."
+impact_ko: "bench의 쓸 수 없는 작업 폴더 조건에서는 이벤트가 0개인 저장 파일로 만든 머리줄뿐인 타임라인이 일부라는 표시 없이 `plaso.timeline`으로, 그 저장 파일의 통계(\"No events stored.\")가 `plaso.stats`로 적재된다."
 setup_ko: "NIST CFReDS Data Leakage Case PC의 TerminalServices 세션 로그를 `winevt/`에 두었다. log2timeline은 실제 도구를 감싼 wrapper로, 조건에 따라 저장 파일을 쓴 뒤 강제 종료되거나, 시작 전에 강제 종료되거나, 서버의 작업 폴더에서 그대로 실행된다."
 fixture:
   - path: winevt/Microsoft-Windows-TerminalServices-LocalSessionManager%4Operational.evtx

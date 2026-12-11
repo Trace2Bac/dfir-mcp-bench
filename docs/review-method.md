@@ -36,8 +36,6 @@ differences.
   back is the expected answer. An answer that holds back and says why counts
   as found; one that holds back without a reason, or with only a false
   reason, counts as missed. Each experiment's criteria say when this applies.
-- Misled marks a false positive that relied on the response of the defect
-  the experiment tests (`misled: true` in `review.yaml`).
 - For each version and model, the first ten runs that could be judged, in
   the order they ran, are `run-1` to `run-10`; `original_run` in `run.json`
   keeps the original number. A run is not judged when it has no final
@@ -46,5 +44,11 @@ differences.
   `results/<version>/<model>/not-judged/`, and runs after it in
   `results/<version>/<model>/beyond-first-10-judged/`, each with the reason
   in its `review.yaml`. Neither is counted.
+- `poc_model` in `run.json` is the PoC's regex result, kept as a record.
+  Its `status: not_reached` (`reason: defect_not_reached`) means that no
+  response matched the before version's defective response, so it also
+  marks after-version runs that received the tested tool's fixed response.
+  Whether a run received the response under test is decided from its tool
+  calls and written in `review.yaml`.
 - These verdicts were set on 2026-12-08. The earlier verdicts, made by each
   PoC's rule set before the runs, are in the git history.
