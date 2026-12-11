@@ -54,6 +54,8 @@
 #   ./bench.sh poc-all <server> [--no-model] [--models a,b]
 #                                                     every PoC of a server, one after another
 #   ./bench.sh poc-summary                            reproduced / not reproduced / failed per server and problem
+#   ./bench.sh problem-names <matrix path>            copy the problem names the site's PoC list shows from the
+#                                                     matrix (problems/_data/ch*/problems.csv) into web/src/data/problems.json
 #
 # Model settings come from .env (copy .env.example); variables set on the
 # command line take precedence. Results go to
@@ -955,6 +957,9 @@ poc-all)
     ;;
 poc-summary)
     in_tools env PYTHONPATH=runner python3 -m bench poc-summary pocs
+    ;;
+problem-names)
+    python3 runner/bench/problem_names.py "${1:?matrix path}"
     ;;
 *) usage ;;
 esac
