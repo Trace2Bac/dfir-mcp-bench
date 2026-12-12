@@ -2,14 +2,14 @@ import Link from '@docusaurus/Link';
 import {translate} from '@docusaurus/Translate';
 import type {PatchData} from '../../../plugins/bench-data';
 
-// Where a change stands: a patch here only, a pull request still open, or
-// merged into the upstream server.
+// Where a change stands upstream: a pull request still open, or merged into
+// the upstream server. A patch kept only here has no status (empty).
 export function patchStatus(p: Pick<PatchData, 'kind' | 'upstream'>): string {
   const u = p.upstream;
   if (u?.status === 'merged')
     return translate({id: 'patches.status.merged', message: 'merged upstream'});
   if (u?.pr) return translate({id: 'patches.status.proposed', message: 'pull request open'});
-  return translate({id: 'patches.status.patch', message: 'patch here only'});
+  return '';
 }
 
 // Links to the pull request, the issue and the merge commit, when known.

@@ -11,6 +11,8 @@ import {PocDetail} from '../components/PocPage';
 import {realismText} from '../components/PocPage/links';
 import {plain} from '../components/RichText';
 import poc from '../components/PocPage/styles.module.css';
+import {SortTh, sortRows, useSort, type SortKeys} from '../components/ListSort';
+import SideDrawer from '../components/SideDrawer';
 import problemNames from '../data/problems.json';
 
 // PoCs: filters on top, the cases on the left (chapter, problem, case order),
@@ -25,6 +27,15 @@ const caseOrder = (a: PocSummary, b: PocSummary) =>
   a.caseId.localeCompare(b.caseId, 'en', {numeric: true}) ||
   a.server.localeCompare(b.server);
 
+const SORT_KEYS: SortKeys<PocSummary> = {
+  case: p => p.caseId,
+  problem: p => p.problem,
+  summary: p => p.summary,
+  // Most likely first.
+  realism: p => ({common: 0, possible: 1, rare: 2})[p.realism] ?? 3,
+  model: p => (p.model ? p.model.misled / Math.max(1, p.model.judged) : -1),
+};
+
 const loaded = new Map<string, PocData>();
 function loadPoc(caseId: string): Promise<PocData> {
   const hit = loaded.get(caseId);
@@ -35,18 +46,6 @@ function loadPoc(caseId: string): Promise<PocData> {
   });
 }
 
-// Wide screens show the list and the case side by side (the CSS uses the same width).
-function useWide(): boolean {
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    const q = window.matchMedia('(min-width: 997px)');
-    const on = () => setWide(q.matches);
-    on();
-    q.addEventListener('change', on);
-    return () => q.removeEventListener('change', on);
-  }, []);
-  return wide;
-}
 
 function Detail({caseId}: {caseId: string}) {
   const [data, setData] = useState<PocData | null>(loaded.get(caseId) ?? null);
@@ -106,7 +105,6 @@ export default function Pocs() {
   const history = useHistory();
   const location = useLocation();
   const isBrowser = useIsBrowser();
-  const wide = useWide();
   const [f, setF] = useState<Filters>(NO_FILTERS);
   const set = (k: keyof Filters) => (v: string) =>
     setF(old => ({...old, [k]: v, ...(k === 'chapter' && v && chapterOf(old.problem) !== v ? {problem: ''} : {})}));
@@ -127,15 +125,16 @@ export default function Pocs() {
       (!f.model || (f.model === 'yes') === Boolean(p.model)) &&
       (!q || p.caseId.toLowerCase().includes(q) || p.summary.toLowerCase().includes(q)),
   );
-  const shown = f.server ? unserved.filter(p => p.server === f.server) : unserved;
+  const [sort, onSort] = useSort();
+  const shown = sortRows(f.server ? unserved.filter(p => p.server === f.server) : unserved, sort, SORT_KEYS);
   const filtered = shown.length !== all.length;
 
-  // The case in the URL; on a wide screen with none, the first one shown.
+  // The open item is in the URL; it shows in the side panel.
   // A renamed case's old ID shows the case under its new ID.
   const asked = isBrowser ? new URLSearchParams(location.search).get('case') : null;
   const fromUrl = asked ? (caseRenames[asked] ?? asked) : null;
   const selected = fromUrl && all.some(p => p.caseId === fromUrl) ? fromUrl : null;
-  const current = selected ?? (wide ? (shown[0]?.caseId ?? null) : null);
+  const current = selected;
 
   // The keyboard cursor in the list; Enter opens the case under it.
   const [cursor, setCursor] = useState(-1);
@@ -144,29 +143,18 @@ export default function Pocs() {
   }, [current, shown.length, f]);
   const rows = useRef<(HTMLTableRowElement | null)[]>([]);
   const list = useRef<HTMLDivElement>(null);
-  // Keep the cursor row in view inside the list only; the page itself never moves.
+  // Keep the cursor row in view.
   useEffect(() => {
-    const row = rows.current[cursor];
-    const box = list.current;
-    if (!row || !box || box.scrollHeight <= box.clientHeight) return;
-    const r = row.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const head = box.querySelector('thead')?.offsetHeight ?? 0;
-    if (r.bottom < b.top || r.top > b.bottom) box.scrollTop += r.top - b.top - (b.height - r.height) / 2;
-    else if (r.top < b.top + head) box.scrollTop -= b.top + head - r.top;
-    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+    rows.current[cursor]?.scrollIntoView({block: 'nearest'});
   }, [cursor]);
 
-  const pane = useRef<HTMLDivElement>(null);
   const pushed = useRef(false);
   const open = (caseId: string) => {
     if (caseId === selected) return;
     pushed.current = true;
     history.push({pathname: location.pathname, search: `?case=${caseId}`});
-    pane.current?.scrollTo({top: 0});
-    if (!wide) window.scrollTo({top: 0});
   };
-  const backToList = () => {
+  const close = () => {
     if (pushed.current) history.goBack();
     else history.replace({pathname: location.pathname, search: ''});
   };
@@ -183,10 +171,6 @@ export default function Pocs() {
     }
   };
 
-  // One chip per server with cases under the other filters; a click filters by it.
-  const serverCounts = servers
-    .map(s => [s, unserved.filter(p => p.server === s).length] as const)
-    .filter(([s, n]) => n > 0 || s === f.server);
 
   const modelText = (m: NonNullable<PocSummary['model']>) =>
     translate({id: 'pocs.model', message: '{k}/{n} models'}, {k: m.misled, n: m.judged});
@@ -202,13 +186,21 @@ export default function Pocs() {
         </h1>
         <p className={poc.intro}>
           <Translate id="pocs.intro">
-            Each PoC takes one case from dfir-mcp-matrix and makes it happen on the real server: it writes small evidence
-            files, calls the server's tools over MCP with no model, and checks the responses against the pass criteria.
-            Only reproduced cases are listed. Some PoCs also give the defective response to several models and check
-            whether it misleads them.
+            Matrix cases reproduced on the real servers. Only reproduced cases are listed.
           </Translate>
         </p>
         <div className={poc.filters}>
+          <label className={poc.filter}>
+            {translate({id: 'pocs.col.server', message: 'Server'})}
+            <select value={f.server} onChange={e => set('server')(e.target.value)}>
+              <option value="">{translate({id: 'pocs.filter.all', message: 'All'})}</option>
+              {servers.map(s => (
+                <option key={s} value={s}>
+                  {s} ({unserved.filter(p => p.server === s).length})
+                </option>
+              ))}
+            </select>
+          </label>
           <Select
             label={translate({id: 'pocs.filter.chapter', message: 'Chapter'})}
             value={f.chapter}
@@ -248,25 +240,6 @@ export default function Pocs() {
             />
           </label>
         </div>
-        <div className={poc.serverChips} role="group" aria-label={translate({id: 'pocs.col.server', message: 'Server'})}>
-          <button
-            type="button"
-            className={clsx(poc.serverChip, !f.server && poc.serverChipOn)}
-            aria-pressed={!f.server}
-            onClick={() => set('server')('')}>
-            <Translate id="pocs.filter.allServers">All servers</Translate> <span>{unserved.length}</span>
-          </button>
-          {serverCounts.map(([s, n]) => (
-            <button
-              key={s}
-              type="button"
-              className={clsx(poc.serverChip, f.server === s && poc.serverChipOn)}
-              aria-pressed={f.server === s}
-              onClick={() => set('server')(f.server === s ? '' : s)}>
-              {s} <span>{n}</span>
-            </button>
-          ))}
-        </div>
         <p className={poc.counts}>
           {filtered
             ? translate({id: 'pocs.count.shown', message: '{n} of {total} shown'}, {n: shown.length, total: all.length})
@@ -279,7 +252,7 @@ export default function Pocs() {
             </button>
           )}
         </p>
-        <div className={clsx(poc.columns, selected && poc.showDetail)}>
+        <div className={poc.tableBox}>
           <div
             id="poc-list"
             ref={list}
@@ -292,21 +265,21 @@ export default function Pocs() {
             <table className={poc.caseTable}>
               <thead>
                 <tr>
-                  <th className={poc.colId}>
+                  <SortTh k="case" sort={sort} onSort={onSort} className={poc.colId}>
                     <Translate id="pocs.col.case">Case</Translate>
-                  </th>
-                  <th className={poc.colProblem}>
+                  </SortTh>
+                  <SortTh k="problem" sort={sort} onSort={onSort} className={poc.colProblem}>
                     <Translate id="pocs.col.problem">Problem</Translate>
-                  </th>
-                  <th>
+                  </SortTh>
+                  <SortTh k="summary" sort={sort} onSort={onSort}>
                     <Translate id="pocs.col.summary">Summary</Translate>
-                  </th>
-                  <th className={poc.colRealism}>
+                  </SortTh>
+                  <SortTh k="realism" sort={sort} onSort={onSort} className={poc.colRealism}>
                     <Translate id="pocs.col.realism">Realism</Translate>
-                  </th>
-                  <th className={poc.colModel}>
+                  </SortTh>
+                  <SortTh k="model" sort={sort} onSort={onSort} className={poc.colModel}>
                     <Translate id="pocs.col.model">Model impact</Translate>
-                  </th>
+                  </SortTh>
                 </tr>
               </thead>
               <tbody>
@@ -375,21 +348,12 @@ export default function Pocs() {
               <p className={poc.empty}>{translate({id: 'pocs.none', message: 'No case matches the filters.'})}</p>
             )}
           </div>
-          <div className={poc.pane} ref={pane}>
-            {selected && (
-              <button type="button" className={poc.backButton} onClick={backToList}>
-                ← <Translate id="pocs.back">Back to the list</Translate>
-              </button>
-            )}
-            {current ? (
-              <Detail caseId={current} />
-            ) : (
-              <p className={poc.paneHint}>
-                {translate({id: 'pocs.pick', message: 'Pick a case from the list.'})}
-              </p>
-            )}
-          </div>
         </div>
+        {selected && (
+          <SideDrawer title={`${selected} · ${all.find(p => p.caseId === selected)?.server ?? ''}`} openUrl={`/pocs/${selected}`} onClose={close}>
+            <Detail caseId={selected} />
+          </SideDrawer>
+        )}
       </main>
     </Layout>
   );

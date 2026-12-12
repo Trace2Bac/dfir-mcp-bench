@@ -83,18 +83,13 @@ function DiffFileBlock({file, added, removed}: {file: DiffFile; added: number; r
   );
 }
 
-export default function PatchPage({data}: {data: PatchData}) {
+// `as` is the title's heading; the list page has its own h1.
+export function PatchDetail({data, as: Title = 'h1'}: {data: PatchData; as?: 'h1' | 'h2'}) {
   return (
-    <Layout title={data.name} description={data.title}>
-      <main className={styles.main}>
-        <div className={styles.crumb}>
-          <Link to="/patches">
-            <Translate id="patches.title">Patches</Translate>
-          </Link>{' '}
-          / <code>{data.name}</code>
-        </div>
-        <h1>{data.title}</h1>
-        <div className={styles.overview}>
+    <>
+      <Title>{data.title}</Title>
+      <div className={styles.overview}>
+        {patchStatus(data) && (
           <div className={styles.overviewRow}>
             <span>
               <Translate id="patchPage.status">Status</Translate>
@@ -109,107 +104,127 @@ export default function PatchPage({data}: {data: PatchData}) {
               )}
             </p>
           </div>
-          <div className={styles.overviewRow}>
-            <span>
-              <Translate id="patchPage.change">Change</Translate>
-            </span>
-            {data.summary ? <RichText text={data.summary} /> : <p>—</p>}
-          </div>
-          {data.changes.length > 0 && (
-            <div className={styles.overviewRow}>
-              <span>
-                <Translate id="patchPage.changes">Changes</Translate>
-              </span>
-              <ul className={diffStyles.changes}>
-                {data.changes.map(c => (
-                  <li key={c}>{c}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {data.knownIssues && (
-            <div className={styles.overviewRow}>
-              <span>
-                <Translate id="patchPage.knownIssues">Known issues</Translate>
-              </span>
-              <p>{data.knownIssues}</p>
-            </div>
-          )}
-          <div className={styles.overviewRow}>
-            <span>
-              <Translate id="patchPage.variants">Variants</Translate>
-            </span>
-            <p>
-              {data.variants.length
-                ? data.variants.map(v => (
-                    <code key={v} className={styles.link}>
-                      {v}
-                    </code>
-                  ))
-                : '—'}
-            </p>
-          </div>
+        )}
+        <div className={styles.overviewRow}>
+          <span>
+            <Translate id="patchPage.change">Change</Translate>
+          </span>
+          {data.summary ? <RichText text={data.summary} /> : <p>—</p>}
         </div>
+        {data.changes.length > 0 && (
+          <div className={styles.overviewRow}>
+            <span>
+              <Translate id="patchPage.changes">Changes</Translate>
+            </span>
+            <ul className={diffStyles.changes}>
+              {data.changes.map(c => (
+                <li key={c}>{c}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {data.knownIssues && (
+          <div className={styles.overviewRow}>
+            <span>
+              <Translate id="patchPage.knownIssues">Known issues</Translate>
+            </span>
+            <p>{data.knownIssues}</p>
+          </div>
+        )}
+        <div className={styles.overviewRow}>
+          <span>
+            <Translate id="patchPage.variants">Variants</Translate>
+          </span>
+          <p>
+            {data.variants.length
+              ? data.variants.map(v => (
+                  <code key={v} className={styles.link}>
+                    {v}
+                  </code>
+                ))
+              : '—'}
+          </p>
+        </div>
+      </div>
 
-        <Section
-          title={translate({id: 'patchPage.experiments', message: 'Experiments that use it'})}
-          note={
-            data.kind === 'patch'
-              ? translate({
-                  id: 'patchPage.experiments.note',
-                  message: 'A variant applies its patches in order, each on top of the ones before it.',
-                })
-              : translate({
-                  id: 'patchPage.experiments.noteUpstream',
-                  message: 'Experiments whose variants are built on a commit that includes this change.',
-                })
-          }>
-          {data.experiments.length === 0 ? (
-            <p className={styles.small}>
-              <Translate id="patchPage.noExperiments">No experiment uses this change.</Translate>
-            </p>
-          ) : (
-            <table className={styles.table}>
-              <tbody>
-                {data.experiments.map(e => (
-                  <tr key={e.id}>
-                    <td>
-                      <code>{e.code}</code>
-                    </td>
-                    <td>
-                      <Link to={`/experiments/${e.id}`}>{e.title}</Link>
-                    </td>
-                    <td className={styles.small}>{e.labels.join(', ')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Section>
+      <Section
+        title={translate({id: 'patchPage.experiments', message: 'Experiments that use it'})}
+        note={
+          data.kind === 'patch'
+            ? translate({
+                id: 'patchPage.experiments.note',
+                message: 'A variant applies its patches in order, each on top of the ones before it.',
+              })
+            : translate({
+                id: 'patchPage.experiments.noteUpstream',
+                message: 'Experiments whose variants are built on a commit that includes this change.',
+              })
+        }>
+        {data.experiments.length === 0 ? (
+          <p className={styles.small}>
+            <Translate id="patchPage.noExperiments">No experiment uses this change.</Translate>
+          </p>
+        ) : (
+          <table className={styles.table}>
+            <tbody>
+              {data.experiments.map(e => (
+                <tr key={e.id}>
+                  <td>
+                    <code>{e.code}</code>
+                  </td>
+                  <td>
+                    <Link to={`/experiments/${e.id}`}>{e.title}</Link>
+                  </td>
+                  <td className={styles.small}>{e.labels.join(', ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Section>
 
-        <Section
-          title={translate({id: 'patchPage.files', message: 'Files'})}
-          note={
-            data.kind === 'patch'
-              ? translate({
-                  id: 'patchPage.files.note',
-                  message:
-                    'Open a file to see its changes, against the server at the commit the variant names after the patches listed before this one.',
-                })
-              : translate({
-                  id: 'patchPage.files.noteUpstream',
-                  message: 'Open a file to see its changes: the pull request as merged, tests included.',
-                })
-          }>
-          {splitDiff(data.diff).map((file, i) => (
-            <DiffFileBlock
-              key={file.path}
-              file={file}
-              added={data.files[i]?.added ?? 0}
-              removed={data.files[i]?.removed ?? 0}
-            />
-          ))}
-        </Section>
+      <Section
+        title={translate({id: 'patchPage.files', message: 'Files'})}
+        note={
+          data.kind === 'patch'
+            ? translate({
+                id: 'patchPage.files.note',
+                message:
+                  'Open a file to see its changes, against the server at the commit the variant names after the patches listed before this one.',
+              })
+            : translate({
+                id: 'patchPage.files.noteUpstream',
+                message: 'Open a file to see its changes: the pull request as merged, tests included.',
+              })
+        }>
+        {splitDiff(data.diff).map((file, i) => (
+          <DiffFileBlock
+            key={file.path}
+            file={file}
+            added={data.files[i]?.added ?? 0}
+            removed={data.files[i]?.removed ?? 0}
+          />
+        ))}
+      </Section>
+    </>
+  );
+}
+
+// /patches/<server>/<name>: experiments link here.
+export default function PatchPage({data}: {data: PatchData}) {
+  return (
+    <Layout title={data.name} description={data.title}>
+      <main className={styles.main}>
+        <div className={styles.crumb}>
+          <Link to="/patches">
+            <Translate id="patches.title">Patches</Translate>
+          </Link>{' '}
+          / <code>{data.name}</code> ·{' '}
+          <Link to={`/patches?patch=${data.slug}`}>
+            <Translate id="poc.inList">Show in the list</Translate>
+          </Link>
+        </div>
+        <PatchDetail data={data} />
       </main>
     </Layout>
   );

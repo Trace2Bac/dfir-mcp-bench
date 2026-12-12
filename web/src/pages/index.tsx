@@ -10,6 +10,8 @@ import {usePluginData} from '@docusaurus/useGlobalData';
 import type {ExperimentData, ExperimentSummary} from '../../plugins/bench-data';
 import {ExperimentDetail} from '../components/ExperimentPage';
 import poc from '../components/PocPage/styles.module.css';
+import {SortTh, sortRows, useSort, type SortKeys} from '../components/ListSort';
+import SideDrawer from '../components/SideDrawer';
 import problemNames from '../data/problems.json';
 
 // Home: the verifications, laid out like the PoC list. Filters on top, the
@@ -28,6 +30,13 @@ function modelName(id: string): string {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : id;
 }
 
+const SORT_KEYS: SortKeys<ExperimentSummary> = {
+  number: e => e.number,
+  problem: e => e.problem || `~${e.caseName}`,
+  title: e => e.title,
+  model: e => e.models.length,
+};
+
 const loaded = new Map<string, ExperimentData>();
 function loadExperiment(id: string): Promise<ExperimentData> {
   const hit = loaded.get(id);
@@ -38,18 +47,6 @@ function loadExperiment(id: string): Promise<ExperimentData> {
   });
 }
 
-// Wide screens show the list and the verification side by side (the CSS uses the same width).
-function useWide(): boolean {
-  const [wide, setWide] = useState(false);
-  useEffect(() => {
-    const q = window.matchMedia('(min-width: 997px)');
-    const on = () => setWide(q.matches);
-    on();
-    q.addEventListener('change', on);
-    return () => q.removeEventListener('change', on);
-  }, []);
-  return wide;
-}
 
 function Detail({id}: {id: string}) {
   const [data, setData] = useState<ExperimentData | null>(loaded.get(id) ?? null);
@@ -109,7 +106,6 @@ export default function Home() {
   const history = useHistory();
   const location = useLocation();
   const isBrowser = useIsBrowser();
-  const wide = useWide();
   const [f, setF] = useState<Filters>(NO_FILTERS);
   const set = (k: keyof Filters) => (v: string) =>
     setF(old => ({...old, [k]: v, ...(k === 'chapter' && v && old.problem.slice(1, 2) !== v ? {problem: ''} : {})}));
@@ -130,13 +126,14 @@ export default function Home() {
       (!f.model || (f.model === 'yes') === e.models.length > 0) &&
       (!q || `${e.code} ${e.title} ${e.caseName}`.toLowerCase().includes(q)),
   );
-  const shown = f.server ? unserved.filter(e => e.server === f.server) : unserved;
+  const [sort, onSort] = useSort();
+  const shown = sortRows(f.server ? unserved.filter(e => e.server === f.server) : unserved, sort, SORT_KEYS);
   const filtered = shown.length !== all.length;
 
-  // The verification in the URL; on a wide screen with none, the first one shown.
+  // The open item is in the URL; it shows in the side panel.
   const asked = isBrowser ? new URLSearchParams(location.search).get('exp') : null;
   const selected = asked && all.some(e => e.id === asked) ? asked : null;
-  const current = selected ?? (wide ? (shown[0]?.id ?? null) : null);
+  const current = selected;
 
   // The keyboard cursor in the list; Enter opens the verification under it.
   const [cursor, setCursor] = useState(-1);
@@ -145,29 +142,18 @@ export default function Home() {
   }, [current, shown.length, f]);
   const rows = useRef<(HTMLTableRowElement | null)[]>([]);
   const list = useRef<HTMLDivElement>(null);
-  // Keep the cursor row in view inside the list only; the page itself never moves.
+  // Keep the cursor row in view.
   useEffect(() => {
-    const row = rows.current[cursor];
-    const box = list.current;
-    if (!row || !box || box.scrollHeight <= box.clientHeight) return;
-    const r = row.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const head = box.querySelector('thead')?.offsetHeight ?? 0;
-    if (r.bottom < b.top || r.top > b.bottom) box.scrollTop += r.top - b.top - (b.height - r.height) / 2;
-    else if (r.top < b.top + head) box.scrollTop -= b.top + head - r.top;
-    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+    rows.current[cursor]?.scrollIntoView({block: 'nearest'});
   }, [cursor]);
 
-  const pane = useRef<HTMLDivElement>(null);
   const pushed = useRef(false);
   const open = (id: string) => {
     if (id === selected) return;
     pushed.current = true;
     history.push({pathname: location.pathname, search: `?exp=${id}`});
-    pane.current?.scrollTo({top: 0});
-    if (!wide) window.scrollTo({top: 0});
   };
-  const backToList = () => {
+  const close = () => {
     if (pushed.current) history.goBack();
     else history.replace({pathname: location.pathname, search: ''});
   };
@@ -184,10 +170,6 @@ export default function Home() {
     }
   };
 
-  // One chip per server with verifications under the other filters; a click filters by it.
-  const serverCounts = servers
-    .map(s => [s, unserved.filter(e => e.server === s).length] as const)
-    .filter(([s, n]) => n > 0 || s === f.server);
 
   return (
     <Layout
@@ -208,12 +190,21 @@ export default function Home() {
                 </Link>
               ),
             }}>
-            {
-              'Each verification runs the same case on a server before and after a change and compares what came back. Most take a reproduced PoC and test a patch for its defect; some also ask models the PoC question on each version. The scenario experiments ask several questions of one case; their cases are in {link}.'
-            }
+            {'The same case run on a server before and after a change, and the results compared. The cases of the scenario experiments are in {link}.'}
           </Translate>
         </p>
         <div className={poc.filters}>
+          <label className={poc.filter}>
+            {translate({id: 'pocs.col.server', message: 'Server'})}
+            <select value={f.server} onChange={e => set('server')(e.target.value)}>
+              <option value="">{translate({id: 'pocs.filter.all', message: 'All'})}</option>
+              {servers.map(s => (
+                <option key={s} value={s}>
+                  {s} ({unserved.filter(e => e.server === s).length})
+                </option>
+              ))}
+            </select>
+          </label>
           <Select
             label={translate({id: 'pocs.filter.chapter', message: 'Chapter'})}
             value={f.chapter}
@@ -252,25 +243,6 @@ export default function Home() {
             />
           </label>
         </div>
-        <div className={poc.serverChips} role="group" aria-label={translate({id: 'pocs.col.server', message: 'Server'})}>
-          <button
-            type="button"
-            className={clsx(poc.serverChip, !f.server && poc.serverChipOn)}
-            aria-pressed={!f.server}
-            onClick={() => set('server')('')}>
-            <Translate id="pocs.filter.allServers">All servers</Translate> <span>{unserved.length}</span>
-          </button>
-          {serverCounts.map(([s, n]) => (
-            <button
-              key={s}
-              type="button"
-              className={clsx(poc.serverChip, f.server === s && poc.serverChipOn)}
-              aria-pressed={f.server === s}
-              onClick={() => set('server')(f.server === s ? '' : s)}>
-              {s} <span>{n}</span>
-            </button>
-          ))}
-        </div>
         <p className={poc.counts}>
           {filtered
             ? translate({id: 'pocs.count.shown', message: '{n} of {total} shown'}, {n: shown.length, total: all.length})
@@ -283,7 +255,7 @@ export default function Home() {
             </button>
           )}
         </p>
-        <div className={clsx(poc.columns, selected && poc.showDetail)}>
+        <div className={poc.tableBox}>
           <div
             id="exp-list"
             ref={list}
@@ -296,18 +268,18 @@ export default function Home() {
             <table className={poc.caseTable}>
               <thead>
                 <tr>
-                  <th className={poc.colId}>
+                  <SortTh k="number" sort={sort} onSort={onSort} className={poc.colId}>
                     <Translate id="home.col.number">No.</Translate>
-                  </th>
-                  <th className={poc.colProblem}>
+                  </SortTh>
+                  <SortTh k="problem" sort={sort} onSort={onSort} className={poc.colProblem}>
                     <Translate id="pocs.col.problem">Problem</Translate>
-                  </th>
-                  <th>
+                  </SortTh>
+                  <SortTh k="title" sort={sort} onSort={onSort}>
                     <Translate id="home.col.title">Title</Translate>
-                  </th>
-                  <th className={poc.colRealism}>
+                  </SortTh>
+                  <SortTh k="model" sort={sort} onSort={onSort} className={poc.colRealism}>
                     <Translate id="home.col.model">Model</Translate>
-                  </th>
+                  </SortTh>
                 </tr>
               </thead>
               <tbody>
@@ -367,21 +339,12 @@ export default function Home() {
               </p>
             )}
           </div>
-          <div className={poc.pane} ref={pane}>
-            {selected && (
-              <button type="button" className={poc.backButton} onClick={backToList}>
-                ← <Translate id="pocs.back">Back to the list</Translate>
-              </button>
-            )}
-            {current ? (
-              <Detail id={current} />
-            ) : (
-              <p className={poc.paneHint}>
-                <Translate id="home.pick">Pick a verification from the list.</Translate>
-              </p>
-            )}
-          </div>
         </div>
+        {selected && (
+          <SideDrawer title={`${all.find(e => e.id === selected)?.code ?? selected}`} openUrl={`/experiments/${selected}`} onClose={close}>
+            <Detail id={selected} />
+          </SideDrawer>
+        )}
       </main>
     </Layout>
   );
