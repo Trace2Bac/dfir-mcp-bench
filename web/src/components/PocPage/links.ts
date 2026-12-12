@@ -19,8 +19,8 @@ export const shortDigest = (image: string) => image.replace(/^(sha256:)?([0-9a-f
 export const runDate = (iso: string) => iso.slice(0, 10);
 
 export function realismText(realism: string): string {
-  if (realism === 'common') return translate({id: 'pocs.realism.common', message: 'common'});
-  if (realism === 'possible') return translate({id: 'pocs.realism.possible', message: 'possible'});
+  if (realism === 'common') return translate({id: 'pocs.realism.common', message: 'high'});
+  if (realism === 'possible') return translate({id: 'pocs.realism.possible', message: 'moderate'});
   return realism || '—';
 }
 

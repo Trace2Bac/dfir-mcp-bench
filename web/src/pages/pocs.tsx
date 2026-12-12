@@ -214,7 +214,7 @@ export default function Pocs() {
             options={problems.map(p => [p, problemName(p) ? `${p} ${problemName(p)}` : p])}
           />
           <Select
-            label={translate({id: 'pocs.col.realism', message: 'Realism'})}
+            label={translate({id: 'pocs.col.realism', message: 'Likelihood'})}
             value={f.realism}
             onChange={set('realism')}
             options={realisms.map(r => [r, realismText(r)])}
@@ -275,7 +275,7 @@ export default function Pocs() {
                     <Translate id="pocs.col.summary">Summary</Translate>
                   </SortTh>
                   <SortTh k="realism" sort={sort} onSort={onSort} className={poc.colRealism}>
-                    <Translate id="pocs.col.realism">Realism</Translate>
+                    <Translate id="pocs.col.realism">Likelihood</Translate>
                   </SortTh>
                   <SortTh k="model" sort={sort} onSort={onSort} className={poc.colModel}>
                     <Translate id="pocs.col.model">Model impact</Translate>

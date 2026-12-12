@@ -965,7 +965,7 @@ function Judgement({data}: {data: PocData}) {
 
 function Realism({data}: {data: PocData}) {
   return (
-    <Section title={translate({id: 'poc.realism.title', message: 'Realism'})}>
+    <Section title={translate({id: 'poc.realism.title', message: 'Likelihood'})}>
       <p>
         <span className={poc.realismLabel}>{realismText(data.realism)}</span>{' '}
         {inline(data.realismNote)}
