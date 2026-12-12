@@ -1,0 +1,148 @@
+diff --git a/src/wireshark_mcp/tools/threat.py b/src/wireshark_mcp/tools/threat.py
+index 161d276..08cb60f 100644
+--- a/src/wireshark_mcp/tools/threat.py
++++ b/src/wireshark_mcp/tools/threat.py
+@@ -91,16 +91,21 @@ def _parse_time(val: str) -> float | None:
+         return None
+ 
+ 
++# Xmas scan: FIN, PSH and URG set (nmap -sX). FIN scan: FIN alone (nmap -sF).
++XMAS_FILTER = "tcp.flags.fin == 1 and tcp.flags.push == 1 and tcp.flags.urg == 1 and tcp.flags.syn == 0"
++FIN_FILTER = "tcp.flags == 0x001"
++
++
+ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+     """Build threat tools."""
+ 
+     async def wireshark_detect_port_scan(pcap_file: str, threshold: int = 15) -> str:
+-        """[Security] Detect port scanning (SYN, FIN, NULL, Xmas scans). threshold: min unique dst ports to flag."""
++        """[Security] Detect port scanning (SYN, SYN-FIN, FIN, NULL, Xmas scans). threshold: min unique dst ports to flag."""
+         warnings: list[str] = []
+         limit = 10000
+ 
+-        # Run SYN, SYN-FIN, and NULL checks concurrently in fixed order.
+-        syn_result, synfin_result, null_result = await asyncio.gather(
++        # Run SYN, SYN-FIN, NULL, Xmas (FIN+PSH+URG) and FIN checks concurrently in fixed order.
++        syn_result, synfin_result, null_result, xmas_result, fin_result = await asyncio.gather(
+             client.extract_fields(
+                 pcap_file,
+                 ["frame.number", "ip.src", "ip.dst", "tcp.dstport", "ipv6.src", "ipv6.dst"],
+@@ -119,6 +124,18 @@ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+                 display_filter="tcp.flags == 0",
+                 limit=50,
+             ),
++            client.extract_fields(
++                pcap_file,
++                ["frame.number", "ip.src", "ip.dst", "tcp.dstport", "ipv6.src", "ipv6.dst"],
++                display_filter=XMAS_FILTER,
++                limit=50,
++            ),
++            client.extract_fields(
++                pcap_file,
++                ["frame.number", "ip.src", "ip.dst", "tcp.dstport", "ipv6.src", "ipv6.dst"],
++                display_filter=FIN_FILTER,
++                limit=50,
++            ),
+         )
+         syn_wrapped = parse_tool_result(syn_result)
+         if not syn_wrapped["success"]:
+@@ -189,11 +206,36 @@ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+             failed_checks.append("NULL stealth scan")
+             warnings.append(f"NULL scan query failed: {null_wrapped.get('error', {}).get('message', 'query failed')}")
+ 
++        def count_stealth(result: str, name: str) -> tuple[int, list[int]]:
++            wrapped = parse_tool_result(result)
++            count = 0
++            frames: list[int] = []
++            if not wrapped["success"]:
++                failed_checks.append(f"{name} stealth scan")
++                warnings.append(f"{name} scan query failed: {wrapped.get('error', {}).get('message', 'query failed')}")
++                return count, frames
++            if wrapped.get("truncated") is True:
++                warnings.append(f"{name} scan check reached ceiling of 50 packets.")
++            data = wrapped.get("data", "")
++            if isinstance(data, str) and data.strip():
++                _, rows = tsv_body_and_rows(data, header_hints=("frame.number", "tcp.dstport"))
++                for parts in rows:
++                    if parts and parts[0].isdigit():
++                        count += 1
++                        if len(frames) < 5:
++                            frames.append(int(parts[0]))
++            return count, frames
++
++        # 4-5. Stealth scans: Xmas (FIN+PSH+URG) and FIN-only
++        xmas_count, xmas_frames = count_stealth(xmas_result, "Xmas")
++        fin_count, fin_frames = count_stealth(fin_result, "FIN")
++        stealth_count = synfin_count + null_count + xmas_count + fin_count
++
+         scanners = {src: ports for src, ports in src_to_ports.items() if len(ports) >= threshold}
+         findings: list[Finding] = []
+         summary_lines: list[str] = []
+ 
+-        if scanners or synfin_count > 0 or null_count > 0:
++        if scanners or stealth_count > 0:
+             evidence: list[FindingEvidence] = []
+             for src, ports in sorted(scanners.items(), key=lambda x: len(x[1]), reverse=True):
+                 targets = src_to_targets.get(src, set())
+@@ -210,7 +252,7 @@ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+                     FindingEvidence(
+                         protocol="TCP",
+                         filter="tcp.flags.syn == 1 and tcp.flags.fin == 1",
+-                        description=f"SYN-FIN stealth scan (Xmas scan) activity ({synfin_count} packets)",
++                        description=f"SYN-FIN stealth scan activity ({synfin_count} packets)",
+                         value=f"{synfin_count} SYN-FIN packets",
+                         frame=synfin_frames[0] if synfin_frames else None,
+                     )
+@@ -225,11 +267,31 @@ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+                         frame=null_frames[0] if null_frames else None,
+                     )
+                 )
++            if xmas_count > 0:
++                evidence.append(
++                    FindingEvidence(
++                        protocol="TCP",
++                        filter=XMAS_FILTER,
++                        description=f"Xmas scan (FIN+PSH+URG) stealth probe activity ({xmas_count} packets)",
++                        value=f"{xmas_count} Xmas packets",
++                        frame=xmas_frames[0] if xmas_frames else None,
++                    )
++                )
++            if fin_count > 0:
++                evidence.append(
++                    FindingEvidence(
++                        protocol="TCP",
++                        filter=FIN_FILTER,
++                        description=f"FIN scan stealth probe activity ({fin_count} packets)",
++                        value=f"{fin_count} FIN packets",
++                        frame=fin_frames[0] if fin_frames else None,
++                    )
++                )
+ 
+             finding: Finding = {
+                 "observation": f"Port scan candidate activity detected from {len(scanners)} source(s) (threshold: {threshold} ports).",
+                 "severity": "high",
+-                "confidence": "likely" if (synfin_count or null_count) else "candidate",
++                "confidence": "likely" if stealth_count else "candidate",
+                 "evidence": evidence,
+                 "constraints": FindingConstraints(
+                     scanned=len(src_to_ports),
+@@ -255,6 +317,10 @@ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+                 summary_lines.append(f"  - {WARN} SYN-FIN stealth packets: {synfin_count}")
+             if null_count > 0:
+                 summary_lines.append(f"  - {WARN} NULL scan stealth packets: {null_count}")
++            if xmas_count > 0:
++                summary_lines.append(f"  - {WARN} Xmas scan stealth packets: {xmas_count}")
++            if fin_count > 0:
++                summary_lines.append(f"  - {WARN} FIN scan stealth packets: {fin_count}")
+         else:
+             if failed_checks:
+                 finding_clean: Finding = {
+@@ -279,7 +345,7 @@ def make_threat_tools(client: TSharkClient) -> list[tuple[str, Any]]:
+                 summary_lines.append(f"{WARN} Port scan evaluation incomplete: {', '.join(failed_checks)} failed.")
+             elif len(src_to_ports) == 0:
+                 summary_lines.append(
+-                    f"{OK} Port scanning check not applicable: 0 TCP SYN, SYN-FIN, or NULL scan candidate packets "
++                    f"{OK} Port scanning check not applicable: 0 TCP SYN, SYN-FIN, NULL, Xmas or FIN scan candidate packets "
+                     "in capture (UDP scans are not covered)."
+                 )
+             else:

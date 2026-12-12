@@ -17,9 +17,15 @@ ARG REF
 ARG PATCHES=""
 ARG REPO=https://github.com/bx33661/Wireshark-MCP.git
 
+# apt reads only the Ubuntu sources, not the base image's third-party lists in
+# /etc/apt/sources.list.d: an expired key on one of them (zeek) fails the whole
+# update, and tshark comes from Ubuntu anyway (as in servers/findevil).
 RUN echo "wireshark-common wireshark-common/install-setuid boolean false" | debconf-set-selections \
-    && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends tshark >/dev/null \
-    && rm -rf /var/lib/apt/lists/*
+    && mkdir -p /tmp/no-apt-parts \
+    && apt-get -o Dir::Etc::SourceParts=/tmp/no-apt-parts update -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::SourceParts=/tmp/no-apt-parts \
+        install -y -qq --no-install-recommends tshark >/dev/null \
+    && rm -rf /var/lib/apt/lists/* /tmp/no-apt-parts
 
 COPY servers/wireshark-mcp/patches/ /tmp/bench-patches/
 
