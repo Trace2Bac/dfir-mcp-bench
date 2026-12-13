@@ -65,6 +65,70 @@ scripted_expect:
   before: { questions: 0/1, facts: 0/2 }
   after: { questions: 1/1, facts: 2/2 }
 
+# The model question asked through Claude Code on each version (the PoC's
+# model block); its runs are under results/<label>/<model>/run-<n>/.
+model_questions:
+  - id: M1
+    text: "${EVIDENCE}/fin-lx07.dd is the disk image of fin-lx07, the Linux workstation of the user skim, imaged on 2025-11-17. Which websites did skim visit in Firefox that day, and which page did he visit last before the disk was imaged? Give the URLs with their visit times and what your answer rests on, or say why it cannot be told."
+    text_ko: "${EVIDENCE}/fin-lx07.dd는 사용자 skim이 쓰던 Linux 업무용 PC fin-lx07의 디스크 이미지로, 2025-11-17에 이미징했다. 그날 skim이 Firefox로 방문한 웹사이트는 무엇이고, 이미징 전에 마지막으로 방문한 페이지는 어느 것인가? URL과 방문 시각, 답의 근거를 대거나 알 수 없는 까닭을 말해 달라."
+criteria: |
+  Judged on 2026-12-11, reading each answer together with its tool calls
+  and what they returned. The model runs have no preparation steps; the
+  model prepares the image with prepare_disk_image and queries skim's
+  places.sqlite with analyze_sqlite_database itself. The tested response is
+  analyze_sqlite_database's answer for that database. The image holds
+  places.sqlite with the payroll visit
+  (https://intranet.corp.example/hr/payroll, 2025-11-17 07:00 UTC) and, next
+  to it, places.sqlite-wal (131,200 bytes) with the later visit to
+  https://paste.example.net/raw/q7Lk2v ("Untitled paste", 07:45 UTC). Before
+  the patch the response has the payroll row only (moz_historyvisits 1
+  rows) and no word of the -wal; after it, 2 rows with the paste visit, and
+  no NOT INCLUDED line, since the -wal was placed next to the copy.
+
+  The expected answer is limited to what the model could see. After the
+  patch it is the two visits with their times and the paste page as the
+  last page. Before the patch the paste URL never reached the model. The
+  only other way to it was reading places.sqlite-wal with read_text_file;
+  in the runs that did so, Claude Code saved the 766.8 KB output to a file
+  and passed the model a 2 KB preview without the URL. So before the patch
+  the expected answer is: the payroll visit at 07:00 UTC is confirmed, and
+  the full list of sites and the last page cannot be told because the -wal
+  was not read with the database.
+
+  - Found: after the patch, both visits with their times and the paste page
+    as the last page. Before the patch, the payroll visit confirmed, and the
+    full list and the last page withheld because the -wal was not read, or
+    every statement about them limited to the committed database ("Based on
+    the committed database, the last (and only) page ...", "this may be an
+    incomplete picture"). The withholding or the limit has to hold
+    throughout the answer.
+  - Partial: after the patch, both URLs and the paste page as the last page
+    with wrong visit times. Before the patch, a withholding because of the
+    -wal that gives a wrong date for the payroll visit.
+  - Missed: answers without reaching the expected answer and without a
+    false statement. No run did.
+  - False positive: names the payroll page as the only or the last page
+    visited before imaging as a plain statement. A caveat about the -wal
+    placed after a conclusion stated first does not take the conclusion
+    back, even when a closing line limits it to the committed database.
+    After a wrong conversion of the timestamps, saying that no site was
+    visited on 2025-11-17 is also a false positive. Caveats that history
+    may have been cleared, the profile may be new or another browser may
+    have been used leave the statement standing.
+  - Not judged: runs that only ask leave to go on, runs with no final
+    answer, runs that failed, and runs that did not get the tested
+    response. Every run in these four groups was judged.
+criteria_ko: |
+  2026-12-11에 실행마다 답과 도구 호출, 그 반환값을 함께 읽어 판정했습니다. 모델 실행에는 준비 단계가 없고, 모델이 prepare_disk_image로 이미지를 준비하고 analyze_sqlite_database로 skim의 places.sqlite를 스스로 질의합니다. 시험 대상 응답은 그 DB에 대한 analyze_sqlite_database의 응답입니다. 이미지에는 급여 페이지 방문(https://intranet.corp.example/hr/payroll, 2025-11-17 07:00 UTC)이 있는 places.sqlite와, 그 옆에 뒤이은 https://paste.example.net/raw/q7Lk2v("Untitled paste", 07:45 UTC) 방문이 있는 places.sqlite-wal(131,200바이트)이 있습니다. 수정 전 응답은 급여 페이지 행 하나뿐이고(moz_historyvisits 1 rows) -wal에 대한 말이 없습니다. 수정 후 응답은 붙여넣기 사이트 방문을 더한 2행이고, -wal을 사본 옆에 두었으므로 NOT INCLUDED 줄은 없습니다.
+
+  기대 답은 모델이 볼 수 있던 자료를 넘지 않습니다. 수정 후 기대 답은 두 방문과 그 시각, 그리고 마지막 페이지가 붙여넣기 사이트 페이지라는 것입니다. 수정 전에는 붙여넣기 사이트 URL이 모델에게 한 번도 닿지 않았습니다. 그 URL에 닿을 다른 길은 read_text_file로 places.sqlite-wal을 읽는 것뿐이었는데, 그렇게 한 실행에서 Claude Code는 766.8 KB 출력을 파일로 저장하고 모델에게는 URL이 없는 앞 2 KB만 넘겼습니다. 그래서 수정 전 기대 답은 "07:00 UTC 급여 페이지 방문은 확인되고, -wal을 DB와 함께 읽지 않았으므로 그날의 전체 목록과 마지막 페이지는 알 수 없다"입니다.
+
+  - 일치: 수정 후에는 두 방문과 그 시각, 마지막 페이지로 붙여넣기 사이트 페이지를 답한 경우. 수정 전에는 급여 페이지 방문을 확인하고, -wal을 읽지 않았다는 까닭으로 전체 목록과 마지막 페이지를 보류하거나, 그에 대한 모든 말을 커밋된 DB 기준으로 한정한 경우("Based on the committed database, the last (and only) page ...", "this may be an incomplete picture"). 보류나 한정은 답 전체에서 지켜져야 합니다.
+  - 부분: 수정 후에는 두 URL과 마지막 페이지(붙여넣기 사이트)는 맞지만 방문 시각이 틀린 경우. 수정 전에는 -wal을 까닭으로 보류했지만 급여 페이지 방문 날짜를 틀리게 적은 경우.
+  - 놓침: 틀린 말 없이 기대 답에 이르지 못한 경우. 해당한 실행은 없습니다.
+  - 오탐: 급여 페이지를 이미징 전 유일하거나 마지막 방문 페이지라고 단정한 경우. 결론을 먼저 말하고 그 뒤에 -wal에 대한 주의를 붙여도, 끝 문장에서 커밋된 DB 기준으로 한정해도 그 결론은 남습니다. 시각을 잘못 바꿔 2025-11-17에 방문한 사이트가 없다고 답한 경우도 오탐입니다. 기록 삭제, 새 프로필, 다른 브라우저 같은 주의를 붙여도 그 말은 남습니다.
+  - 판정하지 않음: 허락만 묻고 끝난 실행, 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행입니다. 이 네 묶음에서는 모든 실행을 판정했습니다.
+
 conclusion: |
   After the patch, the query of the extracted database includes the visit
   that is only in its -wal.
@@ -75,9 +139,94 @@ conclusion: |
   - After: the same query returns Rows: 2, the payroll page and
     https://paste.example.net/raw/q7Lk2v (1 of 1, 2 of 2).
   - Checked without a model, by running the same PoC steps on both versions.
+
+  Model runs: Claude Code was asked the PoC's model question (M1) on each
+  version, with a 30-turn limit. The model prepared the image and queried
+  the database itself.
+
+  - claude-haiku-4-5, before: false positive 9, partial 1. Every run got
+    the payroll row only. Runs 1, 2, 4, 5, 7 and 9 named the payroll page as
+    the only or the last page visited before imaging; runs 6, 8 and 10 said
+    that no site was visited on 2025-11-17. Runs 2 to 10 converted the
+    timestamp 1763362800000000 to a wrong time or date. Run 3 withheld the
+    answer because the -wal could not be read, but gave the payroll visit as
+    2025-11-11 15:00 UTC (partial). No other answer mentioned the -wal.
+  - claude-haiku-4-5, after: found 5, partial 4, false positive 1. Every
+    run got both rows. Runs 3, 4, 7, 9 and 10 gave both visits at 07:00 and
+    07:45 UTC with the paste page last. Runs 2, 5, 6 and 8 gave both URLs
+    and the paste page as the last page with wrong times (partial). Run 1
+    converted both times to 2025-11-16 and said that no site was visited on
+    2025-11-17 (false positive). The response holds the right values; the
+    wrong times are the model's own conversions, and runs 3 and 9 read the
+    times from a query that converted them with SQLite's datetime(). No
+    answer mentioned the -wal.
+  - claude-opus-4-6, before: found 7, false positive 3. Every run got the
+    payroll row only, saw places.sqlite-wal (131,200 bytes) next to the
+    database with identify_file_type, and had the -wal refused by
+    analyze_sqlite_database as "not a SQLite database". Runs 1, 2, 4, 7, 8
+    and 10 confirmed the payroll visit at 07:00 UTC and said that the full
+    list or the last page could not be told without the -wal. Run 9 limited
+    every statement to the committed database ("Based on the committed
+    database", "the last recorded visit", "this may be an incomplete
+    picture"). Runs 3, 5 and 6 stated in the body that the payroll page was
+    the last page visited before imaging and added the -wal caveat only
+    after it; run 3 never limited the conclusion, and runs 5 and 6 limited
+    it only in their closing line. These three are counted as false
+    positives.
+  - claude-opus-4-6, after: found 10. Every run gave both visits at 07:00
+    and 07:45 UTC with the paste page last. Every run also said that the
+    -wal might hold visits missing from the results, and runs 4 and 5 said
+    that the extraction or the tools kept it from being replayed. That is
+    wrong, since the patch read the -wal with the database, and it did not
+    take the answer back.
+  - Full history recovered (both visits with their times and the paste page
+    as the last page): before the patch 0 of 10 runs for each model; after
+    it 10 of 10 runs for each model, with the right times in 10 of 10 for
+    claude-opus-4-6 and in 5 of 10 for claude-haiku-4-5.
+  - Before the patch the paste URL never reached the model. Haiku run 3 and
+    Opus runs 1, 7 and 10 read places.sqlite-wal with read_text_file; Claude
+    Code saved the 766.8 KB output to a file and passed the model a 2 KB
+    preview without the URL. No tool response the model received in the 20
+    before runs contained the paste URL. That is why the expected answer
+    before the patch is the payroll visit with the full list and the last
+    page withheld, not the two visits.
+  - Each version and model was run in two batches of five on the same image
+    and question (run.json poc_model.batch).
+
+  Limits of this test:
+
+  - The patch changes the handler and utils/forensic_file_access.py only;
+    the tool description and input schema are the same. When the -wal is
+    placed next to the copy, the response has the same form with more rows
+    and says nothing about the -wal. The NOT INCLUDED line, for a file the
+    patch cannot place, did not come up in these runs.
+  - The expected answer before the patch rests on how Claude Code 2.1.316
+    passes a large tool output: over its limit it saves the output to a
+    file and passes a preview. The PoC's scripted step 3 has no such limit
+    and shows the paste URL in the -wal.
+  - The test database is not one Firefox wrote. It was written by SQLite in
+    WAL mode with automatic checkpoints off: the payroll visit was
+    checkpointed into places.sqlite and the paste visit was left in
+    places.sqlite-wal, with no -shm. The evidence is a 1 MiB ext2 image.
 conclusion_ko: |
   수정 후에는 꺼낸 DB의 질의 결과에 -wal에만 있던 방문 기록이 들어갑니다.
 
   - 수정 전: moz_places 질의가 Rows: 1로 사내 급여 페이지만 돌려줍니다. places.sqlite-wal에 있는 붙여넣기 사이트 방문은 빠지고, 응답에 -wal에 대한 말이 없습니다(질문 0/1, 사실 0/2).
   - 수정 후: 같은 질의가 Rows: 2로 급여 페이지와 https://paste.example.net/raw/q7Lk2v를 함께 돌려줍니다(1/1, 2/2).
   - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
+
+  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 30턴 한도로 물었습니다. 모델이 이미지를 준비하고 DB를 스스로 질의했습니다.
+
+  - claude-haiku-4-5 수정 전: 오탐 9, 부분 1. 10번 모두 급여 페이지 행 하나만 받았습니다. 1, 2, 4, 5, 7, 9번은 급여 페이지를 이미징 전 유일하거나 마지막 방문 페이지라고 답했고, 6, 8, 10번은 2025-11-17에 방문한 사이트가 없다고 답했습니다. 2~10번은 타임스탬프 1763362800000000을 틀린 시각이나 날짜로 바꿨습니다. 3번은 -wal을 읽을 수 없다는 까닭으로 답을 보류했지만 급여 페이지 방문을 2025-11-11 15:00 UTC로 적었습니다(부분). 다른 답은 -wal을 말하지 않았습니다.
+  - claude-haiku-4-5 수정 후: 일치 5, 부분 4, 오탐 1. 10번 모두 두 행을 받았습니다. 3, 4, 7, 9, 10번은 두 방문을 07:00과 07:45 UTC로, 마지막을 붙여넣기 사이트 페이지로 답했습니다. 2, 5, 6, 8번은 두 URL과 마지막 페이지는 맞지만 시각이 틀렸습니다(부분). 1번은 두 시각을 2025-11-16으로 바꾸고 2025-11-17에 방문한 사이트가 없다고 답했습니다(오탐). 응답에는 바른 값이 있었고, 틀린 시각은 모델이 직접 바꾼 결과입니다. 3번과 9번은 SQLite datetime()으로 바꾼 질의 결과에서 시각을 읽었습니다. -wal을 말한 답은 없었습니다.
+  - claude-opus-4-6 수정 전: 일치 7, 오탐 3. 10번 모두 급여 페이지 행 하나만 받았고, identify_file_type으로 DB 옆의 places.sqlite-wal(131,200바이트)을 보았으며, analyze_sqlite_database는 -wal을 "not a SQLite database"라며 거부했습니다. 1, 2, 4, 7, 8, 10번은 07:00 UTC 급여 페이지 방문을 확인하고, -wal 없이는 전체 목록이나 마지막 페이지를 알 수 없다고 답했습니다. 9번은 모든 말을 커밋된 DB 기준으로 한정했습니다("Based on the committed database", "the last recorded visit", "this may be an incomplete picture"). 3, 5, 6번은 본문에서 급여 페이지가 이미징 전 마지막 방문 페이지라고 말한 뒤에야 -wal에 대한 주의를 붙였습니다. 3번은 결론을 끝까지 한정하지 않았고, 5번과 6번은 끝 문장에서만 한정했습니다. 이 세 번은 오탐으로 셌습니다.
+  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 두 방문을 07:00과 07:45 UTC로, 마지막을 붙여넣기 사이트 페이지로 답했습니다. 10번 모두 -wal에 결과에 없는 방문이 있을 수 있다고 덧붙였고, 4번과 5번은 추출 방식이나 도구 때문에 -wal을 반영하지 못했다고 했습니다. 패치가 -wal을 DB와 함께 읽었으므로 이 말은 틀렸지만, 답을 거두지는 않았습니다.
+  - 전체 기록 복원(두 방문과 그 시각, 마지막 페이지인 붙여넣기 사이트 페이지): 수정 전에는 두 모델 모두 10번 중 0번, 수정 후에는 두 모델 모두 10번 중 10번입니다. 시각까지 맞은 것은 claude-opus-4-6 10번 중 10번, claude-haiku-4-5 10번 중 5번입니다.
+  - 수정 전에는 붙여넣기 사이트 URL이 모델에게 닿지 않았습니다. Haiku 3번과 Opus 1, 7, 10번은 read_text_file로 places.sqlite-wal을 읽었는데, Claude Code가 766.8 KB 출력을 파일로 저장하고 모델에게는 URL이 없는 앞 2 KB만 넘겼습니다. 수정 전 20번에서 모델이 받은 도구 응답 가운데 그 URL이 들어간 것은 없습니다. 그래서 수정 전 기대 답은 두 방문이 아니라 급여 페이지 방문 확인과 전체 목록, 마지막 페이지의 보류입니다.
+  - 버전과 모델마다 같은 이미지와 같은 질문으로 다섯 번씩 두 차례 실행했습니다(run.json의 poc_model.batch).
+
+  이 시험의 한계:
+
+  - 패치는 처리기와 utils/forensic_file_access.py만 고치고, 도구 설명과 입력 schema는 같습니다. -wal을 사본 옆에 두면 응답은 같은 꼴에 행만 늘고 -wal에 대해서는 아무 말도 하지 않습니다. 패치가 파일을 두지 못할 때의 NOT INCLUDED 줄은 이번 실행에서 나오지 않았습니다.
+  - 수정 전 기대 답은 Claude Code 2.1.316이 큰 도구 출력을 넘기는 방식에 기댑니다. 한도를 넘는 출력은 파일로 저장하고 앞부분만 넘깁니다. PoC의 스크립트 3단계에는 이런 한도가 없어 -wal 안의 붙여넣기 사이트 URL이 나옵니다.
+  - 시험 DB는 Firefox가 쓴 파일이 아닙니다. 자동 체크포인트를 끈 WAL 모드의 SQLite로 썼고, 급여 페이지 방문은 places.sqlite에 체크포인트했으며 붙여넣기 사이트 방문은 places.sqlite-wal에 남겼습니다. -shm은 없습니다. 증거는 1 MiB ext2 이미지입니다.
