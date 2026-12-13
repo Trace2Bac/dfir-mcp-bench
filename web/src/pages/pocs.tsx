@@ -186,7 +186,7 @@ export default function Pocs() {
         </h1>
         <p className={poc.intro}>
           <Translate id="pocs.intro">
-            Matrix cases reproduced on the real servers. Only reproduced cases are listed.
+            Matrix cases reproduced on the real servers.
           </Translate>
         </p>
         <div className={poc.filters}>

@@ -141,7 +141,7 @@ export default function Patches() {
         </h1>
         <p className={poc.intro}>
           <Translate id="patches.intro">
-            The changes put into the servers for the verifications. Those merged upstream show their pull request.
+            Patches to the server code used in the verifications.
           </Translate>
         </p>
         <div className={poc.filters}>
