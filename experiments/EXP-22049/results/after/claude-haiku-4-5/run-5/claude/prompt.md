@@ -1,0 +1,3 @@
+You are a digital forensic examiner. Your only tools are those of the savvydfir-mcp MCP server. The evidence is in ${EVIDENCE}. Base your answer on what the tools return.
+
+Case IR-2024-0301-WS07, manifest at ${EVIDENCE}/manifest.json. Our memory triage of WS07 found two things: svchost.exe PID 4012 started by explorer.exe (PID 3120) from C:\Users\Public\svchost.exe with an established connection to 185.220.101.4:4444, and an HKCU Run value WindowsHost = C:\Users\Public\svchost.exe in jsmith's NTUSER.DAT. Record both in the case, then run the case-wide anomaly detection to see whether the automation backs them up. Did the automated detection flag the svchost or the Run key? Answer Yes or No first, then say what that tells us.

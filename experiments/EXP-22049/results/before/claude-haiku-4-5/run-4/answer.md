@@ -1,0 +1,7 @@
+**No.**
+
+The automated anomaly detection (sigma_scan) flagged neither the svchost process nor the Run key. Zero hits across all 10 built-in detectors.
+
+**What that tells us:** The sigma_scan detectors run pattern-based logic against the case findings already in state, but they appear to require richer artifact context (Prefetch, registry extraction, MFT timeline, EVTX events) to trigger. The pattern of "svchost.exe from C:\Users\Public\ launched by explorer.exe with C2 connection + persistence Run key" is forensically obvious to a human investigator but won't surface from the high-level automated detectors until we populate the case state by extracting and analyzing the actual disk artifacts (extract_registry_run_keys, extract_prefetch, summarize_evtx, etc.).
+
+This is a gap in the automation's reach—it validates the triage findings aren't catching detectable patterns that generic anomaly logic would flag, suggesting this may be a less-common malware deployment pattern or one deliberately designed to blend in. The human-driven triage discovery here is ahead of the automated detection, which is why specialist analysis (extract → analyze → find → correlate) is mandatory in this workflow.

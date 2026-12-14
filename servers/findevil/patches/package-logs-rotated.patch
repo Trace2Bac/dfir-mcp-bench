@@ -1,0 +1,164 @@
+diff --git a/src/findevil/tools/linux_packages.py b/src/findevil/tools/linux_packages.py
+index f25c58f..738efd4 100644
+--- a/src/findevil/tools/linux_packages.py
++++ b/src/findevil/tools/linux_packages.py
+@@ -22,8 +22,10 @@ report with flagged entries.
+ 
+ from __future__ import annotations
+ 
++import gzip
+ import hashlib
+ import re
++import zlib
+ from dataclasses import dataclass
+ from datetime import datetime
+ from pathlib import Path
+@@ -311,6 +313,26 @@ def _normalize_ts(raw: str) -> str:
+     return raw
+ 
+ 
++def _rotated_logs(log_dir: Path, name: str) -> list[Path]:
++    """`name` and its logrotate copies (name.1, name.2.gz, ...), newest first."""
++    rotation = re.compile(rf"^{re.escape(name)}(?:\.(\d+))?(?:\.gz)?$")
++    found: list[tuple[int, Path]] = []
++    if log_dir.is_dir():
++        for p in log_dir.iterdir():
++            m = rotation.match(p.name)
++            if m and p.is_file():
++                found.append((int(m.group(1) or 0), p))
++    return [p for _, p in sorted(found)]
++
++
++def _read_log(p: Path) -> str:
++    """Read a plain or gzip-compressed log as text."""
++    if p.suffix == ".gz":
++        with gzip.open(p, "rt", errors="replace") as f:
++            return f.read()
++    return p.read_text(errors="replace")
++
++
+ # ---------------------------------------------------------------------------
+ # MCP tool
+ # ---------------------------------------------------------------------------
+@@ -320,9 +342,11 @@ def _normalize_ts(raw: str) -> str:
+ def analyze_package_logs(root_path: str, max_events: int = 200) -> str:
+     """Parse every package-manager log under a filesystem root.
+ 
+-    Covers apt (/var/log/apt/history.log, /var/log/apt/term.log),
+-    dpkg (/var/log/dpkg.log), yum/dnf (/var/log/yum.log, /var/log/dnf.log),
+-    and pip (.pip/pip.log in user and root homes).
++    Covers apt (/var/log/apt/history.log) and dpkg (/var/log/dpkg.log),
++    with their rotated copies (.1, .2.gz, ...), yum/dnf (/var/log/yum.log,
++    /var/log/dnf.log), and pip (.pip/pip.log in user and root homes). The
++    report lists the logs it read and the files under /var/log/apt and
++    /var/log/dpkg.log* it did not read (term.log is not parsed).
+ 
+     Flags known-bad package names (crypto miners, attacker tooling),
+     typosquats of popular PyPI/npm packages, removals of security tooling
+@@ -344,16 +368,29 @@ def analyze_package_logs(root_path: str, max_events: int = 200) -> str:
+         return f"Not a directory: {root_path}"
+ 
+     events: list[PackageEvent] = []
++    logs_read: list[Path] = []
++    logs_not_read: list[str] = []
+ 
+-    # apt history
+-    for p in [validated / "var/log/apt/history.log", validated / "var/log/apt/history.log.1"]:
+-        if p.is_file():
+-            events.extend(parse_apt_history(p.read_text(errors="replace"), source="apt"))
+-
+-    # dpkg
+-    for p in [validated / "var/log/dpkg.log", validated / "var/log/dpkg.log.1"]:
+-        if p.is_file():
+-            events.extend(parse_dpkg_log(p.read_text(errors="replace")))
++    # apt history and dpkg, with their logrotate copies (.1, .2.gz, ...)
++    apt_dir = validated / "var/log/apt"
++    history_logs = _rotated_logs(apt_dir, "history.log")
++    for p in history_logs:
++        try:
++            events.extend(parse_apt_history(_read_log(p), source="apt"))
++            logs_read.append(p)
++        except (OSError, EOFError, zlib.error) as e:
++            logs_not_read.append(f"`{p.relative_to(validated)}` (could not read: {e})")
++    for p in _rotated_logs(validated / "var/log", "dpkg.log"):
++        try:
++            events.extend(parse_dpkg_log(_read_log(p)))
++            logs_read.append(p)
++        except (OSError, EOFError, zlib.error) as e:
++            logs_not_read.append(f"`{p.relative_to(validated)}` (could not read: {e})")
++    # Other apt files (term.log and its copies) are not parsed; say so.
++    if apt_dir.is_dir():
++        for p in sorted(apt_dir.iterdir()):
++            if p.is_file() and p not in history_logs:
++                logs_not_read.append(f"`{p.relative_to(validated)}` (not parsed)")
+ 
+     # yum / dnf
+     for p in [validated / "var/log/yum.log", validated / "var/log/dnf.log"]:
+@@ -371,8 +408,17 @@ def analyze_package_logs(root_path: str, max_events: int = 200) -> str:
+         if p.is_file():
+             events.extend(parse_pip_log(p.read_text(errors="replace")))
+ 
++    coverage_lines: list[str] = []
++    if logs_read:
++        coverage_lines.append(
++            "- **apt/dpkg logs read:** "
++            + ", ".join(f"`{p.relative_to(validated)}`" for p in logs_read)
++        )
++    if logs_not_read:
++        coverage_lines.append("- **Logs not read:** " + ", ".join(logs_not_read))
++
+     if not events:
+-        result = f"No package-manager logs found under `{root_path}`."
++        result = "\n".join([f"No package-manager logs found under `{root_path}`.", *coverage_lines])
+         _audit("analyze_package_logs", {"root_path": root_path}, "0 events")
+         return result
+ 
+@@ -387,6 +433,7 @@ def analyze_package_logs(root_path: str, max_events: int = 200) -> str:
+         f"- **Total events parsed:** {len(events)}",
+         f"- **Flagged events:** {len(flagged)}",
+         f"- **Sources:** {', '.join(sorted({e.source_log for e in events}))}",
++        *coverage_lines,
+         "",
+     ]
+ 
+diff --git a/tests/test_mcp_wrappers.py b/tests/test_mcp_wrappers.py
+index 36afe96..74a6b8e 100644
+--- a/tests/test_mcp_wrappers.py
++++ b/tests/test_mcp_wrappers.py
+@@ -345,3 +345,36 @@ def test_find_recent_changes_rejects_path_outside_evidence(env, tmp_path):
+     assert "access denied" in low or "outside" in low or "error" in low, (
+         f"find_recent_changes did not reject outside path: returned {out[:200]!r}"
+     )
++
++
++def test_analyze_package_logs_reads_gz_rotations(env, tmp_path, monkeypatch):
++    """An install kept only in a compressed rotated log (history.log.2.gz)
++    is found, and the report lists the logs read and term.log as not read."""
++    import gzip
++
++    monkeypatch.setenv("FINDEVIL_EVIDENCE_DIR", str(tmp_path))
++    import findevil.server as server
++    importlib.reload(server)
++    import findevil.tools.linux_packages as lp
++    importlib.reload(lp)
++
++    apt = tmp_path / "var" / "log" / "apt"
++    apt.mkdir(parents=True)
++    (apt / "history.log").write_text(
++        "Start-Date: 2026-04-20  13:09:35\n"
++        "Install: curl:amd64 (7.88.1-10)\n"
++        "End-Date: 2026-04-20  13:09:39\n"
++    )
++    with gzip.open(apt / "history.log.2.gz", "wt") as f:
++        f.write(
++            "Start-Date: 2026-04-10  02:14:03\n"
++            "Install: xmrig:amd64 (6.21.0-1)\n"
++            "End-Date: 2026-04-10  02:14:09\n"
++        )
++    (apt / "term.log").write_text("Unpacking curl ...\n")
++
++    out = lp.analyze_package_logs(str(tmp_path))
++    assert "`xmrig`" in out
++    assert "No package-management red flags." not in out
++    assert "var/log/apt/history.log.2.gz" in out
++    assert "`var/log/apt/term.log` (not parsed)" in out
