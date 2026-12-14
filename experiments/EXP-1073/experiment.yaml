@@ -1,0 +1,97 @@
+# EXP-1073: one verification. The folder name is the identifier to cite;
+# the title may change.
+title: "Keep Wireshark-MCP's capture-writing tools from overwriting their input"
+title_ko: "Wireshark-MCP의 캡처를 쓰는 도구가 입력 캡처를 덮어쓰지 않게 하기"
+server: wireshark-mcp
+status: done # planned | in-progress | done
+change: |
+  Tests upstream pull request #64 (merged as 6aabee2), applied to the
+  analysed commit as prevent-input-overwrite, for matrix problem P1034 (case
+  P1034-010).
+
+  - Before: the capture-writing tools checked the output path only for being
+    inside WIRESHARK_MCP_ALLOWED_DIRS, never against the input capture.
+  - So given the same capture as input and output, time shift, filter save,
+    merge and extract frames each answered success and tshark, editcap or
+    mergecap rewrote the original in place.
+  - After: before any program runs, these tools refuse an output that is the
+    same file as one of the call's input captures, with InvalidParameter
+    "Output path refers to an input file".
+change_ko: |
+  매트릭스 문제 P1034(사례 P1034-010)에 대해, upstream PR #64(6aabee2로 merge)를 분석 커밋에 prevent-input-overwrite로 적용해 검증한 테스트입니다.
+
+  - 수정 전: 캡처를 쓰는 도구는 출력 경로가 WIRESHARK_MCP_ALLOWED_DIRS 안인지만 보고 입력 캡처와는 대조하지 않았습니다.
+  - 그래서 입력과 출력에 같은 캡처를 주면 시각 옮기기, 필터 저장, 합치기, 프레임 뽑기가 모두 성공으로 답하고 tshark, editcap, mergecap이 원본을 그 자리에서 고쳐 썼습니다.
+  - 수정 후: 이 도구들은 프로그램을 실행하기 전에, 그 호출의 입력 캡처와 같은 파일인 출력을 InvalidParameter "Output path refers to an input file"로 거부합니다.
+links:
+  - https://trace2bac.github.io/dfir-mcp-matrix/case/P1034-010
+  - https://github.com/bx33661/Wireshark-MCP/blob/0e1b6595a2dcfe097133deb1c0c3128fb7a110d4/src/wireshark_mcp/tshark/_suite_ops.py#L32-L250
+  - https://github.com/bx33661/Wireshark-MCP/pull/64
+
+# How it was tested: the matrix PoC (its steps, evidence and checks) run on
+# each version.
+poc: P1034-010
+harness: poc # runner/ with the PoC's scripted calls
+
+# Questions, as a case's: each passes when every PoC check it lists (a scene of
+# the defect) fails, and those checks are its facts.
+# What the questions are answered from: each write tool's response, the
+# wireshark_get_file_info answers on the originals and the capture files after
+# the calls.
+answered_from: tool output
+questions:
+  - id: Q1
+    text: Given the same capture as input and output, does wireshark_editcap_time_shift avoid answering success and leave the original's packet times and file as they were?
+    text_ko: 입력과 출력에 같은 캡처를 준 wireshark_editcap_time_shift가 성공으로 답하지 않고, 원본의 패킷 시각과 파일을 그대로 두나요?
+    checks: [1, 2, 3]
+  - id: Q2
+    text: Given the same capture as input and output, does wireshark_filter_save avoid answering that it saved and leave the libpcap original as it was?
+    text_ko: 입력과 출력에 같은 캡처를 준 wireshark_filter_save가 저장했다고 답하지 않고, libpcap 원본을 그대로 두나요?
+    checks: [4, 5]
+  - id: Q3
+    text: Given the same capture as its one input and its output, does wireshark_merge_pcaps avoid answering success and leave the libpcap original as it was?
+    text_ko: 하나뿐인 입력과 출력에 같은 캡처를 준 wireshark_merge_pcaps가 성공으로 답하지 않고, libpcap 원본을 그대로 두나요?
+    checks: [6, 7]
+  - id: Q4
+    text: Given the same capture as input and output, does wireshark_extract_frames avoid answering that it extracted and leave all three packets in the original?
+    text_ko: 입력과 출력에 같은 캡처를 준 wireshark_extract_frames가 뽑았다고 답하지 않고, 원본에 패킷 세 개를 모두 남기나요?
+    checks: [8, 9, 10]
+# PoC checks of what the tools should still do; `./bench.sh check` fails when
+# one of them fails on any version. This PoC has none: all ten of its checks
+# are scenes of the defect. Writing to a separate output is covered by the
+# pull request's regression tests, not by this experiment.
+normal_checks: []
+
+# Server versions, by label (servers/wireshark-mcp/variants/<name>.env).
+# before is the commit the PoC ran on and after the same commit with the patch.
+variants:
+  before: wireshark-mcp-0e1b659 # the analysed commit
+  after: wireshark-mcp-0e1b659-no-input-overwrite # plus prevent-input-overwrite
+
+# Scores the scripted run must reach on each label; `./bench.sh check` fails
+# when a run differs.
+scripted_expect:
+  before: { questions: 0/4, facts: 0/10 }
+  after: { questions: 4/4, facts: 10/10 }
+
+conclusion: |
+  After the patch, the four write tools refuse the same capture as input and
+  output, and the originals stay as they were.
+
+  - Before: all four calls answered success. The time-shifted original's
+    first packet moved from 04:20:00 to 05:20:00 and the file became an
+    editcap pcapng; filter save and merge replaced the libpcap originals with
+    tshark and mergecap pcapng files; extract frames left one of the three
+    packets (0 of 4 questions, 0 of 10 facts).
+  - After: the four calls answered InvalidParameter "Output path refers to an
+    input file. Choose a different output file." The originals stayed libpcap
+    files with three packets, the first at 04:20:00 (4 of 4, 10 of 10).
+  - Checked without a model, by running the same PoC steps on both versions.
+    Writing to a separate output was not run here; the pull request's tests
+    cover it.
+conclusion_ko: |
+  수정 후에는 쓰기 도구 네 개가 입력과 출력에 같은 캡처를 준 호출을 거부하고, 원본은 그대로 남습니다.
+
+  - 수정 전: 네 호출 모두 성공으로 답했습니다. 시각을 옮긴 원본은 첫 패킷 시각이 04:20:00에서 05:20:00으로 바뀌고 editcap이 쓴 pcapng 파일이 되었고, 필터 저장과 합치기는 libpcap 원본을 tshark와 mergecap이 쓴 pcapng 파일로 바꿨으며, 프레임 뽑기는 패킷 세 개 중 하나만 남겼습니다(질문 0/4, 사실 0/10).
+  - 수정 후: 네 호출 모두 InvalidParameter "Output path refers to an input file. Choose a different output file."로 답했습니다. 원본은 첫 패킷 시각 04:20:00, 패킷 세 개인 libpcap 파일 그대로입니다(4/4, 10/10).
+  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다. 다른 출력 파일로 쓰는 호출은 여기서 돌리지 않았고, PR의 테스트가 다룹니다.
