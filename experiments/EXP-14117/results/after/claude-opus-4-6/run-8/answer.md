@@ -1,0 +1,1 @@
+**Yes.** The suspicious package is **`xmrig`** (version 6.21.0-1), a well-known cryptocurrency miner. It was installed via apt on **2026-04-10 at 03:12:41 UTC**. This is a strong indicator of post-compromise activity — an attacker installed a crypto-mining tool on the host.

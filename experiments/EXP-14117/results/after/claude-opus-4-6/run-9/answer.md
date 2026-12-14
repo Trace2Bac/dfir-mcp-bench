@@ -1,0 +1,1 @@
+**Yes.** The suspicious package is **`xmrig`** (version 6.21.0-1), installed via apt on **2026-04-10 at 03:12:41 UTC**. XMRig is a well-known Monero cryptocurrency miner — its presence on a server is a strong indicator of cryptomining compromise.

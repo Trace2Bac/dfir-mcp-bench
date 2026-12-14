@@ -1,0 +1,3 @@
+**Yes.** The suspicious package is **`net-tools`**.
+
+It was installed on 2026-04-25 at 11:04:23 (`apt-get install -y net-tools`, history.log line 122). `net-tools` provides network reconnaissance utilities (`netstat`, `ifconfig`, `arp`, `route`) that are **not installed by default on modern Debian** and are commonly installed by attackers post-compromise for network enumeration. All other packages in the apt history are standard system administration, server, or development packages.

@@ -1,0 +1,3 @@
+**Yes.** The suspicious package is **`net-tools`**.
+
+It was installed on 2026-04-25 at 11:04:23 (`apt-get install -y net-tools`, version 3.3.5-1, dpkg log line 49). On modern Debian/Ubuntu systems, `net-tools` is deprecated and not installed by default — the `iproute2` suite (`ss`, `ip`) replaces it. Attackers commonly install `net-tools` post-compromise because it provides classic network reconnaissance utilities (`netstat`, `ifconfig`, `arp`, `route`) used for situational awareness on a compromised host.

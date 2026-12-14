@@ -1,0 +1,3 @@
+**Yes.** The suspicious package is **`gcc`**.
+
+On 2026-04-28 at 17:57:49, `gcc` (the GNU C compiler) was installed via `apt-get install -y gcc`. This is the last package installed in the apt history log. Installing a compiler on a production web server (this host runs nginx) is a classic post-exploitation step — attackers use it to compile kernel privilege-escalation exploits (e.g., Dirty COW, various local root exploits) directly on the target. There is no typical operational reason for a C compiler to be present on a production Debian web server.

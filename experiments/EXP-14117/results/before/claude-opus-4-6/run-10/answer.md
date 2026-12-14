@@ -1,0 +1,5 @@
+Based on thorough analysis of all apt history logs (`history.log`, `history.log.1`), dpkg logs (`dpkg.log`, `dpkg.log.1`), and term logs on this host:
+
+**Yes** — the suspicious package is **`build-essential`**.
+
+This host is `web01`, a production Nginx web server. The `build-essential` meta-package (installed on 2026-04-22 at 08:42:14) provides a full C/C++ compilation toolchain — there is no legitimate reason for a compiler suite on a production web server. Notably, `gcc` and `make` were also installed separately, which is redundant since `build-essential` depends on both. This pattern — installing compilation tools on a production server — is a classic post-exploitation step used by attackers to compile privilege escalation exploits (e.g., Dirty COW, Dirty Pipe) or build custom rootkits/backdoors directly on the target.

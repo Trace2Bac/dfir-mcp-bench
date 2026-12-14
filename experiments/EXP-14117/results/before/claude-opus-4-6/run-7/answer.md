@@ -1,0 +1,3 @@
+**Yes** — the suspicious package is **`gcc`**.
+
+A C compiler (`gcc`, version 1.15.5-1) was installed via `apt-get install -y gcc` on **2026-04-28 at 17:57:49** — the very last package action recorded in the apt/dpkg logs. Installing a compiler on a production web server (this host runs nginx) is a well-known post-exploitation step: it allows an attacker to compile privilege-escalation exploits, kernel modules, or rootkits directly on the target. CIS benchmarks explicitly recommend removing compilers from production systems for this reason.

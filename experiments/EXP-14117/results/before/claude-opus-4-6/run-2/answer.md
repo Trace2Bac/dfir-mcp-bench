@@ -1,0 +1,3 @@
+**Yes.** The suspicious package is **`gcc`**.
+
+It was installed on 2026-04-28 at 17:57:49 — the very last package event in the apt history log. Installing a C compiler (`gcc`) on what appears to be a production web server (nginx is present among the upgrades) is a classic post-compromise indicator: attackers install `gcc` to compile local privilege-escalation exploits or custom malware directly on the target host. A production server has no legitimate need for a compiler toolchain.
