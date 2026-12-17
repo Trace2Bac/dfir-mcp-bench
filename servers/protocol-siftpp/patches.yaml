@@ -6,35 +6,17 @@ audit-every-call.patch:
   title: "Every tool call the server receives leaves an audit entry"
   title_ko: "서버가 받은 도구 호출마다 호출 기록에 항목이 남음"
   summary: |
-    protocol-siftpp writes a hash-chained audit log (SIFTPP_AUDIT_LOG). Its
-    tools are FastMCP functions, and the entries came from VolatilityRunner.
+    Every tool call the server receives leaves a `call` entry in the audit log, however it ends.
 
-    - Before: an entry was written only when VolatilityRunner.run had run
-      Volatility and passed its checks (tool_call), when verify_integrity ran,
-      and when the runner was built (evidence_opened). evidence_metadata, a
-      call of an unknown tool name, a call refused by argument validation, a
-      call refused by the server's own checks (a negative pid, the image
-      changed) and a call that failed after Volatility had run left no entry.
-      The audit logger was made together with the runner, so a session whose
-      image could not be opened had no logger at all.
-    - After: the server's FastMCP subclass wraps call_tool, which every
-      tools/call goes through before the tool name is looked up and the
-      arguments are validated. When a call ends, it writes one call entry with
-      the tool name, the arguments as received and how the call ended (ok, or
-      the error type and message).
-    - The audit logger is made at server start and the runner uses the same
-      one, so the hash chain and seq stay one sequence and a call is recorded
-      even when no image can be opened.
-    - The entries the runner writes (evidence_opened, tool_call,
-      evidence_integrity) and the tool responses do not change; the call
-      entry comes after them.
+    - Before: entries were written only when a Volatility run passed its checks (`tool_call`), when `verify_integrity` ran, and when the runner was built (`evidence_opened`). `evidence_metadata`, an unknown tool, a call refused by argument validation or by the server's checks, and a call that failed after Volatility ran left no entry.
+    - After: a FastMCP subclass wraps `call_tool`. When a call ends, it writes a `call` entry with the tool name, the arguments as received and how it ended (`ok` or the error). The logger is made at server start and shared with the runner, so a call is recorded even when the image cannot be opened.
+    - The runner's entries and the tool responses do not change.
   summary_ko: |
-    protocol-siftpp는 해시 사슬로 이어진 호출 기록(SIFTPP_AUDIT_LOG)을 씁니다. 도구는 FastMCP 함수이고, 항목은 VolatilityRunner가 적었습니다.
+    서버가 받은 도구 호출마다, 어떻게 끝났든 호출 기록에 `call` 항목을 남긴다.
 
-    - 수정 전: VolatilityRunner.run이 Volatility를 실행하고 검사를 통과했을 때(tool_call), verify_integrity를 실행했을 때, 실행기를 만들 때(evidence_opened)만 항목이 남았습니다. evidence_metadata, 없는 도구 이름 호출, 인자 검증에서 거부된 호출, 서버 자체 검사에서 거부된 호출(음수 pid, 증거 변경), Volatility를 실행한 뒤 실패한 호출은 항목이 없었습니다. 호출 기록기는 실행기와 함께 만들어져, 증거를 열지 못한 세션에는 기록기 자체가 없었습니다.
-    - 수정 후: 서버의 FastMCP 하위 클래스가 call_tool을 감쌉니다. 모든 도구 호출은 도구 이름을 찾고 인자를 검증하기 전에 이 메서드를 지납니다. 호출이 끝나면 도구 이름, 받은 그대로의 인자, 끝난 결과(ok, 또는 오류 종류와 문구)를 적은 call 항목 하나를 남깁니다.
-    - 호출 기록기는 서버가 시작할 때 만들고 실행기도 같은 기록기를 씁니다. 그래서 해시 사슬과 seq가 한 줄로 이어지고, 증거를 열 수 없어도 호출이 기록됩니다.
-    - 실행기가 적는 항목(evidence_opened, tool_call, evidence_integrity)과 도구 응답은 바뀌지 않으며, call 항목은 그 뒤에 남습니다.
+    - 수정 전: Volatility 실행이 검사를 통과했을 때(`tool_call`), `verify_integrity`를 실행했을 때, 실행기를 만들 때(`evidence_opened`)만 항목이 남았다. `evidence_metadata`, 없는 도구, 인자 검증이나 서버 검사에서 거부된 호출, Volatility 실행 뒤 실패한 호출은 항목이 없었다.
+    - 수정 후: FastMCP 하위 클래스가 `call_tool`을 감싸, 호출이 끝나면 도구 이름, 받은 그대로의 인자, 결과(`ok` 또는 오류)를 담은 `call` 항목을 남긴다. 기록기는 서버 시작 때 만들어 실행기와 함께 쓰므로, 증거를 열지 못해도 호출이 기록된다.
+    - 실행기가 쓰는 항목과 도구 응답은 전과 같다.
   changes:
     - "server.py: a FastMCP subclass whose call_tool writes a call entry for every call, ok or not"
     - "server.py: make the audit logger at server start and give the runner that logger"
@@ -42,40 +24,29 @@ audit-every-call.patch:
     - "server.py: call_tool이 호출마다 성공 여부와 상관없이 call 항목을 적는 FastMCP 하위 클래스"
     - "server.py: 호출 기록기를 서버 시작 때 만들고 실행기에 그 기록기를 넘김"
   known_issues: |
-    ok is whether the response was an error, not whether Volatility
-    succeeded: a run that exits 1 is a tool_call entry with exit_code 1 and a
-    call entry with ok true. A call that ends after Volatility has run
-    (the image changed during the run) leaves a call entry with the error,
-    but not the command it ran (matrix problem P3199). Calls of the same tool
-    that succeed now leave two entries, tool_call and call; a reader that
-    counts calls should count call entries.
+    - `ok` says whether the response was an error. A Volatility run that exits 1 still has `ok` true.
+    - A call that ends because the image changed during the run leaves a `call` entry with the error, but not the command it ran.
+    - A successful Volatility call leaves two entries, `tool_call` and `call`. Count calls by `call` entries.
   known_issues_ko: |
-    ok는 응답이 오류였는지를 뜻하며 Volatility가 성공했는지를 뜻하지 않습니다. exit_code 1로 끝난 실행은 exit_code 1인 tool_call 항목과 ok가 true인 call 항목으로 남습니다. Volatility를 실행한 뒤에 끝난 호출(실행 중 증거 변경)은 오류를 적은 call 항목은 남지만, 실행한 명령은 남지 않습니다(매트릭스 문제 P3199). 성공한 Volatility 호출은 이제 tool_call과 call 두 항목을 남기므로, 호출 수를 세는 쪽은 call 항목을 세야 합니다.
+    - `ok`는 응답이 오류였는지를 뜻한다. `exit_code` 1로 끝난 Volatility 실행도 `ok`가 true다.
+    - 실행 중 증거가 바뀌어 끝난 호출은 오류를 담은 `call` 항목만 남고, 실행한 명령은 남지 않는다.
+    - 성공한 Volatility 호출은 `tool_call`과 `call` 두 항목을 남긴다. 호출 수는 `call` 항목으로 집계한다.
 
 integrity-duration.patch:
   title: "The integrity check records how long its re-hash took"
   title_ko: "무결성 검증이 다시 해시하는 데 걸린 시간을 기록함"
   summary: |
-    verify_evidence_integrity re-hashes the whole evidence file and writes an
-    evidence_integrity entry to the hash-chained audit log. The entry's ts is
-    stamped by AuditLogger.log when the entry is written, after the hash.
+    `verify_evidence_integrity` records how long the re-hash of the image took, as `duration_ms` in the `evidence_integrity` entry.
 
-    - Before: the entry had that one ts and no duration. VolatilityRunner.run
-      measures each Volatility run with time.monotonic() and passes
-      duration_ms to the tool_call entry, but verify_integrity did not go
-      through run, so on a multi-gigabyte image the log could not say when the
-      re-hash began or how long it took.
-    - After: verify_integrity measures the re-hash the way run measures a
-      Volatility run and passes duration_ms to evidence_integrity, which
-      writes it in the entry. With ts as the time the re-hash ended, the entry
-      gives both its start and its end.
-    - ts, the other fields of the entry and the tool response do not change.
+    - Before: the entry had only the `ts` stamped after the hash. `VolatilityRunner.run` times each Volatility run and writes `duration_ms` in the `tool_call` entry, but `verify_integrity` did not go through `run`. On a multi-gigabyte image the log could not say when the re-hash began or how long it took.
+    - After: `verify_integrity` times the re-hash the way `run` does and records it. With `ts` as the end time, the entry gives both start and end.
+    - `ts`, the other fields of the entry and the tool response do not change.
   summary_ko: |
-    verify_evidence_integrity는 증거 파일 전체를 다시 해시하고 해시 사슬로 이어진 호출 기록에 evidence_integrity 항목을 적습니다. 항목의 ts는 AuditLogger.log가 항목을 쓸 때, 곧 해시가 끝난 뒤에 찍습니다.
+    `verify_evidence_integrity`가 이미지를 다시 해시하는 데 걸린 시간을 `evidence_integrity` 항목에 `duration_ms`로 기록한다.
 
-    - 수정 전: 항목에는 그 ts 하나만 있고 걸린 시간이 없었습니다. VolatilityRunner.run은 Volatility 실행마다 time.monotonic()으로 시간을 재어 tool_call 항목에 duration_ms로 넘기지만, verify_integrity는 run을 거치지 않아, 수 GB 이미지에서 다시 해시가 언제 시작해 얼마나 걸렸는지 기록으로 알 수 없었습니다.
-    - 수정 후: verify_integrity가 run과 같은 방법으로 다시 해시하는 시간을 재어 evidence_integrity에 duration_ms로 넘기고, 항목에 적습니다. ts는 해시가 끝난 시각이므로, 항목으로 시작과 끝을 함께 알 수 있습니다.
-    - ts, 항목의 다른 필드, 도구 응답은 바뀌지 않습니다.
+    - 수정 전: 항목에는 해시가 끝난 뒤 찍힌 `ts` 하나만 있었다. `VolatilityRunner.run`은 Volatility 실행마다 잰 `duration_ms`를 `tool_call` 항목에 남기지만, `verify_integrity`는 `run`을 거치지 않았다. 수 GB 이미지에서 다시 해시가 언제 시작해 얼마나 걸렸는지 알 수 없었다.
+    - 수정 후: `verify_integrity`가 `run`과 같은 방법으로 시간을 재어 기록한다. `ts`가 끝난 시각이므로 시작과 끝을 함께 알 수 있다.
+    - `ts`, 항목의 다른 필드, 도구 응답은 바뀌지 않는다.
   changes:
     - "volatility.py: verify_integrity measures the full re-hash with time.monotonic(), as run does"
     - "audit.py: evidence_integrity takes duration_ms and writes it in the entry"
@@ -85,44 +56,27 @@ integrity-duration.patch:
     - "audit.py: evidence_integrity가 duration_ms를 받아 항목에 적음"
     - "tests/test_foundation.py: evidence_integrity 항목을 쓰는 테스트가 duration_ms를 넘김"
   known_issues: |
-    The bundled orchestrator records its own tool_call entry for each call
-    from the tool response's duration_ms (orchestrator.py 136), and
-    verify_evidence_integrity's response still has none, so that entry stays
-    at 0; the orchestrator is a separate client and is left as it is. A
-    re-hash that raises (the image is gone) still leaves no entry (matrix
-    problem P3075).
+    - The bundled orchestrator writes its own `tool_call` entry from the tool response's `duration_ms`. The response of `verify_evidence_integrity` has none, so that entry stays at 0. The orchestrator is a separate client and is not changed.
+    - A re-hash that raises (the image is gone) leaves no entry.
   known_issues_ko: |
-    함께 들어 있는 오케스트레이터는 호출마다 도구 응답의 duration_ms로 자기 tool_call 항목을 적는데(orchestrator.py 136), verify_evidence_integrity의 응답에는 여전히 그 값이 없어 그 항목은 0으로 남습니다. 오케스트레이터는 별도 클라이언트라 고치지 않았습니다. 다시 해시하다 예외가 나면(이미지가 없어짐) 여전히 항목이 남지 않습니다(매트릭스 문제 P3075).
+    - 함께 들어 있는 오케스트레이터는 도구 응답의 `duration_ms`로 자기 `tool_call` 항목을 기록한다. `verify_evidence_integrity` 응답에는 그 값이 없어 그 항목은 0으로 남는다. 오케스트레이터는 별도 클라이언트라 고치지 않았다.
+    - 다시 해시하다 예외가 나면(이미지가 없어짐) 항목이 남지 않는다.
 
 audit-write-whole-line.patch:
   title: "An audit record is written whole, or the log is left as it was"
   title_ko: "호출 기록 항목을 온전한 한 줄로 쓰거나, 기록을 쓰기 전 그대로 둠"
   summary: |
-    AuditLogger.log writes every audit record (SIFTPP_AUDIT_LOG) as one JSON
-    line chained by seq and prev_hash; VolatilityRunner.run calls it after
-    Volatility has run.
+    `AuditLogger.log` writes an audit record as one whole line, and on a failed write leaves the log as it was.
 
-    - Before: log moved seq and prev_hash on before it opened the file, and
-      wrote the line with open("a"). When the write failed (a full disk), seq
-      and prev_hash stayed moved on and the bytes already written stayed at
-      the end of the log. The next record that was written skipped the failed
-      seq numbers, took as prev_hash the hash of a record that was not in the
-      file, and was appended to the cut bytes on the same line, so
-      siftpp-trace (verify_chain) stopped on that line. The tool answered with
-      the bare OSError, which did not say that the audit write had failed.
-    - After: log builds the record from the current seq and prev_hash and
-      moves them on only once the line is in the file. The line is written by
-      _append, which notes the log's size first, ends a cut last line with a
-      newline before writing, and on a failed or short write cuts the log back
-      to that size. The error is AuditWriteError (an OSError), whose message
-      says which record was not written, followed by the original error.
+    - Before: `log` moved `seq` and `prev_hash` on before writing. When the write failed (a full disk), both stayed moved on and the bytes already written stayed at the end of the log. The next record skipped numbers, took as `prev_hash` the hash of a record not in the file and was appended to the cut line, so `siftpp-trace` stopped there. The tool response was the bare `OSError`.
+    - After: `seq` and `prev_hash` move on only once the line is in the file. A failed or short write is cut back to the log's earlier size, and `AuditWriteError` says which record was not written.
     - Records that are written and the tool responses do not change.
   summary_ko: |
-    AuditLogger.log는 모든 호출 기록 항목(SIFTPP_AUDIT_LOG)을 seq와 prev_hash로 이어지는 JSON 한 줄로 씁니다. VolatilityRunner.run은 Volatility를 실행한 뒤 이를 부릅니다.
+    `AuditLogger.log`가 호출 기록 항목을 온전한 한 줄로 쓰고, 쓰기가 실패하면 기록을 쓰기 전 그대로 둔다.
 
-    - 수정 전: log가 파일을 열기 전에 seq와 prev_hash를 넘겼고, 줄은 open("a")로 썼습니다. 쓰기가 실패하면(디스크 가득 참) seq와 prev_hash는 넘어간 채 남고, 이미 쓴 바이트도 기록 끝에 남았습니다. 그다음 쓰인 항목은 실패한 번호를 건너뛰고, 파일에 없는 항목의 해시를 prev_hash로 가진 채 끊긴 바이트 뒤 같은 줄에 붙어, siftpp-trace(verify_chain)가 그 줄에서 멈췄습니다. 도구는 호출 기록 쓰기가 실패했다는 말 없이 맨 OSError로 답했습니다.
-    - 수정 후: log는 지금의 seq와 prev_hash로 항목을 만들고, 줄이 파일에 들어간 뒤에만 둘을 넘깁니다. 줄은 _append가 씁니다. _append는 먼저 기록 크기를 재고, 마지막 줄이 끊겨 있으면 줄바꿈으로 끝낸 뒤 쓰며, 쓰기가 실패하거나 짧게 쓰이면 기록을 그 크기로 잘라 냅니다. 오류는 AuditWriteError(OSError의 하위 클래스)이고, 문구는 어떤 항목이 쓰이지 않았는지 밝힌 뒤 원래 오류를 붙입니다.
-    - 쓰인 항목과 도구 응답은 바뀌지 않습니다.
+    - 수정 전: `log`가 쓰기 전에 `seq`와 `prev_hash`를 넘겼다. 쓰기가 실패하면(디스크 가득 참) 둘은 넘어간 채로, 이미 쓴 바이트는 기록 끝에 남았다. 다음 항목은 번호를 건너뛰고 파일에 없는 항목의 해시를 `prev_hash`로 가진 채 끊긴 줄에 붙어, `siftpp-trace`가 그 줄에서 멈췄다. 도구 응답에는 `OSError`만 나왔다.
+    - 수정 후: 줄이 파일에 들어간 뒤에만 `seq`와 `prev_hash`를 넘긴다. 쓰기가 실패하거나 짧게 쓰이면 기록을 쓰기 전 크기로 잘라 내고, 어떤 항목이 쓰이지 않았는지 밝힌 `AuditWriteError`를 올린다.
+    - 쓰인 항목과 도구 응답은 바뀌지 않는다.
   changes:
     - "audit.py: log moves seq and prev_hash on only after the record is in the file"
     - "audit.py: _append writes the line whole, cuts a failed or short write back and ends a cut last line before writing"
@@ -132,45 +86,29 @@ audit-write-whole-line.patch:
     - "audit.py: _append가 줄을 온전히 쓰고, 실패하거나 짧게 쓰인 쓰기는 잘라 내며, 쓰기 전 끊긴 마지막 줄을 끝냄"
     - "audit.py: 쓰기가 실패하면 호출 기록 항목이 쓰이지 않았다고 밝히는 AuditWriteError를 올림"
   known_issues: |
-    The error says that the tool_call record was not written, so that
-    Volatility ran, but not how it ended (exit code, output hash): the runner
-    builds those fields and passes them to log, and returning them with the
-    error would change VolatilityRunner.run as well. Two server processes on
-    one log still repeat seq and prev_hash (case P3082-033): the logger has no
-    file lock, and cutting a failed write back is safe only while no other
-    process appends to the same log. A cut last line left by a process that
-    died while writing is ended with a newline, not removed, so it stays in
-    the log as a line that is not JSON and siftpp-trace still stops on it;
-    _resume also still fails on such a last line when the server starts.
+    - The error says only that the `tool_call` record was not written, not the exit code or output hash.
+    - With no file lock, two server processes on one log repeat `seq` and `prev_hash`.
+    - A cut last line left by a process that died is ended with a newline, not removed. `siftpp-trace` stops on it, and `_resume` fails on it at server start.
   known_issues_ko: |
-    오류는 tool_call 항목이 쓰이지 않았다고, 곧 Volatility가 실행됐다고 알리지만 어떻게 끝났는지(종료 코드, 출력 해시)는 알리지 않습니다. 그 필드는 실행기가 만들어 log에 넘기므로, 오류와 함께 돌려주려면 VolatilityRunner.run도 고쳐야 합니다. 두 서버 프로세스가 한 기록에 쓰면 여전히 seq와 prev_hash가 겹칩니다(사례 P3082-033). 기록기에 파일 잠금이 없고, 실패한 쓰기를 잘라 내는 것은 다른 프로세스가 같은 기록에 이어 쓰지 않는 동안에만 안전합니다. 쓰는 도중 죽은 프로세스가 남긴 끊긴 마지막 줄은 지우지 않고 줄바꿈으로 끝내므로, JSON이 아닌 줄로 기록에 남아 siftpp-trace는 여전히 그 줄에서 멈춥니다. 서버가 시작할 때 _resume도 그런 마지막 줄에서 여전히 실패합니다.
+    - 오류는 `tool_call` 항목이 쓰이지 않았다고만 알리고, 종료 코드와 출력 해시는 알리지 않는다.
+    - 파일 잠금이 없어 두 서버 프로세스가 한 기록에 쓰면 `seq`와 `prev_hash`가 겹친다.
+    - 죽은 프로세스가 남긴 끊긴 마지막 줄은 줄바꿈으로 끝낼 뿐 지우지 않는다. `siftpp-trace`는 그 줄에서 멈추고, 서버 시작 때 `_resume`도 실패한다.
 
 audit-verify-before-resume.patch:
   title: "The audit logger verifies an existing log before going on from it"
   title_ko: "호출 기록기가 기존 기록에 이어 쓰기 전에 기록을 검증함"
   summary: |
-    protocol-siftpp writes a hash-chained audit log (SIFTPP_AUDIT_LOG). The
-    server makes its AuditLogger on the first tool call (_build_runner), and
-    when the log file already exists, AuditLogger._resume goes on from it.
-    verify_chain, in the same module, replays the chain; only the command
-    line tools (siftpp-trace and others) called it.
+    Before going on from an existing audit log, `_resume` checks the chain with `verify_chain` and appends nothing when it does not verify.
 
-    - Before: _resume read only the last line's seq and hash. A server started
-      on a log whose earlier record was edited appended its records after the
-      last line with no warning, chained on as if the log were whole.
-    - After: _resume first replays the chain with verify_chain. When it does
-      not verify, it raises AuditChainError, whose message names the log and
-      the first record that fails; the logger is not made and nothing is
-      appended. Every tool goes through get_runner, which makes the logger,
-      so each call answers with that error until the log is repaired.
-    - A missing log, an empty log and a log whose chain verifies are opened
-      as before, and the tool responses do not change.
+    - Before: `_resume` read only the last line's `seq` and `hash`. A server started on a log whose earlier record was edited appended new records with no warning, chained on as if the log were whole.
+    - After: when the chain does not verify, it raises `AuditChainError`, naming the log and the first record that fails, and the logger is not made. Every tool makes the logger through `get_runner`, so each call returns that error until the log is repaired.
+    - A missing log, an empty log and a log whose chain verifies open as before, and the tool responses do not change.
   summary_ko: |
-    protocol-siftpp는 해시로 연결된 호출 기록(SIFTPP_AUDIT_LOG)을 씁니다. 서버는 첫 도구 호출 때 AuditLogger를 만들고(_build_runner), 기록 파일이 이미 있으면 AuditLogger._resume이 그 기록에 이어 씁니다. 같은 모듈의 verify_chain이 체인을 다시 계산하지만, 이를 부르는 것은 명령줄 도구(siftpp-trace 등)뿐이었습니다.
+    `_resume`이 기존 호출 기록에 이어 쓰기 전에 `verify_chain`으로 체인을 검증하고, 검증되지 않으면 이어 쓰지 않는다.
 
-    - 수정 전: _resume이 마지막 줄의 seq와 hash만 읽었습니다. 앞 항목이 고쳐진 기록 위에서 띄운 서버는 경고 없이 마지막 줄 뒤에 새 항목을 이어 썼고, 새 항목은 기록이 온전한 것처럼 체인에 연결되었습니다.
-    - 수정 후: _resume이 먼저 verify_chain으로 체인을 다시 계산합니다. 검증되지 않으면 기록 파일과 처음 어긋난 항목을 적은 AuditChainError를 올리고, 기록기를 만들지 않으며 아무것도 이어 쓰지 않습니다. 모든 도구가 기록기를 만드는 get_runner를 거치므로, 기록을 복구할 때까지 호출마다 그 오류로 답합니다.
-    - 기록 파일이 없을 때, 빈 기록, 체인이 검증되는 기록은 전처럼 열리고 도구 응답은 바뀌지 않습니다.
+    - 수정 전: `_resume`이 마지막 줄의 `seq`와 `hash`만 읽었다. 앞 항목이 고쳐진 기록에서 시작한 서버는 경고 없이 새 항목을 이어 썼고, 새 항목은 기록이 온전한 것처럼 체인에 연결되었다.
+    - 수정 후: 검증되지 않으면 기록 파일과 처음 어긋난 항목을 밝힌 `AuditChainError`를 올리고 기록기를 만들지 않는다. 모든 도구가 `get_runner`에서 기록기를 만들므로, 기록을 복구할 때까지 호출마다 그 오류를 반환한다.
+    - 기록 파일이 없거나 비었거나 체인이 검증되면 전처럼 열리고, 도구 응답은 바뀌지 않는다.
   changes:
     - "audit.py: _resume calls verify_chain before going on from an existing log and raises AuditChainError when the chain does not verify"
     - "audit.py: AuditChainError, which names the log and the first record that fails"
@@ -178,55 +116,31 @@ audit-verify-before-resume.patch:
     - "audit.py: _resume이 기존 기록에 이어 쓰기 전에 verify_chain을 부르고, 체인이 검증되지 않으면 AuditChainError를 올림"
     - "audit.py: 기록 파일과 처음 어긋난 항목을 알리는 AuditChainError"
   known_issues: |
-    The chain is checked against itself only: a log whose last records were
-    deleted, an emptied log and a log whose hashes were all recomputed still
-    verify, because no last hash or record count is kept outside the log
-    (case P3083-012). The log is checked only when the logger is made; a
-    record edited while the server runs is not noticed, since log() appends
-    with the hash it holds in memory. A line that is not JSON anywhere in the
-    log makes verify_chain raise a JSONDecodeError, so the call fails with
-    that message and not with AuditChainError. With audit-every-call, which
-    makes the logger at server start, a broken log stops the server from
-    starting in place of failing each call. Each refused call replays the
-    whole log again.
+    - The chain is checked only against itself, so a log whose last records were deleted, an emptied log and a log whose hashes were all recomputed pass.
+    - The log is checked only when the logger is made, so a record edited while the server runs is not noticed.
+    - A line that is not JSON makes the call fail with `JSONDecodeError`.
+    - With audit-every-call, a broken log stops the server from starting.
   known_issues_ko: |
-    체인을 기록 안의 값끼리만 대조합니다. 마지막 항목의 해시나 항목 수를 기록 밖에 두지 않으므로, 뒤쪽 항목을 삭제한 기록, 비운 기록, 해시를 모두 다시 계산한 기록은 여전히 검증을 통과합니다(사례 P3083-012). 기록은 기록기를 만들 때만 검증합니다. log()는 메모리에 둔 해시로 이어 쓰므로, 서버가 도는 동안 고친 항목은 알아채지 못합니다. 기록 어디든 JSON이 아닌 줄이 있으면 verify_chain이 JSONDecodeError를 올려, 호출은 AuditChainError가 아닌 그 문구로 실패합니다. 기록기를 서버 시작 때 만드는 audit-every-call과 함께 쓰면, 끊긴 기록에서는 호출마다 실패하는 대신 서버가 시작하지 못합니다. 거부된 호출마다 기록 전체를 다시 계산합니다.
+    - 체인을 기록 안의 값끼리만 대조하므로, 뒤쪽 항목을 지운 기록, 비운 기록, 해시를 모두 다시 계산한 기록은 통과한다.
+    - 기록기를 만들 때만 검증해, 서버 실행 중에 고친 항목은 알아채지 못한다.
+    - JSON이 아닌 줄이 있으면 `JSONDecodeError`로 실패한다.
+    - audit-every-call과 함께 쓰면 끊긴 기록에서는 서버가 시작하지 못한다.
 
 server-baseline.patch:
   title: "The evidence hash is called what it is and kept as the baseline across restarts"
   title_ko: "증거 해시를 출처대로 표시하고, 재시작 뒤에도 기준값으로 보관함"
   summary: |
-    protocol-siftpp analyses one memory image named by SIFTPP_EVIDENCE. The
-    first tool call builds the runner, whose EvidenceGuard hashes the whole
-    file and keeps the value in memory; the runner writes it to the
-    hash-chained audit log (SIFTPP_AUDIT_LOG) as an evidence_opened entry.
-    The server has no setting or argument for an acquisition hash.
+    The descriptions say the evidence hash is the one the server computed when it opened the file, and the first `evidence_opened` hash in the audit log is kept as the baseline across restarts.
 
-    - Before: evidence_metadata's description called that value the
-      "acquisition sha256 (chain of custody)", verify_evidence_integrity's
-      said it confirms the file "is byte-identical to acquisition", and the
-      code comments said the same. A restarted server hashed the file again
-      and compared with the new value; the earlier evidence_opened entry in
-      the audit log was not read.
-    - After: the descriptions and comments call the value the hash this
-      server computed when it opened the file, say the server takes no
-      acquisition hash, and say a change made before the first open is not
-      detected. When the runner starts, it reads the audit log for the first
-      evidence_opened entry for the same path and takes that hash as the
-      baseline; the new entry gets source "server", and, when an earlier
-      entry exists, baseline_seq and matches_baseline.
-    - evidence_metadata adds sha256_computed_at, baseline (sha256, bytes,
-      source, computed_at, audit_log, audit_seq) and matches_baseline.
-      verify_evidence_integrity compares the file with the baseline in place
-      of the hash taken by this process, and adds baseline_source and
-      baseline_computed_at after unchanged. The other fields and the
-      Volatility tools do not change.
+    - Before: the description of `evidence_metadata` called the value the "acquisition sha256 (chain of custody)", but the server has no setting or argument for an acquisition hash. A restarted server hashed the file again and compared with the new value.
+    - After: the descriptions say a change made before the first open is not detected. The baseline is the first `evidence_opened` hash for the same path in the audit log. `evidence_metadata` adds `baseline` with its source "server" and time. `verify_evidence_integrity` compares the file with the baseline.
+    - The other fields and the Volatility tools do not change.
   summary_ko: |
-    protocol-siftpp는 SIFTPP_EVIDENCE로 정한 메모리 이미지 하나를 분석합니다. 첫 도구 호출이 실행기를 만들 때 EvidenceGuard가 파일 전체를 해시해 메모리에 두고, 실행기는 그 값을 해시 체인으로 연결된 호출 기록(SIFTPP_AUDIT_LOG)에 evidence_opened 항목으로 적습니다. 서버에는 획득 해시를 받는 설정이나 인자가 없습니다.
+    설명이 증거 해시를 서버가 계산한 값으로 밝히고, 호출 기록의 첫 `evidence_opened` 해시를 재시작 뒤에도 기준값으로 쓴다.
 
-    - 수정 전: evidence_metadata 설명은 그 값을 "acquisition sha256 (chain of custody)"라 불렀고, verify_evidence_integrity 설명은 파일이 "byte-identical to acquisition"인지 확인한다고 했으며, 코드 주석도 같았습니다. 재시작한 서버는 파일을 다시 해시해 새 값과 대조했고, 호출 기록에 남은 앞 evidence_opened 항목은 읽지 않았습니다.
-    - 수정 후: 설명과 주석은 그 값을 서버가 파일을 열 때 계산한 해시라고 부르고, 서버가 획득 해시를 받지 않으며 처음 열기 전에 생긴 변경은 알아채지 못한다고 밝힙니다. 실행기는 시작할 때 호출 기록에서 같은 경로의 첫 evidence_opened 항목을 읽어 그 해시를 기준값으로 씁니다. 새 항목에는 source "server"를 적고, 앞 항목이 있으면 baseline_seq와 matches_baseline도 적습니다.
-    - evidence_metadata는 sha256_computed_at, baseline(sha256, bytes, source, computed_at, audit_log, audit_seq), matches_baseline을 더합니다. verify_evidence_integrity는 이 프로세스가 계산한 해시 대신 기준값과 파일을 대조하고, unchanged 뒤에 baseline_source와 baseline_computed_at을 더합니다. 다른 필드와 Volatility 도구는 바뀌지 않습니다.
+    - 수정 전: `evidence_metadata` 설명은 그 값을 "acquisition sha256 (chain of custody)"라 했지만, 서버에는 획득 해시를 받는 설정이나 인자가 없다. 재시작한 서버는 파일을 다시 해시해 새 값과 대조했다.
+    - 수정 후: 설명은 처음 열기 전의 변경은 알아채지 못한다고 밝힌다. 기준값은 호출 기록에서 같은 경로의 첫 `evidence_opened` 해시다. `evidence_metadata`는 출처 "server"와 계산 시각을 담은 `baseline`을 더한다. `verify_evidence_integrity`는 파일을 기준값과 대조한다.
+    - 다른 필드와 Volatility 도구는 바뀌지 않는다.
   changes:
     - "server.py: evidence_metadata and verify_evidence_integrity descriptions call the value the hash this server computed, not an acquisition hash"
     - "server.py: evidence_metadata returns sha256_computed_at, baseline and matches_baseline"
@@ -240,55 +154,30 @@ server-baseline.patch:
     - "volatility.py: verify_integrity가 기준값과 대조하고 그 출처와 때를 돌려줌"
     - "volatility.py: 주석이 해시를 획득 해시라고 부르지 않음"
   known_issues: |
-    A change made before the server first opened the file is still not
-    detected: the server takes no acquisition hash, and in case P1043-003
-    verify_evidence_integrity still answers unchanged true. The baseline is
-    kept in the audit log, so a server started on another log (the bundled
-    CLI gives each case folder its own mcp-server.jsonl) starts a new
-    baseline, and a log that was emptied or lost its first evidence_opened
-    entry gives a later one; the log's chain is not checked here
-    (audit-verify-before-resume does that). The path is matched as the
-    string SIFTPP_EVIDENCE gives, so the same file named by another path
-    starts a new baseline. A line that is not JSON anywhere in the log makes
-    the runner fail to start. Volatility runs on a file that differs from
-    the baseline are not refused: their evidence_sha256 and the per-call
-    size and mtime guard refer to the file as this process opened it, and
-    integrity_ok stays true (matrix problems P1044, P1046). The
-    evidence_integrity entry does not name the baseline's time; its
-    sha256_before is the baseline. The whole log is read at each start. In
-    verify_integrity this patch and integrity-duration change the same
-    lines, so the two do not apply together.
+    - A change made before the server first opened the file is not detected.
+    - The baseline lives in the audit log, so another log, or the same file named by another path, starts a new baseline. The log's chain is not checked here.
+    - Volatility runs on a file that differs from the baseline are not refused, and `integrity_ok` stays true.
+    - This patch and integrity-duration change the same lines, so the two do not apply together.
   known_issues_ko: |
-    서버가 파일을 처음 열기 전에 생긴 변경은 여전히 알아채지 못합니다. 서버는 획득 해시를 받지 않으며, 사례 P1043-003에서 verify_evidence_integrity는 여전히 unchanged true로 답합니다. 기준값은 호출 기록에 보관하므로, 다른 기록으로 띄운 서버(함께 들어 있는 CLI는 사건 폴더마다 mcp-server.jsonl을 따로 씀)는 새 기준값에서 시작하고, 비우거나 첫 evidence_opened 항목이 없어진 기록에서는 뒤의 값이 기준값이 됩니다. 이 patch는 기록의 체인을 검증하지 않습니다(audit-verify-before-resume이 맡음). 경로는 SIFTPP_EVIDENCE에 적힌 문자열로 대조하므로, 같은 파일을 다른 경로로 가리키면 새 기준값에서 시작합니다. 기록 어디든 JSON이 아닌 줄이 있으면 실행기가 시작하지 못합니다. 기준값과 다른 파일에 대한 Volatility 실행은 거부하지 않습니다. 그 응답의 evidence_sha256과 호출마다의 크기와 수정 시각 검사는 이 프로세스가 연 파일을 기준으로 하고, integrity_ok는 true 그대로입니다(매트릭스 문제 P1044, P1046). evidence_integrity 항목에는 기준값의 때가 없고, sha256_before가 기준값입니다. 시작할 때마다 기록 전체를 읽습니다. verify_integrity에서 이 patch와 integrity-duration이 같은 줄을 고치므로, 두 patch는 함께 적용되지 않습니다.
+    - 서버가 파일을 처음 열기 전에 생긴 변경은 알아채지 못한다.
+    - 기준값은 호출 기록에 있어, 다른 기록이나 다른 경로로 연 같은 파일은 새 기준값에서 시작한다. 기록의 체인은 검증하지 않는다.
+    - 기준값과 다른 파일에 대한 Volatility 실행은 거부하지 않고 `integrity_ok`도 true다.
+    - integrity-duration과 같은 줄을 고쳐 함께 적용되지 않는다.
 integrity-rehash-each-run.patch:
   title: "integrity_ok is true only after the image's content was re-hashed and matched"
   title_ko: "이미지 내용을 다시 해시해 일치했을 때만 integrity_ok가 true임"
   summary: |
-    protocol-siftpp analyses one memory image named by SIFTPP_EVIDENCE.
-    VolatilityRunner.run runs every vol_* tool, and its EvidenceGuard hashes
-    the whole file once, when the runner is built. Around each Volatility run
-    the guard's assert_unchanged checks the file again and raises
-    IntegrityError when it differs; every response carries that first hash
-    as evidence_sha256 and "integrity_ok": true.
+    Re-hashes the whole image before and after each Volatility run, and gives `integrity_ok` true only when it matched. The first hash is taken once by `EvidenceGuard` when the runner is built.
 
-    - Before: assert_unchanged compared only the file's size and st_mtime_ns.
-      A file changed in place with its size kept and its mtime put back
-      passed, Volatility ran on the changed bytes, and the response still
-      said integrity_ok true with the hash of the file as first opened. Only
-      verify_evidence_integrity, which re-hashes, showed the change.
-    - After: assert_unchanged, called before and after each run, also
-      re-hashes the whole file and compares it with the first hash. A
-      different hash raises IntegrityError with both hashes, so the run is
-      refused, as a size or mtime change already was. integrity_ok true is
-      reached only when both comparisons matched.
-    - The first hash is not replaced, verify_evidence_integrity and
-      evidence_metadata do not change, and the response fields stay the same.
+    - Before: `assert_unchanged` compared only the file's size and `st_mtime_ns`. A file changed in place with its size kept and its mtime put back passed, and the response gave the first hash and `integrity_ok: true`. Only `verify_evidence_integrity` showed the change.
+    - After: the whole file is re-hashed and compared with the first hash. A different hash refuses the run with an `IntegrityError` that gives both hashes.
+    - The first hash, `verify_evidence_integrity` and the response fields stay as they are.
   summary_ko: |
-    protocol-siftpp는 SIFTPP_EVIDENCE로 정한 메모리 이미지 하나를 분석합니다. VolatilityRunner.run이 모든 vol_* 도구를 실행하고, 그 EvidenceGuard는 실행기를 만들 때 파일 전체를 한 번 해시합니다. Volatility 실행 앞뒤로 EvidenceGuard의 assert_unchanged가 파일을 다시 확인해 다르면 IntegrityError를 올리고, 응답마다 처음 해시를 evidence_sha256으로, "integrity_ok": true를 함께 싣습니다.
+    Volatility 실행 앞뒤로 이미지 전체를 다시 해시해, 일치할 때만 `integrity_ok`를 true로 둔다. 처음 해시는 `EvidenceGuard`가 실행기를 만들 때 계산한다.
 
-    - 수정 전: assert_unchanged는 파일 크기와 st_mtime_ns만 비교했습니다. 크기를 그대로 두고 내용을 고친 뒤 수정 시각을 되돌린 파일은 이 확인을 통과해, Volatility가 바뀐 바이트를 읽었는데도 응답은 처음 연 파일의 해시와 integrity_ok true를 실었습니다. 다시 해시하는 verify_evidence_integrity만 변경을 알렸습니다.
-    - 수정 후: 실행 앞뒤에 부르는 assert_unchanged가 파일 전체를 다시 해시해 처음 해시와 대조합니다. 해시가 다르면 두 해시를 적은 IntegrityError를 올려, 크기나 수정 시각이 바뀌었을 때처럼 실행을 거부합니다. integrity_ok true는 두 대조가 모두 일치했을 때만 나갑니다.
-    - 처음 해시는 바꾸지 않으며, verify_evidence_integrity와 evidence_metadata, 응답의 필드는 바뀌지 않습니다.
+    - 수정 전: `assert_unchanged`는 파일 크기와 `st_mtime_ns`만 비교했다. 크기를 두고 내용을 고친 뒤 시각을 맞춘 파일은 통과해, 응답은 처음 해시와 `integrity_ok: true`를 표시했다. `verify_evidence_integrity`만 변경을 알렸다.
+    - 수정 후: 파일 전체를 다시 해시해 처음 해시와 대조하고, 다르면 두 해시를 적은 `IntegrityError`로 실행을 거부한다.
+    - 처음 해시, `verify_evidence_integrity`, 응답 필드는 그대로다.
   changes:
     - "volatility.py: assert_unchanged re-hashes the whole file and raises IntegrityError when the hash differs from the first one"
     - "volatility.py: comments say what assert_unchanged compares and why integrity_ok is true"
@@ -296,14 +185,12 @@ integrity-rehash-each-run.patch:
     - "volatility.py: assert_unchanged가 파일 전체를 다시 해시하고, 처음 해시와 다르면 IntegrityError를 올림"
     - "volatility.py: 주석이 assert_unchanged가 무엇을 대조하는지와 integrity_ok가 true인 까닭을 밝힘"
   known_issues: |
-    Each Volatility call now reads the whole image twice more (before and
-    after the run), and the first call three times; on a multi-gigabyte image
-    this adds that much time to every vol_* call. A change made during the
-    run and undone before the second hash is not seen. A refused call leaves
-    no tool_call entry in the audit log (matrix problem P3075), as with a
-    size or mtime change before. The first hash is still the one this server
-    computed when it opened the file, not an acquisition hash (matrix problem
-    P1043). This patch and server-baseline change the same docstring line of
-    assert_unchanged, so the two do not apply together.
+    - Each Volatility call reads the whole image twice more, which adds that much time on a multi-gigabyte image.
+    - A change made during the run and undone before the second hash is not seen.
+    - A refused call leaves no `tool_call` entry in the audit log (P3075).
+    - It cannot be applied together with the `server-baseline` patch.
   known_issues_ko: |
-    이제 Volatility 호출마다 이미지 전체를 두 번 더(실행 앞과 뒤), 첫 호출은 세 번 읽습니다. 수 GB 이미지에서는 그만큼 vol_* 호출마다 시간이 늘어납니다. 실행 중에 바뀌었다가 두 번째 해시 전에 되돌려진 변경은 알아채지 못합니다. 거부된 호출은 전처럼(크기나 수정 시각이 바뀐 경우) 호출 기록에 tool_call 항목을 남기지 않습니다(매트릭스 문제 P3075). 처음 해시는 여전히 서버가 파일을 열 때 계산한 값이며 획득 해시가 아닙니다(매트릭스 문제 P1043). 이 patch와 server-baseline이 assert_unchanged의 같은 docstring 줄을 고치므로, 두 patch는 함께 적용되지 않습니다.
+    - Volatility 호출마다 이미지 전체를 두 번 더 읽어, 수 GB 이미지에서는 그만큼 시간이 늘어난다.
+    - 실행 중에 바뀌었다가 두 번째 해시 전에 되돌려진 변경은 알지 못한다.
+    - 거부된 호출은 호출 기록에 `tool_call` 항목을 남기지 않는다(P3075).
+    - `server-baseline` patch와 함께 적용할 수 없다.

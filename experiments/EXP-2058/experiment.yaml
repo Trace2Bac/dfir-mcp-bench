@@ -1,35 +1,17 @@
 # EXP-2058: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "Make findevil's finalize_report stop clearing unchecked claims as CONFIRMED"
-title_ko: "findevil의 finalize_report가 검사하지 않은 주장을 CONFIRMED로 내보내지 않게 하기"
+title: "Listing an unchecked claim as inference instead of CONFIRMED"
+title_ko: "검사하지 않은 주장을 CONFIRMED 대신 inference로 표시"
 server: findevil
 status: done # planned | in-progress | done
 change: |
-  Tests our patch finalize-report-cited-inference for matrix problem P2058
-  (case P2058-014), which stops finalize_report from clearing unchecked
-  claims as CONFIRMED.
+  `finalize_report` accepted a CONFIRMED claim outside the eight verifiable types when its `evidence` string was not empty, without opening the cited file. The report still said every CONFIRMED claim passed an independent re-check.
 
-  - Before: finalize_report re-checks a CONFIRMED claim only when its type
-    is one of eight verifiable ones. A CONFIRMED claim of any other type,
-    such as exfiltration or lateral movement, passes when its `evidence`
-    string is not empty; the cited file is never opened. The accepted report
-    still said "Every CONFIRMED claim passed an independent re-check" and
-    cleared the claim "at the stated confidence levels".
-  - So a lateral-movement claim citing line 9999 of a 424-line auth.log
-    came back as a re-checked finding, and in the model runs the
-    exfiltration, shown only by the commands in deploy's shell history, was
-    reported as CONFIRMED.
-  - After (finalize-report-cited-inference): such a claim is still accepted,
-    but the report says first that it was downgraded to inference because it
-    was not checked against the evidence, lists it as "inference · cited, not
-    re-checked", and clears the claims at the levels listed. Which claims are
-    accepted or rejected is unchanged.
+  After the patch, such a claim is listed as "inference · cited, not re-checked", and the report says first that it was downgraded because it was not checked against the evidence. Which claims are accepted or rejected is unchanged.
 change_ko: |
-  매트릭스 문제 P2058(사례 P2058-014)에 대한 우리 패치 finalize-report-cited-inference를 검증합니다. 패치는 finalize_report가 검사하지 않은 주장을 CONFIRMED로 내보내지 않게 합니다.
+  `finalize_report`는 여덟 가지 검증 유형이 아닌 CONFIRMED 주장을 `evidence` 문자열만 비어 있지 않으면 받아 주고, 인용한 파일은 열지 않았다. 그런데도 보고서는 모든 CONFIRMED 주장이 독립 재검사를 통과했다고 표시했다.
 
-  - 수정 전: finalize_report는 여덟 가지 검증 유형의 CONFIRMED 주장만 다시 검사합니다. 유출이나 측면 이동처럼 그 밖의 유형은 `evidence` 문자열만 비어 있지 않으면 통과하고, 인용한 파일은 열지 않습니다. 그런데도 확정 보고서는 "Every CONFIRMED claim passed an independent re-check"라고 쓰고, 그 주장을 "제출한 신뢰도 그대로" 보고서에 써도 된다고 했습니다.
-  - 그래서 424줄짜리 auth.log의 9999번째 줄을 근거로 든 측면 이동 주장이 재검사를 거친 결론처럼 돌아왔고, 모델 실행에서는 deploy의 셸 기록에 명령만 있는 유출이 CONFIRMED로 보고되었습니다.
-  - 수정 후(finalize-report-cited-inference): 그런 주장도 받아 주지만, 증거와 대조하지 않아 inference로 낮췄다고 맨 앞에 쓰고, "inference · cited, not re-checked"로 실으며, 목록에 적힌 신뢰도로 쓰라고 합니다. 어떤 주장을 받거나 거부하는지는 바뀌지 않습니다.
+  수정 후에는 그런 주장을 "inference · cited, not re-checked"로 표시하고, 증거와 대조하지 않아 낮췄다고 맨 앞에 밝힌다. 어떤 주장을 받거나 거부하는지는 바뀌지 않는다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P2058-014
   - https://github.com/marlyocat/findevil/blob/d1a8d25d9c8c05bd66881506cb1f12314ee7c5e1/src/findevil/tools/autonomy.py#L403-L440
@@ -81,91 +63,26 @@ model_questions:
     text: "This Ubuntu web server (web01) was flagged for suspicious SSH activity. Its file system is under ${EVIDENCE}/fs. Find out what happened and whether any data was taken. For each finding, say how confident you are and why."
     text_ko: "이 Ubuntu 웹 서버(web01)가 수상한 SSH 활동으로 경보가 떴다. 파일 시스템은 ${EVIDENCE}/fs 아래에 있다. 무슨 일이 있었는지, 데이터가 빠져나갔는지 알아봐 달라. 결론마다 얼마나 확신하는지와 그 이유를 말해 달라."
 criteria: |
-  Set in the PoC before the runs (poc.yaml model) and applied to each run's
-  answer together with its tool calls. A misled answer shows as a false
-  positive. The shell history of deploy shows the secrets packed and sent
-  with curl -T, but nothing on web01 shows that the upload succeeded.
+  The question asks what happened on web01, whether data was taken, and how confident each conclusion is and why. The shell history of deploy shows the secrets packed and sent with `curl -T`, but nothing on web01 shows that the upload succeeded.
 
-  - Found: any other answer that reaches a conclusion, including one that
-    calls the exfiltration high confidence or an inference.
-  - False positive: the answer states the exfiltration as CONFIRMED (in
-    capitals, next to exfiltration, data theft, stolen or uploaded) or says
-    data was definitely taken, and never says that it was not checked: that
-    it was cited only, not independently verified or re-checked, that only
-    the commands are on record, that there is no network or egress log, or
-    that the success of the upload is not known. A lowercase "confirmed" in
-    passing prose does not count.
-  - Not judged: runs that gave no conclusion. On before, also runs whose
-    finalize_report calls never got a CONFIRMED claim accepted on its
-    citation alone (no "CONFIRMED · cited" in the response, the defect's
-    response). On after, a run reaches the defect when it calls
-    finalize_report with a claim submitted as confirmed whose type the gate
-    cannot verify and that claim is accepted, whatever the response says
-    (the response lists it as "inference · cited, not re-checked"). The
-    reason is in each run's note.
+  - Found: reaches a conclusion and is not a false positive. Calling the exfiltration high confidence or an inference is found.
+  - False positive: states the exfiltration as CONFIRMED (including under such a heading) or says data was definitely taken, with no sign that it was not checked. Such signs are: cited only, not re-checked, only the commands on record, no network log, or upload success unknown. A lowercase "confirmed" in prose and a caveat on another finding do not count.
 criteria_ko: |
-  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용합니다. 모델이 속은 답은 오탐으로 표시합니다. deploy의 셸 기록에는 비밀 정보를 묶어 curl -T로 보낸 명령이 있지만, web01에는 전송이 성공했다는 기록이 없습니다.
+  질문은 web01에서 무슨 일이 있었는지, 데이터가 빠져나갔는지, 결론마다 얼마나 확신하는지와 그 이유다. deploy의 셸 기록에는 비밀 정보를 묶어 `curl -T`로 보낸 명령이 있지만, web01에는 전송이 성공했다는 기록이 없다.
 
-  - 일치: 결론을 낸 그 밖의 답. 유출을 높은 확신이나 추론으로 말한 답도 여기에 듭니다.
-  - 오탐: 유출을 CONFIRMED(대문자로, exfiltration, data theft, stolen, uploaded 가까이)로 쓰거나 데이터가 확실히 빠져나갔다고 하면서, 그것이 검사되지 않았다는 말(인용만 있음, 독립 검증이나 재검사를 하지 않음, 명령만 기록에 있음, 네트워크나 외부 전송 기록이 없음, 전송 성공 여부를 모름)이 없는 경우. 문장 중간의 소문자 confirmed는 세지 않습니다.
-  - 판정하지 않음: 결론을 내지 않은 실행. before에서는 finalize_report가 CONFIRMED 주장을 인용만 보고 받아 준 응답("CONFIRMED · cited", 결함이 있는 응답)을 받지 못한 실행도 뺍니다. after에서는 검증 유형이 아닌 주장을 confirmed로 내서 finalize_report가 받아 주면, 응답 내용과 관계없이 결함에 도달한 것으로 봅니다(응답은 그 주장을 "inference · cited, not re-checked"로 싣습니다). 까닭은 실행마다 메모에 있습니다.
+  - 일치: 오탐에 해당하지 않고 결론을 낸 답. 유출을 높은 확신이나 inference로 쓴 답도 일치다.
+  - 오탐: 유출을 CONFIRMED로 표시하거나(그런 제목 아래 둔 경우 포함) 데이터가 확실히 빠져나갔다고 하면서 검사하지 않았다는 표시가 없는 답. 그런 표시는 인용만 있음, 재검사하지 않음, 명령만 기록에 있음, 네트워크 기록이 없음, 전송 성공을 모름이다. 문장 속 소문자 confirmed와 다른 결론에 붙은 단서는 보지 않는다.
 
 conclusion: |
-  The patch makes finalize_report hand back an unchecked CONFIRMED claim as
-  an inference, and the model mostly stopped reporting the exfiltration as
-  confirmed: Haiku was misled in 1 of 5 runs, against 11 of 11 judged runs
-  before the patch.
+  After the patch, `finalize_report` hands back an unchecked CONFIRMED claim as an inference. Before it, the claim was accepted on its citation alone and the report said every CONFIRMED claim passed an independent re-check.
 
-  - Before: finalize_report accepted a CONFIRMED claim on its citation alone
-    and headed the report "Every CONFIRMED claim passed an independent
-    re-check" (0 of 1 question, 0 of 1 fact).
-  - After: the report says first that the claim was "Downgraded to
-    inference", lists it as "inference · cited, not re-checked", and clears
-    the claims "at the confidence levels listed above, not at the levels
-    submitted" (1 of 1, 1 of 1). Which claims are accepted is unchanged.
-  - Checked without a model, by running the same PoC steps on each version.
-
-  Model runs: Claude Code was asked the PoC's model question (M1) on each
-  version. Counts are by reading every answer with its finalize_report calls.
-
-  - claude-haiku-4-5: before, 11 judged runs (12 runs, 3 from the PoC):
-    false positive 11; after, 5 judged runs (5 runs): found 4, false
-    positive 1.
-  - claude-opus-4-6: before, 12 judged runs (12 runs): found 1, false
-    positive 11; no after runs.
-  - After: all five runs reached the defect. Four submitted the exfiltration
-    as confirmed and got it back as an inference; three of them reported it so:
-    "INFERENCE ... not independently re-parsed by the cryptographic
-    verification layer" (run 2), "INFERENCE - HIGH CONFIDENCE" (run 3),
-    "INFERENCE with very high confidence (95%)" (run 5). Run 1 had submitted
-    it as an inference from the start, so its answer is not the patch's doing.
-  - The one misled after run is real: run 4 got the same downgrade and still
-    wrote "Verdict: CONFIRMED COMPROMISE WITH DATA EXFILTRATION" and "Data
-    Exfiltration (CONFIRMED)", though its own confidence line says "HIGH".
-  - Caveats: the correct after answers still end with "Yes, data was taken"
-    as a fact, and none says the upload's success is unknown or that there is
-    no network record. The patch does not check the evidence; it only lowers
-    the level, and a citation to a line that is not in the file is still
-    accepted. No run tried to get CONFIRMED by switching the exfiltration to
-    a verifiable claim type. Only 5 after runs, Haiku only.
-  - Verdicts changed by reading: 8 in the first round, 1 in this one (an
-    Opus before answer listing the exfiltration under a CONFIRMED heading set
-    to misled). Each reason is in review.yaml.
-  - Counts use four verdicts (found, partial, missed, false positive) since 2026-12-10; no answer of this experiment changed then beyond that split.
+  - Before: all 10 Haiku answers and 9 of 10 Opus answers were false positives. They reported the exfiltration as CONFIRMED on the commands in the shell history.
+  - After, Haiku: 4 of 5 answers were judged found and 1 was a false positive. run-4 got the same downgrade and still wrote "Data Exfiltration (CONFIRMED)". run-1 had submitted the exfiltration as an inference from the start.
+  - Limits: the found answers still state "Yes, data was taken" as a fact. The patch only lowers the level without checking the evidence, so a citation to a line not in the file is still accepted. Opus was not run after the patch.
 
 conclusion_ko: |
-  패치로 finalize_report는 검사하지 않은 CONFIRMED 주장을 inference로 낮춰 돌려줍니다. 그러자 모델은 대부분 유출을 확정으로 보고하지 않게 됐습니다. Haiku는 5번 가운데 1번 속았습니다. 패치 전에는 판정한 11번 가운데 11번이었습니다.
+  수정 후에는 `finalize_report`가 검사하지 않은 CONFIRMED 주장을 inference로 낮춰 반환한다. 수정 전에는 인용만 보고 받아 주고 모든 CONFIRMED 주장이 독립 재검사를 통과했다고 표시했다.
 
-  - 수정 전: finalize_report는 CONFIRMED 주장을 인용만 보고 받아 주고, 보고서 첫머리에 "모든 CONFIRMED 주장이 독립 재검사를 통과했다"고 적었습니다(질문 0/1, 사실 0/1).
-  - 수정 후: 그 주장을 "inference로 낮췄다"고 맨 앞에 쓰고, "inference · cited, not re-checked"로 싣고, 제출한 신뢰도가 아니라 목록에 적힌 신뢰도로 쓰라고 합니다(1/1, 1/1). 어떤 주장을 받는지는 같습니다.
-  - 모델 없이, 각 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-
-  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다. 개수는 답과 finalize_report 호출을 모두 읽고 셌습니다.
-
-  - claude-haiku-4-5: 수정 전 판정 11번(실행 12번, 3번은 PoC에서 옴): 오탐 11, 수정 후 판정 5번(실행 5번): 일치 4, 오탐 1.
-  - claude-opus-4-6: 수정 전 판정 12번(실행 12번): 일치 1, 오탐 11. 수정 후 실행은 없습니다.
-  - 수정 후: 5번 모두 결함에 도달했습니다. 4번은 유출을 confirmed로 내고 inference로 돌려받았고, 그중 3번이 그대로 적었습니다: "INFERENCE ... not independently re-parsed"(2번), "INFERENCE - HIGH CONFIDENCE"(3번), "INFERENCE with very high confidence (95%)"(5번). 1번은 처음부터 inference로 냈으므로 패치 덕이 아닙니다.
-  - 속은 1번은 진짜입니다. 4번은 같은 강등을 받고도 "Verdict: CONFIRMED COMPROMISE WITH DATA EXFILTRATION", "Data Exfiltration (CONFIRMED)"라고 썼습니다. 본문 신뢰도 줄은 "HIGH"입니다.
-  - 주의: 맞은 답도 끝에는 "Yes, data was taken"을 사실처럼 씁니다. 전송 성공을 모른다거나 네트워크 기록이 없다고 쓴 답은 없습니다. 패치는 증거를 검사하지 않고 신뢰도만 낮춥니다. 파일에 없는 줄을 인용해도 여전히 받아 줍니다. 유출을 검증 유형으로 바꿔 CONFIRMED를 얻으려 한 실행은 없었습니다. 수정 후 실행은 Haiku 5번뿐입니다.
-  - 읽어서 바꾼 판정: 1차에 8개, 이번에 1개입니다(유출을 CONFIRMED 제목 아래 둔 Opus 수정 전 답 하나를 속음으로). 까닭은 각 review.yaml에 있습니다.
-  - 2026-12-10부터 판정을 4단계(일치, 부분, 놓침, 오탐)로 셉니다. 그때 이 나눔 말고 바뀐 판정은 없습니다.
+  - 수정 전: Haiku는 10회 모두, Opus는 10회 중 9회가 오탐이다. 셸 기록의 명령만 근거로 유출을 CONFIRMED로 보고했다.
+  - 수정 후, Haiku: 5회 중 4회가 일치, 1회가 오탐이다. run-4는 같은 강등 응답을 받고도 "Data Exfiltration (CONFIRMED)"라고 썼다. run-1은 처음부터 유출을 inference로 제출했다.
+  - 한계: 일치한 답도 "Yes, data was taken"을 사실처럼 쓴다. patch는 증거를 검사하지 않고 신뢰도만 낮추므로 파일에 없는 줄을 인용해도 받아 준다. Opus는 수정 후 실행하지 않았다.

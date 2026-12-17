@@ -3,32 +3,17 @@ record-every-call.patch:
   title: "Every tool call the server receives is written to a call record"
   title_ko: "서버가 받은 모든 도구 호출을 호출 기록에 남김"
   summary: |
-    Wireshark-MCP subclasses the MCP SDK's MCPServer and overrides call_tool
-    to cap each result and to mark a {"success": false} envelope as an error.
-    Every tools/call request reaches that method: the SDK raises the unknown
-    tool name, the failed argument validation and the tool's own error there,
-    and turns them into an error result only after it returns.
+    `call_tool` appends one JSON line to a call record for every tool call it receives.
 
-    - Before: the server wrote no record of its calls. The only trace was
-      its stderr log at the default WARNING level, where a call refused for
-      a path outside the allowed folders left one "Path sandbox violation"
-      line with the path and no tool or arguments, and a successful call
-      left nothing. The skill shipped with the server asks the model to keep
-      the calls in its own notes.
-    - After: call_tool appends one JSON line per call to the call record,
-      ~/.wireshark-mcp/calls.jsonl (the folder the server already reads its
-      fingerprints, GeoIP and YARA files from), or the file named by
-      WIRESHARK_MCP_CALL_LOG. Each line has the tool name, the arguments as
-      received, is_error, the reason for an error (the envelope's error type
-      and message, the SDK's error text, or the exception), the start and end
-      time in UTC, and for a raised call the exception's type.
-    - The responses and the stderr log do not change.
+    - Before: the server kept no record of its calls. Its stderr log at the default WARNING level kept only the path of a call refused for a path outside the allowed folders, and nothing for a successful call. The skill shipped with the server leaves the record to the model.
+    - After: for every call, including unknown tool names, failed argument validation, error responses and exceptions, a line goes to `~/.wireshark-mcp/calls.jsonl` (or `WIRESHARK_MCP_CALL_LOG`) with the tool name, the arguments as received, `is_error`, the reason for an error, the start and end time in UTC and the exception type.
+    - The responses and the stderr log are unchanged.
   summary_ko: |
-    Wireshark-MCP는 MCP SDK의 MCPServer를 상속하고 call_tool을 덮어써, 결과마다 크기 상한을 걸고 {"success": false} 응답을 오류로 표시합니다. 모든 tools/call 요청이 이 메서드를 지납니다. SDK는 없는 도구 이름, 인자 검증 실패, 도구의 오류를 이 메서드 안에서 예외로 던지고, 메서드가 끝난 뒤에야 오류 결과로 바꿉니다.
+    `call_tool`이 받은 도구 호출마다 호출 기록에 JSON 한 줄을 더한다.
 
-    - 수정 전: 서버는 호출 기록을 남기지 않았습니다. 흔적은 기본 수준 WARNING의 표준 오류 로그뿐이어서, 허용 폴더 밖 경로로 거부된 호출은 도구 이름과 인자 없이 경로가 적힌 "Path sandbox violation" 줄 하나만 남기고, 성공한 호출은 아무것도 남기지 않았습니다. 서버와 함께 주는 skill은 모델에게 호출을 스스로 적으라고 합니다.
-    - 수정 후: call_tool이 호출마다 호출 기록에 JSON 한 줄을 더합니다. 기록 파일은 ~/.wireshark-mcp/calls.jsonl(서버가 이미 fingerprints, GeoIP, YARA 파일을 읽는 폴더)이고, WIRESHARK_MCP_CALL_LOG로 바꿀 수 있습니다. 줄마다 도구 이름, 받은 그대로의 인자, is_error, 오류의 사유(응답의 오류 종류와 문구, SDK의 오류 글, 또는 예외), UTC 시작과 끝 시각, 예외로 끝난 호출이면 예외 종류를 적습니다.
-    - 응답과 표준 오류 로그는 바뀌지 않습니다.
+    - 수정 전: 서버는 호출 기록을 남기지 않았다. 기본 수준 WARNING의 표준 오류 로그에는 허용 폴더 밖 경로로 거부된 호출의 경로만 남고, 성공한 호출은 아무것도 남지 않았다. 함께 배포하는 skill은 기록을 모델에게 맡긴다.
+    - 수정 후: 없는 도구 이름, 인자 검증 거부, 오류 응답, 예외를 포함해 받은 호출마다 `~/.wireshark-mcp/calls.jsonl`(또는 `WIRESHARK_MCP_CALL_LOG`)에 줄을 더한다. 줄에는 도구 이름, 받은 그대로의 인자, `is_error`, 오류 사유, UTC 시작과 끝 시각, 예외 종류가 들어간다.
+    - 응답과 표준 오류 로그는 그대로다.
   changes:
     - "call_tool: append one JSON line per received call (tool, arguments as received, is_error, reason, started, ended, raised) to the call record, including unknown tool names, argument-validation refusals, error envelopes and exceptions"
     - "call record path: ~/.wireshark-mcp/calls.jsonl, or WIRESHARK_MCP_CALL_LOG"
@@ -36,65 +21,31 @@ record-every-call.patch:
     - "call_tool: 받은 호출마다(없는 도구 이름, 인자 검증 거부, 오류 응답, 예외 포함) 도구 이름, 받은 그대로의 인자, is_error, 사유, 시작과 끝 시각, 예외 종류를 적은 JSON 한 줄을 호출 기록에 더함"
     - "호출 기록 위치: ~/.wireshark-mcp/calls.jsonl, 또는 WIRESHARK_MCP_CALL_LOG"
   known_issues: |
-    is_error is the flag the client gets, after this method's own check of the
-    {"success": false} envelope; a tool that reports a failure as ordinary
-    data (an empty "[]" for a frame that does not exist) is recorded with
-    is_error false and no reason. Whether the result is right is matrix
-    problem P3081.
-
-    The SDK hands call_tool {} for a request sent without an arguments
-    member, so such a call is recorded with {} as well. A tools/call request
-    the SDK cannot parse (no name) is answered "Invalid request parameters"
-    before call_tool runs and is not recorded.
-
-    If the record cannot be written, the call ends in an error response with
-    the operating system's message, after the tool has already run; the SDK
-    writes the traceback to stderr.
-
-    Lines carry no call ID (P3080), and the file is a plain JSON Lines file
-    with no hash chain or rotation. The upstream tests call
-    WiresharkMCP.call_tool directly, so they now write to the test runner's
-    ~/.wireshark-mcp/calls.jsonl unless WIRESHARK_MCP_CALL_LOG is set.
+    - A tool that reports a failure as ordinary data (an empty "[]" for a missing frame) is recorded with `is_error` false.
+    - If the record cannot be written, the call ends in an error response after the tool has run.
+    - Lines carry no call ID, and there is no hash chain.
+    - The upstream tests write to the user's `~/.wireshark-mcp/calls.jsonl` unless `WIRESHARK_MCP_CALL_LOG` is set.
   known_issues_ko: |
-    is_error는 이 메서드가 {"success": false} 응답까지 본 뒤 클라이언트에 주는 표시입니다. 실패를 보통 자료로 돌려주는 도구(없는 프레임 번호에 빈 "[]")의 호출은 is_error false, 사유 없음으로 적힙니다. 결과가 맞는지는 매트릭스 문제 P3081 범위입니다.
-
-    SDK는 arguments 없이 보낸 요청도 call_tool에 {}로 넘기므로, 그 호출은 {}로 적힙니다. SDK가 해석하지 못한 tools/call 요청(name 없음)은 call_tool 전에 "Invalid request parameters"로 거부되어 기록에 남지 않습니다.
-
-    기록을 쓰지 못하면 그 호출은 운영체제의 오류 문구를 담은 오류 응답으로 끝납니다. 이때 도구는 이미 실행된 뒤이고, SDK가 표준 오류에 traceback을 씁니다.
-
-    줄에 호출 ID가 없고(P3080), 기록 파일은 해시 사슬이나 순환 없는 JSON Lines 파일입니다. upstream 테스트는 WiresharkMCP.call_tool을 직접 부르므로, WIRESHARK_MCP_CALL_LOG를 주지 않으면 테스트를 돌린 사용자의 ~/.wireshark-mcp/calls.jsonl에 씁니다.
+    - 실패를 보통 자료로 반환하는 도구(없는 프레임에 빈 "[]")는 `is_error` false로 기록된다.
+    - 기록을 쓰지 못하면 도구가 실행된 뒤 그 호출이 오류 응답으로 끝난다.
+    - 줄에 호출 ID가 없고, 해시 체인이 없다.
+    - upstream 테스트는 `WIRESHARK_MCP_CALL_LOG`가 없으면 사용자의 `~/.wireshark-mcp/calls.jsonl`에 쓴다.
 
 prevent-input-overwrite.patch:
   title: "Capture-writing tools refuse an output that refers to one of their input captures"
   title_ko: "캡처를 쓰는 도구가 입력 캡처를 가리키는 출력을 거부함"
   summary: |
-    Upstream pull request #64 (merged as 6aabee2), applied to the analysed
-    commit 0e1b659. Wireshark-MCP's capture-writing tools hand their input
-    and output paths to tshark, editcap or mergecap.
+    Capture-writing tools refuse an output that is the same file as an input capture of the call.
 
-    - Before: the output path was checked only by _validate_output_path,
-      which asks whether it lies inside WIRESHARK_MCP_ALLOWED_DIRS. Given the
-      original capture as both input and output, the program rewrote the
-      original in place and the tool answered success.
-    - After: merge, trim, time shift, deduplicate, extract frames and filter
-      save run that check first, then compare an existing output file with
-      each input capture of the call (Path.samefile, so the same path, a hard
-      link or a symbolic link to the input all count) and answer
-      InvalidParameter "Output path refers to an input file" before any
-      program runs. Merge compares the output with every input. A comparison
-      that fails with an operating-system error is refused too.
-    - The pull request compares the paths after _safe_cli_path, which its
-      base commit uses to expand "~" and to prefix "./" on a leading "-"
-      before handing a path to the program. 0e1b659 has no _safe_cli_path
-      and hands the programs the paths as given, so this patch compares
-      those. The rest of the _suite_ops.py change is the pull request's. Its
-      regression tests and changelog lines are in the pull request, not here.
+    - Before: the output path was checked only for lying inside the allowed folders. Given the original capture as both input and output, the program rewrote it in place and the tool answered success.
+    - After: merge, trim, time shift, deduplicate, extract frames and filter save compare an existing output with each input capture using `Path.samefile`. The same file, links included, is refused with `InvalidParameter` "Output path refers to an input file" before any program runs. A comparison that fails with an operating-system error is refused too.
+    - This is upstream PR #64 (merged as 6aabee2) applied to 0e1b659. 0e1b659 has no `_safe_cli_path`, so the paths are compared as given.
   summary_ko: |
-    upstream PR #64(6aabee2로 merge)를 분석 커밋 0e1b659에 적용한 것입니다. Wireshark-MCP의 캡처를 쓰는 도구는 입력과 출력 경로를 tshark, editcap, mergecap에 넘깁니다.
+    캡처를 쓰는 도구가 그 호출의 입력 캡처와 같은 파일인 출력을 거부한다.
 
-    - 수정 전: 출력 경로는 WIRESHARK_MCP_ALLOWED_DIRS 안인지 보는 _validate_output_path로만 검사했습니다. 입력과 출력에 같은 원본 캡처를 주면 프로그램이 원본을 그 자리에서 고쳐 쓰고, 도구는 성공으로 답했습니다.
-    - 수정 후: 합치기, 자르기, 시각 옮기기, 중복 제거, 프레임 뽑기, 필터 저장은 그 검사를 먼저 하고, 이미 있는 출력 파일을 그 호출의 입력 캡처마다 Path.samefile로 대조합니다(같은 경로, 입력에 대한 하드 링크, 심볼릭 링크 모두 걸림). 같은 파일이면 프로그램을 실행하기 전에 InvalidParameter "Output path refers to an input file"로 답합니다. 합치기는 출력을 모든 입력과 대조합니다. 대조가 운영체제 오류로 실패해도 거부합니다.
-    - PR은 _safe_cli_path를 거친 경로를 대조합니다. PR의 기준 커밋은 이 함수로 "~"를 펼치고 "-"로 시작하는 경로 앞에 "./"를 붙인 뒤 프로그램에 넘깁니다. 0e1b659에는 _safe_cli_path가 없고 받은 경로를 그대로 프로그램에 넘기므로, 이 patch는 그 경로를 대조합니다. _suite_ops.py의 나머지 변경은 PR 그대로입니다. 회귀 테스트와 changelog 줄은 PR에 있고 여기에는 없습니다.
+    - 수정 전: 출력 경로가 허용 폴더 안인지만 검사했다. 입력과 출력에 같은 원본 캡처를 주면 프로그램이 원본을 그 자리에서 고쳐 쓰고 도구는 성공으로 답했다.
+    - 수정 후: 합치기, 자르기, 시각 옮기기, 중복 제거, 프레임 추출, 필터 저장은 이미 있는 출력을 입력 캡처마다 `Path.samefile`로 대조한다. 링크를 포함해 같은 파일이면 실행 전에 `InvalidParameter` "Output path refers to an input file"로 거부하고, 대조가 운영체제 오류로 실패해도 거부한다.
+    - upstream PR #64(6aabee2로 merge)를 0e1b659에 적용했다. 0e1b659에는 `_safe_cli_path`가 없어 받은 경로를 그대로 대조한다.
   changes:
     - "_validate_capture_output: run _validate_output_path, then refuse an existing output that is the same file as one of the call's input captures"
     - "merge_pcap_files, editcap_trim, editcap_time_shift, editcap_deduplicate, editcap_extract_frames, filter_and_save: check the output with _validate_capture_output"
@@ -102,20 +53,13 @@ prevent-input-overwrite.patch:
     - "_validate_capture_output: _validate_output_path를 거친 뒤, 이미 있는 출력이 그 호출의 입력 캡처와 같은 파일이면 거부"
     - "merge_pcap_files, editcap_trim, editcap_time_shift, editcap_deduplicate, editcap_extract_frames, filter_and_save: 출력 검사를 _validate_capture_output으로"
   known_issues: |
-    The output is compared only with the inputs of the same call. An output
-    path naming another capture in the allowed folders, one that is not an
-    input of this call, is still overwritten: the server keeps no list of
-    evidence files to compare with. Writing twice to the same output name
-    still replaces the earlier file (case P3088-015), and the cached answers
-    of write commands are unchanged (case P3005-067).
-
-    wireshark_editcap_split and wireshark_text2pcap_import are not changed.
-    Split writes files named from its output prefix; text2pcap's input is a
-    text file, and an output naming that file is still accepted.
+    - The output is compared only with the inputs of the same call. Another capture in the allowed folders given as the output is still overwritten.
+    - Writing twice to the same output name still replaces the earlier file.
+    - `wireshark_editcap_split` and `wireshark_text2pcap_import` are not changed. An output naming the text input of text2pcap is still accepted.
   known_issues_ko: |
-    출력은 같은 호출의 입력과만 대조합니다. 허용 폴더 안의 다른 캡처, 곧 이 호출의 입력이 아닌 캡처를 출력 경로로 주면 여전히 덮어씁니다. 서버에 대조할 증거 파일 목록이 없기 때문입니다. 같은 출력 이름으로 두 번 쓰면 여전히 앞 파일이 바뀌고(사례 P3088-015), 쓰기 명령 응답의 캐시도 그대로입니다(사례 P3005-067).
-
-    wireshark_editcap_split과 wireshark_text2pcap_import는 바뀌지 않습니다. split은 출력 접두어로 이름을 붙인 파일을 쓰고, text2pcap의 입력은 텍스트 파일이며 그 파일을 출력으로 주는 호출은 여전히 받아들여집니다.
+    - 출력은 같은 호출의 입력과만 대조한다. 허용 폴더 안의 다른 캡처를 출력으로 주면 덮어쓴다.
+    - 같은 출력 이름으로 두 번 쓰면 앞 파일이 바뀐다.
+    - `wireshark_editcap_split`과 `wireshark_text2pcap_import`는 바뀌지 않았다. text2pcap의 입력 텍스트 파일을 출력으로 주는 호출은 받아들여진다.
   upstream:
     repo: bx33661/Wireshark-MCP
     pr: 64
@@ -127,23 +71,17 @@ port-scan-xmas-fin.patch:
   title: "detect_port_scan finds Xmas and FIN scans and no longer calls SYN+FIN an Xmas scan"
   title_ko: "detect_port_scan이 Xmas·FIN 스캔을 찾고 SYN+FIN을 Xmas 스캔으로 표시하지 않음"
   summary: |
-    wireshark_detect_port_scan says it detects SYN, FIN, NULL and Xmas scans.
+    `wireshark_detect_port_scan` finds Xmas and FIN scans and no longer calls SYN+FIN an Xmas scan.
 
-    - Before: it ran three tshark queries, SYN without ACK, SYN+FIN and no
-      flags. Xmas probes (FIN+PSH+URG, nmap -sX) and FIN probes (nmap -sF)
-      match none of them, so a capture of either scan got no finding, and the
-      SYN+FIN finding was labelled "SYN-FIN stealth scan (Xmas scan)".
-    - After: two more queries, FIN+PSH+URG without SYN and FIN alone
-      (tcp.flags == 0x001), each with its own evidence line and failure
-      handling as the NULL check has. The SYN+FIN line reads "SYN-FIN stealth
-      scan activity".
-    - The SYN scanner logic, the threshold and the other findings do not change.
+    - Before: the description says FIN and Xmas scans are detected too, but there were three tshark queries: SYN without ACK, SYN+FIN and no flags. Xmas (nmap -sX) and FIN (nmap -sF) scan captures got no finding, and the SYN+FIN finding was labelled "SYN-FIN stealth scan (Xmas scan)".
+    - After: queries for FIN+PSH+URG without SYN and FIN alone (`tcp.flags == 0x001`) are added, each with an evidence line and failure handling. The SYN+FIN line reads "SYN-FIN stealth scan activity".
+    - The SYN scanner logic, the threshold and the other findings are unchanged.
   summary_ko: |
-    wireshark_detect_port_scan은 SYN, FIN, NULL, Xmas 스캔을 탐지한다고 설명합니다.
+    `wireshark_detect_port_scan`이 Xmas, FIN 스캔을 찾고 SYN+FIN을 Xmas 스캔으로 표시하지 않는다.
 
-    - 수정 전: tshark 질의 세 개(ACK 없는 SYN, SYN+FIN, 플래그 없음)만 돌렸습니다. Xmas 프로브(FIN+PSH+URG, nmap -sX)와 FIN 프로브(nmap -sF)는 어디에도 걸리지 않아 두 스캔의 캡처에는 finding이 없었고, SYN+FIN finding에는 "SYN-FIN stealth scan (Xmas scan)"이라는 이름을 붙였습니다.
-    - 수정 후: 질의 두 개(SYN 없는 FIN+PSH+URG, FIN만 켜짐 tcp.flags == 0x001)를 더하고, NULL 검사처럼 각각 근거 줄과 실패 처리를 둡니다. SYN+FIN 줄은 "SYN-FIN stealth scan activity"로 적습니다.
-    - SYN 스캐너 판정, threshold, 다른 finding은 바뀌지 않습니다.
+    - 수정 전: FIN, Xmas 스캔도 탐지한다는 설명과 달리 tshark 질의는 ACK 없는 SYN, SYN+FIN, 플래그 없음 세 개였다. Xmas(nmap -sX)나 FIN(nmap -sF) 스캔 캡처에는 finding이 없었고, SYN+FIN finding은 "SYN-FIN stealth scan (Xmas scan)"이었다.
+    - 수정 후: SYN 없는 FIN+PSH+URG와 FIN만 켜진(`tcp.flags == 0x001`) 질의를 더하고, 각각 근거 줄과 실패 처리를 둔다. SYN+FIN 줄은 "SYN-FIN stealth scan activity"다.
+    - SYN 스캔 판정, threshold, 다른 finding은 그대로다.
   changes:
     - "wireshark_detect_port_scan: add Xmas (FIN+PSH+URG, no SYN) and FIN-only (tcp.flags == 0x001) queries with evidence lines, warnings and failed_checks entries"
     - "wireshark_detect_port_scan: the SYN+FIN evidence line no longer says Xmas"
@@ -151,9 +89,6 @@ port-scan-xmas-fin.patch:
     - "wireshark_detect_port_scan: Xmas(SYN 없는 FIN+PSH+URG)와 FIN만 켜진(tcp.flags == 0x001) 질의를 더하고 근거 줄, 경고, failed_checks를 둠"
     - "wireshark_detect_port_scan: SYN+FIN 근거 줄에서 Xmas라는 말을 뺌"
   known_issues: |
-    The Xmas and FIN probes are counted, as the NULL probes are, without a
-    per-source port threshold; a lone FIN packet that is not part of a scan
-    is reported too. The upstream PR carries the tests (two new ones in
-    tests/test_threat.py and three existing mocks given the two extra queries).
+    - Xmas and FIN probes are counted like NULL probes, without a per-source port threshold, so a lone FIN packet that is not part of a scan is reported too.
   known_issues_ko: |
-    Xmas와 FIN 프로브는 NULL처럼 출발지별 포트 기준 없이 개수로 셉니다. 스캔이 아닌 FIN 패킷 하나도 보고됩니다. 테스트는 upstream PR에 들어갑니다(tests/test_threat.py에 새 테스트 두 개, 기존 가짜 결과 세 곳에 질의 두 개분 추가).
+    - Xmas와 FIN 프로브는 NULL처럼 출발지별 포트 기준 없이 개수로 집계해, 스캔이 아닌 FIN 패킷 하나도 보고된다.

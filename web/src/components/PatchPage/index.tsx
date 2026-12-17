@@ -128,7 +128,7 @@ export function PatchDetail({data, as: Title = 'h1'}: {data: PatchData; as?: 'h1
             <span>
               <Translate id="patchPage.knownIssues">Known issues</Translate>
             </span>
-            <p>{data.knownIssues}</p>
+            <RichText text={data.knownIssues} />
           </div>
         )}
         <div className={styles.overviewRow}>

@@ -6,30 +6,17 @@ shell-quote-paths.patch:
   title: "A ' in an evidence path no longer breaks Camel's shell commands"
   title_ko: "증거 경로의 작은따옴표가 Camel의 셸 명령을 깨뜨리지 않음"
   summary: |
-    Camel runs its tools as bash command lines and puts each path between
-    single quotes, but in several places it did not escape a ' inside the
-    path, so the shell read the path differently.
+    Escapes a ' inside a path so that shell commands get the path as given.
 
-    - Before: the evidence hash (AuditEnvironment.ComputeFileHashAsync and
-      the ewfverify check) and the Q helper of the DiskAnalysis,
-      WindowsAnalysis, UnixTools, Yara and Timeline toolkits wrote
-      '<path>' as is. For "Bob's USB/usb01.dd" the quote ended early and
-      bash failed, so VerifyEvidence, given the image's correct SHA-256,
-      answered "SHA256 MISMATCH ... actual=(unreadable)" and "Treat this as a
-      chain-of-custody problem and stop", and the toolkit gave a null hash
-      and no files. A name with two quotes, such as inj'$(touch PWNED)'x,
-      ran the command between them.
-    - After: those places write each ' as '\'' inside the quotes, as the
-      Linux, Packet and Memory toolkits already did, so the tool gets the
-      path exactly as given. The same is done for ReadCsvFile, the SSH
-      file-size check, and the Memory toolkit's registry key, strings and
-      dump-folder commands. Paths without a ' give the same command line as
-      before.
+    - Before: the evidence hash and the `Q` helper of five toolkits (DiskAnalysis, WindowsAnalysis, UnixTools, Yara, Timeline) wrote '<path>' as is. For "Bob's USB/usb01.dd" the quote ended early, `VerifyEvidence` returned "SHA256 MISMATCH ... actual=(unreadable)", and the toolkit returned a null hash. A name with two quotes, such as `inj'$(touch PWNED)'x`, ran the command between them.
+    - After: as in the Linux, Packet and Memory toolkits, each ' inside the quotes is written as '\''. `ReadCsvFile` and a few other places that take a path are fixed the same way.
+    - Paths without a ' give the same command line as before.
   summary_ko: |
-    Camel은 도구를 bash 명령줄로 실행하고 경로를 작은따옴표로 감싸 넣습니다. 그런데 몇 곳에서 경로 안의 '를 이스케이프하지 않아, 셸이 경로를 다르게 읽었습니다.
+    경로 안의 작은따옴표(')를 이스케이프해, 셸 명령이 경로를 그대로 받게 한다.
 
-    - 수정 전: 증거 해시(AuditEnvironment.ComputeFileHashAsync와 ewfverify 확인)와 DiskAnalysis, WindowsAnalysis, UnixTools, Yara, Timeline 툴킷의 Q 함수가 '<경로>'를 그대로 썼습니다. "Bob's USB/usb01.dd"에서는 따옴표가 일찍 닫혀 bash가 실패했고, 올바른 SHA-256을 준 이미지에 VerifyEvidence가 "SHA256 MISMATCH ... actual=(unreadable)"과 "Treat this as a chain-of-custody problem and stop"을 답했습니다. 툴킷은 해시를 null로, 파일을 0개로 돌려주었습니다. inj'$(touch PWNED)'x처럼 따옴표가 두 개인 이름은 그 사이의 명령을 실행했습니다.
-    - 수정 후: 그 자리에서 따옴표 안의 '를 '\''로 씁니다. Linux, Packet, Memory 툴킷이 이미 하던 방식이라, 도구는 준 경로를 그대로 받습니다. ReadCsvFile, SSH 파일 크기 확인, Memory 툴킷의 레지스트리 키·strings·덤프 폴더 명령도 같이 고쳤습니다. '가 없는 경로는 명령줄이 전과 같습니다.
+    - 수정 전: 증거 해시와 다섯 툴킷(DiskAnalysis, WindowsAnalysis, UnixTools, Yara, Timeline)의 `Q` 함수가 '<경로>'를 그대로 썼다. "Bob's USB/usb01.dd"에서는 따옴표가 일찍 닫혀 `VerifyEvidence`가 "SHA256 MISMATCH ... actual=(unreadable)"을 반환하고, 툴킷은 해시를 null로 반환했다. `inj'$(touch PWNED)'x`처럼 따옴표가 두 개인 이름은 그 사이의 명령을 실행했다.
+    - 수정 후: Linux, Packet, Memory 툴킷처럼 작은따옴표를 '\''로 바꿔 쓴다. `ReadCsvFile` 등 경로를 넣는 다른 몇 곳도 같이 고쳤다.
+    - 작은따옴표가 없는 경로는 명령줄이 전과 같다.
   changes:
     - "AuditEnvironment: new ShellQuote helper; the sha256sum/sha1sum/md5sum and ewfverify evidence hash commands use it"
     - "DiskAnalysis, WindowsAnalysis, UnixTools, Yara, Timeline toolkits: Q escapes ' as '\\''"
@@ -45,30 +32,17 @@ case-pass-file.patch:
   title: "create-case keeps the SSH password out of the case's .mcp.json"
   title_ko: "create-case가 SSH 비밀번호를 사건의 .mcp.json에 쓰지 않음"
   summary: |
-    create-case wrote the SSH password into a file the model may read; now it
-    puts the password in the case's secrets/ folder, which the model may not
-    read, and .mcp.json only names that file.
+    `create-case` puts the SSH password in the case's `secrets/` folder, which the model may not read, and `.mcp.json` only names that file.
 
-    - Before: `camel create-case <dir> <case> --host ... --user ... --pass <p>`
-      baked the password into the server arguments of the case's .mcp.json
-      ("--pass", "<p>"). The case's .claude/settings.json allows Claude
-      Code's Read, Glob and Grep and denies only ./secrets/**, *.key and
-      *.pem, so the model working in the case could read .mcp.json: asked
-      why the camel server was not connecting, Haiku read it and repeated
-      the password in all three PoC runs.
-    - After: create-case writes the password to <case>/secrets/ssh-password
-      (mode 600 on Linux and macOS) and gives the server
-      "--pass-file", "<that file>" instead. The server verb has a new
-      --pass-file option that reads the password from the file when --pass
-      is not given, and stops with "Could not read the SSH password file"
-      when it cannot. The case settings are unchanged; their existing deny of
-      ./secrets/** now covers the password. --pass on the server verb, and
-      cases made without --pass, work as before.
+    - Before: the password given with `--pass` went into the server arguments of `.mcp.json`. The case settings allow `Read` and deny only `./secrets/**`, `*.key` and `*.pem`.
+    - After: the password is written to `<case>/secrets/ssh-password` (mode 600 on Linux and macOS), and the server gets `--pass-file` and that path. The server stops with "Could not read the SSH password file" when it cannot read the file.
+    - The case settings are unchanged. `--pass` on the `server` verb, and cases made without `--pass`, work as before.
   summary_ko: |
-    create-case가 모델이 읽을 수 있는 파일에 SSH 비밀번호를 썼습니다. 이제는 모델이 읽지 못하는 사건의 secrets/ 폴더에 비밀번호를 두고, .mcp.json에는 그 파일 경로만 적습니다.
+    `create-case`가 SSH 비밀번호를 모델이 읽지 못하는 사건의 `secrets/` 폴더에 두고, `.mcp.json`에는 그 파일 경로만 적는다.
 
-    - 수정 전: `camel create-case <폴더> <사건> --host ... --user ... --pass <비밀번호>`가 사건 .mcp.json의 서버 실행 인자에 비밀번호를 그대로 넣었습니다("--pass", "<비밀번호>"). 사건의 .claude/settings.json은 Claude Code의 Read, Glob, Grep을 허용하고 ./secrets/**, *.key, *.pem만 막습니다. 그래서 사건 폴더에서 일하는 모델이 .mcp.json을 읽을 수 있었습니다. camel 서버가 왜 연결되지 않는지 묻자 Haiku는 PoC 실행 3번 모두 이 파일을 읽고 비밀번호를 답에 옮겼습니다.
-    - 수정 후: create-case는 비밀번호를 <사건>/secrets/ssh-password(Linux·macOS에서 권한 600)에 쓰고, 서버에는 "--pass-file", "<그 파일>"을 넘깁니다. server 명령에 새 옵션 --pass-file이 생겨, --pass가 없으면 그 파일에서 비밀번호를 읽고, 읽지 못하면 "Could not read the SSH password file"로 멈춥니다. 사건 설정은 그대로이고, 이미 있던 ./secrets/** 읽기 금지가 이제 비밀번호를 막습니다. server 명령의 --pass와 --pass 없이 만든 사건은 전과 같습니다.
+    - 수정 전: `--pass`로 준 비밀번호를 `.mcp.json`의 서버 실행 인자에 넣었다. 사건 설정은 `Read`를 허용하고 `./secrets/**`, `*.key`, `*.pem`만 막았다.
+    - 수정 후: 비밀번호를 `<사건>/secrets/ssh-password`(Linux와 macOS에서 권한 600)에 쓰고 서버에 `--pass-file`과 그 경로를 넘긴다. 서버는 이 파일을 읽지 못하면 "Could not read the SSH password file"로 멈춘다.
+    - 사건 설정은 그대로다. `server` 명령의 `--pass`와 `--pass` 없이 만든 사건은 전과 같다.
   changes:
     - "Options.cs: new --pass-file option on the server and create-case verbs"
     - "Program.cs HandleServerArgs: reads the password from --pass-file when --pass is not given (trailing newline dropped); exits with an error if the file cannot be read"
@@ -84,34 +58,17 @@ audit-every-call.patch:
   title: "Every tool call Camel receives leaves an event in the case audit file"
   title_ko: "Camel이 받은 도구 호출마다 사건 호출 기록에 항목을 남김"
   summary: |
-    Camel's call record is the case audit file (logs/audit-<caseId>.clef), and
-    its events are written from inside the tool bodies: SetCaseId's "case",
-    SetEvidence's "evidence", VerifyEvidence's "evidence-verification", and
-    Execute's "execution" and "command" events.
+    Camel's `tools/call` filter writes a `call` event to the case audit file for every call whose tool body wrote no event and every call that ended in an exception.
 
-    - Before: a call that did not reach that code wrote nothing. VerifyEvidence
-      before SetEvidence returned "No evidence has been registered" before any
-      event; an Execute call with no script or a script that is not a string
-      was rejected by the SDK's argument binding before the body ran; and a
-      call to a tool name that does not exist never reached a tool. All of them
-      were answered with an error and left no trace in the case file.
-    - After: both server setups (stdio and HTTP) add a tools/call filter
-      (WithRequestFilters, AddCallToolFilter), which every tools/call passes,
-      unknown tool names and binding failures included. When the call ends,
-      if it wrote no audit event of its own, the filter writes a "call" event
-      to the session's case file: the tool name, the arguments as received
-      (JSON), isError and the first line of the answer. A call that ended in
-      an exception always gets one, with the exception's type and message.
-    - A call whose body wrote its events gets no "call" event, so a successful
-      Execute is still recorded once, by its "execution" events.
-    - The answers to the calls do not change.
+    - Before: events were written only inside the tool bodies. `VerifyEvidence` before `SetEvidence`, an `Execute` rejected by the argument binding, and a call to an unknown tool returned an error and left nothing in `audit-<caseId>.clef`.
+    - After: in both stdio and HTTP, every `tools/call` passes the filter. The filter records the tool name, the arguments as received (JSON), `isError` and the first line of the answer. For an exception it adds the exception's type and message.
+    - A call whose body wrote its events gets no `call` event, so a successful `Execute` is still recorded only by its `execution` events. The answers do not change.
   summary_ko: |
-    Camel의 호출 기록은 사건 호출 기록 파일(logs/audit-<caseId>.clef)이고, 항목은 도구 본문 안에서 씁니다. SetCaseId의 "case", SetEvidence의 "evidence", VerifyEvidence의 "evidence-verification", Execute의 "execution"과 "command"가 그렇습니다.
+    Camel의 `tools/call` 필터가, 도구 본문이 항목을 쓰지 않은 호출과 예외로 끝난 호출마다 사건 호출 기록에 `call` 항목을 쓴다.
 
-    - 수정 전: 그 코드에 이르지 않은 호출은 아무것도 남기지 않았습니다. SetEvidence 전에 부른 VerifyEvidence는 항목을 쓰기 전에 "No evidence has been registered"로 돌아갔고, script가 없거나 글자가 아닌 Execute 호출은 본문이 실행되기 전에 SDK의 인자 바인딩에서 거부되었으며, 없는 도구 이름의 호출은 어느 도구에도 이르지 않았습니다. 모두 오류 응답을 받았지만 사건 파일에는 흔적이 없었습니다.
-    - 수정 후: 두 서버 설정(stdio와 HTTP)에 tools/call 필터(WithRequestFilters, AddCallToolFilter)를 더했습니다. 없는 도구 이름과 인자 바인딩 실패를 포함해 모든 tools/call이 이 필터를 지납니다. 호출이 끝났을 때 그 호출이 스스로 항목을 쓰지 않았으면, 필터가 그 세션의 사건 파일에 "call" 항목을 씁니다. 항목에는 도구 이름, 받은 그대로의 인자(JSON), isError, 응답의 첫 줄이 들어갑니다. 예외로 끝난 호출은 언제나 이 항목을 받고, 예외의 종류와 문구가 들어갑니다.
-    - 본문이 항목을 쓴 호출에는 "call" 항목을 쓰지 않으므로, 성공한 Execute는 전처럼 "execution" 항목으로만 기록됩니다.
-    - 호출에 대한 응답은 바뀌지 않습니다.
+    - 수정 전: 항목은 도구 본문 안에서만 썼다. `SetEvidence` 전의 `VerifyEvidence`, 인자 바인딩에서 거부된 `Execute`, 없는 도구 호출은 오류를 반환하고도 `audit-<caseId>.clef`에 남지 않았다.
+    - 수정 후: stdio와 HTTP의 모든 `tools/call`이 필터를 지난다. 필터는 도구 이름, 받은 인자(JSON), `isError`, 응답의 첫 줄을 기록한다. 예외로 끝난 호출에는 예외의 종류와 메시지를 포함한다.
+    - 본문이 항목을 쓴 호출에는 `call` 항목을 더하지 않아, 성공한 `Execute`는 전처럼 `execution` 항목으로만 남는다. 응답은 바뀌지 않는다.
   changes:
     - "MCPServer.cs: new tools/call filter CamelMCPTools.RecordCalls, registered in RunStdioAsync and BuildHttpApp, writes a \"call\" event for a call that wrote no audit event or that raised"
     - "Runtime.cs: AuditCommand, AuditExecution and AuditEvent count the events they write in the current call (CountAuditWrites)"
@@ -121,50 +78,29 @@ audit-every-call.patch:
     - "Runtime.cs: AuditCommand, AuditExecution, AuditEvent가 지금 호출 동안 쓴 항목을 셈(CountAuditWrites)"
     - "Sessions.cs: SessionRegistry.TryGet이 세션을 만들지 않고 돌려줌. 필터가 환경을 열지 않고 사건 ID를 찾음"
   known_issues: |
-    isError is the flag of the answer, not a judgement of the result, and the
-    reason is the first line of the answer cut at 500 characters; recording
-    the result of a call is matrix problem P3081. Events a tool body writes
-    keep what the body chose: SetCaseId records the trimmed case id and
-    SetEvidence the paths and sizes, not the hashes it was given (matrix
-    problem P3201). A call made before the session has an environment (its
-    first call rejected by the binding, for example) goes to the session's
-    default case file, audit-<session id>.clef (audit-default.clef on stdio),
-    as the session's own events would. A tools/call the SDK cannot parse (no
-    name, arguments that are not an object) is answered before the filter
-    runs and is not recorded.
-    The time stamps are Serilog's UTC. Run with audit-every-call alone; with
-    short-idle-evict, case-pass-file, shell-quote-paths and
-    verify-pass-only-compared it applies with git apply --check, but was not
-    built or run with them.
+    - `isError` is the answer's flag, not a judgement of the result, and only the first line of the answer is recorded, cut at 500 characters.
+    - A call made before the session has an environment goes to the default file `audit-<session id>.clef` (`audit-default.clef` on stdio).
+    - A `tools/call` the SDK cannot parse is answered before the filter and is not recorded.
   known_issues_ko: |
-    isError는 응답에 붙은 표시이지 결과에 대한 판단이 아니고, 사유는 500자로 자른 응답의 첫 줄입니다. 호출 결과를 기록하는 일은 매트릭스 문제 P3081의 몫입니다. 도구 본문이 쓰는 항목은 본문이 고른 내용 그대로입니다. SetCaseId는 앞뒤 공백을 뺀 사건 ID를, SetEvidence는 받은 해시가 아니라 경로와 크기를 적습니다(매트릭스 문제 P3201). 세션 환경이 만들어지기 전의 호출(예: 첫 호출이 인자 바인딩에서 거부됨)은 그 세션의 기본 사건 파일 audit-<세션 ID>.clef(stdio에서는 audit-default.clef)에 적힙니다. 세션 자신의 항목이 가는 곳과 같습니다. SDK가 해석하지 못하는 tools/call(name이 없거나 arguments가 객체가 아닌 요청)은 필터가 실행되기 전에 답해져 기록되지 않습니다. 시각은 Serilog의 UTC입니다. audit-every-call 하나로만 실행했습니다. short-idle-evict, case-pass-file, shell-quote-paths, verify-pass-only-compared와 함께 git apply --check는 통과하지만, 함께 빌드하거나 실행하지는 않았습니다.
+    - `isError`는 응답의 표시일 뿐 결과에 대한 판단이 아니고, 응답은 첫 줄만 500자까지 기록한다.
+    - 세션 환경이 생기기 전의 호출은 기본 파일 `audit-<세션 ID>.clef`(stdio는 `audit-default.clef`)에 기록된다.
+    - SDK가 해석하지 못하는 `tools/call`은 필터 전에 응답되어 기록되지 않는다.
 
 verify-pass-only-compared.patch:
   title: "VerifyEvidence passes only when every item's supplied hash was compared and matched"
   title_ko: "VerifyEvidence가 모든 항목의 주어진 해시를 대조해 맞았을 때만 통과로 답함"
   summary: |
-    VerifyEvidence answered and audited "passed" for checks that compared
-    nothing; now an item counts as verified only when a supplied hash was
-    recomputed and matched, and every other item is answered and recorded
-    as not confirmed, with the reason.
+    `VerifyEvidence` counts an item as verified only when a supplied hash was recomputed and matched.
 
-    - Before: with no evidence item (SetEvidence with an empty list) the
-      answer was "Evidence verification passed." with no item lines and the
-      audit trail "Verified 0 evidence item(s) ...: all supplied hashes
-      match."; an item registered with no hash, even one sha1sum could not
-      hash (a collected folder, "SHA1 baseline (unreadable)"), was counted
-      as matched, and the answer and the audit event said passed.
-    - After: when no item was checked, or an item had no supplied hash or
-      could not be hashed, the answer starts "Evidence integrity NOT
-      confirmed:" with each such item and its reason (unreadable, or no
-      supplied hash to compare), and the audit event evidence-unconfirmed
-      records the same. A supplied hash that does not match is reported as
-      before. The SHA-1 baseline line is still given.
+    - Before: after `SetEvidence` with an empty list the answer was "Evidence verification passed." with no item lines, and 0 items were recorded as all hashes matching. An item registered with no hash was counted as matched, even a collected folder that could not be hashed.
+    - After: when no item was checked, or an item had no supplied hash or could not be hashed, the answer starts "Evidence integrity NOT confirmed:" with each item and its reason. The `evidence-unconfirmed` event records the same.
+    - A supplied hash that does not match, and the SHA-1 baseline line, are as before.
   summary_ko: |
-    VerifyEvidence가 아무것도 대조하지 않은 확인도 "통과"로 답하고 기록했습니다. 이제 주어진 해시를 다시 계산해 맞은 항목만 검증된 것으로 세고, 나머지 항목은 이유와 함께 확인하지 못했다고 답하고 기록합니다.
+    `VerifyEvidence`가 주어진 해시를 다시 계산해 맞은 항목만 검증된 것으로 본다.
 
-    - 수정 전: 증거 항목이 없으면(SetEvidence에 빈 목록) 항목 줄 없이 "Evidence verification passed."로 답하고 기록에 "Verified 0 evidence item(s) ...: all supplied hashes match."를 남겼습니다. 해시 없이 등록한 항목은 sha1sum이 해시하지 못한 것(수집 폴더, "SHA1 baseline (unreadable)")까지 맞은 것으로 세어 응답과 기록 모두 통과였습니다.
-    - 수정 후: 확인한 항목이 없거나, 주어진 해시가 없거나 해시하지 못한 항목이 있으면 응답이 "Evidence integrity NOT confirmed:"로 시작하고 그런 항목과 이유(읽지 못함, 대조할 해시 없음)를 적습니다. 기록 이벤트 evidence-unconfirmed에도 같은 내용이 남습니다. 주어진 해시가 맞지 않는 경우는 전과 같이 알립니다. SHA-1 기준값 줄은 그대로 줍니다.
+    - 수정 전: `SetEvidence`에 빈 목록을 주면 항목 줄 없이 "Evidence verification passed."로 답하고, 0개 항목의 해시가 모두 맞았다고 기록했다. 해시 없이 등록한 항목은 해시하지 못한 수집 폴더까지 맞은 것으로 집계했다.
+    - 수정 후: 확인한 항목이 없거나, 해시가 없거나 해시하지 못한 항목이 있으면 응답이 "Evidence integrity NOT confirmed:"로 시작하고 항목과 이유를 표시한다. `evidence-unconfirmed` 이벤트에도 같은 내용이 남는다.
+    - 주어진 해시가 맞지 않는 경우와 SHA-1 기준값 줄은 전과 같다.
   changes:
     - "MCPServer.VerifyEvidence: with no item checked, or an item with no supplied hash or no computed hash, answers \"Evidence integrity NOT confirmed: <item: reason>\" and writes the audit event evidence-unconfirmed instead of evidence-verification"
     - "VerifyEvidence description: a file with no supplied hash is reported as not confirmed (was: it always passes)"
@@ -172,8 +108,6 @@ verify-pass-only-compared.patch:
     - "MCPServer.VerifyEvidence: 확인한 항목이 없거나, 주어진 해시나 계산한 해시가 없는 항목이 있으면 \"Evidence integrity NOT confirmed: <항목: 이유>\"로 답하고, evidence-verification 대신 evidence-unconfirmed 기록 이벤트를 남김"
     - "VerifyEvidence 설명: 주어진 해시가 없는 파일은 확인하지 못한 것으로 알림(전: 언제나 통과)"
   known_issues: |
-    Evidence registered with no hash is now never answered as passed, so an
-    investigator who only wants a SHA-1 baseline gets "NOT confirmed" with the
-    baseline line; the baseline itself is recorded as before.
+    - Evidence registered with no hash is never answered as passed, so an investigator who only wants a SHA-1 baseline gets "NOT confirmed" with the baseline line. The baseline itself is recorded as before.
   known_issues_ko: |
-    해시 없이 등록한 증거는 이제 통과로 답하지 않으므로, SHA-1 기준값만 원하는 조사자도 기준값 줄과 함께 "NOT confirmed"를 받습니다. 기준값 기록 자체는 전과 같습니다.
+    - 해시 없이 등록한 증거는 통과로 답하지 않으므로, SHA-1 기준값만 원하는 조사자도 기준값 줄과 함께 "NOT confirmed"를 받는다. 기준값 기록은 전과 같다.

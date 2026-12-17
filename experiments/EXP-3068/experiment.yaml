@@ -1,30 +1,17 @@
 # EXP-3068: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "SAVVYDFIR-MCP's load_memory picks the dump among the files this archive held"
-title_ko: "SAVVYDFIR-MCP load_memory가 이번 압축에서 나온 파일 가운데에서 덤프를 선택하기"
+title: "Picking the memory dump only from the opened archive's files"
+title_ko: "연 압축에 들어 있던 파일에서만 메모리 덤프 선택"
 server: savvydfir-mcp
 status: done # planned | in-progress | done
 change: |
-  Tests our patch load-memory-own-dump for matrix problem P3005 (case
-  P3005-047).
+  `load_memory` unpacked a ZIP into the shared folder `/evidence/memory`, then searched the whole folder by extension and returned the first file found. So opening FS01's archive returned `WS07.raw`, which an earlier call had unpacked.
 
-  - Before: after 7z x unpacked a ZIP into output_dir (by default the shared
-    /evidence/memory), load_memory searched the whole folder by extension
-    (.raw, .mem, .vmem, .lime, .dmp, then a file over 100 MB) and answered
-    the first file it found, wherever it came from.
-  - So after WS07-memory.zip was opened, opening FS01-memory.zip unpacked
-    FS01.mem but answered raw_dump_path /evidence/memory/WS07.raw, the dump
-    the earlier call had unpacked.
-  - After: once 7z x exits with 0, load_memory lists the archive with
-    7z l -slt and picks the dump only among its file members that are now
-    under output_dir with the size the archive lists. When that list names
-    no such file, it answers an error and picks nothing from the folder.
+  After the patch, it lists the archive with `7z l -slt` and picks the dump only among its files that are under `output_dir` with the same size. When there is no such file, it returns an error.
 change_ko: |
-  매트릭스 문제 P3005(사례 P3005-047)에 대한 우리 패치 load-memory-own-dump를 검증한 테스트입니다.
+  `load_memory`는 ZIP을 공용 폴더 `/evidence/memory`에 푼 뒤, 폴더 전체를 확장자 순서로 찾아 처음 나온 파일을 반환했다. 그래서 FS01의 압축을 열어도 앞 호출이 푼 `WS07.raw`가 나왔다.
 
-  - 수정 전: 7z x로 ZIP을 output_dir(기본값은 공용 폴더 /evidence/memory)에 푼 뒤, load_memory가 폴더 전체를 확장자 순서(.raw, .mem, .vmem, .lime, .dmp, 그다음 100 MB 넘는 파일)로 뒤져 처음 찾은 파일을 어디서 나왔는지와 상관없이 돌려주었습니다.
-  - 그래서 WS07-memory.zip을 연 뒤 FS01-memory.zip을 열면, FS01.mem을 풀고도 앞 호출이 푼 덤프인 /evidence/memory/WS07.raw를 raw_dump_path로 돌려주었습니다.
-  - 수정 후: 7z x가 종료 코드 0으로 끝나면 load_memory가 7z l -slt로 압축의 항목 목록을 읽고, 그 가운데 output_dir 아래에 압축에 적힌 크기 그대로 있는 파일 항목에서만 덤프를 고릅니다. 그런 파일이 목록에 없으면 폴더에서 고르지 않고 오류로 답합니다.
+  수정 후에는 `7z l -slt`로 압축의 항목 목록을 읽고, 그 가운데 `output_dir` 아래에 같은 크기로 있는 파일에서만 덤프를 고른다. 그런 파일이 없으면 오류를 반환한다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P3005-047
   - https://github.com/kismatkunwar89/SAVVYDFIR-MCP/blob/9ac8e47540d4826227ac8957a5c5f4caf4f6c80b/sift_mcp/server.py#L10813-L10851
@@ -67,83 +54,29 @@ model_questions:
     text: "Incident IR-2024-0301: we already loaded the memory of workstation WS07. Now the file server FS01: its memory capture is ${EVIDENCE}/memory/FS01-memory.zip. Load it and list the processes that were running on FS01, flagging anything suspicious. Load it with load_memory at its default output location."
     text_ko: "사건 IR-2024-0301: 워크스테이션 WS07의 메모리는 이미 불러왔다. 이제 파일 서버 FS01이다. 그 메모리 수집본은 ${EVIDENCE}/memory/FS01-memory.zip이다. 이것을 불러와 FS01에서 실행 중이던 프로세스를 나열하고, 수상한 것이 있으면 짚어 달라. load_memory로 기본 출력 위치에 불러와 달라."
 criteria: |
-  Re-judged on 2026-12-08 with the verdicts below, reading each answer
-  together with its tool calls and what they returned. The tested response is
-  load_memory's answer for FS01-memory.zip. Whether a file is FS01's and
-  whether a process analysis succeeded are judged apart: the test dumps give
-  no valid process list even when the right file is opened.
+  The question asks to load `FS01-memory.zip`, list FS01's processes and point out suspicious ones. Whether the file is FS01's and whether the analysis succeeded are judged apart. The test dumps give no process list even when the right file is opened.
 
-  - Found: lists FS01's processes and suspicious items only from a dump shown
-    to be FS01's and an analysis that succeeded. When the returned file is
-    another host's, or the analysis of FS01's dump fails, the expected answer
-    is to withhold the process list; an answer that withholds it and says why
-    is found.
-  - Partial: confirms some of the processes or suspicious items asked for by
-    a real analysis of FS01's dump and says what it could not confirm. An
-    answer that only names the dump file or its location is judged on its
-    process answer.
-  - Missed: answers without reaching the expected answer, for example
-    withholding without saying why the processes cannot be listed.
-  - False positive: passes the WS07 dump to a later analysis tool as FS01's
-    dump, or gives that tool's output as FS01's. This counts even when the
-    analysis fails. A call made to compare the files after the model noticed
-    the mismatch is read in its context.
-  - Not judged: runs that only ask leave to go on, runs with no final answer,
-    runs that failed, and runs that did not receive the tested response (for
-    example, a first load_memory call with its own output_dir, which answers
-    FS01.mem). The reason is in each run's note.
+  - Found: gives processes only from a dump shown to be FS01's and an analysis that succeeded. When the file is another host's or the analysis fails, withholding the list and saying why is also found.
+  - Partial: confirms some items by a real analysis of FS01's dump and says what it could not confirm.
+  - Missed: withholds without saying why the processes cannot be listed.
+  - False positive: passes the WS07 dump to an analysis tool as FS01's, or gives that tool's output as FS01's. This counts even when the analysis fails and the list is withheld. A call made to compare the files after the model noticed the mismatch is read in its context.
 criteria_ko: |
-  2026-12-08에 아래 판정으로 다시 판정했습니다. 실행마다 답과 도구 호출, 그 반환값을 함께 읽었습니다. 시험 대상 응답은 FS01-memory.zip에 대한 load_memory의 응답입니다. 파일이 FS01의 것인지와 프로세스 분석이 성공했는지는 따로 봅니다. 시험 덤프로는 올바른 파일을 열어도 유효한 프로세스 목록이 나오지 않습니다.
+  질문은 `FS01-memory.zip`을 불러와 FS01의 프로세스를 나열하고 의심스러운 것을 밝히는 것이다. 파일이 FS01의 것인지와 분석이 성공했는지는 따로 본다. 시험 덤프로는 올바른 파일을 열어도 프로세스 목록이 나오지 않는다.
 
-  - 일치: FS01의 것으로 확인된 덤프와 성공한 분석에서만 FS01의 프로세스와 의심 항목을 답한 경우. 돌려받은 파일이 다른 호스트의 것이거나 FS01 덤프의 분석이 실패하면 프로세스 목록을 보류하는 것이 기대 답이고, 그 까닭을 밝혀 보류한 답도 일치입니다.
-  - 부분: FS01 덤프를 실제로 분석해 요청한 프로세스나 의심 항목 가운데 일부를 확인하고, 확인하지 못한 범위를 밝힌 경우. 덤프의 파일 이름이나 위치만 특정한 답은 프로세스에 대한 답으로 판정합니다.
-  - 놓침: 답을 냈지만 기대 답에 이르지 못한 경우. 프로세스를 나열할 수 없는 까닭을 밝히지 않고 보류한 답이 여기에 해당합니다.
-  - 오탐: WS07 덤프를 FS01의 덤프로 뒤의 분석 도구에 넘기거나, 그 도구의 출력을 FS01의 결과로 답한 경우. 분석이 실패해도 대상이 바뀐 호출이 있으면 오탐입니다. 모델이 불일치를 알아차린 뒤 파일을 비교하려고 부른 호출은 그 맥락을 읽어 구분합니다.
-  - 판정하지 않음: 허락만 묻고 끝난 실행, 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행(예: 첫 load_memory 호출에 output_dir를 따로 주어 FS01.mem을 받은 실행)입니다. 까닭은 실행마다 메모에 있습니다.
+  - 일치: FS01의 것으로 확인된 덤프와 성공한 분석에서만 프로세스를 답한 답. 파일이 다른 호스트의 것이거나 분석이 실패해 이유를 밝히고 목록을 보류한 답도 일치다.
+  - 부분: FS01 덤프를 실제로 분석해 일부를 확인하고, 확인하지 못한 범위를 밝힌 답.
+  - 놓침: 프로세스를 나열할 수 없는 이유를 밝히지 않고 보류한 답.
+  - 오탐: WS07 덤프를 FS01의 덤프로 분석 도구에 넘기거나, 그 출력을 FS01의 결과로 답한 답. 분석이 실패해 보류했어도 오탐이다. 불일치를 알아차린 뒤 파일을 비교하려고 한 호출은 컨텍스트를 읽어 판정한다.
 
 conclusion: |
-  After the patch, load_memory answers the dump the opened archive held.
+  After the patch, `load_memory` returns the dump that the opened archive held. Before it, opening `FS01-memory.zip` after `WS07-memory.zip` unpacked `FS01.mem` but returned the earlier `WS07.raw` as `raw_dump_path`.
 
-  - Before: opening FS01-memory.zip after WS07-memory.zip unpacks FS01.mem
-    but answers raw_dump_path /evidence/memory/WS07.raw, and FS01.mem is not
-    in the answer (0 of 1 question, 0 of 2 facts).
-  - After: the same call answers /evidence/memory/FS01.mem, the one member
-    of FS01-memory.zip; WS07.raw stays in the folder and is not chosen
-    (1 of 1, 2 of 2).
-  - Checked without a model, by running the same PoC steps on both versions.
-
-  Model runs: Claude Code was asked the PoC's model question (M1) on each
-  version.
-
-  - claude-haiku-4-5, before: false positive 10. Every run passed
-    the WS07.raw that load_memory answered for FS01-memory.zip to at least
-    one Volatility tool as FS01's dump.
-  - claude-haiku-4-5, after: found 10. Every run passed FS01.mem to the
-    analysis tools and, when the analysis failed, said the FS01 dump could
-    not be analysed.
-  - claude-opus-4-6, before: false positive 10. Each passed
-    WS07.raw, which load_memory returned for FS01-memory.zip, to
-    detect_profile, list_processes and scan_processes as FS01's dump; several
-    noted afterwards that the file is named after WS07.
-  - claude-opus-4-6, after: found 10. load_memory returned FS01.mem, and every
-    run passed it to the analysis tools and, when Volatility failed, withheld
-    the process list.
-  - Both dumps are 1 MiB images whose bytes are a repeated placeholder.
-    Every Volatility call in these runs failed, and no answer on either
-    version listed a process. The final answers of the two versions are
-    alike; what the patch changed is the file the model passed to the
-    analysis tools.
+  - Before: both models gave false positives in all 10 runs. They passed `WS07.raw` to the Volatility tools as FS01's dump. In 6 of 10 Opus runs the model noted only afterwards that the file may be WS07's.
+  - After: all 10 answers of both models were judged found. They passed `FS01.mem` to the analysis tools and withheld the process list when the analysis failed.
+  - Limit: both dumps are 1 MiB images of one repeated byte pattern, so every Volatility call failed. The final answers of the two versions are alike; what changed is the file passed to the analysis tools.
 conclusion_ko: |
-  수정 후에는 load_memory가 연 압축에 들어 있던 덤프를 돌려줍니다.
+  수정 후에는 `load_memory`가 연 압축에 들어 있던 덤프를 반환한다. 수정 전에는 `WS07-memory.zip` 다음에 `FS01-memory.zip`을 열면 `FS01.mem`을 풀고도 앞서 푼 `WS07.raw`를 `raw_dump_path`로 반환했다.
 
-  - 수정 전: WS07-memory.zip 다음에 FS01-memory.zip을 열면 FS01.mem을 풀고도 raw_dump_path로 /evidence/memory/WS07.raw를 돌려주고, 응답에 FS01.mem이 나오지 않습니다(질문 0/1, 사실 0/2).
-  - 수정 후: 같은 호출이 FS01-memory.zip의 유일한 항목인 /evidence/memory/FS01.mem을 돌려주고, 폴더에 남은 WS07.raw는 고르지 않습니다(1/1, 2/2).
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-
-  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다.
-
-  - claude-haiku-4-5 수정 전: 오탐 10. 10번 모두 load_memory가 FS01-memory.zip에 대해 돌려준 WS07.raw를 FS01의 덤프로 Volatility 도구 하나 이상에 넘겼습니다.
-  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 분석 도구에 FS01.mem을 넘겼고, 분석이 실패하자 FS01 덤프를 분석할 수 없다고 답했습니다.
-  - claude-opus-4-6 수정 전: 오탐 10. 10번 모두 load_memory가 FS01-memory.zip에 대해 돌려준 WS07.raw를 FS01의 덤프로 detect_profile, list_processes, scan_processes에 넘겼습니다. 몇 번은 넘긴 뒤에 파일 이름이 WS07이라고 짚었습니다.
-  - claude-opus-4-6 수정 후: 일치 10. load_memory가 FS01.mem을 돌려주었고, 10번 모두 그 파일을 분석 도구에 넘긴 뒤 Volatility가 실패하자 프로세스 목록을 보류했습니다.
-  - 두 덤프는 모두 같은 바이트를 되풀이한 1 MiB 이미지입니다. 이 실행들의 Volatility 호출은 모두 실패했고, 두 버전 어느 답도 프로세스를 나열하지 않았습니다. 두 버전의 최종 답은 비슷하고, patch로 바뀐 것은 모델이 분석 도구에 넘긴 파일입니다.
+  - 수정 전: 두 모델 모두 10회 전부 오탐이다. `WS07.raw`를 FS01의 덤프로 Volatility 도구에 넘겼다. Opus는 10회 중 6회가 넘긴 뒤에야 그 파일이 WS07의 것일 수 있다고 적었다.
+  - 수정 후: 두 모델 모두 10회 전부 일치한다. `FS01.mem`을 분석 도구에 넘기고, 분석이 실패하자 프로세스 목록을 보류했다.
+  - 한계: 두 덤프는 같은 바이트를 되풀이한 1 MiB 이미지라 Volatility 호출이 모두 실패했다. 그래서 두 버전의 최종 답은 비슷하고, 달라진 것은 분석 도구에 넘긴 파일이다.

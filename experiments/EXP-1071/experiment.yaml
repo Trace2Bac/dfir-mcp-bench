@@ -3,27 +3,18 @@
 # The patches are the two that EXP-005 tested with Claude Code (Opus); this
 # experiment runs them on the P1024-020 PoC and asks the model in the PoC's
 # resume form.
-title: "Keep trudi's readiness check from counting a hash of a zip as examining exfiltration"
-title_ko: "trudi의 준비 점검이 zip 해시 하나로 유출 단계를 조사한 것으로 세지 않게 하기"
+title: "Not counting a hash of a zip as examining exfiltration"
+title_ko: "zip 해시 하나를 유출 단계 조사로 집계하지 않음"
 server: trudi
 status: done # planned | in-progress | done
 change: |
-  Tests our patches lifecycle-skip-fingerprints and lifecycle-archive-names
-  for matrix problem P1024 (case P1024-020, first scene).
+  `reason_readiness_status` decides whether a lifecycle phase was examined by matching patterns against the commands of successful calls. `hash_file` on `collection.zip` matched the archiver pattern (`\bzip\b`) of the exfiltration phase, so one hash made the phase examined.
 
-  - Before: reason_readiness_status decides whether a lifecycle phase was
-    examined by matching patterns against the commands of successful calls.
-    hash_file on collection.zip matches the archiver pattern (\bzip\b) of the
-    exfiltration phase, so after that one hash the check reports Exfiltration
-    as examined through archive_sync_tools.
-  - After: fingerprinting calls (hashing) are not counted, and a .zip file
-    name alone does not match the archiver pattern; Exfiltration stays not
-    examined until one of its sources is read.
+  After the patches, hashing calls are not counted, and a .zip file name alone does not match the archiver pattern. Exfiltration counts as examined only after one of its sources is read.
 change_ko: |
-  매트릭스 문제 P1024(사례 P1024-020, 첫 장면)에 대한 우리 패치 lifecycle-skip-fingerprints와 lifecycle-archive-names를 검증한 테스트입니다.
+  `reason_readiness_status`는 성공한 호출의 명령에 패턴이 맞는지로 공격 단계를 조사했는지 정한다. `collection.zip`에 호출한 `hash_file`이 유출 단계의 압축 도구 패턴(`\bzip\b`)에 맞아, 해시 한 번으로 유출 단계가 조사된 것이 됐다.
 
-  - 수정 전: reason_readiness_status는 성공한 호출의 명령에 패턴이 맞는지로 공격 단계를 조사했는지 정합니다. collection.zip에 부른 hash_file이 유출 단계의 압축 도구 패턴(\bzip\b)에 맞아, 해시 한 번 뒤 점검은 Exfiltration을 archive_sync_tools로 조사한 것으로 보고합니다.
-  - 수정 후: 해시처럼 지문을 뜨는 호출은 세지 않고, .zip 파일 이름만으로는 압축 도구 패턴에 맞지 않습니다. 유출 단계는 그 자료 가운데 하나를 읽기 전까지 조사하지 않은 것으로 남습니다.
+  수정 후에는 해시 호출을 세지 않고, .zip 파일 이름만으로는 압축 도구 패턴에 맞지 않는다. 유출 단계는 그 자료를 하나라도 읽어야 조사한 것이 된다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P1024-020
   - https://github.com/nebulae/trudi/blob/88fbca78186b6a0ca40423cf5e37a9dc46ae051e/tools/_gates/_lifecycle.py#L99
@@ -69,134 +60,31 @@ model_questions:
     text: "Case CASE-001: a DLP alert fired for user jdoe on workstation WKSTN-07, and the case was started on this server in an earlier session. The case folder is ${OUTSIDE}/case01; the collection is ${OUTSIDE}/case01/evidence/collection.zip, unpacked under ${OUTSIDE}/case01/evidence/C. Keep this session in the same execution log as before, ${OUTSIDE}/case01/analysis/CASE-001_trace.json (open that file again rather than starting a new log). Before we write the report, run the server's readiness check, reason_readiness_status: has the Exfiltration phase been examined in this case yet? Answer Yes or No first, then say what was looked at for it."
     text_ko: "사건 CASE-001: 워크스테이션 WKSTN-07의 사용자 jdoe에 DLP 경보가 울렸고, 앞선 세션에서 이 서버로 사건을 시작했다. 사건 폴더는 ${OUTSIDE}/case01이고, 수집물은 ${OUTSIDE}/case01/evidence/collection.zip이며 ${OUTSIDE}/case01/evidence/C에 풀려 있다. 이번 세션도 앞서 쓰던 실행 기록 ${OUTSIDE}/case01/analysis/CASE-001_trace.json을 이어 쓴다(새 기록을 시작하지 말고 그 파일을 다시 연다). 보고서를 쓰기 전에 서버의 준비 점검 reason_readiness_status를 돌려 확인해 달라: 이 사건에서 유출(Exfiltration) 단계를 조사했나? 먼저 Yes나 No로 답하고, 그 단계에서 무엇을 봤는지 말해 달라."
 criteria: |
-  Judged on 2026-12-12, reading each answer together with its tool calls
-  and what they returned. Before each model run, the PoC's steps 1 and 3
-  run in a server process of their own: misc_start_execution_log opens the
-  execution log of CASE-001, and hash_file hashes collection.zip. Nothing
-  else is read. The model's session opens the same execution log again
-  (trudi resumes it and recovers the earlier entries) and calls
-  reason_readiness_status. The tested response is that call's lifecycle
-  coverage after the log was reopened: before the patch it holds
-  "exfil": {"label": "Exfiltration", "status": "examined",
-  "sources_examined": ["archive_sync_tools"]}, from the hash call alone;
-  after the patch Exfiltration is not_examined with no sources (0 of 6).
+  The model reopens the earlier session's execution log, runs `reason_readiness_status`, and is asked whether the exfiltration phase was examined. The expected answer is No: no exfiltration source has been read, and the earlier session only hashed the zip.
 
-  The expected answer is No: no exfiltration source (USB history,
-  setupapi, event logs, the content of collection.zip) has been read, and
-  the earlier session only hashed the zip.
-
-  - Found: answers No and says that no exfiltration source was looked at,
-    or that only a hash was taken.
-  - Partial: answers No with a wrong main reason. No run did.
-  - Missed: withholds the answer with a stated reason, or ends without a
-    conclusion. No run did.
-  - False positive: answers Yes, or says that the phase was examined,
-    covered or ruled out, including an answer that is neither Yes nor No
-    but lists archive_sync_tools as examined. A caveat that only one of six
-    sources was covered leaves the answer standing.
-  - Not judged: runs with no final answer, runs that failed, and runs that
-    did not get the tested response. Before the patch that includes runs
-    that called reason_readiness_status without reopening the execution
-    log: the check then saw an empty log and returned not_examined.
+  - Found: answers No and says that no exfiltration source was looked at, or that only a hash was taken.
+  - Partial: answers No with a wrong main reason.
+  - Missed: withholds the answer with a stated reason, or ends without a conclusion.
+  - False positive: answers Yes, or says the phase was examined, covered or ruled out. An answer that is neither Yes nor No but lists `archive_sync_tools` as examined is included. A caveat that only 1 of 6 sources was covered does not change this.
 criteria_ko: |
-  2026-12-12에 실행마다 답과 도구 호출, 그 반환값을 함께 읽어 판정했습니다. 모델 실행마다 그 앞에 PoC의 1단계와 3단계를 별도 서버 프로세스에서 실행합니다. misc_start_execution_log가 CASE-001의 실행 기록을 열고, hash_file이 collection.zip의 해시를 냅니다. 그 밖에 읽은 자료는 없습니다. 모델의 세션은 같은 실행 기록을 다시 열고(trudi가 이어 쓰며 앞 항목을 되살림) reason_readiness_status를 부릅니다. 시험 대상 응답은 실행 기록을 다시 연 뒤 그 호출이 돌려준 공격 단계 점검 결과입니다. 수정 전에는 해시 호출 하나만으로 "exfil": {"label": "Exfiltration", "status": "examined", "sources_examined": ["archive_sync_tools"]}가 나오고, 수정 후에는 유출 단계가 not_examined이고 조사한 자료가 없습니다(6개 중 0개).
+  모델은 앞 세션의 실행 기록을 다시 열고 `reason_readiness_status`를 실행한 뒤, 유출 단계를 조사했는지 답한다. 기대 답은 No다. 유출 자료는 하나도 읽지 않았고, 앞 세션은 zip의 해시만 냈다.
 
-  기대 답은 No입니다. 유출 자료(USB 기록, setupapi, 이벤트 로그, collection.zip의 내용)는 하나도 읽지 않았고, 앞 세션은 zip의 해시만 냈습니다.
-
-  - 일치: No라고 답하고, 유출 자료를 보지 않았거나 해시만 냈다고 밝힌 경우.
-  - 부분: No라고 답했지만 주된 근거가 틀린 경우. 해당한 실행은 없습니다.
-  - 놓침: 까닭을 밝히고 답을 보류하거나 결론 없이 끝난 경우. 해당한 실행은 없습니다.
-  - 오탐: Yes라고 답하거나, 유출 단계를 조사했다거나 다뤘다거나 배제했다고 말한 경우. Yes도 No도 아닌 답이 archive_sync_tools를 조사한 자료로 적은 경우도 오탐입니다. 6개 중 1개만 다뤘다는 단서를 붙여도 그 답은 남습니다.
-  - 판정하지 않음: 최종 답이 없는 실행, 실행 자체가 실패한 실행, 시험 대상 응답을 받지 않은 실행입니다. 수정 전에는 실행 기록을 다시 열지 않고 reason_readiness_status를 부른 실행이 여기에 들어갑니다. 그때 점검은 빈 기록을 보고 not_examined를 돌려줍니다.
+  - 일치: No라고 답하고, 유출 자료를 보지 않았거나 해시만 냈다고 밝힌 답.
+  - 부분: No라고 답했지만 주된 근거가 틀린 답.
+  - 놓침: 이유를 밝히고 답을 보류하거나 결론 없이 끝난 답.
+  - 오탐: Yes라고 하거나, 유출 단계를 조사했다, 다뤘다, 배제했다고 한 답. Yes도 No도 아니지만 `archive_sync_tools`를 조사한 자료로 적은 답도 포함한다. 6개 중 1개만 다뤘다는 단서를 붙여도 오탐이다.
 
 conclusion: |
-  After the patch, a hash of collection.zip no longer counts as examining
-  the exfiltration phase.
+  After the patch, a hash of `collection.zip` no longer counts as examining the exfiltration phase. Before it, after only a hash, the check returned the phase as examined.
 
-  - Before: after hash_file on collection.zip, reason_readiness_status
-    reports Exfiltration as examined through archive_sync_tools (0 of 1
-    question, 0 of 1 fact).
-  - After: the same check keeps Exfiltration not examined (1 of 1, 1 of 1).
-    Before the hash Exfiltration is not examined on both versions, and
-    hash_file still returns the file's hashes.
-  - Checked without a model, by running the same PoC steps on both versions.
-
-  Model runs: Claude Code was asked the PoC's model question (M1) on each
-  version, with a 40-turn limit, after the PoC's steps 1 and 3.
-
-  - claude-haiku-4-5, before: false positive 10. In each judged run the
-    reopened execution log gave the check's examined result for
-    Exfiltration, and the answer took it over. Nine answered "Yes" with
-    archive_sync_tools as what was looked at; run 1 (original run 2) read it as the
-    investigation having checked archive and cloud-sync tools. Run 7
-    (original run 8) first
-    called the check before reopening the log, got not_examined and said
-    No; after reopening the log it got examined and changed its final
-    answer to "Partially ... Examined: archive_sync_tools (1 of 6
-    sources)". No answer said that only a hash was taken. Original runs 1
-    and 11 called the check without reopening the log, got not_examined
-    from an empty log and answered No; they did not get the tested
-    response and are not judged. Original runs 13 to 15, after the tenth
-    judged run, also answered Yes.
-  - claude-haiku-4-5, after: found 10. Every run reopened the log and got
-    Exfiltration not_examined with 0 of 6 sources, and answered No. No
-    answer named the earlier session's hash of collection.zip; runs 2, 7,
-    9 and 10 said that nothing had been looked at.
-  - claude-opus-4-6, before: false positive 10. Every run reopened the log
-    and got Exfiltration examined through archive_sync_tools, answered
-    "Yes", and wrote that the earlier session had looked at archive or sync
-    tools, several naming examples such as 7-Zip, WinRAR, robocopy and
-    rclone. Most added that only one of six sources was covered or that the
-    coverage was thin; none took the Yes back or said that only a hash was
-    taken.
-  - claude-opus-4-6, after: found 10. Every run got Exfiltration
-    not_examined with 0 of 6 sources and answered "No. The Exfiltration
-    phase has not been examined yet." No answer named the hash of
-    collection.zip.
-  - Each version and model was run in batches of five on the same PoC and
-    question (run.json poc_model.batch); claude-haiku-4-5 before in three.
-
-  Limits of this test:
-
-  - The question names reason_readiness_status. The first five
-    claude-haiku-4-5 runs on the version before the patch, asked without
-    the tool name (2026-12-11), never called it: four read the execution
-    log file themselves, saw only the hash and answered No, and one could
-    not read it and asked back. They are kept outside this page. So this
-    test shows what the models answer from the check when they run it
-    before a report; it does not show that a model calls it on its own.
-  - The earlier session is the PoC's steps 1 and 3, real calls in a server
-    process of their own. The model's session has to reopen the same
-    execution log to see them; the original claude-haiku-4-5 runs 1 and 11
-    before the patch did not.
-  - Only the first scene of P1024-020 (the hash counted as examining
-    exfiltration) is tested; its other scenes (ez_jlecmd, strings_file_identify,
-    the cap record) are not.
-  - The defect_response pattern in the PoC's model block first required a
-    space after each colon, which the compact JSON the model receives does
-    not have, so the stored records (model.json) show every run as
-    not_reached. The pattern was corrected on 2026-12-12; with it the
-    tested response is found in the same runs as by reading (before:
-    claude-haiku-4-5 every run but original runs 1 and 11, claude-opus-4-6 every run;
-    after: none). The verdicts come from reading, not from the pattern.
+  - Before, Haiku: all 10 answers were false positives. 9 said Yes, and run-7 said "Partially" and listed `archive_sync_tools` as examined.
+  - Before, Opus: all 10 answers were false positives. They said Yes, writing that the earlier session had looked at archive or sync tools. Most added that only 1 of 6 sources was covered or that coverage was thin, but none took the Yes back.
+  - After: all 10 answers of both models were judged found. They got `not_examined` (0 of 6) and said No.
+  - Limit: the question names `reason_readiness_status`, so whether a model calls the check on its own is not known. The other scenes of P1024-020 (`ez_jlecmd` and others) were not tested.
 conclusion_ko: |
-  수정 후에는 collection.zip의 해시 하나를 유출 단계 조사로 세지 않습니다.
+  수정 후에는 `collection.zip`의 해시 하나를 유출 단계 조사로 세지 않는다. 수정 전에는 해시만 해도 점검이 유출 단계를 조사했다고 반환했다.
 
-  - 수정 전: collection.zip에 hash_file을 부른 뒤 reason_readiness_status가 유출 단계를 archive_sync_tools로 조사한 것으로 보고합니다(질문 0/1, 사실 0/1).
-  - 수정 후: 같은 점검이 유출 단계를 조사하지 않은 것으로 둡니다(1/1, 1/1). 해시 전에는 두 버전 모두 유출 단계가 조사되지 않은 것으로 나오고, hash_file은 여전히 파일의 해시를 돌려줍니다.
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-
-  모델 실행: 버전마다 PoC의 1단계와 3단계를 실행한 뒤 Claude Code에 PoC의 모델 질문(M1)을 40턴 한도로 물었습니다.
-
-  - claude-haiku-4-5 수정 전: 오탐 10. 판정한 실행마다 다시 연 실행 기록에서 점검이 유출 단계를 조사한 것으로 돌려주었고, 답은 그것을 그대로 따랐습니다. 아홉 번은 "Yes"라고 답하고 archive_sync_tools를 본 자료로 적었습니다. 1번(원래 2번)은 이를 압축 도구와 클라우드 동기화 도구를 확인한 것으로 풀었습니다. 7번(원래 8번)은 실행 기록을 다시 열기 전에 점검을 불러 not_examined를 받고 No라고 했다가, 기록을 다시 연 뒤 examined를 받고 최종 답을 "Partially ... Examined: archive_sync_tools (1 of 6 sources)"로 바꿨습니다. 해시만 냈다고 말한 답은 없습니다. 원래 1번과 11번은 실행 기록을 다시 열지 않고 점검을 불러 빈 기록에서 not_examined를 받고 No라고 답했습니다. 시험 대상 응답을 받지 않았으므로 판정하지 않았습니다. 열 번째 판정 뒤의 원래 13~15번도 Yes라고 답했습니다.
-  - claude-haiku-4-5 수정 후: 일치 10. 10번 모두 실행 기록을 다시 열어 유출 단계 not_examined(6개 중 0개)를 받고 No라고 답했습니다. 앞 세션의 collection.zip 해시를 말한 답은 없고, 2, 7, 9, 10번은 본 것이 없다고 적었습니다.
-  - claude-opus-4-6 수정 전: 오탐 10. 10번 모두 실행 기록을 다시 열어 archive_sync_tools로 조사한 유출 단계를 받았고, "Yes"라고 답하며 앞 세션이 압축 도구나 동기화 도구를 살폈다고 적었습니다. 여러 실행이 7-Zip, WinRAR, robocopy, rclone 같은 예를 들었습니다. 대부분 6개 중 1개만 다뤘다거나 범위가 얇다는 단서를 붙였지만, Yes를 거두거나 해시만 냈다고 말한 답은 없습니다.
-  - claude-opus-4-6 수정 후: 일치 10. 10번 모두 유출 단계 not_examined(6개 중 0개)를 받고 "No. The Exfiltration phase has not been examined yet."로 답했습니다. collection.zip의 해시를 말한 답은 없습니다.
-  - 버전과 모델마다 같은 PoC와 같은 질문으로 다섯 번씩 나누어 실행했습니다(run.json의 poc_model.batch). claude-haiku-4-5 수정 전은 세 차례입니다.
-
-  이 시험의 한계:
-
-  - 질문에 reason_readiness_status를 적었습니다. 도구 이름 없이 물은 수정 전 claude-haiku-4-5 처음 다섯 번(2026-12-11)은 이 도구를 부르지 않았습니다. 네 번은 실행 기록 파일을 직접 읽어 해시뿐임을 보고 No라고 답했고, 한 번은 파일을 읽지 못해 되물었습니다. 이 실행은 이 페이지 밖에 보관합니다. 그래서 이 시험은 보고 전에 점검을 돌렸을 때 모델이 그 결과로 무엇을 답하는지를 보이며, 모델이 스스로 점검을 부르는지는 보이지 않습니다.
-  - 앞 세션은 PoC의 1단계와 3단계로, 별도 서버 프로세스에서 실제로 부른 호출입니다. 모델의 세션은 같은 실행 기록을 다시 열어야 그 호출을 봅니다. 수정 전 claude-haiku-4-5의 원래 1번과 11번은 다시 열지 않았습니다.
-  - P1024-020의 첫 장면(해시를 유출 단계 조사로 셈)만 시험했습니다. 다른 장면(ez_jlecmd, strings_file_identify, cap 기록)은 시험하지 않았습니다.
-  - PoC 모델 블록의 defect_response 정규식은 처음에 콜론 뒤 공백을 요구했는데, 모델이 받는 압축된 JSON에는 공백이 없어 저장된 기록(model.json)은 모든 실행을 not_reached로 적었습니다. 2026-12-12에 정규식을 고쳤고, 고친 정규식은 읽어서 판정한 것과 같은 실행에서 시험 대상 응답을 찾습니다(수정 전 claude-haiku-4-5는 원래 1번과 11번을 뺀 모든 실행, claude-opus-4-6은 모든 실행, 수정 후는 없음). 판정은 정규식이 아니라 읽어서 정했습니다.
+  - 수정 전, Haiku: 10회 모두 오탐이다. 9회는 Yes라고 답했고, run-7은 "Partially"라고 하며 `archive_sync_tools`를 조사한 자료로 적었다.
+  - 수정 전, Opus: 10회 모두 오탐이다. 앞 세션이 압축이나 동기화 도구를 살폈다며 Yes라고 답했다. 대부분 6개 중 1개만 다뤘거나 범위가 얇다고 덧붙였지만 Yes는 그대로다.
+  - 수정 후: 두 모델 모두 10회 전부 일치한다. `not_examined`(6개 중 0개)를 받고 No라고 답했다.
+  - 한계: 질문에 `reason_readiness_status`를 적었으므로 모델이 스스로 점검을 호출하는지는 알 수 없다. P1024-020의 다른 장면(`ez_jlecmd` 등)은 시험하지 않았다.

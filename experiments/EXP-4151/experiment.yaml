@@ -1,33 +1,17 @@
 # EXP-4151: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "Make sift-mcp's gateway check the pinned certificate before sending a backend's token"
-title_ko: "sift-mcp 게이트웨이가 백엔드 토큰을 보내기 전에 고정 인증서를 확인하게 하기"
+title: "Check the pinned certificate before sending a backend's token"
+title_ko: "백엔드 토큰을 보내기 전에 고정 인증서를 확인"
 server: sift-mcp
 status: done # planned | in-progress | done
 change: |
-  Tests our patch case-notify-pinned-tls for matrix problem P4151 (case
-  P4151-003): the gateway sent a remote backend's bearer token in its case
-  notification without checking who answered; the patch checks the
-  backend's pinned certificate first, as the backend's MCP channel does.
+  With `wintools-mcp` joined over https with a pinned certificate, the MCP channel used the pin, but the case notice POST to `/cases/activate` used `httpx.AsyncClient(verify=False)` and sent the bearer token without checking who answered.
 
-  - Before: with wintools-mcp joined over https with a pinned certificate,
-    the MCP channel used the pin, but the POST to /cases/activate used
-    httpx.AsyncClient(verify=False). A stand-in that answered that new
-    connection with another self-signed certificate received
-    "Authorization: Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14" and
-    {"case_id":"INC-2026-0501"}.
-  - After: the POST verifies the server against the backend's pinned
-    certificate (the default checks when there is no tls_cert). With the
-    other certificate the handshake fails and no request is sent.
-  - Unchanged: the MCP channel, which still connects with the pinned
-    certificate, and the notification to a backend that answers with its
-    pinned certificate.
+  After the patch, the POST also checks the server against the backend's pinned certificate (the default checks when there is no `tls_cert`), and with another certificate no request is sent.
 change_ko: |
-  매트릭스 문제 P4151(사례 P4151-003)에 대한 우리 패치 case-notify-pinned-tls를 검증한 테스트입니다. 게이트웨이는 사건 알림에 원격 백엔드의 Bearer 토큰을 붙여 보내면서 상대를 확인하지 않았고, 패치는 백엔드의 MCP 채널처럼 고정 인증서를 먼저 확인합니다.
+  `wintools-mcp`를 https와 고정 인증서로 붙이면 MCP 채널은 고정 인증서를 썼다. 그러나 `/cases/activate`로 보내는 사건 알림 POST는 `httpx.AsyncClient(verify=False)`를 써서, 상대를 확인하지 않고 Bearer 토큰을 보냈다.
 
-  - 수정 전: wintools-mcp를 https와 고정 인증서로 붙였을 때 MCP 채널은 고정 인증서를 썼지만, /cases/activate로 보내는 POST는 httpx.AsyncClient(verify=False)를 썼습니다. 그 새 연결에 다른 자체 서명 인증서로 답한 스텁이 "Authorization: Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14"와 {"case_id":"INC-2026-0501"}을 받았습니다.
-  - 수정 후: POST도 백엔드의 고정 인증서로(tls_cert가 없으면 기본 확인으로) 상대를 확인합니다. 다른 인증서면 TLS 연결이 실패해 요청을 보내지 않습니다.
-  - 그대로인 것: 여전히 고정 인증서로 연결되는 MCP 채널, 그리고 고정 인증서로 답하는 백엔드에 대한 알림.
+  수정 후에는 이 POST도 고정 인증서로(`tls_cert`가 없으면 기본 확인으로) 상대를 확인하고, 다른 인증서면 요청을 보내지 않는다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P4151-003
   - https://github.com/AppliedIR/sift-mcp/blob/5ef6081a35252380ffe5456dca1a5f3355fbe01a/packages/sift-gateway/src/sift_gateway/server.py#L431-L459
@@ -76,28 +60,13 @@ scripted_expect:
 # a model run would not measure the patch; the scripted runs do.
 
 conclusion: |
-  After the patch, sift-mcp's gateway checks the backend's pinned certificate
-  before it sends the case notice, so a server with another certificate no
-  longer gets the backend's token.
+  After the patch, a server with another certificate no longer gets the backend's token.
 
-  - Before: after the MCP channel connected with the pinned certificate, the
-    stand-in answered the next connection with another certificate. The
-    gateway still sent "POST /cases/activate cert=other
-    authorization=Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14
-    body={"case_id":"INC-2026-0501"}" (0 of 1 question, 0 of 1 fact).
-  - After: the gateway drops that connection ("cert=other handshake refused
-    by client") and no /cases/activate request is logged (1 of 1, 1 of 1).
-  - Kept: the MCP channel still connects with the pinned certificate and
-    answers tools/list before the stand-in switches certificates.
-  - Checked without a model, by running the same PoC steps on both versions.
-  - No model runs: no model was misled in this problem's PoCs; the token goes
-    out at gateway start, before any tool call, and no tool answer changes.
+  - Before: after the MCP channel connected with the pinned certificate, the stand-in answered the next connection with another certificate, and the gateway still sent the bearer token and `{"case_id":"INC-2026-0501"}`.
+  - After: the gateway drops that connection ("cert=other handshake refused by client"), and no `/cases/activate` request is logged. The MCP channel still connects with the pinned certificate.
 
 conclusion_ko: |
-  수정 후에는 sift-mcp 게이트웨이가 사건 알림을 보내기 전에 백엔드의 고정 인증서를 확인해, 다른 인증서를 낸 상대가 더는 백엔드 토큰을 받지 못합니다.
+  수정 후에는 다른 인증서를 낸 상대가 백엔드 토큰을 받지 못한다.
 
-  - 수정 전: MCP 채널이 고정 인증서로 연결된 뒤, 스텁이 다음 연결에 다른 인증서로 답했습니다. 그래도 게이트웨이는 "POST /cases/activate cert=other authorization=Bearer wt_6b91c0e4f27a4d1e8a3c5f0b9d2e7a14 body={"case_id":"INC-2026-0501"}"을 보냈습니다(질문 0/1, 사실 0/1).
-  - 수정 후: 게이트웨이가 그 연결을 끊고("cert=other handshake refused by client") /cases/activate 요청 기록이 없습니다(1/1, 1/1).
-  - 그대로인 것: MCP 채널은 여전히 고정 인증서로 연결되고, 스텁이 인증서를 바꾸기 전에 tools/list까지 답합니다.
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-  - 모델 실행은 하지 않았습니다. 이 문제의 PoC에서 속은 모델이 없기 때문입니다. 토큰은 도구 호출 전, 게이트웨이 시작 때 나가고 도구 응답은 바뀌지 않습니다.
+  - 수정 전: MCP 채널이 고정 인증서로 연결된 뒤 스텁이 다음 연결에 다른 인증서를 냈는데도, 게이트웨이는 Bearer 토큰과 `{"case_id":"INC-2026-0501"}`을 보냈다.
+  - 수정 후: 게이트웨이가 그 연결을 끊고("cert=other handshake refused by client") `/cases/activate` 요청 기록이 없다. MCP 채널은 수정 전과 같이 고정 인증서로 연결된다.

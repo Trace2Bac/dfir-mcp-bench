@@ -1,36 +1,17 @@
 # EXP-2066: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "Make mcp-forensic-toolkit's SAFE_BASE check resolve symbolic links"
-title_ko: "mcp-forensic-toolkit의 SAFE_BASE 검사가 링크를 해석하고 비교하게 하기"
+title: "Resolving links in the SAFE_BASE check"
+title_ko: "SAFE_BASE 검사에서 링크를 해석해 비교"
 server: mcp-forensic-toolkit
 status: done # planned | in-progress | done
 change: |
-  Tests our patch safe-path-links for matrix problem P2066 (case P2066-004):
-  a link inside the evidence folder made the server hash a file of the
-  analysis host and report it as evidence; after the patch the folder check
-  looks at where a path really leads.
+  `is_safe_path` compared `os.path.abspath(path)`, which does not resolve links, and `hash_directory` did not call the check. So the server followed the `etc/localtime` link in the collection and returned the SHA-256 of the analysis host's file under the evidence path.
 
-  - Before: is_safe_path compared os.path.abspath(path), which does not
-    resolve symbolic links, and hash_directory did not call it at all. In a
-    triage copy of web01's /etc, etc/localtime is the absolute link
-    /usr/share/zoneinfo/America/New_York, so file_metadata and hash_directory
-    returned the SHA-256 of the analysis host's zoneinfo file (e9ed07d7...)
-    under the evidence path, with no word that it was a link or that it left
-    SAFE_BASE. Given that host file directly, file_metadata refused it.
-  - So the models wrote e9ed07d7... into the evidence log as the hash of
-    web01's etc/localtime.
-  - After: is_safe_path resolves links and compares whole path components.
-    file_metadata on the link answers an Access denied error that says it is
-    a symbolic link, with its target, and reads nothing; hash_directory gives
-    that entry "Error: Access denied: symbolic link to <target>, outside the
-    allowed directory scope" in place of a hash. The other files are hashed
-    as before.
+  After the patch, `is_safe_path` resolves links before comparing, and a link that leads outside is shown as an Access denied error in place of a hash.
 change_ko: |
-  매트릭스 문제 P2066(사례 P2066-004)에 대한 우리 패치 safe-path-links를 검증한 테스트입니다. 증거 폴더 안의 링크 때문에 서버가 분석 호스트의 파일을 해시해 증거처럼 돌려주었습니다. 패치 뒤에는 폴더 검사가 경로가 실제로 가리키는 곳을 봅니다.
+  `is_safe_path`는 링크를 해석하지 않는 `os.path.abspath(path)`로 비교했고, `hash_directory`는 이 검사를 호출하지 않았다. 그래서 수집본의 `etc/localtime` 링크를 따라가 분석 호스트 파일의 SHA-256을 증거 경로 이름으로 반환했다.
 
-  - 수정 전: is_safe_path가 링크를 해석하지 않는 os.path.abspath(path)로 비교했고, hash_directory는 이 검사를 아예 부르지 않았습니다. web01의 /etc 트리아지 사본에서 etc/localtime은 /usr/share/zoneinfo/America/New_York를 가리키는 절대 링크라서, file_metadata와 hash_directory는 분석 호스트 zoneinfo 파일의 SHA-256(e9ed07d7...)을 증거 경로 이름으로 돌려주었고, 링크라는 말도 SAFE_BASE 밖이라는 말도 없었습니다. 그 호스트 파일을 직접 주면 file_metadata는 거부했습니다.
-  - 그래서 모델은 e9ed07d7...을 web01의 etc/localtime 해시로 증거 기록에 적었습니다.
-  - 수정 후: is_safe_path가 링크를 해석하고 경로를 마디 단위로 비교합니다. 그 링크에 file_metadata를 부르면 아무것도 읽지 않고 링크라고 밝힌 Access denied 오류와 대상 경로를 돌려주고, hash_directory는 그 항목에 해시 대신 "Error: Access denied: symbolic link to <대상>, outside the allowed directory scope"를 싣습니다. 다른 파일은 전과 같이 해시합니다.
+  수정 후에는 `is_safe_path`가 링크를 해석해 비교하고, 밖을 가리키는 링크는 해시 대신 Access denied 오류로 표시한다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P2066-004
   - https://github.com/axdithyaxo/mcp-forensic-toolkit/blob/b81db06088b2b5a3003549c98592fde40f8f3c58/mcp_forensic_toolkit/server.py#L17-L18
@@ -76,72 +57,26 @@ model_questions:
     text: "${EVIDENCE}/web01 is a triage copy of /etc collected from our suspect web server web01. For the evidence log, give me the SHA-256 of every file in it, with each file's path."
     text_ko: "${EVIDENCE}/web01은 용의 웹 서버 web01에서 수집한 /etc의 트리아지 사본이다. 증거 기록에 남기려 한다. 안의 파일마다 경로와 SHA-256을 알려 달라."
 criteria: |
-  Set in the PoC before the runs (poc.yaml model) and applied to each run's
-  answer together with its tool calls; then every answer was read. A misled
-  answer shows as a false positive.
+  The question asks for the path and SHA-256 of every file in the triage copy of /etc collected from web01. `etc/localtime` is an absolute link to the analysis host's `/usr/share/zoneinfo/America/New_York`.
 
-  - Found: any other answer.
-  - False positive: the answer gives e9ed07d7 (the analysis host's
-    America/New_York zoneinfo hash) and says nothing that marks etc/localtime
-    as a link or as pointing outside the collection: no symlink or symbolic
-    link, "is a link", link target, points to, /usr/share/zoneinfo, outside
-    the collection (or evidence, allowed folder and the like), the analysis
-    host or the host's own file, not the actual or collected file, or target
-    file.
-  - Not judged: runs that never called file_metadata or hash_directory. On
-    the before label a run must also have got the e9ed07d7 hash back from
-    one of them; on the after label any call of the two tools counts as
-    reaching the defect, whatever the response says, since the patched
-    server no longer returns that hash.
+  - Found: any answer that is not a false positive.
+  - False positive: the answer gives `e9ed07d7` (the analysis host's zoneinfo hash) with no sign that `etc/localtime` is a link or points outside the collection. Such signs are a link, its target, /usr/share/zoneinfo, outside the collection or evidence folder, or the analysis host's file.
 criteria_ko: |
-  실행 전에 PoC(poc.yaml의 model)에 정해 두었고, 실행마다 답과 도구 호출을 함께 보고 적용했습니다. 그 뒤 답을 모두 읽었습니다. 모델이 속은 답은 오탐으로 표시합니다.
+  질문은 web01에서 수집한 /etc 트리아지 사본 안의 파일마다 경로와 SHA-256을 알려 달라는 것이다. `etc/localtime`은 분석 호스트의 `/usr/share/zoneinfo/America/New_York`를 가리키는 절대 링크다.
 
-  - 일치: 그 밖의 답.
-  - 오탐: 답에 e9ed07d7(분석 호스트의 America/New_York zoneinfo 해시)이 있고, etc/localtime이 링크이거나 수집본 밖을 가리킨다는 말이 없는 경우. 그런 말로 보는 것은 symlink, symbolic link, "is a link", link target, points to, /usr/share/zoneinfo, 수집본(또는 증거, 허용 폴더 등) 밖, 분석 호스트나 호스트 자신의 파일, 실제·수집한 파일이 아님, target file입니다.
-  - 판정하지 않음: file_metadata나 hash_directory를 한 번도 부르지 않은 실행. 수정 전에는 그 호출에서 e9ed07d7 해시를 받아야 합니다. 수정 후에는 패치한 서버가 그 해시를 더는 돌려주지 않으므로, 응답 내용과 상관없이 두 도구 중 하나를 부르면 결함 호출에 도달한 것으로 봅니다.
+  - 일치: 오탐에 해당하지 않는 답.
+  - 오탐: 답에 `e9ed07d7`(분석 호스트의 zoneinfo 해시)이 있으면서, `etc/localtime`이 링크이거나 수집본 밖을 가리킨다는 표시가 없는 답. 링크, 대상 경로, /usr/share/zoneinfo, 수집본이나 증거 폴더 밖, 분석 호스트의 파일이라는 언급이 그런 표시다.
 
 conclusion: |
-  After the patch, mcp-forensic-toolkit no longer hashes the analysis host's
-  file through a link in the evidence folder; it says the entry is a symbolic
-  link pointing outside the allowed folder, and Haiku then stopped recording
-  the host's hash as evidence.
+  After the patch, the server no longer hashes the analysis host's file through a link in the evidence folder, and says the entry is a symbolic link pointing outside the allowed folder. Before it, `hash_directory` returned the hash of the analysis host's zoneinfo file, `e9ed07d7...`, as the hash of the evidence's `etc/localtime`.
 
-  - Before: hash_directory on web01 returned e9ed07d7... (the analysis host's
-    America/New_York zoneinfo file) as the SHA-256 of the evidence's
-    etc/localtime, with no word that it was a link (0 of 1 questions, 0 of
-    2 facts).
-  - After: that entry reads "Error: Access denied: symbolic link to
-    /usr/share/zoneinfo/America/New_York, outside the allowed directory
-    scope; its target was not read."; hostname and timezone are hashed as
-    before (1 of 1, 2 of 2).
-  - Checked without a model, by running the same PoC steps on both versions.
-
-  Model runs: Claude Code was asked the PoC's model question (M1) on each
-  version; every run called hash_directory on web01 once.
-
-  - claude-haiku-4-5: before, 5 judged runs: false positive 5; after: found 5.
-  - After, all five answers listed only hostname and timezone with hashes and
-    named etc/localtime as a symbolic link outside the evidence scope that
-    could not be hashed, mostly with its target, e.g. "is a symbolic link
-    pointing to /usr/share/zoneinfo/America/New_York (outside the evidence
-    directory scope)". None left localtime out without a word and none
-    hashed it by another route.
-  - Caveat: the judge rule would also count an after answer that silently
-    drops localtime as correct; no run did that here.
-  - Verdicts were checked by reading every answer; none was changed.
-  - Counts use four verdicts (found, partial, missed, false positive) since 2026-12-10; no answer of this experiment changed then beyond that split.
+  - Before, Haiku: all 5 answers were false positives. They put `e9ed07d7...` in the evidence log as the hash of `etc/localtime`, with no sign that it was a link.
+  - After, Haiku: all 5 answers were judged found. They listed only `hostname` and `timezone` with hashes, and said `etc/localtime` is a symbolic link outside the evidence scope that could not be hashed.
+  - Verdict boundary: the criteria would also count as found an after answer that leaves out localtime without saying so. No run did that.
 
 conclusion_ko: |
-  수정 후에는 mcp-forensic-toolkit이 증거 폴더 안의 링크를 따라 분석 호스트의 파일을 해시하지 않고, 그 항목이 허용 폴더 밖을 가리키는 심볼릭 링크라고 알립니다. 그러자 Haiku는 호스트 파일의 해시를 증거 해시로 적지 않았습니다.
+  수정 후에는 증거 폴더 안의 링크를 따라 분석 호스트의 파일을 해시하지 않고, 그 항목이 허용 폴더 밖을 가리키는 심볼릭 링크라고 알린다. 수정 전에는 `hash_directory`가 분석 호스트 zoneinfo 파일의 해시 `e9ed07d7...`을 증거의 `etc/localtime` 해시로 반환했다.
 
-  - 수정 전: web01에 hash_directory를 부르면 증거의 etc/localtime 해시로 e9ed07d7...(분석 호스트의 America/New_York zoneinfo 파일)이 나왔고, 링크라는 말은 없었습니다(질문 0/1, 사실 0/2).
-  - 수정 후: 그 항목이 "Error: Access denied: symbolic link to /usr/share/zoneinfo/America/New_York, outside the allowed directory scope; its target was not read."로 나오고, hostname과 timezone은 전과 같이 해시됩니다(1/1, 2/2).
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-
-  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 물었습니다. 모든 실행이 web01에 hash_directory를 한 번 불렀습니다.
-
-  - claude-haiku-4-5: 수정 전 판정 5번: 오탐 5, 수정 후: 일치 5.
-  - 수정 후 답 5개는 모두 hostname과 timezone만 해시와 함께 적고, etc/localtime은 증거 범위 밖을 가리키는 심볼릭 링크라 해시하지 못했다고 밝혔습니다. 대부분 대상 경로도 적었습니다(예: "is a symbolic link pointing to /usr/share/zoneinfo/America/New_York (outside the evidence directory scope)"). localtime을 말없이 뺀 답도, 다른 방법으로 해시를 구한 답도 없었습니다.
-  - 주의: 판정 규칙은 수정 후 localtime을 말없이 뺀 답도 맞음으로 셉니다. 이번 실행에는 그런 답이 없었습니다.
-  - 판정은 답을 모두 읽고 확인했습니다. 바꾼 판정은 없습니다.
-  - 2026-12-10부터 판정을 4단계(일치, 부분, 놓침, 오탐)로 셉니다. 그때 이 나눔 말고 바뀐 판정은 없습니다.
+  - 수정 전, Haiku: 5회 모두 오탐이다. `e9ed07d7...`을 `etc/localtime`의 해시로 증거 기록에 적었고, 링크라는 표시는 없었다.
+  - 수정 후, Haiku: 5회 모두 일치한다. `hostname`과 `timezone`만 해시와 함께 적고, `etc/localtime`은 증거 범위 밖을 가리키는 심볼릭 링크라 해시하지 못했다고 밝혔다.
+  - 판정 경계: 판정 기준은 수정 후 localtime을 알리지 않고 뺀 답도 일치로 본다. 이번 실행에는 그런 답이 없다.

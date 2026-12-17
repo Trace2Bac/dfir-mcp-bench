@@ -1216,9 +1216,18 @@ function harnessName(harness?: string, server = 'mulder'): string {
   }
 }
 
+// The conclusion comes first; how answers were judged is folded at the end.
 function Overview({data}: {data: ExperimentData}) {
   return (
     <div className={styles.overview}>
+      {data.conclusion && (
+        <div className={clsx(styles.overviewRow, styles.conclusion)}>
+          <span>
+            <Translate id="exp.conclusion">Conclusion</Translate>
+          </span>
+          <RichText text={data.conclusion} />
+        </div>
+      )}
       <div className={styles.overviewRow}>
         <span>
           <Translate id="exp.change">Change</Translate>
@@ -1268,20 +1277,12 @@ function Overview({data}: {data: ExperimentData}) {
         </div>
       </div>
       {data.criteria && (
-        <div className={styles.overviewRow}>
-          <span>
+        <details className={styles.criteria}>
+          <summary>
             <Translate id="exp.criteria">Judged by</Translate>
-          </span>
+          </summary>
           <RichText text={data.criteria} />
-        </div>
-      )}
-      {data.conclusion && (
-        <div className={clsx(styles.overviewRow, styles.conclusion)}>
-          <span>
-            <Translate id="exp.conclusion">Conclusion</Translate>
-          </span>
-          <RichText text={data.conclusion} />
-        </div>
+        </details>
       )}
     </div>
   );

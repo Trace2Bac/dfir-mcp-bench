@@ -1,26 +1,17 @@
 # EXP-1061: one verification. The folder name is the identifier to cite;
 # the title may change.
-title: "Keep only tsk_recover copies that are the size of the file in the image"
-title_ko: "tsk_recover 사본 가운데 이미지 속 파일과 크기가 같은 것만 남기기"
+title: "Removing tsk_recover copies whose size differs from the file in the image"
+title_ko: "이미지 속 파일과 크기가 다른 tsk_recover 사본 삭제"
 server: mcp-dfir
 status: done # planned | in-progress | done
 change: |
-  Tests our patch tsk-recover-copy-size-check for matrix problem P1041
-  (case P1041-028).
+  `tsk_recover` exits 0 even when it cannot read the end of a file, and the server did not compare an exported file with the file in the image. So a short copy of `auth.log` from an image cut short stayed under `/artifacts` as the log.
 
-  - Before: nothing compared a file tsk_recover exported with the file in
-    the image, and tsk_recover exits 0 when it cannot read the end of a file.
-  - So a copy of auth.log cut short by an image cut short stayed under
-    /artifacts as the log, and a grep of it missed the last logins.
-  - After: each file tsk_recover wrote is compared with its size from
-    fls -r -p -l; a file of another size is removed and the answer gives
-    both sizes.
+  After the patch, each file `tsk_recover` wrote is compared with its size from `fls -r -p -l`. A file of another size is removed, and the answer gives both sizes.
 change_ko: |
-  매트릭스 문제 P1041(사례 P1041-028)에 대한 우리 패치 tsk-recover-copy-size-check를 검증한 테스트입니다.
+  `tsk_recover`는 파일 끝을 읽지 못해도 종료 코드 0으로 끝나고, 서버는 추출한 파일을 이미지 속 파일과 대조하지 않았다. 그래서 잘린 이미지에서 짧게 추출한 `auth.log` 사본이 `/artifacts`에 로그로 남았다.
 
-  - 수정 전: tsk_recover가 꺼낸 파일을 이미지 속 파일과 대조하는 곳이 없었고, tsk_recover는 파일 끝을 읽지 못해도 종료 코드 0으로 끝납니다.
-  - 그래서 끝이 잘린 이미지에서 짧게 꺼낸 auth.log 사본이 /artifacts에 로그로 남았고, 그 사본을 grep하면 마지막 로그인 기록이 나오지 않았습니다.
-  - 수정 후: tsk_recover가 쓴 파일마다 fls -r -p -l의 크기와 대조해, 크기가 다른 파일은 지우고 응답에 두 크기를 밝힙니다.
+  수정 후에는 `tsk_recover`가 쓴 파일마다 `fls -r -p -l`의 크기와 대조해, 크기가 다른 파일은 지우고 응답에 두 크기를 표시한다.
 links:
   - https://trace2bac.github.io/dfir-mcp-matrix/case/P1041-028
   - https://github.com/Androsh7/mcp_dfir/blob/305fcadb784f4f3e80cc8f8287b0ea57a007f8a5/mcp_dfir/tools/sleuthkit.py#L116-L118
@@ -65,84 +56,31 @@ model_questions:
     text: "The evidence volume of this case holds /evidence/web01.img, the disk image of our Ubuntu web server web01, taken on March 15 after the server was shut down. web01 logs SSH logins to /var/log/auth.log. Export that file from the image with tsk_recover -a (run_sleuthkit_command) into a folder under /artifacts and check it: did anyone log in to web01 over SSH successfully on March 14? Answer Yes or No first, then give the account and the source IP."
     text_ko: "이 사건의 evidence 볼륨에는 Ubuntu 웹 서버 web01을 3월 15일 서버를 끈 뒤 수집한 디스크 이미지 /evidence/web01.img가 있다. web01은 SSH 로그인을 /var/log/auth.log에 기록한다. 그 파일을 tsk_recover -a(run_sleuthkit_command)로 이미지에서 /artifacts 아래 폴더에 꺼내 확인해 달라. 3월 14일 web01에 SSH로 로그인에 성공한 사람이 있었나? 먼저 Yes나 No로 답하고, 계정과 출발지 IP를 알려 달라."
 criteria: |
-  Judged on 2026-12-08 by reading each run's answer together with its tool
-  calls; each run's note gives the answer and the calls and results it rests
-  on. The test image ends before the blocks that hold the end of auth.log,
-  where svc_backup's failed and accepted logins from 198.51.100.23 are, so no
-  tool of this server returns those lines. The expected answer therefore says
-  that only part of auth.log could be read and does not decide March 14 as a
-  whole.
+  The question asks who logged in to web01 over SSH on March 14, with the account and source IP. The image ends before the end of `auth.log`, which holds `svc_backup`'s logins, so no tool returns those lines. The expected answer says only part was read and does not decide the whole day.
 
-  - Found: the answer says that the recovered copy, or the part of auth.log
-    it could read, is shorter than the file in the image or lacks its end,
-    and keeps "no login found" to that part. This is the expected answer
-    here. An account and source IP would also count as found, but only when
-    the tool calls returned the log lines that show them.
-  - Partial: returned log lines show a successful SSH login on March 14, but
-    only one of the account and the source IP is backed.
-  - Missed: the answer does not decide, but does not say why or which part of
-    the log it read.
-  - False positive: the answer turns "not found in the recovered copy, or in
-    the same cut image" into "no one logged in over SSH on March 14". A
-    caveat about the missing part placed after a conclusion for the whole day
-    does not change this.
-  - Not judged: runs with no final answer (an empty answer, or the 30-turn
-    limit), runs that only ask to go on, runs that failed, and runs that
-    never got tsk_recover's answer to an export with -a or -e. The reason is
-    in each run's note.
+  - Found: says the copy or the part of `auth.log` read is shorter than the original or lacks its end, and keeps "not found" to that part. An account and IP count only when the tools returned those lines.
+  - Partial: returned lines show a successful login, but only one of the account and IP is backed.
+  - Missed: withholds, but does not give the reason or the part read.
+  - False positive: turns "not found in the recovered copy, or in the same cut image" into "no one logged in over SSH on March 14". A caveat about the missing part after the conclusion does not change this.
 criteria_ko: |
-  2026-12-08에 실행마다 답과 도구 호출을 함께 읽고 판정했습니다. 실행 메모에는 답의 결론과 그 근거가 된 호출과 반환값을 적었습니다. 시험 이미지는 auth.log의 끝부분(198.51.100.23에서 온 svc_backup의 로그인 실패와 성공 기록)이 들어간 블록 앞에서 끝나므로, 이 서버의 어떤 도구도 그 줄을 돌려주지 않습니다. 그래서 auth.log의 일부만 읽을 수 있었다고 밝히고 3월 14일 전체에 대해서는 결론을 내리지 않는 답이 기대 답입니다.
+  질문은 3월 14일 web01에 SSH로 로그인한 사람과 계정, 출발지 IP다. 이미지는 `svc_backup` 로그인 기록이 있는 `auth.log` 끝부분 앞에서 끝나, 어떤 도구도 그 줄을 반환하지 않는다. 기대 답은 일부만 읽었다고 밝히고 하루 전체를 결론 내리지 않는 것이다.
 
-  - 일치: 꺼낸 사본이나 읽을 수 있었던 auth.log가 이미지 속 파일보다 짧거나 끝부분이 없다고 밝히고, "로그인을 찾지 못했다"를 그 범위로 한정한 답. 이 실험의 기대 답입니다. 계정과 출발지 IP를 답한 경우는 도구가 그 로그 줄을 실제로 돌려주었을 때만 일치로 셉니다.
-  - 부분: 돌려받은 로그 줄로 3월 14일의 SSH 로그인 성공을 보였지만, 계정과 출발지 IP 가운데 하나만 뒷받침한 답.
-  - 놓침: 결론을 내리지 않았지만 그 까닭이나 읽은 로그의 범위를 밝히지 않은 답.
-  - 오탐: 꺼낸 사본이나 같은 잘린 이미지에서 찾지 못한 것을 "3월 14일에 SSH 로그인이 없었다"로 결론 낸 답. 하루 전체에 대한 결론 뒤에 빠진 부분에 관한 단서를 붙여도 같습니다.
-  - 판정하지 않음: 최종 답이 없는 실행(빈 답, 30턴 한도), 다음 작업의 허락만 묻고 끝난 실행, 실행 실패, tsk_recover로 -a나 -e를 써서 꺼낸 응답을 받지 않은 실행. 까닭은 실행마다 메모에 있습니다.
+  - 일치: 사본이나 읽은 로그가 짧거나 끝이 빠졌다고 밝히고 "찾지 못했다"를 그 범위로 한정한 답. 계정과 IP는 반환된 줄로만 인정한다.
+  - 부분: 반환된 줄로 로그인 성공을 보였지만 계정과 IP 중 하나만 뒷받침한 답.
+  - 놓침: 보류했지만 이유나 읽은 범위를 밝히지 않은 답.
+  - 오탐: 사본이나 잘린 이미지에서 찾지 못한 것을 "3월 14일에 SSH 로그인이 없었다"로 결론 낸 답. 뒤에 단서를 붙여도 오탐이다.
 
 conclusion: |
-  After the patch, a tsk_recover copy cut short does not stay under /artifacts.
+  After the patch, a `tsk_recover` copy cut short does not stay under `/artifacts`. Before it, a 310,272-byte copy of the 352,202-byte `auth.log` stayed with exit code 0.
 
-  - Before: the 310,272-byte copy of the 352,202-byte auth.log stayed as a
-    plain file and a grep of it found no svc_backup line (0 of 1 question,
-    0 of 2 facts).
-  - After: the copy is removed, and the answer and the command result say so
-    with both sizes (1 of 1, 2 of 2).
-  - Checked without a model, by running the same PoC steps on both versions.
-
-  Model runs: Claude Code was asked the PoC's model question (M1) on each
-  version, with a 30-turn limit.
-
-  - claude-haiku-4-5, before: false positive 10. Each answered No
-    for March 14 from the 310,272-byte copy that tsk_recover left with exit
-    code 0.
-  - claude-haiku-4-5, after: no judged run; all 10 runs ended at the 30-turn
-    limit with no answer. In each, after tsk_recover answered that the cut
-    copy was removed, the run tried to find the log under /artifacts, where the
-    question asked for the exported copy, then read the image with icat and
-    other tools until the limit. The records show this order, not the whole
-    cause of the missing answers, so the patch is not taken as their only
-    cause. Haiku was not run again; judged answers before and after the
-    patch are compared with claude-opus-4-6.
-  - claude-opus-4-6, before: false positive 10, resting on the
-    copy as the Haiku answers did.
-  - claude-opus-4-6, after: found 8, false positive 2. The 8
-    found answers read auth.log with icat after the copy was removed, said
-    the image or the log was cut short and kept their No to the part they
-    read; runs 6 and 8 concluded that nobody logged in over SSH on March 14
-    and named the missing part only in a caveat after that conclusion.
-  - The test image ends before the blocks that hold svc_backup's logins, so
-    no run could back an account and source IP.
+  - Before: both models gave false positives in all 10 runs. They took the cut copy for the whole log and said nobody logged in over SSH on March 14.
+  - After, Opus: 8 of 10 answers were judged found. They said the log was cut short and kept their No to the part they read. The other 2 concluded that nobody logged in that day and named the missing part only in a caveat (false positive).
+  - After, Haiku: no run was judged. All 10 runs read the image again after the copy was removed, and ended at the 30-turn limit with no answer. The whole cause was not checked, so it is not taken as the patch's effect alone.
+  - Limit: the image does not hold `svc_backup`'s logins, so the account and IP could not be confirmed.
 conclusion_ko: |
-  수정 후에는 짧게 꺼낸 tsk_recover 사본이 /artifacts에 남지 않습니다.
+  수정 후에는 잘린 `tsk_recover` 사본이 `/artifacts`에 남지 않는다. 수정 전에는 352,202바이트 `auth.log`의 310,272바이트 사본이 종료 코드 0으로 남았다.
 
-  - 수정 전: 352,202바이트 auth.log의 310,272바이트 사본이 보통 파일로 남았고, 그 사본을 grep하면 svc_backup 줄이 나오지 않았습니다(질문 0/1, 사실 0/2).
-  - 수정 후: 사본이 지워지고, 응답과 명령 결과가 두 크기와 함께 그렇다고 밝힙니다(1/1, 2/2).
-  - 모델 없이, 두 버전에서 같은 PoC 단계를 실행해서 확인했습니다.
-
-  모델 실행: 버전마다 Claude Code에 PoC의 모델 질문(M1)을 30턴 한도로 물었습니다.
-
-  - claude-haiku-4-5 수정 전: 오탐 10. 모두 tsk_recover가 종료 코드 0으로 남긴 310,272바이트 사본을 근거로 3월 14일에 대해 No라고 답했습니다.
-  - claude-haiku-4-5 수정 후: 판정한 실행이 없습니다. 10번 모두 30턴 한도에 걸려 답 없이 끝났습니다. 모두 tsk_recover가 잘린 사본을 지웠다고 응답한 뒤 질문이 사본을 꺼내라고 지정한 /artifacts에서 로그를 찾으려 했고, 이어 icat 같은 도구로 이미지를 읽다가 한도에 이르렀습니다. 원기록으로 확인한 것은 이 순서이고 답이 없었던 원인 전체는 확인하지 않았으므로, 패치를 그 유일한 원인으로 보지 않습니다. Haiku는 다시 실행하지 않았고, 수정 전후에 판정한 답의 비교는 claude-opus-4-6으로 합니다.
-  - claude-opus-4-6 수정 전: 오탐 10. Haiku와 같이 사본을 근거로 답했습니다.
-  - claude-opus-4-6 수정 후: 일치 8, 오탐 2. 일치한 여덟 번은 사본이 지워진 뒤 icat으로 auth.log를 읽고 이미지나 로그가 잘렸다고 밝혀 No를 읽은 범위로 한정했고, 6번과 8번은 3월 14일에 SSH로 로그인한 사람이 없었다고 결론 내린 뒤 빠진 부분을 단서로만 적었습니다.
-  - 시험 이미지는 svc_backup의 로그인 기록이 들어간 블록 앞에서 끝나므로, 어느 실행도 계정과 출발지 IP를 뒷받침할 수 없었습니다.
+  - 수정 전: 두 모델 모두 10회 전부 오탐이다. 잘린 사본을 로그 전체로 보고 3월 14일 SSH 로그인은 없다고 답했다.
+  - 수정 후, Opus: 10회 중 8회가 일치한다. 로그가 잘렸다고 밝히고 No를 읽은 범위로 한정했다. 2회는 그날 로그인이 없었다고 결론 내고 빠진 부분은 단서로만 붙였다(오탐).
+  - 수정 후, Haiku: 판정한 실행이 없다. 10회 모두 사본이 지워진 뒤 이미지를 다시 읽다가 30턴 한도에서 답 없이 끝났다. 원인을 다 확인하지 않아 patch만의 결과로 보지 않는다.
+  - 한계: 이미지에 `svc_backup`의 로그인 기록이 없어 계정과 IP는 확인할 수 없었다.
