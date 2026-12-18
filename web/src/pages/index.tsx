@@ -109,6 +109,11 @@ export default function Home() {
   const [f, setF] = useState<Filters>(NO_FILTERS);
   const set = (k: keyof Filters) => (v: string) =>
     setF(old => ({...old, [k]: v, ...(k === 'chapter' && v && old.problem.slice(1, 2) !== v ? {problem: ''} : {})}));
+  // ?problem=<id> opens the list filtered to that problem, as on the PoC list.
+  useEffect(() => {
+    const p = new URLSearchParams(location.search).get('problem');
+    if (p) setF(old => ({...old, chapter: p.slice(1, 2), problem: p}));
+  }, []);
 
   const all = useMemo(() => [...experiments].sort((a, b) => a.number - b.number), [experiments]);
   const servers = [...new Set(all.map(e => e.server).filter(Boolean))].sort();

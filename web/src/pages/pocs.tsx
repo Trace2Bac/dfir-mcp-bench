@@ -108,6 +108,11 @@ export default function Pocs() {
   const [f, setF] = useState<Filters>(NO_FILTERS);
   const set = (k: keyof Filters) => (v: string) =>
     setF(old => ({...old, [k]: v, ...(k === 'chapter' && v && chapterOf(old.problem) !== v ? {problem: ''} : {})}));
+  // ?problem=<id> (the links on the Problems page) opens the list filtered to that problem.
+  useEffect(() => {
+    const p = new URLSearchParams(location.search).get('problem');
+    if (p) setF(old => ({...old, chapter: chapterOf(p), problem: p}));
+  }, []);
 
   const all = useMemo(() => [...pocs].sort(caseOrder), [pocs]);
   const servers = [...new Set(all.map(p => p.server))].sort();

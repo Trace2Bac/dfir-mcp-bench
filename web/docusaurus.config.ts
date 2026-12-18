@@ -87,16 +87,21 @@ const config: Config = {
       items: [
         // Verification is the home page; the few scenario cases are reached from there.
         {to: '/', label: 'Verification', position: 'left', activeBaseRegex: '^/(experiments/.*|cases(/.*)?)?$'},
+        // The matrix's problems and what the bench has on each (src/pages/problems.tsx).
+        {to: '/problems', label: 'Problems', position: 'left'},
         {to: '/pocs', label: 'PoCs', position: 'left'},
         {to: '/patches', label: 'Patches', position: 'left'},
-        // Opens the first document of the sidebar; every document is listed there.
-        {type: 'docSidebar', sidebarId: 'defaultSidebar', label: 'Docs', position: 'left'},
         {type: 'localeDropdown', position: 'right'},
         {href: 'https://github.com/Trace2Bac/dfir-mcp-bench', label: 'GitHub', position: 'right'},
       ],
     },
     footer: {
       style: 'light',
+      // The documents (docs/) are few; they are linked here instead of the navbar.
+      links: [
+        {label: 'Review method', to: '/docs/review-method'},
+        {label: 'DFIR MCP Matrix', href: 'https://trace2bac.github.io/dfir-mcp-matrix/'},
+      ],
       copyright: 'Copyright © 2026 Trace2Bac. Built with Docusaurus.',
     },
     prism: {theme: prismThemes.github, darkTheme: prismThemes.dracula},
